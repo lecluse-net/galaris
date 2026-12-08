@@ -7,7 +7,7 @@ pub(super) const MODELS: &[&Model] = &[
     &CONVERSATION_ROUND_ATTEMPTS,
     &CONVERSATION_ROUND_MESSAGES,
     &CONVERSATION_ROUNDS,
-    &CONVERSATION_TASK_LINKS,
+    &CONVERSATION_WORK_LINKS,
     &DEEP_EVENTS,
     &DEEP_ROOM_MODES,
     &DEEP_SESSIONS,
@@ -36,7 +36,7 @@ const CONVERSATION_NOTIFICATION_RESOLUTIONS: Model = Model {
     table: "conversation_notification_resolutions",
     columns: &[
         C::required("id", "uuid"),
-        C::optional("task_link_id", "uuid"),
+        C::optional("work_link_id", "uuid"),
         C::optional("process_link_id", "uuid"),
         C::required("attempt_number", "integer"),
         C::optional("actor_user_id", "integer"),
@@ -45,15 +45,15 @@ const CONVERSATION_NOTIFICATION_RESOLUTIONS: Model = Model {
         C::required("created_at", "timestamptz").default("now()"),
     ],
     constraints: &[
-        "CONSTRAINT ck_notification_resolution_target CHECK ((task_link_id IS NULL) <> (process_link_id IS NULL))",
+        "CONSTRAINT ck_notification_resolution_target CHECK ((work_link_id IS NULL) <> (process_link_id IS NULL))",
         "CONSTRAINT uq_notification_resolution_process_attempt UNIQUE (process_link_id, attempt_number)",
-        "CONSTRAINT uq_notification_resolution_task_attempt UNIQUE (task_link_id, attempt_number)",
+        "CONSTRAINT uq_notification_resolution_work_attempt UNIQUE (work_link_id, attempt_number)",
         "PRIMARY KEY (id)",
     ],
     foreign_keys: &[
         "FOREIGN KEY (actor_user_id) REFERENCES users (id) ON DELETE SET NULL",
         "FOREIGN KEY (process_link_id) REFERENCES conversation_process_links (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_link_id) REFERENCES conversation_task_links (id) ON DELETE CASCADE",
+        "FOREIGN KEY (work_link_id) REFERENCES conversation_work_links (id) ON DELETE CASCADE",
     ],
     indexes: &[],
 };
@@ -262,46 +262,46 @@ const CONVERSATION_ROUNDS: Model = Model {
     ],
 };
 
-const CONVERSATION_TASK_LINKS: Model = Model {
-    table: "conversation_task_links",
+const CONVERSATION_WORK_LINKS: Model = Model {
+    table: "conversation_work_links",
     columns: &[
         C::required("id", "uuid"),
         C::required("round_id", "uuid"),
-        C::required("task_id", "uuid"),
+        C::required("work_id", "uuid"),
         C::required("action_key", "varchar(200)"),
         C::required("notification_state", "varchar(30)").default("'IDLE'"),
         C::optional("notification_message_id", "uuid"),
         C::optional("notification_lease_token", "uuid"),
         C::optional("notification_lease_expires_at", "timestamptz"),
         C::required("notification_attempt_count", "integer").default("'0'"),
-        C::optional("notification_task_attempt_count", "integer"),
+        C::optional("notification_work_attempt_count", "integer"),
         C::optional("notification_error", "text"),
         C::required("created_at", "timestamptz").default("now()"),
     ],
     constraints: &[
-        "CONSTRAINT uq_conversation_task_action UNIQUE (round_id, action_key)",
+        "CONSTRAINT uq_conversation_work_action UNIQUE (round_id, action_key)",
         "PRIMARY KEY (id)",
     ],
     foreign_keys: &[
         "FOREIGN KEY (notification_message_id) REFERENCES messenger_messages (id) ON DELETE SET NULL",
         "FOREIGN KEY (round_id) REFERENCES conversation_rounds (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE CASCADE",
     ],
     indexes: &[
         I::new(
-            "ix_conversation_task_links_notification_lease_expires_at",
+            "ix_conversation_work_links_notification_lease_expires_at",
             &["notification_lease_expires_at"],
         ),
         I::new(
-            "ix_conversation_task_links_notification_lease_token",
+            "ix_conversation_work_links_notification_lease_token",
             &["notification_lease_token"],
         ),
         I::new(
-            "ix_conversation_task_links_notification_message_id",
+            "ix_conversation_work_links_notification_message_id",
             &["notification_message_id"],
         ),
-        I::new("ix_conversation_task_links_round_id", &["round_id"]),
-        I::unique("ix_conversation_task_links_task_id", &["task_id"]),
+        I::new("ix_conversation_work_links_round_id", &["round_id"]),
+        I::unique("ix_conversation_work_links_work_id", &["work_id"]),
     ],
 };
 

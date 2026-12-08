@@ -137,6 +137,53 @@ async fn openai_responses_image_preserves_prompt_bytes_and_usage_without_content
 }
 
 #[tokio::test]
+async fn groq_responses_admits_vision_models_and_streams_image_results() {
+    let model = "qwen/qwen3.6-27b";
+    let item = json!({"type":"message","id":"msg_synthetic","role":"assistant","status":"completed",
+        "content":[{"type":"output_text","text":ANSWER,"annotations":[]}]
+    });
+    let fixture = event_stream(vec![
+        json!({"type":"response.output_text.delta","item_id":"msg_synthetic","output_index":0,
+            "content_index":0,"delta":ANSWER}),
+        json!({"type":"response.output_item.done","output_index":0,"item":item}),
+        json!({"type":"response.completed","response":{
+            "id":"resp_synthetic","object":"response","model":model,"status":"completed",
+            "output":[item],"usage":{"input_tokens":23,"output_tokens":7,"total_tokens":30}
+        }}),
+    ]);
+    let mut provider = sse_provider(fixture).await;
+    provider.base_url = provider.base_url.replacen("/v1", "/openai/v1", 1);
+    let protocol = RigProtocol::for_provider("openai_compatible", Some("groq")).unwrap();
+    assert!(!driver(&provider, protocol, "llama-3.1-8b-instant").supports_image_input());
+    let driver = driver(&provider, protocol, model);
+    assert!(driver.supports_image_input());
+    let image = RigImage::new("image/png", STANDARD.decode(PNG).unwrap()).unwrap();
+    let call = driver.physical_image_call_for(Uuid::new_v4(), image);
+    let events = call
+        .stream(request())
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
+        .await;
+    let Some(DriverEvent::Completed(result)) = events.last() else {
+        panic!("missing Groq completion");
+    };
+    assert_eq!(result.text, ANSWER);
+    assert_eq!(result.usage.input_tokens, 23);
+    assert_eq!(result.usage.output_tokens, 7);
+    let sent = provider.requests.try_recv().unwrap();
+    assert_eq!(sent.path, "/openai/v1/responses");
+    assert_eq!(sent.headers["authorization"], "Bearer synthetic-key");
+    let image = sent.body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["content"].as_array().unwrap())
+        .find(|part| part["type"] == "input_image")
+        .unwrap();
+    assert_eq!(image["image_url"], format!("data:image/png;base64,{PNG}"));
+}
+
+#[tokio::test]
 async fn unsupported_and_invalid_image_inputs_are_rejected_before_provider_http() {
     let mut provider = mock_provider(StatusCode::BAD_REQUEST, HeaderMap::new(), "{}".into()).await;
     let png = STANDARD.decode(PNG).unwrap();

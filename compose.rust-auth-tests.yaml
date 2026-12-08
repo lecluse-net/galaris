@@ -1,0 +1,72 @@
+services:
+    backend:
+        environment:
+            APP_HOST: https://app.example.com
+            CURL_CA_BUNDLE: /smtp-artifacts/relay.crt
+            SSL_CERT_FILE: /smtp-artifacts/relay.crt
+            KRB5_CONFIG: /smtp-artifacts/krb5.conf
+            KRB5CCNAME: FILE:/smtp-artifacts/client.ccache
+        volumes:
+            - smtp_artifacts:/smtp-artifacts
+
+    python-reference:
+        build:
+            context: ./back
+            additional_contexts:
+                harness_manager: ./harness_manager
+                code_executor: ./code-executor
+                galaris_exec_source: ./galaris-exec
+                product_docs: ./docs
+                project_docs: ./project
+            target: builder
+        environment: &cutover-env
+            APP_ENV: test
+            APP_HOST: https://app.example.com
+            ENCRYPTION_MASTER_KEY: "synthetic legacy master passphrase 01"
+            POSTGRES_HOST: postgres
+            POSTGRES_DB: rust_cutover
+            POSTGRES_USER: rust_test
+            POSTGRES_PASSWORD: "synthetic@rust:test/only"
+            LOGFIRE_SEND_TO_LOGFIRE: "false"
+            TMPDIR: /scratch
+        tmpfs:
+            - /scratch:mode=1777,nosuid,nodev,noexec
+        entrypoint: ["/bin/bash", "/app/entrypoint.sh"]
+        command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+        healthcheck: &cutover-health
+            test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "http://127.0.0.1:8000/api/health/ready"]
+            interval: 1s
+            timeout: 5s
+            start_period: 120s
+            retries: 30
+
+    rust-cutover:
+        image: ${COMPOSE_PROJECT_NAME}-backend
+        pull_policy: never
+        environment: *cutover-env
+        tmpfs:
+            - /scratch:mode=1777,nosuid,nodev,noexec
+        healthcheck: *cutover-health
+
+    smtp:
+        build:
+            context: ./back-rust/tests
+            dockerfile: smtp.Dockerfile
+        command: ["/fixture-venv/bin/python", "-u", "/fixture/smtp_fixture.py"]
+        read_only: true
+        tmpfs:
+            - /smtp-private:mode=0700
+        volumes:
+            - smtp_artifacts:/smtp-artifacts
+            - ./back-rust/tests/smtp_fixture.py:/fixture/smtp_fixture.py:ro
+        networks:
+            default:
+                aliases: [smtp-other, smtp.fixture.test, smtp-other.fixture.test]
+        healthcheck:
+            test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 2525), 1).close()"]
+            interval: 1s
+            timeout: 3s
+            retries: 12
+
+volumes:
+    smtp_artifacts:

@@ -21,9 +21,11 @@ use crate::{
         },
         conversation::{
             self,
-            task_command::{queue as chat_task_queue, worker as task_preparation},
+            work_command::{queue as chat_work_queue, worker as work_preparation},
         },
-        task,
+        harness::native_skills,
+        skill::runtime::EagerCatalogue,
+        work,
     },
     core::{
         params::{self, crypto::Encryption},
@@ -32,9 +34,14 @@ use crate::{
 };
 
 use super::{
+    chat_proxy::{
+        ExternalProtocol, NATIVE_RESPONSES_DOCUMENT, NATIVE_RESPONSES_TERMINAL,
+        is_responses_stream_request, protocol_request,
+    },
     model_admission::{
         AdmissionError, AdmittedModel, CodexAdmission, TokenPricing, admit_codex_retry,
         admit_direct_model, admit_model, admit_native_codex_model, admit_native_codex_retry,
+        openai_chat_model, openai_responses_model,
     },
     rig::{MAX_RIG_IMAGE_BYTES, PhysicalRigCall, RigImage},
     store::{
@@ -43,6 +50,7 @@ use super::{
     },
 };
 
+mod compact;
 #[cfg(test)]
 mod tests;
 
@@ -50,6 +58,14 @@ const WORKER_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_ACTIVE_INFERENCES: usize = 8;
 const MAX_BACKGROUND_INFERENCES: usize = MAX_ACTIVE_INFERENCES - 1;
 const DEFAULT_CALL_TIMEOUT_MINUTES: u16 = 30;
+
+pub(super) async fn call_timeout_minutes(pool: &PgPool) -> Result<u16, sqlx::Error> {
+    Ok(params::stored_value(pool, "LLM_CALL_TIMEOUT_MINUTES")
+        .await?
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|value| (1..=1440).contains(value))
+        .unwrap_or(DEFAULT_CALL_TIMEOUT_MINUTES))
+}
 
 enum PhysicalOutcome {
     Settled,
@@ -70,14 +86,15 @@ enum NextCall {
 #[derive(Default)]
 struct CallScope {
     agent_id: Option<i32>,
-    task_lease: Option<Uuid>,
-    task_id: Option<Uuid>,
-    task_attempt_id: Option<Uuid>,
+    work_lease: Option<Uuid>,
+    work_id: Option<Uuid>,
+    work_attempt_id: Option<Uuid>,
     round_id: Option<Uuid>,
     deep_session_id: Option<Uuid>,
     deep_submission_id: Option<Uuid>,
     origin_lease_until: Option<DateTime<Utc>>,
     output_validator: Option<OutputValidator>,
+    eager_system_prompt: Option<String>,
 }
 
 pub(crate) async fn serve(
@@ -91,13 +108,13 @@ pub(crate) async fn serve(
     let mut clock = tokio::time::interval(WORKER_INTERVAL);
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut next_projection = Instant::now();
-    let mut queued_tasks = None;
+    let mut queued_work_items = None;
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => break,
             joined = active.join_next_with_id(), if !active.is_empty() => {
                 match joined {
-                    Some(Ok((task, ()))) => { scheduled.remove(&task); }
+                    Some(Ok((work, ()))) => { scheduled.remove(&work); }
                     Some(Err(error)) => {
                         scheduled.remove(&error.id());
                         tracing::error!("An inference worker stopped unexpectedly");
@@ -123,9 +140,9 @@ pub(crate) async fn serve(
                     ).await {
                         tracing::warn!(%error, "Could not project completed conversation inferences");
                     }
-                    match chat_task_queue::drain(&pool, &store, encryption.as_deref(), queued_tasks).await {
-                        Ok(cursor) => queued_tasks = cursor,
-                        Err(error) => tracing::warn!(%error, "Could not admit queued Chat Tasks"),
+                    match chat_work_queue::drain(&pool, &store, encryption.as_deref(), queued_work_items).await {
+                        Ok(cursor) => queued_work_items = cursor,
+                        Err(error) => tracing::warn!(%error, "Could not admit queued Chat WorkItems"),
                     }
                     next_projection = Instant::now() + Duration::from_secs(5);
                 }
@@ -144,14 +161,14 @@ pub(crate) async fn serve(
                             let pool = pool.clone();
                             let encryption = encryption.clone();
                             let shutdown = shutdown.clone();
-                            let task = active.spawn(async move {
+                            let work = active.spawn(async move {
                                 if let Err(error) = execute(id, &store, &pool, encryption.as_deref(), &shutdown).await {
                                     if !matches!(error, StoreError::LostLease) {
                                         tracing::warn!(inference_id = %id, %error, "Inference worker could not settle an attempt");
                                     }
                                 }
                             });
-                            scheduled.insert(task.id(), candidate);
+                            scheduled.insert(work.id(), candidate);
                         },
                         Err(error) => tracing::warn!(%error, "Could not read the inference queue"),
                     }
@@ -212,13 +229,16 @@ pub(crate) async fn execute(
             return Ok(());
         }
     };
+    if external_protocol(&claim, &request) == Some(ExternalProtocol::Compact) {
+        return compact::execute(store, pool, encryption, &claim, &request, shutdown).await;
+    }
     let validation = InferenceFacade::validate(&request);
     if let Err(error) = validation {
         return end_without_call(store, pool, encryption, &claim, &request, error, false).await;
     }
-    let task_objective = task_preparation::is_preparation_purpose(&request.purpose);
-    if task_objective
-        && let Err(error) = task_preparation::check_in_flight(
+    let work_objective = work_preparation::is_preparation_purpose(&request.purpose);
+    if work_objective
+        && let Err(error) = work_preparation::check_in_flight(
             pool,
             claim.lease.inference_id,
             &claim.request,
@@ -228,11 +248,7 @@ pub(crate) async fn execute(
     {
         return end_without_call(store, pool, encryption, &claim, &request, error, false).await;
     }
-    let timeout_minutes = params::stored_value(pool, "LLM_CALL_TIMEOUT_MINUTES")
-        .await?
-        .and_then(|value| value.parse::<u16>().ok())
-        .filter(|value| (1..=1440).contains(value))
-        .unwrap_or(DEFAULT_CALL_TIMEOUT_MINUTES);
+    let timeout_minutes = call_timeout_minutes(pool).await?;
     if matches!(request.output, Output::Decision { .. }) {
         return super::decision_execution::execute(
             store,
@@ -341,9 +357,13 @@ pub(crate) async fn execute(
             Err(error) => return Err(error),
         };
         request.deadline_seconds = Some(call_deadline(&claim, timeout_minutes));
-        let transport = match image {
-            Some(image) => model.driver.physical_image_call_for(call_id, image),
-            None => model.driver.physical_call_for(call_id),
+        let transport = match (image, external_protocol(&claim, &request)) {
+            (Some(image), _) => model.driver.physical_image_call_for(call_id, image),
+            (None, Some(ExternalProtocol::Responses)) => model.driver.physical_responses_for(
+                call_id,
+                is_responses_stream_request(&claim.request["api_request"]),
+            ),
+            (None, _) => model.driver.physical_call_for(call_id),
         };
         let outcome = drive(
             store,
@@ -355,7 +375,7 @@ pub(crate) async fn execute(
             call_id,
             scope,
             &transport,
-            next_call.is_none() && !task_objective,
+            next_call.is_none() && !work_objective,
             shutdown,
         )
         .await?;
@@ -436,12 +456,24 @@ async fn select_model(
         && request.llm_id == primary_llm_id
     {
         let requester = requester.ok_or(InferenceError::Forbidden)?;
-        return admit_direct_model(pool, encryption, request.llm_id, requester).await;
+        return match external_protocol(claim, request) {
+            Some(ExternalProtocol::Chat) => {
+                openai_chat_model(pool, encryption, request.llm_id, requester, true).await
+            }
+            Some(ExternalProtocol::Responses) => {
+                openai_responses_model(pool, encryption, request.llm_id, requester, true).await
+            }
+            Some(ExternalProtocol::Compact) => {
+                // Compact never refreshes a subscription credential.
+                openai_responses_model(pool, encryption, request.llm_id, requester, false).await
+            }
+            None => admit_direct_model(pool, encryption, request.llm_id, requester).await,
+        };
     }
     match admit_model(pool, encryption, request.llm_id, requester).await {
         Err(InferenceError::Forbidden)
             if matches!(request.origin, InferenceOrigin::Conversation { .. })
-                && !task_preparation::is_preparation_purpose(&request.purpose) =>
+                && !work_preparation::is_preparation_purpose(&request.purpose) =>
         {
             let witness = conversation::execution::native_round_subscriber(
                 pool,
@@ -453,6 +485,17 @@ async fn select_model(
             admit_native_codex_model(pool, encryption, request, &witness).await
         }
         admitted => admitted,
+    }
+}
+
+fn external_protocol(claim: &Claim, request: &InferenceRequest) -> Option<ExternalProtocol> {
+    if claim.authority.authenticated_direct
+        && request.origin == InferenceOrigin::Standalone
+        && matches!(request.output, Output::Text)
+    {
+        protocol_request(&claim.request["api_request"])
+    } else {
+        None
     }
 }
 
@@ -478,7 +521,9 @@ async fn wait_for_call(
     next_call: Option<&NextCall>,
     shutdown: &CancellationToken,
 ) -> Result<Option<(Uuid, CallScope)>, StoreError> {
-    if let Err(error) = model.driver.validate_request(request) {
+    if external_protocol(claim, request) != Some(ExternalProtocol::Compact)
+        && let Err(error) = model.driver.validate_request(request)
+    {
         end_without_call(store, pool, encryption, claim, request, error, false).await?;
         return Ok(None);
     }
@@ -579,7 +624,14 @@ async fn admit_call(
     next_call: Option<&NextCall>,
 ) -> Result<(Uuid, CallScope), StoreError> {
     let mut transaction = pool.begin().await?;
-    let scope = match request.origin {
+    let catalogue = if native_skills::applies(request) {
+        // Agent changes acquire the catalogue fence before locking the agent.
+        Some(EagerCatalogue::lock(&mut transaction).await?)
+    } else {
+        None
+    };
+    model.lock_signed_registry(&mut transaction).await?;
+    let mut scope = match request.origin {
         InferenceOrigin::Standalone => {
             if claim.authority.requester_user_id.is_none() || claim.authority.origin_claim.is_some()
             {
@@ -596,8 +648,8 @@ async fn admit_call(
                 ..CallScope::default()
             }
         }
-        InferenceOrigin::Task { .. } => {
-            let scope = task::execution::authorize_call(
+        InferenceOrigin::Work { .. } => {
+            let scope = work::execution::authorize_call(
                 &mut transaction,
                 claim.lease.inference_id,
                 request,
@@ -607,22 +659,22 @@ async fn admit_call(
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
             CallScope {
                 agent_id: Some(scope.agent_id),
-                task_lease: Some(scope.lease_token),
-                task_id: Some(scope.task_id),
-                task_attempt_id: Some(scope.task_attempt_id),
+                work_lease: Some(scope.lease_token),
+                work_id: Some(scope.work_id),
+                work_attempt_id: Some(scope.work_attempt_id),
                 output_validator: scope.output_validator,
                 ..CallScope::default()
             }
         }
         InferenceOrigin::Conversation { .. }
-            if task_preparation::is_preparation_purpose(&request.purpose) =>
+            if work_preparation::is_preparation_purpose(&request.purpose) =>
         {
             if model.codex.is_some() || !matches!(next_call, None | Some(NextCall::Output(_))) {
                 return Err(StoreError::Admission(AdmissionError::Inference(
                     InferenceError::Forbidden,
                 )));
             }
-            let scope = task_preparation::authorize_call_in(
+            let scope = work_preparation::authorize_call_in(
                 &mut transaction,
                 claim.lease.inference_id,
                 request,
@@ -687,6 +739,10 @@ async fn admit_call(
             )));
         }
     }
+    model
+        .recheck_signed(&mut transaction)
+        .await
+        .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
     let admission = CallAdmission {
         llm_id: request.llm_id,
         provider_id: model.provider_id,
@@ -694,8 +750,8 @@ async fn admit_call(
         provider_code: model.provider_code.as_deref(),
         model: &model.model_name,
         run_id: request.run_id,
-        task_id: scope.task_id,
-        task_attempt_id: scope.task_attempt_id,
+        work_id: scope.work_id,
+        work_attempt_id: scope.work_attempt_id,
         conversation_round_id: scope.round_id,
         deep_session_id: scope.deep_session_id,
         deep_submission_id: scope.deep_submission_id,
@@ -760,8 +816,20 @@ async fn admit_call(
                 .await?
         }
     };
-    if scope.task_lease.is_some() {
-        task::execution::check_in_flight_in(
+    if let (Some(catalogue), Some(agent)) = (catalogue, scope.agent_id) {
+        let prompt =
+            native_skills::project(catalogue, &mut transaction, agent, &request.system_prompt)
+                .await
+                .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+        if let Some(prompt) = &prompt {
+            store
+                .record_effective_system_prompt_in(&mut transaction, &claim.lease, call_id, prompt)
+                .await?;
+        }
+        scope.eager_system_prompt = prompt;
+    }
+    if scope.work_lease.is_some() {
+        work::execution::check_in_flight_in(
             &mut transaction,
             claim.lease.inference_id,
             request,
@@ -799,12 +867,28 @@ async fn drive(
     shutdown: &CancellationToken,
 ) -> Result<PhysicalOutcome, StoreError> {
     let cancellation = CancellationToken::new();
-    let mut events = InferenceFacade::physical_stream_with_output_validator(
-        transport,
-        request.clone(),
-        cancellation.clone(),
-        scope.output_validator.take(),
-    );
+    // Keep the durable request used by origin/retry validation unchanged.
+    let mut native_request = request.clone();
+    if let Some(prompt) = scope.eager_system_prompt.take() {
+        native_request.system_prompt = prompt;
+    }
+    let proxy = external_protocol(claim, request);
+    let mut native_frames = transport.take_native_responses_frames();
+    let native_stream = native_frames.is_some();
+    let mut events = if proxy.is_some() && scope.output_validator.is_none() {
+        InferenceFacade::physical_chat_protocol_stream(
+            transport,
+            request.clone(),
+            cancellation.clone(),
+        )
+    } else {
+        InferenceFacade::physical_stream_with_output_validator(
+            transport,
+            native_request,
+            cancellation.clone(),
+            scope.output_validator.take(),
+        )
+    };
     let mut clock = tokio::time::interval(WORKER_INTERVAL);
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failure = None;
@@ -828,13 +912,41 @@ async fn drive(
                     cancellation.cancel();
                 }
             }
+            frame = async { native_frames.as_mut().expect("branch is guarded").recv().await }, if native_frames.is_some() => {
+                match frame {
+                    Some(frame) => store.append_native_responses_frame(&claim.lease, call_id, frame).await?,
+                    None => native_frames = None,
+                }
+            }
             event = events.next() => match event {
                 Some(PhysicalAgentEvent::Message { message }) => {
                     store.append_message(&claim.lease, call_id, &message).await?;
                 }
                 Some(PhysicalAgentEvent::Result { mut result, retry }) => {
+                    if let Some(frames) = native_frames.as_mut() {
+                        while let Ok(frame) = frames.try_recv() {
+                            store.append_native_responses_frame(&claim.lease, call_id, frame).await?;
+                        }
+                    }
                     if let Some(error) = failure {
                         result.fail(error);
+                    }
+                    if proxy == Some(ExternalProtocol::Responses) && result.success {
+                        if let Some(document) = transport.take_native_responses_document()
+                            && let terminal = transport.take_native_responses_terminal()
+                            && (!native_stream || terminal.as_ref().is_some_and(|frame| {
+                                frame["response"]["id"] == document["id"]
+                                && matches!((frame["type"].as_str(),document["status"].as_str()),
+                                    (Some("response.completed"),Some("completed")) | (Some("response.incomplete"),Some("incomplete")))
+                            }))
+                        {
+                            result.metadata.insert(NATIVE_RESPONSES_DOCUMENT.into(), document);
+                            if let Some(terminal) = terminal {
+                                result.metadata.insert(NATIVE_RESPONSES_TERMINAL.into(), terminal);
+                            }
+                        } else {
+                            result.fail(InferenceError::Protocol("Native Responses ended without a usable response"));
+                        }
                     }
                     let partial_failure = transport.partial_failure();
                     if let Some(usage) = partial_failure.as_ref().and_then(|partial| partial.usage) {
@@ -842,13 +954,19 @@ async fn drive(
                     }
                     result.usage.requests = 1;
                     let can_continue = !result.success
-                        && !cancellation.is_cancelled() && !shutdown.is_cancelled();
+                        && !native_stream && !cancellation.is_cancelled() && !shutdown.is_cancelled();
                     if can_fall_back && can_continue && let Some(status) = transport.chat_fallback_status()
                         && store.settle_protocol_rejection(&claim.lease, call_id, &result, status).await?
                     {
                         return Ok(PhysicalOutcome::RetryWithChat);
                     }
                     result.metadata.insert("llm_call_ids".into(), serde_json::json!([call_id]));
+                    if !result.success && super::chat_proxy::is_protocol_request(&claim.request["api_request"]) {
+                        if let Some(status) = failure.map(super::chat_proxy::gateway_status).map(|status| status.as_u16())
+                            .or_else(|| transport.upstream_error_status()) {
+                            result.metadata.insert("gateway_status".into(), serde_json::json!(status));
+                        }
+                    }
                     if uses_round_alternate(claim, request) {
                         result.metadata.insert("profile_fallback_used".into(), Value::Bool(true));
                     }
@@ -992,8 +1110,8 @@ async fn check_origin(
 ) -> Result<(), InferenceError> {
     match request.origin {
         InferenceOrigin::Standalone => Ok(()),
-        InferenceOrigin::Task { .. } => {
-            task::execution::check_in_flight(
+        InferenceOrigin::Work { .. } => {
+            work::execution::check_in_flight(
                 pool,
                 claim.lease.inference_id,
                 request,
@@ -1002,9 +1120,9 @@ async fn check_origin(
             .await
         }
         InferenceOrigin::Conversation { .. }
-            if task_preparation::is_preparation_purpose(&request.purpose) =>
+            if work_preparation::is_preparation_purpose(&request.purpose) =>
         {
-            task_preparation::check_in_flight(
+            work_preparation::check_in_flight(
                 pool,
                 claim.lease.inference_id,
                 &claim.request,
@@ -1037,10 +1155,10 @@ async fn project_origin(
     let id = claim.lease.inference_id;
     match request.origin {
         InferenceOrigin::Standalone => {}
-        InferenceOrigin::Task { .. } => {
+        InferenceOrigin::Work { .. } => {
             let mut transaction = pool.begin().await.map_err(|_| InferenceError::Storage)?;
-            let lease_token = scope.task_lease.ok_or(InferenceError::Storage)?;
-            task::execution::record_outcome(store, &mut transaction, id, lease_token).await?;
+            let lease_token = scope.work_lease.ok_or(InferenceError::Storage)?;
+            work::execution::record_outcome(store, &mut transaction, id, lease_token).await?;
             transaction
                 .commit()
                 .await
@@ -1064,6 +1182,17 @@ async fn end_without_call(
 ) -> Result<(), StoreError> {
     let mut result = AIResult::new(request);
     result.fail(error);
+    if super::chat_proxy::is_protocol_request(&claim.request["api_request"]) {
+        let status = super::chat_proxy::gateway_status(error).as_u16();
+        result
+            .metadata
+            .insert("gateway_status".into(), serde_json::json!(status));
+        if error == InferenceError::BudgetExhausted {
+            result
+                .metadata
+                .insert("gateway_budget_exhausted".into(), Value::Bool(true));
+        }
+    }
     store.finish(&claim.lease, &result, interrupted).await?;
     if matches!(
         request.origin,

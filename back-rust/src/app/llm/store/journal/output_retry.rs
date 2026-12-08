@@ -4,8 +4,8 @@ use uuid::Uuid;
 
 use crate::app::{
     agent::{contracts::InferenceRequest, inference::ValidationRetry},
-    conversation::task_command::worker::is_preparation_operation,
-    task::execution::is_planning_operation,
+    conversation::work_command::worker::is_preparation_operation,
+    work::execution::is_planning_operation,
 };
 
 use super::{
@@ -170,21 +170,21 @@ async fn output_retry_availability(
     }
     let standalone = operation.request["origin"]["kind"] == "standalone"
         && operation.request["output"]["kind"] == "registered";
-    let planning = operation.request["origin"]["kind"] == "task"
+    let planning = operation.request["origin"]["kind"] == "work"
         && operation.request["purpose"] == "agent.planning"
         && is_planning_operation(
             lease.inference_id,
             &operation.request,
             &operation.authority()?,
         );
-    let task_preparation = operation.request["origin"]["kind"] == "conversation"
-        && operation.request["purpose"] == "conversation.task_objective"
+    let work_preparation = operation.request["origin"]["kind"] == "conversation"
+        && operation.request["purpose"] == "conversation.work_objective"
         && is_preparation_operation(
             lease.inference_id,
             &operation.request,
             &operation.authority()?,
         );
-    if !standalone && !planning && !task_preparation {
+    if !standalone && !planning && !work_preparation {
         return Ok(CorrectionAvailability::Inactive);
     }
     let retry_limit = &api_request["output_retries"];

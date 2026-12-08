@@ -129,38 +129,49 @@ impl DraftJourney {
         );
     }
 
-    pub(super) async fn assert_send_before_autosave(
+    pub(super) async fn assert_autosave_cannot_restore_sent_message(
         &self,
         client: &reqwest::Client,
         endpoint: &str,
-    ) {
+        before: i32,
+        autosave_first: bool,
+    ) -> i32 {
+        let browser = &self.another_browser;
         let local = Uuid::new_v4();
+        // Leaving Deep journals the message without requiring a new inference
+        // or a model that can still enter Deep.
         let send_body = json!({"client_message_id":local,"text":"@deep","expected_deep":true,
-            "draft_revision":0,"draft_file_keys":[]});
-        let first = send(client, endpoint, Some(&self.another_browser), &send_body).await;
-        assert_eq!(first.0, StatusCode::CREATED, "{:?}", first.1);
-        let delayed_save = json!({"expected_revision":0,"mutation_key":Uuid::new_v4(),
+            "draft_revision":before,"draft_file_keys":[]});
+        let mut save = json!({"expected_revision":before,"mutation_key":Uuid::new_v4(),
             "content":{"client_message_id":local,"text":"@deep"}});
+        if autosave_first {
+            // The save commits, but the client posts with its old cursor.
+            let saved = request(client, &self.endpoint, browser, Some(&save)).await;
+            assert_eq!(saved.0, StatusCode::OK, "{:?}", saved.1);
+            assert_eq!(saved.1["revision"], before + 1);
+        }
+        let first = send(client, endpoint, Some(browser), &send_body).await;
+        assert_eq!(first.0, StatusCode::CREATED, "{:?}", first.1);
+        assert_eq!(first.1["external_id"], json!(local));
+        assert_eq!(send(client, endpoint, Some(browser), &send_body).await, first);
+        let cleared = before + if autosave_first { 2 } else { 1 };
+        let empty = (StatusCode::OK, json!({"revision":cleared,"content":null}));
+        assert_eq!(request(client, &self.endpoint, browser, None).await, empty);
         assert_eq!(
-            request(
-                client,
-                &self.endpoint,
-                &self.another_browser,
-                Some(&delayed_save)
-            )
-            .await
-            .0,
+            request(client, &self.endpoint, browser, Some(&save)).await.0,
             StatusCode::CONFLICT
         );
+        // A retry rebased against the current draft revision still refers
+        // to the already-published identity and must not restore it.
+        save["expected_revision"] = json!(cleared);
+        save["mutation_key"] = json!(Uuid::new_v4());
         assert_eq!(
-            request(client, &self.endpoint, &self.another_browser, None).await,
-            (StatusCode::OK, json!({"revision":1,"content":null}))
+            request(client, &self.endpoint, browser, Some(&save)).await.0,
+            StatusCode::CONFLICT
         );
-        assert_eq!(
-            send(client, endpoint, Some(&self.another_browser), &send_body).await,
-            first
-        );
+        assert_eq!(request(client, &self.endpoint, browser, None).await, empty);
         self.assert_cleared(client).await;
+        cleared
     }
 }
 
@@ -185,7 +196,7 @@ async fn browser(pool: &PgPool, fixture: &Fixture<'_>) -> String {
     .unwrap()
 }
 
-async fn request(
+pub(super) async fn request(
     client: &reqwest::Client,
     endpoint: &str,
     bearer: &str,

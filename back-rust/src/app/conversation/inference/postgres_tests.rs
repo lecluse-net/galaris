@@ -10,7 +10,7 @@ use crate::{
             embedded_limit::{LimitError, enforce},
             store::InferenceAuthority,
         },
-        task::inference::{TaskClaim, TaskDriver, TaskStep, authorize_task, authorize_task_step},
+        work::inference::{WorkClaim, WorkDriver, WorkStep, authorize_work, authorize_work_step},
     },
     core::{database, settings::Settings},
 };
@@ -233,9 +233,9 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
         Err(InferenceError::Forbidden)
     ));
 
-    let task_lease = Uuid::new_v4();
-    let task = TaskClaim {
-        task_id: Uuid::new_v4(),
+    let work_lease = Uuid::new_v4();
+    let work = WorkClaim {
+        work_id: Uuid::new_v4(),
         attempt_id: Uuid::new_v4(),
         run_id: Uuid::new_v4(),
         agent_id,
@@ -244,75 +244,75 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
         reasoning_effort: None,
         executor_profile_effort: Some("standard".into()),
         request_limit: Some(5),
-        driver: TaskDriver::ClaudeEmbedded,
+        driver: WorkDriver::ClaudeEmbedded,
     };
-    let task_binding = json!({
-        "request_run_id": task.run_id, "driver_code": "claude_embedded", "model_id": model_id,
-        "model_code": task.model_code, "reasoning_effort": null, "executor_profile_effort": "standard",
+    let work_binding = json!({
+        "request_run_id": work.run_id, "driver_code": "claude_embedded", "model_id": model_id,
+        "model_code": work.model_code, "reasoning_effort": null, "executor_profile_effort": "standard",
         "request_limit": 5,
     });
     sqlx::query(
-        "INSERT INTO public.tasks
+        "INSERT INTO public.work
              (id, label, ai, cost, agent_id, requester_user_id, status, lease_token, lease_expires_at, data)
          VALUES ($1, 'Synthetic goal', true, 0, $2, $3, 'EXEC', $4,
                  clock_timestamp() + interval '10 minutes', $5)",
-    ).bind(task.task_id).bind(agent_id).bind(requester).bind(task_lease)
-        .bind(json!({"_agent_run_identity": task_binding})).execute(&mut *transaction).await?;
+    ).bind(work.work_id).bind(agent_id).bind(requester).bind(work_lease)
+        .bind(json!({"_agent_run_identity": work_binding})).execute(&mut *transaction).await?;
     sqlx::query(
-        "INSERT INTO public.task_attempts (id, task_id, attempt_number, phase, status, worker_id, lease_token, data)
+        "INSERT INTO public.work_attempts (id, work_id, attempt_number, phase, status, worker_id, lease_token, data)
          VALUES ($1, $2, 1, 'EXEC', 'CLAIMED', 'synthetic', $3, $4)",
-    ).bind(task.attempt_id).bind(task.task_id).bind(task_lease)
-        .bind(json!({"agent_run": task_binding})).execute(&mut *transaction).await?;
-    let authority = authorize_task(&mut transaction, &task).await?;
+    ).bind(work.attempt_id).bind(work.work_id).bind(work_lease)
+        .bind(json!({"agent_run": work_binding})).execute(&mut *transaction).await?;
+    let authority = authorize_work(&mut transaction, &work).await?;
     assert_eq!(authority.requester_user_id, Some(requester));
-    assert_eq!(authority.lease_token, task_lease);
-    assert_eq!(authority.request_limit, task.request_limit);
+    assert_eq!(authority.lease_token, work_lease);
+    assert_eq!(authority.request_limit, work.request_limit);
     assert_eq!(
         authority.correlation_ref,
-        format!("task:{}:attempt:{}", task.task_id, task.attempt_id)
+        format!("work:{}:attempt:{}", work.work_id, work.attempt_id)
     );
-    sqlx::query("UPDATE public.tasks SET lease_expires_at = clock_timestamp() WHERE id = $1")
-        .bind(task.task_id)
+    sqlx::query("UPDATE public.work SET lease_expires_at = clock_timestamp() WHERE id = $1")
+        .bind(work.work_id)
         .execute(&mut *transaction)
         .await?;
     assert!(matches!(
-        authorize_task(&mut transaction, &task).await,
+        authorize_work(&mut transaction, &work).await,
         Err(InferenceError::Forbidden)
     ));
 
-    let dispatch = TaskClaim {
-        task_id: Uuid::new_v4(),
+    let dispatch = WorkClaim {
+        work_id: Uuid::new_v4(),
         attempt_id: Uuid::new_v4(),
         run_id: Uuid::new_v4(),
         executor_profile_effort: None,
         request_limit: Some(3),
-        driver: TaskDriver::Internal,
-        ..task.clone()
+        driver: WorkDriver::Internal,
+        ..work.clone()
     };
     let dispatch_lease = Uuid::new_v4();
     let dispatch_binding = json!({
-        "task_step": "dispatch", "task_id": dispatch.task_id, "attempt_id": dispatch.attempt_id,
+        "work_step": "dispatch", "work_id": dispatch.work_id, "attempt_id": dispatch.attempt_id,
         "request_run_id": dispatch.run_id, "driver_code": "internal", "model_id": dispatch.model_id,
         "model_code": dispatch.model_code, "reasoning_effort": null, "executor_profile_effort": null,
         "request_limit": 3,
     });
     sqlx::query(
-        "INSERT INTO public.tasks
+        "INSERT INTO public.work
              (id,label,ai,cost,agent_id,requester_user_id,status,lease_owner,lease_token,lease_expires_at,data)
          VALUES ($1,'Synthetic route',false,0,$2,$3,'CREATE','rust-task-text',$4,
                  clock_timestamp()+interval '10 minutes',$5)",
-    ).bind(dispatch.task_id).bind(agent_id).bind(requester).bind(dispatch_lease)
+    ).bind(dispatch.work_id).bind(agent_id).bind(requester).bind(dispatch_lease)
         .bind(json!({"_agent_run_identity": dispatch_binding})).execute(&mut *transaction).await?;
     sqlx::query(
-        "INSERT INTO public.task_attempts (id,task_id,attempt_number,phase,status,worker_id,lease_token,data)
+        "INSERT INTO public.work_attempts (id,work_id,attempt_number,phase,status,worker_id,lease_token,data)
          VALUES ($1,$2,1,'CREATE','CLAIMED','rust-task-text',$3,$4)",
-    ).bind(dispatch.attempt_id).bind(dispatch.task_id).bind(dispatch_lease)
+    ).bind(dispatch.attempt_id).bind(dispatch.work_id).bind(dispatch_lease)
         .bind(json!({"agent_run": dispatch_binding})).execute(&mut *transaction).await?;
-    let authority = authorize_task_step(&mut transaction, &dispatch, TaskStep::Dispatch).await?;
+    let authority = authorize_work_step(&mut transaction, &dispatch, WorkStep::Dispatch).await?;
     assert_eq!(authority.lease_token, dispatch_lease);
     assert_eq!(authority.request_limit, Some(3));
     assert!(matches!(
-        authorize_task(&mut transaction, &dispatch).await,
+        authorize_work(&mut transaction, &dispatch).await,
         Err(InferenceError::Forbidden)
     ));
     assert_eq!(
@@ -328,13 +328,13 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
         Ok(())
     );
     sqlx::query(
-        "UPDATE public.task_attempts SET worker_id = 'synthetic-python-scheduler' WHERE id = $1",
+        "UPDATE public.work_attempts SET worker_id = 'synthetic-python-scheduler' WHERE id = $1",
     )
     .bind(dispatch.attempt_id)
     .execute(&mut *transaction)
     .await?;
     assert!(matches!(
-        authorize_task_step(&mut transaction, &dispatch, TaskStep::Dispatch).await,
+        authorize_work_step(&mut transaction, &dispatch, WorkStep::Dispatch).await,
         Err(InferenceError::Forbidden)
     ));
 

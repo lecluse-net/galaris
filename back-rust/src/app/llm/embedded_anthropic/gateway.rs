@@ -343,11 +343,11 @@ fn call_admission<'a>(
     model: &'a AdmittedModel,
     authority: &'a EmbeddedAuthority,
 ) -> (InferenceAuthority, CallAdmission<'a>) {
-    let (task_id, task_attempt_id, deep_session_id, deep_submission_id) = match authority.origin {
-        InferenceOrigin::Task {
-            task_id,
+    let (work_id, work_attempt_id, deep_session_id, deep_submission_id) = match authority.origin {
+        InferenceOrigin::Work {
+            work_id,
             attempt_id,
-        } => (Some(task_id), Some(attempt_id), None, None),
+        } => (Some(work_id), Some(attempt_id), None, None),
         InferenceOrigin::Deep {
             session_id,
             submission_id,
@@ -358,14 +358,14 @@ fn call_admission<'a>(
         InferenceAuthority {
             requester_user_id: authority.requester_user_id,
             source_kind: Some(
-                if task_id.is_some() {
-                    "task"
+                if work_id.is_some() {
+                    "work"
                 } else {
                     "deep_submission"
                 }
                 .into(),
             ),
-            source_id: Some(task_id.unwrap_or(authority.run_id).to_string()),
+            source_id: Some(work_id.unwrap_or(authority.run_id).to_string()),
             messenger_origin: deep_session_id.is_some(),
             ..InferenceAuthority::default()
         },
@@ -377,8 +377,8 @@ fn call_admission<'a>(
             provider_code: model.provider_code.as_deref(),
             model: &model.model_name,
             run_id: authority.run_id,
-            task_id,
-            task_attempt_id,
+            work_id,
+            work_attempt_id,
             conversation_round_id: None,
             deep_session_id,
             deep_submission_id,

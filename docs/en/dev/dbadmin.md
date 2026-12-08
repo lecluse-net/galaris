@@ -494,15 +494,40 @@ from the active modules’ Rust models. The engine compares PostgreSQL catalogue
 preserves tables outside the model catalogue. Run the following commands in the Rust
 container as `galaris-backend dbadmin COMMAND`.
 
+With `BACK_MODE=rust`, `make update` runs the same native DbAdmin without Atlas
+after stopping the old backend and its frontend. The new frontend and Rust
+server start only after the candidate has converged. The health probe then
+checks PostgreSQL connectivity. When the server is ready, the Rust CLI checks
+the packaged guides against the prepared revision and refreshes the index.
+A mismatch preserves the previous index and fails the update. Failed convergence
+leaves both application services stopped and retains redacted diagnostics in
+`artifacts/updates/`. Successful convergence alone does not qualify catalogue
+or API parity.
+
+Before an experimental cutover from Python, keep a verified backup, its matching
+encryption settings, and the original file store. To roll back, restore that
+backup and the matching file mount before restarting Python. Do not point the
+earlier binary at the already migrated schema, especially after the Task-to-Work
+rename. Exercise the update and recovery path with disposable
+PostgreSQL using
+`make tests-rust-deployment RUST_DBADMIN_LEGACY_IMAGE=<local-python-image> RUST_DEPLOYMENT_TEST_IMAGE=<local-rust-image>`.
+This test uses two exact local images and a stand-in frontend. It does not qualify
+the frontend proxy or stored files.
+
 `synchronize --dry-run` calculates the plan from the catalogue projected by
 modules. When upgrading from Python 0.3.1, it simulates the Services, connections,
-and calendar preparations in a rolled-back transaction. The `schema_projections`
+calendar, and Work preparations in a rolled-back transaction. The `schema_projections`
 field lists the preparations it simulated. Application checks, data merges, and
 journal writes take place during the actual upgrade. Calendar data can therefore
 block an upgrade after a successful structural preview. When the PostgreSQL role
 can change `event_triggers`, DbAdmin disables event triggers for the simulation.
 Otherwise, an enabled DDL event trigger blocks the preview.
 PostgreSQL releases the locks acquired for the simulation when it rolls back.
+
+The Work rename preserves the PostgreSQL identities of existing tables, renamed indexes,
+and the state enum. Actual synchronization updates structured references and installed privileges.
+If the destination name is already in use, DbAdmin stops the upgrade without merging the
+tables. See the [Work decision](../../../project/decisions/0336-work-domain.md).
 
 The registry in `back-rust/src/modules.rs` mirrors the modules declared in Python.
 Each module owns any tables, ENUM types and privilege codes it declares. DbAdmin
@@ -1330,5 +1355,11 @@ Rust backend and disposable PostgreSQL, without a frontend. Set
 `RUST_DBADMIN_LEGACY_IMAGE` to a local Python image to
 also initialize a database using that image, preview the upgrade when the
 historical Services catalogue is present, and synchronize twice with Rust.
-The test checks catalogue preservation after preview as well as settings and
-the signing key.
+The test checks catalogue preservation after preview and replay, contention on
+the lock shared with Python, settings, the signing key, and a Work item with its
+attempt and lease.
+For just this upgrade scenario, run
+`make tests-rust-upgrade RUST_DBADMIN_LEGACY_IMAGE=<local-python-image>`.
+This target requires an existing Python image, pins its immutable identity and
+runs both binaries on an internal Docker network. It qualifies DbAdmin
+convergence and does not replace the `make update` journey.

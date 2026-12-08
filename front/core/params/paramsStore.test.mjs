@@ -23,6 +23,7 @@ test('preferences reuse parameters across sections and keep saved changes until 
   } }
   const services = loadTypescript(new URL('./services/paramsService.ts', import.meta.url), {
     '@/core/api': api, '@/core/util/facade': sessionReadCache(window),
+    '../generatedAccess': { parameterAccess: {} },
   })
   const { useParamsStore } = loadTypescript(new URL('./stores/paramsStore.ts', import.meta.url), {
     vue, pinia, axios, '@/core/api': api, '../services/paramsService': services,

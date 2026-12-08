@@ -5,11 +5,15 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use serde::Serialize;
 use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
 use super::params::crypto::Encryption;
+
+#[cfg(target_os = "linux")]
+pub(crate) mod file_response;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -19,16 +23,49 @@ pub struct AppState {
     pub shutdown: CancellationToken,
 }
 
+#[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
-    detail: String,
+    detail: ErrorDetail,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum ErrorDetail {
+    Message(String),
+    Validation([ValidationIssue; 1]),
+}
+
+#[derive(Debug, Serialize)]
+struct ValidationIssue {
+    loc: [&'static str; 2],
+    msg: &'static str,
+    #[serde(rename = "type")]
+    kind: &'static str,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, detail: impl Into<String>) -> Self {
         Self {
             status,
-            detail: detail.into(),
+            detail: ErrorDetail::Message(detail.into()),
+        }
+    }
+
+    /// Opt in to the legacy field-validation envelope using only static metadata.
+    /// Do not pass submitted values or parser diagnostics to an error response.
+    pub(crate) fn body_validation(
+        field: &'static str,
+        kind: &'static str,
+        msg: &'static str,
+    ) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            detail: ErrorDetail::Validation([ValidationIssue {
+                loc: ["body", field],
+                msg,
+                kind,
+            }]),
         }
     }
 

@@ -9,7 +9,11 @@ use futures_util::FutureExt;
 use reqwest::Url;
 use tokio::sync::Notify;
 
-use super::{legacy_archive::configure_chat, *};
+use super::{
+    claude_checkout::{FIRST_NOTE, checkouts},
+    legacy_archive::configure_chat,
+    *,
+};
 use crate::{
     app::{
         chat::{deep_router, message_router},
@@ -70,6 +74,17 @@ async fn answer(
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL, the image fixture store and the pinned Claude Agent executable"]
 async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_without_a_tape() {
+    exercise_image(false, false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized PostgreSQL, OpenSSH, the image store and the pinned Claude CLI"]
+async fn claude_checkout_with_ssh_images_require_both_live_grants() {
+    exercise_image(true, false).await;
+    exercise_image(true, true).await;
+}
+
+async fn exercise_image(with_checkout: bool, revoke_checkout: bool) {
     let pool = test_pool().await;
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
@@ -84,7 +99,7 @@ async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_witho
             post(|| async { Json(json!({"input_tokens":12})) }),
         )
         .with_state(wire.clone());
-    let upstream_task =
+    let upstream_work =
         tokio::spawn(async move { axum::serve(upstream_listener, upstream).await.unwrap() });
     let room = Room::create(&pool, &upstream_url).await;
     let token = configure_chat(&pool, &room, &encryption).await;
@@ -94,9 +109,14 @@ async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_witho
         .await
         .unwrap();
     sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id)
-                 SELECT a.role_id,p.id FROM public.assignments a JOIN public.privileges p ON p.code='FILE_ACCESS'
+                 SELECT a.role_id,p.id FROM public.assignments a JOIN public.privileges p ON p.code IN ('FILE_ACCESS','CODE_ACCESS')
                  WHERE a.user_id=$1 AND a.is_default")
         .bind(room.requester).execute(&pool).await.unwrap();
+    let checkout = if with_checkout {
+        Some(checkouts(&pool, &room, &encryption).await.0)
+    } else {
+        None
+    };
     let root = configured_image_root().expect("configured isolated image store");
     let uri = publish_image(&pool, &root, room.id, room.requester, room.connection_id).await;
     let cancellation = CancellationToken::new();
@@ -138,7 +158,7 @@ async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_witho
     let client = transport.inner().unwrap();
     let worker = tokio::spawn(claude_queue::serve(
         pool.clone(),
-        encryption,
+        encryption.clone(),
         executor,
         cancellation.clone(),
     ));
@@ -151,10 +171,12 @@ async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_witho
             .json(&json!({
                 "client_message_id":Uuid::new_v4(),"text":format!("@deep {prompt}"),
                 "text_format":"composer","resource_uris":[&uri],
+                "displayed_repository_id":checkout,
             }))
             .send()
     };
     let request = "Describe this synthetic pixel in one short sentence.";
+    gate.armed.store(true, Ordering::Release);
     let admitted: Value = send(request)
         .await
         .unwrap()
@@ -183,6 +205,13 @@ async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_witho
         .unwrap();
     assert_eq!(status["submissions"][0]["id"], json!(submission));
     assert_eq!(status["submissions"][0]["can_steer"], false);
+    tokio::time::timeout(Duration::from_secs(20), gate.entered.notified())
+        .await
+        .expect("the first image reached the gateway");
+    let queued = submitted_image(&pool, send("Describe the queued synthetic pixel.").await.unwrap()).await;
+    assert_eq!(image_admission(&pool, queued).await, ("queued".into(), 0));
+    assert!(wire.lock().unwrap().is_empty());
+    gate.release.notify_one();
     wait_for(&pool, submission, "completed").await;
     let result: (String, bool, i64, Value) = sqlx::query_as(
         "SELECT m.text, s.native_history IS NULL AND d.encrypted_native_history IS NULL AND d.encrypted_checkpoint IS NULL,
@@ -208,6 +237,9 @@ async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_witho
     assert_eq!(native["source"]["data"], PNG);
     assert!(seen[0]["messages"].to_string().contains(request));
     assert!(seen[0]["tools"].as_array().is_none_or(Vec::is_empty));
+    if with_checkout {
+        assert!(seen[0]["system"].to_string().contains(FIRST_NOTE));
+    }
     let journal: (Value, Value, Value) = sqlx::query_as(
         "SELECT i.authority,e.payload,a.result FROM public.llm_calls c
          JOIN public.llm_inferences i ON i.request#>>'{origin,submission_id}'=c.deep_submission_id::text
@@ -225,6 +257,42 @@ async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_witho
     for data in [journal.0, journal.1, journal.2] {
         assert!(!data.to_string().contains(PNG));
     }
+
+    let store = InferenceStore::new(pool.clone());
+    recover_terminal(&pool, &store, Some(&encryption)).await.unwrap();
+    wait_for(&pool, queued, "completed").await;
+    assert_eq!(image_admission(&pool, queued).await, ("completed".into(), 1));
+    let messages = wire.lock().unwrap()[1]["messages"].to_string();
+    assert!(messages.contains("Describe the queued synthetic pixel."));
+    assert!(messages.contains(PNG));
+    if with_checkout {
+        assert!(wire.lock().unwrap()[1]["system"].to_string().contains(FIRST_NOTE));
+    }
+    let fork = client
+        .post(format!("{base}/deep/{queued}/fork"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fork.status(), reqwest::StatusCode::NOT_FOUND);
+    let status: Value = client
+        .get(format!("{base}/deep"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let queued_status = status["submissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(queued))
+        .unwrap();
+    assert_eq!(queued_status["can_fork"], false);
 
     gate.armed.store(true, Ordering::Release);
     let pending: Value = send("")
@@ -245,11 +313,15 @@ async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_witho
     tokio::time::timeout(Duration::from_secs(20), gate.entered.notified())
         .await
         .expect("the CLI reached the gateway with its lease-bound image");
-    sqlx::query("DELETE FROM public.file_aliases WHERE uri=$1")
-        .bind(uri)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let revoked = submitted_image(&pool, send("This queued image will lose access.").await.unwrap()).await;
+    assert_eq!(image_admission(&pool, revoked).await, ("queued".into(), 0));
+    if revoke_checkout {
+        sqlx::query("UPDATE public.code_grants SET mode='read' WHERE workspace_id=$1 AND agent_id=$2")
+            .bind(checkout.unwrap()).bind(room.agent_id).execute(&pool).await.unwrap();
+    } else {
+        sqlx::query("DELETE FROM public.file_aliases WHERE uri=$1")
+            .bind(uri).execute(&pool).await.unwrap();
+    }
     gate.release.notify_one();
     wait_for(&pool, changed, "interrupted").await;
     let denied: (Option<Uuid>, i64) = sqlx::query_as(
@@ -257,14 +329,16 @@ async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_witho
          FROM public.deep_submissions d WHERE d.id=$1",
     ).bind(changed).fetch_one(&pool).await.unwrap();
     assert_eq!(denied, (None, 0));
-    assert_eq!(wire.lock().unwrap().len(), 1);
+    recover_terminal(&pool, &store, Some(&encryption)).await.unwrap();
+    assert_eq!(image_admission(&pool, revoked).await, ("failed".into(), 0));
+    assert_eq!(wire.lock().unwrap().len(), 2);
     }).catch_unwind().await;
 
     cancellation.cancel();
     gate.release.notify_waiters();
     worker.await.unwrap();
     server.abort();
-    upstream_task.abort();
+    upstream_work.abort();
     sqlx::query("UPDATE public.llm_providers SET catalog_code=NULL WHERE id=$1")
         .bind(room.provider_id)
         .execute(&pool)
@@ -273,6 +347,28 @@ async fn postgres_agent_official_claude_deep_image_uses_the_canonical_file_witho
     if let Err(failure) = tested {
         std::panic::resume_unwind(failure);
     }
+}
+
+async fn submitted_image(pool: &PgPool, response: reqwest::Response) -> Uuid {
+    let admitted: Value = response.error_for_status().unwrap().json().await.unwrap();
+    let message: Uuid = serde_json::from_value(admitted["id"].clone()).unwrap();
+    sqlx::query_scalar("SELECT id FROM public.deep_submissions WHERE message_id=$1")
+        .bind(message)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn image_admission(pool: &PgPool, submission: Uuid) -> (String, i64) {
+    sqlx::query_as(
+        "SELECT d.state, (SELECT count(*) FROM public.llm_inferences i
+         WHERE i.request#>>'{origin,submission_id}'=d.id::text)
+         FROM public.deep_submissions d WHERE d.id=$1",
+    )
+    .bind(submission)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 async fn wait_for(pool: &PgPool, submission: Uuid, expected: &str) {

@@ -28,14 +28,53 @@ mod deep_fifo_http;
 mod deep_steer_http;
 mod draft_http;
 mod image_http;
+mod knowledge_http;
 mod profile_fallback_http;
 
 #[test]
 fn detects_chat_directives_without_consuming_email_addresses() {
     assert!(contains_directive("Please @PLAN: this work."));
     assert!(contains_directive("  @deep\nSome work"));
+    assert!(contains_directive("@work Record the result."));
+    assert!(!contains_directive("@task is no longer a work directive."));
     assert!(!contains_directive("Please email prénom@plan.example."));
     assert!(!contains_directive("Send to @planning and @deeply."));
+}
+
+#[test]
+fn chat_message_accepts_only_the_canonical_work_request_field() {
+    let client_message_id = Uuid::new_v4();
+    let request = serde_json::from_value::<MessageCreate>(json!({
+        "client_message_id": client_message_id,
+        "text": "Prépare le rapport synthétique.",
+        "work_requested": true
+    }))
+    .unwrap();
+    assert!(request.work().unwrap().requested());
+    assert!(serde_json::from_value::<MessageCreate>(json!({
+        "client_message_id": client_message_id,
+        "text": "Prépare le rapport synthétique.",
+        "task_requested": true
+    }))
+    .is_err());
+}
+
+#[test]
+fn chat_normalizes_and_validates_work_reasoning_effort() {
+    let mut body = json!({
+        "client_message_id": Uuid::new_v4(),
+        "text": "Prépare le rapport synthétique."
+    });
+    for (incoming, expected) in [("minimal", "low"), ("none", "none"), ("max", "max")] {
+        body["reasoning_effort_override"] = json!(incoming);
+        let request = serde_json::from_value::<MessageCreate>(body.clone()).unwrap();
+        let work = request.work().unwrap();
+        assert!(work.requested());
+        assert_eq!(work.reasoning_effort_override, Some(expected));
+    }
+    body["reasoning_effort_override"] = json!("extreme");
+    let request = serde_json::from_value::<MessageCreate>(body).unwrap();
+    assert!(matches!(request.work(), Err(Rejection::Invalid(_))));
 }
 
 #[tokio::test]
@@ -61,7 +100,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     let upstream = Router::new()
         .route("/v1/chat/completions", post(model))
         .with_state((prompts.clone(), release_first.clone()));
-    let upstream_task =
+    let upstream_work =
         tokio::spawn(async move { axum::serve(upstream_listener, upstream).await.unwrap() });
     let unique = Uuid::new_v4().simple().to_string();
     let (owner, owner_email) = new_user(&pool, &format!("chat-owner-{unique}")).await;
@@ -100,7 +139,8 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         encryption: Some(encryption.clone()),
         shutdown: shutdown.clone(),
     };
-    let router = health::routes(pool.clone()).merge(
+    let (runtime, runtime_monitor) = health::Runtime::start(shutdown.clone());
+    let router = health::routes(pool.clone(), runtime).merge(
         routes()
             .merge(super::super::room_router::routes())
             .merge(super::super::room_list_router::routes())
@@ -108,7 +148,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
             .merge(super::super::activity_router::routes())
             .with_state(state),
     );
-    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let worker_handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let ready = client
         .get(format!("{origin}/api/health/ready"))
         .send()
@@ -527,13 +567,9 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         ],
     );
     drop(requests);
-    let disable = json!({"client_message_id":Uuid::new_v4(),"text":"@deep", "expected_deep":true});
-    assert_eq!(
-        send(&client, &endpoint, Some(&owner_token), &disable)
-            .await
-            .0,
-        StatusCode::CREATED
-    );
+    let another_browser_revision = drafts
+        .assert_autosave_cannot_restore_sent_message(&client, &endpoint, 0, true)
+        .await;
     assert!(
         !sqlx::query_scalar::<_, bool>("SELECT enabled FROM deep_room_modes WHERE room_id=$1")
             .bind(room)
@@ -594,9 +630,13 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         .unwrap();
     sqlx::query("UPDATE llm_providers p SET catalog_code = NULL FROM llms m WHERE m.id = $1 AND p.id = m.llm_provider_id")
         .bind(standard_model).execute(&pool).await.unwrap();
-    drafts.assert_send_before_autosave(&client, &endpoint).await;
-    task.abort();
-    upstream_task.abort();
+    drafts
+        .assert_autosave_cannot_restore_sent_message(&client, &endpoint, another_browser_revision, false)
+        .await;
+    shutdown.cancel();
+    runtime_monitor.await.unwrap();
+    worker_handle.abort();
+    upstream_work.abort();
 }
 
 pub(in crate::app::chat) async fn new_user(pool: &PgPool, label: &str) -> (i32, String) {

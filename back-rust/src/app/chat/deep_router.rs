@@ -150,9 +150,15 @@ async fn fork(
     if !target_enabled(&mut db, &target).await? {
         return Err(not_found());
     }
-    let branch = deep_control::fork_text(&mut db, &target, submission_id)
-        .await
-        .map_err(fork_rejection)?;
+    let branch = deep_control::fork_text(
+        &mut db,
+        &target,
+        submission_id,
+        actor.role_id,
+        state.encryption.as_deref(),
+    )
+    .await
+    .map_err(fork_rejection)?;
     let member = native_history::membership(&mut db, branch, actor.user.id)
         .await?
         .ok_or_else(ApiError::internal)?;
@@ -187,10 +193,15 @@ fn fork_rejection(error: ForkError) -> ApiError {
     match error {
         ForkError::NotFound => not_found(),
         ForkError::Forbidden => denied(),
+        ForkError::CheckoutUnavailable => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The authorized checkout is unavailable.",
+        ),
         ForkError::Unsupported => ApiError::new(
             StatusCode::CONFLICT,
             "This Deep history requires a Chat capability unavailable in the Rust backend.",
         ),
+        ForkError::HistoryStorage => ApiError::internal(),
         ForkError::Storage(error) => error.into(),
     }
 }

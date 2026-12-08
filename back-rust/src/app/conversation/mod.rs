@@ -4,15 +4,17 @@ pub(crate) mod activity;
 pub(crate) mod approval_wait;
 pub(crate) mod deep_control;
 pub(crate) mod deep_text_admission;
+mod deep_checkout;
 pub(crate) mod deep_tools;
 pub(crate) mod execution;
+pub(crate) mod external_text_admission;
 pub(crate) mod image_input;
 pub(crate) mod inference;
 mod models;
 mod privileges;
 pub(crate) mod round_control;
-pub(crate) mod task_command;
-pub(crate) mod task_notifications;
+pub(crate) mod work_command;
+pub(crate) mod work_notifications;
 pub(crate) mod text_admission;
 
 pub(crate) const TEXT_ONLY_INSTRUCTIONS: &str =

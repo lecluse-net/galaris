@@ -66,7 +66,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream = format!("http://{}/v1", upstream_listener.local_addr().unwrap());
     let provider = Arc::new(Provider::default());
-    let upstream_task = tokio::spawn({
+    let upstream_work = tokio::spawn({
         let server = Router::new()
             .route("/v1/chat/completions", post(model))
             .with_state(provider.clone());
@@ -797,7 +797,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         StatusCode::OK
     );
     server.abort();
-    upstream_task.abort();
+    upstream_work.abort();
 }
 
 async fn get_during_write(

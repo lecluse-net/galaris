@@ -21,7 +21,7 @@ use rig_core::{
         openai::{OpenAIConfig, responses_api::wire::Responses, wire},
         xai,
     },
-    streaming::{Item, PartKind, StreamEvent},
+    streaming::{CompletionStream, Item, PartKind, StreamEvent},
 };
 use rig_reqwest::ReqwestClient;
 use serde_json::Value;
@@ -34,16 +34,22 @@ use crate::app::agent::contracts::{
 };
 use crate::app::agent::inference::InferenceFacade;
 use crate::bridge::codex::{CodexSession, is_pinned_endpoint};
+use crate::bridge::{cerebras, cohere, fireworks, groq, mistral, perplexity, together};
 
+#[cfg(test)]
+pub(crate) mod codex_test_endpoint;
+mod compact_wire;
 mod generation_capacity;
 mod image;
 mod partial_usage;
 mod physical_call;
+mod responses_transport;
 mod retry_history;
 mod structured_tools;
 mod tool_name;
 
 pub(crate) use image::{MAX_RIG_IMAGE_BYTES, RigImage};
+pub(super) use compact_wire::valid_compaction_item;
 use physical_call::PhysicalEvidence;
 pub(crate) use physical_call::PhysicalRigCall;
 use structured_tools::{needs_relaxed_tool, project_openai_schema};
@@ -51,9 +57,7 @@ use structured_tools::{needs_relaxed_tool, project_openai_schema};
 const CUSTOM: wire::Dialect = wire::Dialect::gateway("openai-compatible", "", "OPENAI_API_KEY");
 const GEMINI: wire::Dialect = wire::Dialect::gateway("gemini", "", "GEMINI_API_KEY");
 const MAMMOUTH: wire::Dialect = wire::Dialect::gateway("mammouth", "", "MAMMOUTH_API_KEY");
-const FIREWORKS: wire::Dialect = wire::Dialect::gateway("fireworks", "", "FIREWORKS_API_KEY");
 const NVIDIA: wire::Dialect = wire::Dialect::gateway("nvidia", "", "NVIDIA_API_KEY");
-const CEREBRAS: wire::Dialect = wire::Dialect::gateway("cerebras", "", "CEREBRAS_API_KEY");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RigProtocol {
@@ -68,6 +72,14 @@ pub(crate) enum RigProtocol {
         dialect: &'static wire::Dialect,
         responses: bool,
     },
+}
+
+/// Interpret an effort only after selecting the configured provider and model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RawReasoningPolicy {
+    Strict,
+    GroqDefaultAlias,
+    Omit,
 }
 
 impl RigProtocol {
@@ -94,17 +106,17 @@ impl RigProtocol {
             Some("openrouter") => (&wire::OPENROUTER, true),
             Some("mammouth") => (&MAMMOUTH, true),
             Some("deepseek") => (&wire::DEEPSEEK, true),
-            Some("fireworks") => (&FIREWORKS, true),
+            Some("fireworks") => (&fireworks::DIALECT, true),
             Some("groq") => (&wire::GROQ, true),
             Some("mistral") => (&wire::MISTRAL, false),
             Some("together") => (&wire::TOGETHER, false),
-            Some("cerebras") => (&CEREBRAS, false),
+            Some("cerebras") => (&cerebras::CHAT_DIALECT, false),
             // Existing Gemini installations are configured with its /openai endpoint.
             Some("gemini") => (&GEMINI, false),
             Some("xai") => (&xai::DIALECT, true),
             Some("nvidia") => (&NVIDIA, true),
             Some("huggingface") => (&wire::HUGGINGFACE, true),
-            Some("cohere") => (&wire::COHERE, false),
+            Some("cohere") => (&cohere::CHAT_DIALECT, false),
             Some("perplexity") => (&wire::PERPLEXITY, true),
             None => (&CUSTOM, false),
             Some(_) => {
@@ -133,7 +145,9 @@ pub(crate) struct RigDriver {
     model: DynModel<RigCompletion>,
     relaxed_responses: Option<DynModel<RigCompletion>>,
     chat_wire: Option<wire::Chat>,
+    responses_wire: Option<Responses>,
     perplexity_chat_wire: Option<wire::Chat>,
+    fireworks_vision: bool,
     protocol: RigProtocol,
 }
 
@@ -150,6 +164,12 @@ impl RigDriver {
             ));
         }
         let (access_token, account_id) = session.into_credentials();
+        // The integration fixture substitutes only the network destination
+        // after normal owner, credential and pinned endpoint admission.
+        #[cfg(test)]
+        let endpoint = codex_test_endpoint::for_model(&model);
+        #[cfg(test)]
+        let base_url = endpoint.as_deref().unwrap_or(base_url);
         Self::codex_at_endpoint(base_url, model, access_token, account_id)
     }
 
@@ -176,15 +196,17 @@ impl RigDriver {
         let wire = Responses::new(config, model).with_strict_tools();
         Ok(Self {
             relaxed_responses: relaxed_responses(&wire, &transport),
+            responses_wire: Some(wire.clone()),
             model: Model::new(wire, transport).erase(),
             chat_wire: None,
             perplexity_chat_wire: None,
             protocol: RigProtocol::Codex { priority },
+            fireworks_vision: false,
         })
     }
 
     pub(crate) fn new(settings: RigProviderSettings) -> Result<Self, InferenceError> {
-        Self::build(settings, true)
+        Self::build(settings, true, false)
     }
 
     /// Python's legacy proxy appends its protocol path to the saved endpoint
@@ -192,12 +214,20 @@ impl RigDriver {
     pub(super) fn with_saved_endpoint(
         settings: RigProviderSettings,
     ) -> Result<Self, InferenceError> {
-        Self::build(settings, false)
+        Self::build(settings, false, false)
+    }
+
+    pub(super) fn with_admitted_fireworks_vision(
+        settings: RigProviderSettings,
+        normalize_catalog_alias: bool,
+    ) -> Result<Self, InferenceError> {
+        Self::build(settings, normalize_catalog_alias, true)
     }
 
     fn build(
         settings: RigProviderSettings,
         normalize_catalog_alias: bool,
+        input_image: bool,
     ) -> Result<Self, InferenceError> {
         let RigProviderSettings {
             protocol,
@@ -226,8 +256,12 @@ impl RigDriver {
         }
         let base_url = base_url.as_str().trim_end_matches('/');
         let transport = provider_transport()?;
+        let fireworks_vision = input_image
+            && matches!(protocol,
+                RigProtocol::Compatible { dialect, responses: true } if dialect == &fireworks::DIALECT);
         let mut relaxed = None;
         let mut chat_wire = None;
+        let mut responses_wire = None;
         let mut perplexity_chat_wire = None;
         let model = match protocol {
             RigProtocol::Codex { .. } => {
@@ -259,20 +293,28 @@ impl RigDriver {
                     Model::new(wire, transport).erase()
                 } else {
                     let wire = Responses::new(config, model).with_strict_tools();
+                    responses_wire = Some(wire.clone());
                     relaxed = relaxed_responses(&wire, &transport);
                     Model::new(wire, transport).erase()
                 }
             }
             RigProtocol::Compatible { dialect, responses } => {
+                // Together and Fireworks store the complete base URL, including any
+                // version or reverse-proxy prefix. Append only the operation.
+                let keep_saved_path = !normalize_catalog_alias
+                    || dialect == &wire::TOGETHER
+                    || dialect == &fireworks::DIALECT;
                 let path = if responses {
                     dialect.quirks.responses.path
                 } else {
                     dialect.quirks.completion_path
                 };
-                let base_url = if normalize_catalog_alias {
+                let base_url = if !keep_saved_path && dialect == &wire::PERPLEXITY {
+                    perplexity::configured_base_url(base_url).into_owned()
+                } else if !keep_saved_path {
                     match (path.starts_with("/v1/"), base_url.strip_suffix("/v1")) {
                         (true, Some(root)) => root.to_owned(),
-                        (false, None) if matches!(dialect.name, "mammouth" | "perplexity") => {
+                        (false, None) if dialect.name == "mammouth" => {
                             format!("{base_url}/v1")
                         }
                         _ => base_url.to_owned(),
@@ -281,7 +323,10 @@ impl RigDriver {
                     base_url.to_owned()
                 };
                 let mut config = OpenAIConfig::with_key(dialect, api_key).with_base_url(base_url);
-                if !normalize_catalog_alias {
+                if dialect == &wire::PERPLEXITY {
+                    config = perplexity::configure(config);
+                }
+                if keep_saved_path {
                     config.dialect.quirks.completion_path = "/chat/completions";
                     config.dialect.quirks.responses.path = "/responses";
                 }
@@ -292,9 +337,14 @@ impl RigDriver {
                     if dialect == &wire::PERPLEXITY {
                         perplexity_chat_wire = Some(config.chat(model.clone()));
                     }
-                    let model = config.connect(transport.clone()).responses(model);
-                    relaxed = relaxed_responses(&model.wire, &transport);
-                    model.erase()
+                    let mut wire = config.connect(transport.clone()).responses(model).wire;
+                    if fireworks_vision {
+                        let facts = fireworks::admitted_vision_facts(&wire.model);
+                        wire = wire.with_facts(facts);
+                    }
+                    responses_wire = Some(wire.clone());
+                    relaxed = relaxed_responses(&wire, &transport);
+                    Model::new(wire, transport).erase()
                 } else {
                     let mut wire = config.chat(model);
                     if dialect == &CUSTOM {
@@ -311,7 +361,9 @@ impl RigDriver {
             model,
             relaxed_responses: relaxed,
             chat_wire,
+            responses_wire,
             perplexity_chat_wire,
+            fireworks_vision,
             protocol,
         })
     }
@@ -324,6 +376,14 @@ impl RigDriver {
         PhysicalRigCall::new(self, Some(call_id), None)
     }
 
+    pub(super) fn physical_responses_for(
+        &self,
+        call_id: Uuid,
+        streaming: bool,
+    ) -> PhysicalRigCall<'_> {
+        PhysicalRigCall::responses(self, call_id, streaming)
+    }
+
     pub(crate) fn physical_image_call_for(
         &self,
         call_id: Uuid,
@@ -333,8 +393,24 @@ impl RigDriver {
     }
 
     pub(crate) fn supports_image_input(&self) -> bool {
-        self.protocol == RigProtocol::OpenAiResponses
-            && self.model.spec().is_some_and(|model| model.input.image)
+        if self.fireworks_vision {
+            return true;
+        }
+        let supports_wire = self.protocol == RigProtocol::OpenAiResponses
+            || matches!(self.protocol, RigProtocol::Compatible { dialect, responses: true }
+                if dialect == &wire::GROQ)
+            || self.is_mistral_chat();
+        supports_wire && self.model.spec().is_some_and(|model| model.input.image)
+    }
+
+    fn is_mistral_chat(&self) -> bool {
+        matches!(self.protocol, RigProtocol::Compatible { dialect, responses: false }
+            if dialect == &wire::MISTRAL)
+    }
+
+    fn is_cohere_chat(&self) -> bool {
+        matches!(self.protocol, RigProtocol::Compatible { dialect, responses: false }
+            if dialect == &cohere::CHAT_DIALECT)
     }
 
     /// Selects Chat explicitly. Its caller must admit and journal a new physical call.
@@ -344,7 +420,9 @@ impl RigDriver {
             model: Model::new(wire.clone(), provider_transport().ok()?).erase(),
             relaxed_responses: None,
             chat_wire: Some(wire),
+            responses_wire: None,
             perplexity_chat_wire: None,
+            fireworks_vision: false,
             protocol: RigProtocol::Compatible {
                 dialect: &wire::PERPLEXITY,
                 responses: false,
@@ -375,6 +453,33 @@ impl RigDriver {
         model.check(&completion).map_err(|_| {
             InferenceError::InvalidRequest("The provider cannot encode the requested parameters")
         })
+    }
+
+    pub(super) fn raw_reasoning_policy(&self) -> RawReasoningPolicy {
+        if self.perplexity_responses() == Some(false)
+            || self.is_cohere_chat() && !cohere::supports_reasoning(self.model.id())
+        {
+            return RawReasoningPolicy::Omit;
+        }
+        if matches!(self.protocol, RigProtocol::Compatible { dialect, .. } if dialect == &wire::GROQ)
+        {
+            if !groq::accepts_reasoning_effort(self.model.id()) {
+                return RawReasoningPolicy::Omit;
+            }
+            if groq::accepts_default_alias(self.model.id()) {
+                return RawReasoningPolicy::GroqDefaultAlias;
+            }
+        }
+        RawReasoningPolicy::Strict
+    }
+
+    fn perplexity_responses(&self) -> Option<bool> {
+        match self.protocol {
+            RigProtocol::Compatible { dialect, responses } if dialect == &wire::PERPLEXITY => {
+                Some(responses)
+            }
+            _ => None,
+        }
     }
 
     fn responses_model(&self, relaxed: bool) -> &DynModel<RigCompletion> {
@@ -507,13 +612,93 @@ impl RigDriver {
                 ));
             }
         }
-        for (field, value) in request.parameters.additional {
+        let cerebras_chat = matches!(self.protocol, RigProtocol::Compatible { dialect, responses: false }
+            if dialect == &cerebras::CHAT_DIALECT);
+        let groq_responses = match self.protocol {
+            RigProtocol::Compatible { dialect, responses } if dialect == &wire::GROQ => {
+                Some(responses)
+            }
+            _ => None,
+        };
+        let reasoning_policy = self.raw_reasoning_policy();
+        let cohere_chat = self.is_cohere_chat();
+        let fireworks_responses = match self.protocol {
+            RigProtocol::Compatible { dialect, responses } if dialect == &fireworks::DIALECT => {
+                Some(responses)
+            }
+            _ => None,
+        };
+        let mistral_chat = self.is_mistral_chat();
+        let together_chat = matches!(self.protocol, RigProtocol::Compatible { dialect, responses: false }
+            if dialect == &wire::TOGETHER);
+        let perplexity_responses = self.perplexity_responses();
+        let mut controls = request.parameters.additional;
+        if let Some(responses) = fireworks_responses {
+            fireworks::normalize_reasoning(responses, &mut controls);
+        }
+        if together_chat {
+            together::normalize_reasoning(&mut controls);
+        }
+        if let Some(responses) = perplexity_responses {
+            perplexity::normalize_reasoning(responses, &mut controls);
+        }
+        for (field, value) in controls {
+            if fireworks_responses.is_some_and(|responses| {
+                fireworks::apply_control(&mut completion, responses, &field, &value)
+            }) {
+                continue;
+            }
+            if cohere_chat && cohere::apply_chat_control(&mut completion, &field, &value) {
+                continue;
+            }
+            if mistral_chat && mistral::apply_chat_control(&mut completion, &field, &value) {
+                continue;
+            }
+            if together_chat && together::apply_chat_control(&mut completion, &field, &value) {
+                continue;
+            }
+            if perplexity_responses.is_some_and(|responses| {
+                perplexity::apply_control(&mut completion, responses, &field, &value)
+            }) {
+                continue;
+            }
             completion = match field.as_str() {
+                "reasoning_effort" if reasoning_policy == RawReasoningPolicy::Omit => completion,
+                "reasoning_effort"
+                    if (groq_responses.is_some()
+                        || cohere_chat
+                        || together_chat
+                        || fireworks_responses.is_some())
+                        && value.is_null() =>
+                {
+                    completion
+                }
+                "reasoning_effort"
+                    if reasoning_policy == RawReasoningPolicy::GroqDefaultAlias
+                        && value.as_str() == Some("default") =>
+                {
+                    completion.reasoning(Reasoning::Effort(Effort::High))
+                }
                 "reasoning_effort" => completion.reasoning(reasoning(&value)?),
+                field
+                    if groq_responses
+                        .is_some_and(|responses| groq::omits_control(responses, field)) =>
+                {
+                    completion
+                }
+                "user" if groq_responses == Some(false) => {
+                    let user = value
+                        .as_str()
+                        .ok_or(InferenceError::InvalidRequest("The user must be a string"))?;
+                    completion.additional_params(serde_json::json!({"user": user}))
+                }
                 "seed" if codex => completion,
                 "seed" => completion.seed(value.as_u64().ok_or(InferenceError::InvalidRequest(
                     "The seed must be a non-negative integer",
                 ))?),
+                field if cerebras_chat && cerebras::IGNORED_CHAT_FIELDS.contains(&field) => {
+                    completion
+                }
                 _ => {
                     return Err(InferenceError::InvalidRequest(
                         "The requested model parameter is unsupported",
@@ -521,8 +706,27 @@ impl RigDriver {
                 }
             };
         }
-        self.adapt_sampling(&mut completion);
-        if matches!(self.protocol, RigProtocol::Compatible { dialect, responses: true }
+        if groq_responses.is_none()
+            && fireworks_responses.is_none()
+            && !mistral_chat
+            && !together_chat
+            && perplexity_responses.is_none()
+        {
+            self.adapt_sampling(&mut completion);
+        }
+        if let Some(responses) = groq_responses {
+            groq::adapt_request(self.model.id(), responses, &mut completion);
+        } else if let Some(responses) = fireworks_responses {
+            fireworks::adapt_request(&mut completion, responses);
+        } else if let Some(responses) = perplexity_responses {
+            perplexity::adapt_request(responses, &mut completion);
+        } else if mistral_chat {
+            mistral::adapt_chat_request(&mut completion);
+        } else if together_chat {
+            together::adapt_chat_request(&mut completion);
+        } else if cohere_chat {
+            cohere::adapt_chat_request(&mut completion);
+        } else if matches!(self.protocol, RigProtocol::Compatible { dialect, responses: true }
             if dialect == &wire::DEEPSEEK)
             && self
                 .model
@@ -540,6 +744,8 @@ impl RigDriver {
             completion.options.reasoning = None;
             completion =
                 completion.additional_params(serde_json::json!({"reasoning": {"effort": effort}}));
+        } else if cerebras_chat {
+            cerebras::adapt_chat_request(self.model.id(), &mut completion);
         } else if let Some(effort) = self.gemini_chat_effort(completion.options.reasoning) {
             // Gemini's OpenAI-compatible Chat endpoint takes a flat reasoning_effort.
             completion.options.reasoning = None;
@@ -551,7 +757,7 @@ impl RigDriver {
                 completion.additional_params(serde_json::json!({"service_tier": "priority"}));
         } else if matches!(self.protocol, RigProtocol::OpenAiResponses)
             || matches!(self.protocol, RigProtocol::Compatible { dialect, responses: true }
-                if matches!(dialect.name, "mammouth" | "openrouter" | "fireworks" | "xai"))
+                if matches!(dialect.name, "mammouth" | "openrouter" | "xai"))
         {
             completion = completion.additional_params(serde_json::json!({"store": false}));
         }
@@ -567,29 +773,15 @@ impl RigDriver {
             return None;
         };
         let reasoning = reasoning?;
-        if dialect == &wire::HUGGINGFACE || dialect == &FIREWORKS {
+        if dialect == &wire::HUGGINGFACE {
             // These routers own the model-specific restrictions for the selected upstream.
             return match reasoning {
                 Reasoning::Off => Some("none"),
-                Reasoning::Effort(Effort::XHigh) if dialect == &FIREWORKS => Some("max"),
                 Reasoning::Effort(effort) => Some(effort.as_str()),
                 _ => None,
             };
         }
-        if dialect != &wire::GROQ
-            || !matches!(
-                self.model.id(),
-                Some("openai/gpt-oss-20b" | "openai/gpt-oss-120b")
-            )
-        {
-            return None;
-        }
-        match reasoning {
-            Reasoning::Off | Reasoning::Effort(Effort::Minimal | Effort::Low) => Some("low"),
-            Reasoning::Effort(Effort::Medium) => Some("medium"),
-            Reasoning::Effort(Effort::High | Effort::XHigh | Effort::Max) => Some("high"),
-            _ => None,
-        }
+        None
     }
 
     fn gemini_chat_effort(&self, reasoning: Option<Reasoning>) -> Option<&'static str> {
@@ -737,6 +929,76 @@ impl InferenceDriver for RigDriver {
 }
 
 impl RigDriver {
+    /// The external JSON Responses protocol uses unary HTTP for API keys.
+    /// Managed Codex requires its native SSE transport even for this client.
+    fn native_responses_call(
+        &self,
+        request: InferenceRequest,
+        evidence: Arc<PhysicalEvidence>,
+        sender: Option<tokio::sync::mpsc::Sender<Value>>,
+    ) -> DriverStream {
+        let run_id = request.run_id;
+        let request = match self.completion_request(request, None) {
+            Ok(request) => request.additional_params(serde_json::json!({"store": false})),
+            Err(error) => return Box::pin(stream::iter([Err(error)])),
+        };
+        let context = evidence.observe_run(run_id);
+        if let Some(sender) = sender {
+            let reply = self
+                .responses_wire
+                .clone()
+                .ok_or(InferenceError::Unavailable(
+                    "The admitted model does not expose a Responses wire",
+                ))
+                .and_then(|wire| {
+                    let transport = responses_transport::ResponsesRelay::new(
+                        provider_transport()?,
+                        sender,
+                        evidence.clone(),
+                    );
+                    Model::new(wire, transport)
+                        .erase()
+                        .stream_observed(request, context)
+                        .map_err(provider_error)
+                });
+            return match reply {
+                Ok(reply) => project_rig_reply(
+                    reply,
+                    RigReplyProjection {
+                        stream_scope: evidence.call_id.unwrap_or(run_id),
+                        evidence: Some(evidence),
+                        protocol: self.protocol,
+                        expects_json: false,
+                        output_tool: None,
+                        native_responses: true,
+                    },
+                ),
+                Err(error) => Box::pin(stream::iter([Err(error)])),
+            };
+        }
+        let pending: futures_util::future::BoxFuture<
+            'static,
+            Result<CompletionResponse, ProviderError>,
+        > = if matches!(self.protocol, RigProtocol::Codex { .. }) {
+            let reply = self.model.stream_observed(request, context);
+            Box::pin(async move { reply?.finish().await })
+        } else {
+            Box::pin(self.model.call_observed(request, context))
+        };
+        Box::pin(stream::once(async move {
+            let response = match pending.await {
+                Ok(response) => response,
+                Err(error) => {
+                    evidence.record_error(&error);
+                    return Err(provider_error(error));
+                }
+            };
+            Ok(DriverEvent::Completed(native_responses_completion(
+                response, &evidence,
+            )))
+        }))
+    }
+
     fn stream_physical_call(
         &self,
         request: InferenceRequest,
@@ -779,103 +1041,180 @@ impl RigDriver {
             Ok(reply) => reply,
             Err(error) => return Box::pin(stream::iter([Err(error)])),
         };
-        Box::pin(stream::unfold(Some((reply, false, true)), move |reply| {
-            let evidence = evidence.clone();
-            let output_tool = output_tool.clone();
-            async move {
-                let (mut reply, mut saw_frame, mut only_text) = reply?;
-                while let Some(item) = reply.next().await {
-                    match item {
-                        Ok(Item::Event(event)) => {
-                            saw_frame = true;
-                            only_text &= matches!(
-                                &event,
-                                StreamEvent::Start {
-                                    kind: PartKind::Text,
+        project_rig_reply(
+            reply,
+            RigReplyProjection {
+                stream_scope,
+                protocol,
+                evidence,
+                output_tool,
+                expects_json,
+                native_responses: false,
+            },
+        )
+    }
+}
+
+struct RigReplyProjection {
+    stream_scope: Uuid,
+    protocol: RigProtocol,
+    evidence: Option<Arc<PhysicalEvidence>>,
+    output_tool: Option<Arc<str>>,
+    expects_json: bool,
+    native_responses: bool,
+}
+
+fn project_rig_reply(reply: CompletionStream, projection: RigReplyProjection) -> DriverStream {
+    let RigReplyProjection {
+        stream_scope,
+        protocol,
+        evidence,
+        output_tool,
+        expects_json,
+        native_responses,
+    } = projection;
+    Box::pin(stream::unfold(Some((reply, false, true)), move |reply| {
+        let evidence = evidence.clone();
+        let output_tool = output_tool.clone();
+        async move {
+            let (mut reply, mut saw_frame, mut only_text) = reply?;
+            while let Some(item) = reply.next().await {
+                match item {
+                    Ok(Item::Event(event)) => {
+                        saw_frame = true;
+                        only_text &= matches!(
+                            &event,
+                            StreamEvent::Start {
+                                kind: PartKind::Text,
+                                ..
+                            } | StreamEvent::Text { .. }
+                                | StreamEvent::End {
+                                    content: AssistantContent::Text(_),
                                     ..
-                                } | StreamEvent::Text { .. }
-                                    | StreamEvent::End {
-                                        content: AssistantContent::Text(_),
-                                        ..
-                                    }
-                            );
-                            let stream_id = || format!("{stream_scope}:{}", event.part().index());
-                            let message = match event {
-                                StreamEvent::Text { ref text, .. } if !text.is_empty() => {
-                                    AIMessage::text(text.clone(), stream_id())
                                 }
-                                StreamEvent::End {
-                                    content: AssistantContent::Text(ref text),
-                                    ..
-                                } if !text.text.is_empty() => {
-                                    snapshot(AIMessage::text(text.text.clone(), stream_id()))
-                                }
-                                StreamEvent::End {
-                                    content: AssistantContent::Reasoning(ref reasoning),
-                                    ..
-                                } if !reasoning.redacted && !reasoning.text.is_empty() => snapshot(
-                                    AIMessage::thinking(reasoning.text.clone(), stream_id()),
-                                ),
-                                StreamEvent::End {
-                                    content: AssistantContent::ToolCall(ref call),
-                                    ..
-                                } if output_tool.is_none()
-                                    && call.function.invalid_arguments.is_none() =>
-                                {
-                                    snapshot(AIMessage {
-                                        message_type: MessageType::Tool,
-                                        tool_name: Some(call.function.name.to_string()),
-                                        tool_arguments: Some(call.function.arguments.clone()),
-                                        tool_call_external_id: call
-                                            .id
-                                            .provider()
-                                            .map(|id| id.as_str().to_owned()),
-                                        ..AIMessage::text(String::new(), stream_id())
-                                    })
-                                }
-                                _ => continue,
-                            };
-                            return Some((
-                                Ok(DriverEvent::Message(message)),
-                                Some((reply, saw_frame, only_text)),
-                            ));
-                        }
-                        Ok(Item::Unknown(_)) => {
-                            saw_frame = true;
-                            only_text = false;
-                        }
-                        Err(error) => {
-                            if let Some(evidence) = &evidence {
-                                if saw_frame {
-                                    evidence.record_partial_failure(
-                                        protocol,
-                                        &reply.partial(),
-                                        &error,
-                                        only_text,
-                                    );
-                                } else {
-                                    evidence.record_error(&error);
-                                }
+                        );
+                        let stream_id = || format!("{stream_scope}:{}", event.part().index());
+                        let message = match event {
+                            StreamEvent::Text { ref text, .. } if !text.is_empty() => {
+                                AIMessage::text(text.clone(), stream_id())
                             }
-                            return Some((Err(provider_error(error)), None));
+                            StreamEvent::End {
+                                content: AssistantContent::Text(ref text),
+                                ..
+                            } if !text.text.is_empty() => {
+                                snapshot(AIMessage::text(text.text.clone(), stream_id()))
+                            }
+                            StreamEvent::End {
+                                content: AssistantContent::Reasoning(ref reasoning),
+                                ..
+                            } if !reasoning.redacted && !reasoning.text.is_empty() => {
+                                snapshot(AIMessage::thinking(reasoning.text.clone(), stream_id()))
+                            }
+                            StreamEvent::End {
+                                content: AssistantContent::ToolCall(ref call),
+                                ..
+                            } if output_tool.is_none()
+                                && call.function.invalid_arguments.is_none() =>
+                            {
+                                snapshot(AIMessage {
+                                    message_type: MessageType::Tool,
+                                    tool_name: Some(call.function.name.to_string()),
+                                    tool_arguments: Some(call.function.arguments.clone()),
+                                    tool_call_external_id: call
+                                        .id
+                                        .provider()
+                                        .map(|id| id.as_str().to_owned()),
+                                    ..AIMessage::text(String::new(), stream_id())
+                                })
+                            }
+                            _ => continue,
+                        };
+                        return Some((
+                            Ok(DriverEvent::Message(message)),
+                            Some((reply, saw_frame, only_text)),
+                        ));
+                    }
+                    Ok(Item::Unknown(_)) => {
+                        saw_frame = true;
+                        only_text = false;
+                    }
+                    Err(error) => {
+                        if let Some(evidence) = &evidence {
+                            if saw_frame {
+                                evidence.record_partial_failure(
+                                    protocol,
+                                    &reply.partial(),
+                                    &error,
+                                    only_text,
+                                );
+                            } else {
+                                evidence.record_error(&error);
+                            }
                         }
+                        return Some((Err(provider_error(error)), None));
                     }
                 }
-                let result = reply
-                    .finish()
-                    .await
-                    .map_err(provider_error)
-                    .map(|response| {
+            }
+            let result = reply
+                .finish()
+                .await
+                .map_err(provider_error)
+                .map(|response| {
+                    if let Some(evidence) = evidence.as_ref().filter(|_| native_responses) {
+                        DriverEvent::Completed(native_responses_completion(response, evidence))
+                    } else {
                         DriverEvent::Completed(completion(
                             response,
                             expects_json,
                             output_tool.as_deref(),
                         ))
-                    });
-                Some((result, None))
-            }
-        }))
+                    }
+                });
+            Some((result, None))
+        }
+    }))
+}
+
+fn native_responses_completion(
+    response: CompletionResponse,
+    evidence: &PhysicalEvidence,
+) -> Completion {
+    let document = valid_native_responses_text(&response).then(|| response.raw.clone());
+    let mut result = completion(response, false, None);
+    if let Some(document) = document {
+        evidence.record_native_responses_document(document);
+    } else {
+        // Preserve measured tokens for a rejected terminal document.
+        result.finish_reason = Some("error".into());
     }
+    result
+}
+
+fn valid_native_responses_text(response: &CompletionResponse) -> bool {
+    let raw = &response.raw;
+    response.error.is_none()
+        && response.aborted.is_none()
+        && response.response_id().is_some_and(|id| {
+            !id.is_empty()
+                && id.chars().count() <= 300
+                && !id.contains('\0')
+                && raw["id"].as_str() == Some(id)
+        })
+        && raw["object"] == "response"
+        && raw["error"].is_null()
+        && match (raw["status"].as_str(), response.finish_reason()) {
+            (Some("completed"), Some(FinishReason::Stop) | None) => true,
+            (Some("incomplete"), Some(FinishReason::Length)) => {
+                raw["incomplete_details"]["reason"] == "max_output_tokens"
+            }
+            _ => false,
+        }
+        && raw["output"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .all(|item| matches!(item["type"].as_str(), Some("message" | "reasoning")))
+        })
+        && raw.to_string().len() <= 2 * 1024 * 1024
 }
 
 fn snapshot(mut message: AIMessage) -> AIMessage {

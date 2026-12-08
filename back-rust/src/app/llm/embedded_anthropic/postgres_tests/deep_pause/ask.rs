@@ -29,7 +29,7 @@ use crate::{
             },
         },
         services::team_directory,
-        task::inference::TaskClaim,
+        work::inference::WorkClaim,
     },
     core::params::crypto::Encryption,
 };
@@ -43,12 +43,12 @@ pub(in crate::app::llm::embedded_anthropic) async fn qualify_ask(
     gateway: &str,
     encryption: &Arc<Encryption>,
     requester: i32,
-    task: &TaskClaim,
+    work: &WorkClaim,
     binary: PathBuf,
     generation_requests: &AtomicUsize,
     count_requests: &AtomicUsize,
 ) {
-    let fixture = Fixture::create(pool, requester, task).await;
+    let fixture = Fixture::create(pool, requester, work).await;
     let claim = &fixture.claim;
     let mut db = pool.begin().await.unwrap();
     let tool_policy = sqlx::query(

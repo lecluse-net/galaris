@@ -27,7 +27,7 @@ use crate::{
             DriverEvent, InferenceDriver, InferenceRequest, ModelParameters, Output,
         },
         harness::claude::{ClaudeConfig, ClaudeDriver, ClaudeGrant},
-        task::inference::{TaskClaim, TaskDriver},
+        work::inference::{WorkClaim, WorkDriver},
     },
     core::{database, http::AppState, params::crypto::Encryption, settings::Settings},
 };
@@ -135,7 +135,7 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         Encryption::from_master_key(Some("synthetic loopback fixture encryption"), false).unwrap(),
     );
     let sequence = Uuid::new_v4().simple().to_string();
-    let task_id = Uuid::new_v4();
+    let work_id = Uuid::new_v4();
     let attempt_id = Uuid::new_v4();
     let run_id = Uuid::new_v4();
     let lease = Uuid::new_v4();
@@ -185,17 +185,17 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         "request_limit": request_limit,
     });
     sqlx::query(
-        "INSERT INTO tasks (id,label,status,ai,cost,agent_id,requester_user_id,lease_token,lease_expires_at,data)
-         VALUES ($1,'Synthetic Claude task','EXEC',TRUE,0,$2,$3,$4,clock_timestamp()+interval '10 minutes',$5)",
-    ).bind(task_id).bind(agent_id).bind(requester).bind(lease).bind(json!({"_agent_run_identity": binding}))
+        "INSERT INTO work (id,label,status,ai,cost,agent_id,requester_user_id,lease_token,lease_expires_at,data)
+         VALUES ($1,'Synthetic Claude work','EXEC',TRUE,0,$2,$3,$4,clock_timestamp()+interval '10 minutes',$5)",
+    ).bind(work_id).bind(agent_id).bind(requester).bind(lease).bind(json!({"_agent_run_identity": binding}))
         .execute(&mut *transaction).await.unwrap();
     sqlx::query(
-        "INSERT INTO task_attempts (id,task_id,attempt_number,phase,status,worker_id,lease_token,data)
+        "INSERT INTO work_attempts (id,work_id,attempt_number,phase,status,worker_id,lease_token,data)
          VALUES ($1,$2,1,'EXEC','CLAIMED','synthetic',$3,$4)",
-    ).bind(attempt_id).bind(task_id).bind(lease).bind(json!({"agent_run": binding}))
+    ).bind(attempt_id).bind(work_id).bind(lease).bind(json!({"agent_run": binding}))
         .execute(&mut *transaction).await.unwrap();
-    let claim = TaskClaim {
-        task_id,
+    let claim = WorkClaim {
+        work_id,
         attempt_id,
         run_id,
         agent_id,
@@ -204,15 +204,15 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         reasoning_effort: None,
         executor_profile_effort: Some("standard".into()),
         request_limit: Some(request_limit),
-        driver: TaskDriver::ClaudeEmbedded,
+        driver: WorkDriver::ClaudeEmbedded,
     };
     let missed_lease =
-        EmbeddedOrigin::from_task_lease(&claim, Some(WIRE_MODEL.into()), Uuid::new_v4());
+        EmbeddedOrigin::from_work_lease(&claim, Some(WIRE_MODEL.into()), Uuid::new_v4());
     assert!(matches!(
         missed_lease.mint(&mut transaction, &encryption).await,
         Err(crate::app::agent::contracts::InferenceError::Forbidden)
     ));
-    let origin = EmbeddedOrigin::from_task_lease(&claim, Some(WIRE_MODEL.into()), lease);
+    let origin = EmbeddedOrigin::from_work_lease(&claim, Some(WIRE_MODEL.into()), lease);
     assert!(matches!(
         origin
             .mint_with_team_directory(&mut transaction, &encryption)
@@ -330,13 +330,13 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
     assert!(trace.ends_with("data: {\"type\":\"message_stop\"}\n\n"));
     let stored: (String, i32, i32, f64, String, Value) = sqlx::query_as(
         "SELECT status,input_tokens,output_tokens,cost,correlation_ref,usage FROM llm_calls
-         WHERE id=$1 AND task_id=$2 AND task_attempt_id=$3 AND agent_run_id=$4 AND requester_user_id=$5",
-    ).bind(call_id).bind(task_id).bind(attempt_id).bind(run_id).bind(requester)
+         WHERE id=$1 AND work_id=$2 AND work_attempt_id=$3 AND agent_run_id=$4 AND requester_user_id=$5",
+    ).bind(call_id).bind(work_id).bind(attempt_id).bind(run_id).bind(requester)
         .fetch_one(&pool).await.unwrap();
     assert_eq!(stored.0, "completed");
     assert_eq!((stored.1, stored.2), (100, 30));
     assert!((stored.3 - 0.00029).abs() < 1e-10);
-    assert_eq!(stored.4, format!("task:{task_id}:attempt:{attempt_id}"));
+    assert_eq!(stored.4, format!("work:{work_id}:attempt:{attempt_id}"));
     assert_eq!(stored.5["_galaris_cost"]["source"], "pricing");
     assert_eq!(stored.5["token_quality"], "exact");
     assert_eq!(stored.5["cost_quality"], "estimated");
@@ -456,8 +456,8 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
             .await
             .unwrap();
     assert_eq!(generation_calls, i64::from(request_limit));
-    sqlx::query("UPDATE tasks SET cancel_requested=TRUE WHERE id=$1")
-        .bind(task_id)
+    sqlx::query("UPDATE work SET cancel_requested=TRUE WHERE id=$1")
+        .bind(work_id)
         .execute(&pool)
         .await
         .unwrap();
@@ -483,8 +483,8 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         .execute(&mut *cleanup)
         .await
         .unwrap();
-    sqlx::query("DELETE FROM tasks WHERE id=$1")
-        .bind(task_id)
+    sqlx::query("DELETE FROM work WHERE id=$1")
+        .bind(work_id)
         .execute(&mut *cleanup)
         .await
         .unwrap();

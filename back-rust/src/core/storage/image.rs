@@ -1,16 +1,7 @@
-use std::{
-    ffi::CString,
-    fs::File,
-    io::Read,
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::ffi::OsStrExt,
-    },
-    path::{Component, Path},
-};
-
+use super::disk;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
+use std::{io::Read, path::Path};
 use uuid::Uuid;
 
 pub(crate) struct ImmutableImage {
@@ -85,8 +76,7 @@ fn read_image(
         _ => return Err(ImageReadError::UnsupportedMedia),
     };
 
-    let simple = file_id.simple().to_string();
-    let key = format!("{}/{}/{file_id}", &simple[..2], &simple[2..4]);
+    let key = disk::file_key(file_id);
     if manifest.storage_key != key {
         return Err(ImageReadError::InvalidContent);
     }
@@ -94,27 +84,8 @@ fn read_image(
     hex::decode_to_slice(&manifest.sha256, &mut expected_digest)
         .map_err(|_| ImageReadError::InvalidContent)?;
 
-    if !root.is_absolute() || root.components().any(|part| part == Component::ParentDir) {
-        return Err(ImageReadError::Unavailable);
-    }
-    let root = open_path(
-        libc::AT_FDCWD,
-        root.as_os_str().as_bytes(),
-        libc::O_PATH | libc::O_DIRECTORY,
-        0,
-    )?;
-    let marker = open_file(&root, b".store-uuid")?;
-    let mut marker_value = String::new();
-    // The marker is a UUID with optional surrounding whitespace. Refuse oversized markers.
-    marker
-        .take(65)
-        .read_to_string(&mut marker_value)
-        .map_err(|_| ImageReadError::Unavailable)?;
-    if marker_value.len() > 64 || marker_value.trim() != manifest.store_id.to_string() {
-        return Err(ImageReadError::Unavailable);
-    }
-
-    let file = open_file(&root, key.as_bytes())?;
+    let root = disk::root(root, manifest.store_id).map_err(|_| ImageReadError::Unavailable)?;
+    let file = disk::open_file(&root, key.as_bytes()).map_err(|_| ImageReadError::Unavailable)?;
     if file
         .metadata()
         .map_err(|_| ImageReadError::Unavailable)?
@@ -143,52 +114,6 @@ fn read_image(
         return Err(ImageReadError::InvalidContent);
     }
     Ok(ImmutableImage { bytes, media_type })
-}
-
-fn open_file(root: &File, name: &[u8]) -> Result<File, ImageReadError> {
-    let file = open_path(
-        root.as_raw_fd(),
-        name,
-        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY,
-        libc::RESOLVE_BENEATH | libc::RESOLVE_NO_XDEV,
-    )?;
-    if !file
-        .metadata()
-        .map_err(|_| ImageReadError::Unavailable)?
-        .is_file()
-    {
-        return Err(ImageReadError::Unavailable);
-    }
-    Ok(file)
-}
-
-fn open_path(
-    directory: i32,
-    path: &[u8],
-    flags: i32,
-    resolve: u64,
-) -> Result<File, ImageReadError> {
-    let path = CString::new(path).map_err(|_| ImageReadError::Unavailable)?;
-    // SAFETY: Linux open_how consists of unsigned integers and accepts zeroed fields.
-    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = (flags | libc::O_CLOEXEC) as u64;
-    how.resolve = resolve | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
-    // Resolve the complete path in one kernel operation. Neither a changed shard
-    // nor a symlink can send the bounded read outside this directory descriptor.
-    let descriptor = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            directory,
-            path.as_ptr(),
-            &how,
-            std::mem::size_of_val(&how),
-        )
-    };
-    if descriptor < 0 {
-        return Err(ImageReadError::Unavailable);
-    }
-    // The successful syscall returned a new descriptor owned by this function.
-    Ok(unsafe { File::from_raw_fd(descriptor as i32) })
 }
 
 #[cfg(test)]

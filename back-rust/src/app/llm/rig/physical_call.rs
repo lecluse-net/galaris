@@ -10,6 +10,8 @@ use rig_core::{
     http_client,
     observe::{Action, AdapterContext, AdapterEvent, Observation, Subject, Witness},
 };
+use serde_json::Value;
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::{RigDriver, RigImage, RigProtocol, image, partial_usage};
@@ -23,6 +25,13 @@ pub(crate) struct PhysicalRigCall<'a> {
     driver: &'a RigDriver,
     evidence: Arc<PhysicalEvidence>,
     image: Mutex<Option<RigImage>>,
+    native_responses: bool,
+    native_stream: Option<ResponsesChannel>,
+}
+
+struct ResponsesChannel {
+    sender: mpsc::Sender<Value>,
+    receiver: Mutex<Option<mpsc::Receiver<Value>>>,
 }
 
 /// Evidence for an unsuccessful physical response after the transport read
@@ -47,7 +56,37 @@ impl<'a> PhysicalRigCall<'a> {
                 ..PhysicalEvidence::default()
             }),
             image: Mutex::new(image),
+            native_responses: false,
+            native_stream: None,
         }
+    }
+
+    pub(super) fn responses(driver: &'a RigDriver, call_id: Uuid, streaming: bool) -> Self {
+        Self {
+            native_responses: true,
+            native_stream: streaming.then(|| {
+                let (sender, receiver) = mpsc::channel(8);
+                ResponsesChannel {
+                    sender,
+                    receiver: Mutex::new(Some(receiver)),
+                }
+            }),
+            ..Self::new(driver, Some(call_id), None)
+        }
+    }
+
+    pub(in crate::app::llm) fn take_native_responses_frames(
+        &self,
+    ) -> Option<mpsc::Receiver<Value>> {
+        self.native_stream.as_ref()?.receiver.lock().ok()?.take()
+    }
+
+    pub(in crate::app::llm) fn take_native_responses_terminal(&self) -> Option<Value> {
+        self.evidence.native_responses_terminal.lock().ok()?.take()
+    }
+
+    pub(in crate::app::llm) fn take_native_responses_document(&self) -> Option<Value> {
+        self.evidence.native_responses_document.lock().ok()?.take()
     }
 
     pub(crate) fn chat_fallback_status(&self) -> Option<u16> {
@@ -73,6 +112,10 @@ impl<'a> PhysicalRigCall<'a> {
         *self.evidence.partial.lock().ok()?
     }
 
+    pub(in crate::app::llm) fn upstream_error_status(&self) -> Option<u16> {
+        self.evidence.upstream_error_status()
+    }
+
     fn is_codex_unauthorized(&self, reason: ProfileFallbackReason) -> bool {
         matches!(self.driver.protocol, RigProtocol::Codex { .. })
             && reason == ProfileFallbackReason::Http(401)
@@ -86,6 +129,15 @@ impl InferenceDriver for PhysicalRigCall<'_> {
                 "This provider call was already started",
             ))]));
         }
+        if self.native_responses {
+            return self.driver.native_responses_call(
+                request,
+                self.evidence.clone(),
+                self.native_stream
+                    .as_ref()
+                    .map(|stream| stream.sender.clone()),
+            );
+        }
         let image = match self.image.lock() {
             Ok(mut image) => image.take(),
             Err(_) => {
@@ -95,7 +147,10 @@ impl InferenceDriver for PhysicalRigCall<'_> {
             }
         };
         let has_image = image.is_some();
-        let open = || self.driver.stream_physical_call(request, Some(self.evidence.clone()), image);
+        let open = || {
+            self.driver
+                .stream_physical_call(request, Some(self.evidence.clone()), image)
+        };
         if has_image {
             image::private_stream(open)
         } else {
@@ -111,6 +166,8 @@ pub(super) struct PhysicalEvidence {
     http_status: AtomicU16,
     rejection: Mutex<Rejection>,
     partial: Mutex<Option<PartialRigFailure>>,
+    native_responses_document: Mutex<Option<Value>>,
+    native_responses_terminal: Mutex<Option<Value>>,
 }
 
 #[derive(Default)]
@@ -132,6 +189,30 @@ impl Witness for PhysicalEvidence {
 }
 
 impl PhysicalEvidence {
+    pub(super) fn for_call(call_id: Uuid) -> Arc<Self> {
+        Arc::new(Self {
+            call_id: Some(call_id),
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn upstream_error_status(&self) -> Option<u16> {
+        let status = self.http_status.load(Ordering::Relaxed);
+        (400..=599).contains(&status).then_some(status)
+    }
+
+    pub(super) fn record_native_responses_terminal(&self, event: Value) {
+        if let Ok(mut terminal) = self.native_responses_terminal.lock() {
+            *terminal = Some(event);
+        }
+    }
+
+    pub(super) fn record_native_responses_document(&self, document: Value) {
+        if let Ok(mut snapshot) = self.native_responses_document.lock() {
+            *snapshot = Some(document);
+        }
+    }
+
     pub(super) fn observe_run(self: &Arc<Self>, run_id: Uuid) -> AdapterContext {
         AdapterContext::new(
             self.clone(),

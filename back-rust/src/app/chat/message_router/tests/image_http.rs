@@ -112,17 +112,33 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
-    let first = json!({"client_message_id":Uuid::new_v4(),"text":QUESTION,"resource_uris":[&uri]});
+    let client_message_id = Uuid::new_v4();
+    let draft_url = format!("{web}/api/chat/rooms/{room}/draft");
+    let resources = json!([{"uri": &uri, "name": "Synthetic image"}]);
+    let snapshot = json!({"expected_revision":0,"mutation_key":Uuid::new_v4(),"content":{
+        "client_message_id":client_message_id,"text":QUESTION,"resources":resources
+    }});
+    let saved = draft_http::request(client, &draft_url, &bearer, Some(&snapshot)).await;
+    assert_eq!(saved.0, StatusCode::OK, "{:?}", saved.1);
+    assert_eq!(saved.1["content"]["resources"], resources);
+    assert_eq!(draft_http::request(client, &draft_url, &bearer, None).await, saved);
+    let first = json!({"client_message_id":client_message_id,"text":QUESTION,"resource_uris":[&uri],
+        "draft_revision": saved.1["revision"], "draft_file_keys":[]});
     assert_eq!(
         send(client, &url, Some(&restricted), &first).await.0,
         StatusCode::FORBIDDEN
     );
+    assert_eq!(draft_http::request(client, &draft_url, &bearer, None).await, saved);
     let (status, receipt) = send(client, &url, Some(&bearer), &first).await;
     assert_eq!(status, StatusCode::CREATED, "{receipt}");
     assert_eq!(receipt["resource_uris"], json!([&uri]));
     assert_eq!(
         send(client, &url, Some(&bearer), &first).await,
         (status, receipt)
+    );
+    assert_eq!(
+        draft_http::request(client, &draft_url, &bearer, None).await,
+        (StatusCode::OK, json!({"revision": 2, "content": null}))
     );
     let (current_round, active) = queued(&pool, room).await;
     let control = format!("{web}/api/chat/rooms/{room}/activity/{current_round}/control");

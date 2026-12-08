@@ -87,6 +87,10 @@ async fn postgres_named_decision_http_uses_frozen_specialized_and_text_legs() {
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
+    crate::app::llm::fixture_catalog::with_catalog_slot(&pool, "openrouter", exercise_named_decision_http(pool.clone())).await;
+}
+
+async fn exercise_named_decision_http(pool: PgPool) {
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT current_database()")
             .fetch_one(&pool)

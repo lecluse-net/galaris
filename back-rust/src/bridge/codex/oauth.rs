@@ -12,9 +12,9 @@ use url::form_urlencoded::Serializer;
 
 use crate::{app::agent::contracts::InferenceError, core::params::crypto::Encryption};
 
-const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
-const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
-const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+pub(super) const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
+pub(super) const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+pub(super) const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const REFRESH_SKEW_SECONDS: f64 = 120.0;
 const MAX_TOKEN_RESPONSE: usize = 64 * 1024;
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -367,7 +367,7 @@ fn credentials_are_fresh(credentials: &Value, now: f64) -> bool {
     expires.is_none_or(|expires| expires > now + REFRESH_SKEW_SECONDS)
 }
 
-fn jwt_claims(token: &str) -> Option<Value> {
+pub(super) fn jwt_claims(token: &str) -> Option<Value> {
     let body = token.split('.').nth(1)?.trim_end_matches('=');
     let decoded = URL_SAFE_NO_PAD.decode(body).ok()?;
     serde_json::from_slice::<Value>(&decoded)

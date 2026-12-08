@@ -2,9 +2,11 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    Checkpoint, CheckpointError, CheckpointFormat, Encryption,
+    Checkpoint, CheckpointError, CheckpointFormat, Encryption, RigCheckpoint, RigProgress,
+    RigRecovery,
     effects::{EffectCall, EffectError, EffectJournal, EffectPolicy, Receipt, Recovery},
 };
+use crate::app::agent::contracts::{AIResult, PromptMessage, PromptRole};
 use sha2::{Digest, Sha256};
 
 fn internal(run: &str, version: u64) -> serde_json::Value {
@@ -132,6 +134,35 @@ fn python_delta_keeps_the_prefix_and_only_updates_known_arrays() {
         Checkpoint::read_encrypted(&format!("{first}\n{invalid}"), &cipher, "internal", &run).err(),
         Some(CheckpointError::InvalidChain),
     );
+
+    let mut running = internal(&run, 5);
+    running["status"] = json!("running");
+    let tail = cipher.encrypt(
+        &json!({
+            "checkpoint": running,
+            "prefixes": {},
+            "parent": format!("{:x}", Sha256::digest(last.as_bytes())),
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        Checkpoint::status_from_encrypted(
+            &format!("{first}\n{last}\n{tail}"),
+            &cipher,
+            "internal",
+            &run,
+        ),
+        Ok("running".to_owned()),
+    );
+    assert_eq!(
+        Checkpoint::status_from_encrypted(
+            &format!("unreadable-first-record\n{last}\n{tail}"),
+            &cipher,
+            "internal",
+            &run,
+        ),
+        Err(CheckpointError::Authentication),
+    );
 }
 
 #[test]
@@ -202,6 +233,122 @@ fn tool_call(policy: EffectPolicy) -> EffectCall {
 
 fn restored(journal: &EffectJournal, run: Uuid) -> EffectJournal {
     EffectJournal::read(serde_json::to_value(journal).unwrap(), run).unwrap()
+}
+
+#[test]
+fn rig_checkpoint_preserves_input_and_does_not_fall_back_to_python() {
+    let run = Uuid::new_v4();
+    let history = vec![PromptMessage {
+        role: PromptRole::User,
+        content: "Synthetic admitted message".into(),
+    }];
+    let mut state = RigCheckpoint::new(run, history.clone()).unwrap();
+    state.progress = RigProgress::Interrupted;
+    let saved = state.snapshot().unwrap();
+    assert_eq!(saved.format(), CheckpointFormat::Rig);
+    assert!(saved.permits_text_restart());
+
+    let raw = saved.into_value();
+    let key = cipher();
+    let stored = key.encrypt(&raw.to_string());
+    let restored = Checkpoint::read_encrypted(&stored, &key, "internal", &run.to_string())
+        .unwrap()
+        .into_rig()
+        .unwrap();
+    assert!(
+        matches!(restored.recovery(), RigRecovery::Text(messages) if messages == history.as_slice())
+    );
+
+    let mut foreign_effects = raw.clone();
+    foreign_effects["data"]["effect_journal"]["run_id"] = json!(Uuid::new_v4());
+    assert_eq!(
+        Checkpoint::read(foreign_effects, "internal", &run.to_string()).err(),
+        Some(CheckpointError::WrongRun),
+    );
+    let mut future = raw;
+    future["data"]["format"] = json!("galaris.rig-checkpoint/v2");
+    future["data"]["version"] = json!(5);
+    assert_eq!(
+        Checkpoint::read(future, "internal", &run.to_string()).err(),
+        Some(CheckpointError::UnsupportedVersion),
+    );
+}
+
+#[test]
+fn rig_restart_reuses_admitted_operation_and_returns_only_a_durable_completion() {
+    let run = Uuid::new_v4();
+    let call = tool_call(EffectPolicy::NonIdempotent);
+    let approval = Uuid::new_v4();
+    let mut state = RigCheckpoint::new(run, Vec::new()).unwrap();
+    state.progress = RigProgress::WaitingForAuthorization;
+    assert_eq!(
+        state.snapshot().err(),
+        Some(CheckpointError::InvalidJournal)
+    );
+    state.journal.prepare(call.clone()).unwrap();
+    state.journal.defer_authorization(&call, approval).unwrap();
+
+    let saved = state.snapshot().unwrap();
+    assert!(!saved.permits_text_restart());
+    let mut state = saved.into_rig().unwrap();
+    assert!(matches!(state.recovery(), RigRecovery::ResolveEffects));
+    assert_eq!(
+        state.journal.recovery(&call),
+        Ok(Recovery::WaitForAuthorization {
+            request_id: approval
+        }),
+    );
+    state.journal.approve(&call, approval).unwrap();
+    state.journal.start(&call).unwrap();
+    state.progress = RigProgress::Interrupted;
+    let saved = state.snapshot().unwrap();
+    assert!(!saved.permits_text_restart());
+    let mut state = saved.into_rig().unwrap();
+    assert!(state.journal.calls().eq([&call]));
+    assert_eq!(state.journal.recovery(&call), Ok(Recovery::Reconcile));
+    assert_eq!(
+        state.journal.start(&call),
+        Err(EffectError::InvalidTransition)
+    );
+
+    let terminal: AIResult = serde_json::from_value(json!({
+        "prompt": "Synthetic task", "result": "Finished", "success": true,
+    }))
+    .unwrap();
+    state.progress = RigProgress::Completed(Box::new(terminal));
+    assert_eq!(
+        state.snapshot().err(),
+        Some(CheckpointError::InvalidJournal)
+    );
+    state
+        .journal
+        .complete(
+            &call,
+            Receipt::Reconciled {
+                operation_id: call.operation_id,
+                value: json!({"receipt": "original effect"}),
+            },
+        )
+        .unwrap();
+    let saved = state.snapshot().unwrap();
+    assert!(!saved.permits_text_restart());
+    let restored = saved.clone().into_rig().unwrap();
+    assert!(
+        matches!(restored.recovery(), RigRecovery::UseResult(result) if result.result == "Finished")
+    );
+    assert!(matches!(
+        restored.journal.recovery(&call),
+        Ok(Recovery::ReuseReceipt { success: true, .. })
+    ));
+    let mut missing_proof = saved.into_value();
+    missing_proof["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("success");
+    assert_eq!(
+        Checkpoint::read(missing_proof, "internal", &run.to_string()).err(),
+        Some(CheckpointError::InvalidEnvelope),
+    );
 }
 
 #[test]

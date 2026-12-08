@@ -284,7 +284,7 @@ import { useQuasar } from 'quasar'
 import { DocumentResourceReferences } from '@/core/util'
 import { TopicSelect } from '@/app/topic'
 import { chatService, DictationNotConfiguredError } from '../services/chatService'
-import { visibleMessageText } from '../messageDirectives'
+import { hasWorkDirective, visibleMessageText } from '../messageDirectives'
 import type { ChatCommandCode, MessengerMessage, ReasoningEffort } from '../types'
 import EmojiPicker from './EmojiPicker.vue'
 import { useComposerDraft } from '../useComposerDraft'
@@ -386,7 +386,7 @@ const directDeep = computed(() => props.deepMode || (
 const topicSelectOpen = computed(() => !directDeep.value && props.canSelectTopic && hasTopicDirective(text.value))
 const effortSelectOpen = computed(() => !directDeep.value && hasEffortDirective(text.value))
 const taskRequested = computed(() => (
-  !directDeep.value && (hasTaskDirective(text.value) || hasPlanDirective(text.value) || effortSelectOpen.value)
+  !directDeep.value && (hasWorkDirective(text.value) || hasPlanDirective(text.value) || effortSelectOpen.value)
 ))
 const reasoningEffort = computed<ReasoningEffort>(() => (
   REASONING_LEVELS.find(level => level.value === reasoningEffortIndex.value)?.effort
@@ -995,10 +995,6 @@ function insertCommand(command: ChatCommandCode): void {
 
 function hasTopicDirective(value: string): boolean {
   return /(^|[^\p{L}\p{N}_])@topic(?=$|[^\p{L}\p{N}_])/iu.test(value)
-}
-
-function hasTaskDirective(value: string): boolean {
-  return /(^|[^\p{L}\p{N}_])@task(?=$|[^\p{L}\p{N}_])/iu.test(value)
 }
 
 function hasPlanDirective(value: string): boolean {

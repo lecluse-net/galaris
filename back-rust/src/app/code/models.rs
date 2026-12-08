@@ -14,18 +14,18 @@ const CODE_CONVERSATION_LINKS: Model = Model {
         C::required("id", "uuid"),
         C::required("workspace_id", "uuid"),
         C::required("room_id", "uuid"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::required("requested_at", "timestamptz").default("now()"),
     ],
     constraints: &["PRIMARY KEY (id)", "UNIQUE (workspace_id, room_id)"],
     foreign_keys: &[
         "FOREIGN KEY (room_id) REFERENCES messenger_rooms (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
         "FOREIGN KEY (workspace_id) REFERENCES code_workspaces (id) ON DELETE CASCADE",
     ],
     indexes: &[
         I::new("ix_code_conversation_links_room_id", &["room_id"]),
-        I::new("ix_code_conversation_links_task_id", &["task_id"]),
+        I::new("ix_code_conversation_links_work_id", &["work_id"]),
         I::new("ix_code_conversation_links_workspace_id", &["workspace_id"]),
     ],
 };
@@ -36,7 +36,7 @@ const CODE_DISPLAY_REQUESTS: Model = Model {
         C::required("id", "serial"),
         C::required("workspace_id", "uuid"),
         C::required("room_id", "uuid"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::optional("file", "varchar(1024)"),
         C::required("view", "varchar(10)"),
         C::required("requested_at", "timestamptz").default("now()"),
@@ -44,7 +44,7 @@ const CODE_DISPLAY_REQUESTS: Model = Model {
     constraints: &["PRIMARY KEY (id)"],
     foreign_keys: &[
         "FOREIGN KEY (room_id) REFERENCES messenger_rooms (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
         "FOREIGN KEY (workspace_id) REFERENCES code_workspaces (id) ON DELETE CASCADE",
     ],
     indexes: &[

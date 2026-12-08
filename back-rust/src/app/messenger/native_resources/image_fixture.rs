@@ -37,6 +37,7 @@ pub(crate) async fn publish_image(
             reply: None,
             language: "en",
             resource_uris: &[],
+            displayed_repository: None,
         },
         None,
     )

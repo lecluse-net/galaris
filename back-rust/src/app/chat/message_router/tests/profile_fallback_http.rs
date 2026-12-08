@@ -56,7 +56,7 @@ struct Call {
     user_id: i32,
     fallback_profile_id: Option<i32>,
     fallback_from_llm_id: Option<i32>,
-    task_id: Option<Uuid>,
+    work_id: Option<Uuid>,
     deep_submission_id: Option<Uuid>,
     cost: f64,
 }
@@ -78,12 +78,12 @@ async fn postgres_chat_text_profile_fallback_preserves_live_rights_quota_and_att
         "rust_test"
     );
     let old_limit = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM params WHERE name='TASK_AGENT_MAX_REQUESTS'",
+        "SELECT value FROM params WHERE name='WORK_AGENT_MAX_REQUESTS'",
     )
     .fetch_optional(&pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO params(name,value) VALUES ('TASK_AGENT_MAX_REQUESTS','1') ON CONFLICT(name) DO UPDATE SET value=excluded.value").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO params(name,value) VALUES ('WORK_AGENT_MAX_REQUESTS','1') ON CONFLICT(name) DO UPDATE SET value=excluded.value").execute(&pool).await.unwrap();
     let salt = Uuid::new_v4().simple().to_string();
     let role: i32 = sqlx::query_scalar("INSERT INTO roles(code) VALUES($1) RETURNING id")
         .bind(format!("chat-profile-fallback-{salt}"))
@@ -245,7 +245,7 @@ async fn postgres_chat_text_profile_fallback_preserves_live_rights_quota_and_att
         let calls: Vec<Call> = sqlx::query_as(
             "SELECT c.status::text,c.llm_id,c.agent_run_id AS run_id,c.conversation_round_id AS round_id,
                     c.agent_id,c.requester_user_id,c.user_id,c.fallback_profile_id,c.fallback_from_llm_id,
-                    c.task_id,c.deep_submission_id,c.cost::double precision AS cost
+                    c.work_id,c.deep_submission_id,c.cost::double precision AS cost
              FROM llm_calls c JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id
              WHERE a.inference_id=$1 AND c.purpose='conversation.text' ORDER BY c.started_at,c.id",
         ).bind(inference_id).fetch_all(&pool).await.unwrap();
@@ -255,7 +255,7 @@ async fn postgres_chat_text_profile_fallback_preserves_live_rights_quota_and_att
                 (agent, requester, requester)
             );
             assert_eq!((call.run_id, call.round_id), (round, round));
-            assert_eq!((call.task_id, call.deep_submission_id), (None, None));
+            assert_eq!((call.work_id, call.deep_submission_id), (None, None));
         }
         assert_eq!(
             (
@@ -324,14 +324,14 @@ async fn postgres_chat_text_profile_fallback_preserves_live_rights_quota_and_att
     server.abort();
     match old_limit {
         Some(value) => {
-            sqlx::query("UPDATE params SET value=$1 WHERE name='TASK_AGENT_MAX_REQUESTS'")
+            sqlx::query("UPDATE params SET value=$1 WHERE name='WORK_AGENT_MAX_REQUESTS'")
                 .bind(value)
                 .execute(&pool)
                 .await
                 .unwrap();
         }
         None => {
-            sqlx::query("DELETE FROM params WHERE name='TASK_AGENT_MAX_REQUESTS'")
+            sqlx::query("DELETE FROM params WHERE name='WORK_AGENT_MAX_REQUESTS'")
                 .execute(&pool)
                 .await
                 .unwrap();

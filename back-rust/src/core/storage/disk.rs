@@ -1,0 +1,469 @@
+//! Descriptor-based I/O for the existing immutable file store.
+use std::{
+    ffi::CString,
+    fs::File,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
+    path::{Component, Path},
+};
+
+use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+const BENEATH: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_XDEV;
+
+#[derive(Debug)]
+pub(crate) enum DiskError {
+    Database(sqlx::Error),
+    Unavailable,
+    Mismatch,
+    Io(io::Error),
+}
+
+impl From<sqlx::Error> for DiskError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+impl From<io::Error> for DiskError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+pub(crate) fn file_key(id: Uuid) -> String {
+    let simple = id.simple().to_string();
+    format!("{}/{}/{id}", &simple[..2], &simple[2..4])
+}
+
+/// Read a live file whose exact identity the owning domain has already authorized.
+pub(crate) async fn read_immutable_file(
+    db: &mut PgConnection,
+    path: &Path,
+    id: Uuid,
+) -> Result<Vec<u8>, DiskError> {
+    let (store_id, stored_key, size, hash): (Uuid, String, i64, String) = sqlx::query_as(
+        "SELECT s.id, f.storage_key, f.size_bytes, f.sha256 FROM public.files f
+         JOIN public.file_stores s ON s.code = f.backend
+         WHERE f.id = $1 AND f.backend = 'disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(DiskError::Unavailable)?;
+    let limit: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT value FROM public.params WHERE name = 'MEMORY_RESOURCE_MAX_BYTES'",
+    )
+    .fetch_optional(db)
+    .await?;
+    let limit = limit
+        .flatten()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|value| *value >= 1024)
+        .unwrap_or(100_000_000);
+    let key = file_key(id);
+    if stored_key != key || size < 0 || size > limit {
+        return Err(DiskError::Mismatch);
+    }
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let file = open_file(&root(&path, store_id)?, key.as_bytes())?;
+        if file.metadata()?.len() != size as u64 {
+            return Err(DiskError::Mismatch);
+        }
+        let mut bytes = Vec::new();
+        file.take(size as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != size as u64 || hex::encode(Sha256::digest(&bytes)) != hash {
+            return Err(DiskError::Mismatch);
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| DiskError::Unavailable)?
+}
+
+pub(crate) struct DiskIdentity {
+    path: std::path::PathBuf,
+    id: Uuid,
+}
+
+impl DiskIdentity {
+    pub(crate) async fn select(db: &mut PgConnection, path: &Path) -> Result<Self, DiskError> {
+        let id =
+            sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='disk' FOR SHARE")
+                .fetch_optional(db)
+                .await?
+                .ok_or(DiskError::Unavailable)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            id,
+        })
+    }
+
+    /// Check the exact store and anonymous staging primitive used by `publish`.
+    /// Dropping the descriptor leaves no named file or identity change.
+    pub(crate) async fn check_writable(self) -> Result<(), DiskError> {
+        tokio::task::spawn_blocking(move || {
+            let root = root(&self.path, self.id)?;
+            drop(anonymous_stage(&root)?);
+            Ok(())
+        })
+        .await
+        .map_err(|_| DiskError::Unavailable)?
+    }
+
+    pub(crate) async fn publish(
+        self,
+        file: Uuid,
+        bytes: Vec<u8>,
+        digest: [u8; 32],
+    ) -> Result<(), DiskError> {
+        tokio::task::spawn_blocking(move || {
+            let root = root(&self.path, self.id)?;
+            publish(&root, file, &bytes, digest)
+        })
+        .await
+        .map_err(|_| DiskError::Unavailable)?
+    }
+
+    pub(crate) async fn verify(
+        self,
+        file: Uuid,
+        size: usize,
+        digest: [u8; 32],
+    ) -> Result<bool, DiskError> {
+        tokio::task::spawn_blocking(move || {
+            let root = root(&self.path, self.id)?;
+            matches_file(
+                &open_file(&root, file_key(file).as_bytes())?,
+                size as u64,
+                digest,
+            )
+        })
+        .await
+        .map_err(|_| DiskError::Unavailable)?
+    }
+
+    pub(super) async fn verify_binding(self) -> Result<(), DiskError> {
+        tokio::task::spawn_blocking(move || root(&self.path, self.id).map(drop))
+            .await
+            .map_err(|_| DiskError::Unavailable)?
+    }
+
+    /// The caller holds the lock on a committed, unreferenced tombstone.
+    pub(super) async fn unlink_verified(
+        self,
+        id: Uuid,
+        size: u64,
+        digest: [u8; 32],
+    ) -> Result<bool, DiskError> {
+        tokio::task::spawn_blocking(move || {
+            unlink_managed(&root(&self.path, self.id)?, id, size, digest)
+        })
+        .await
+        .map_err(|_| DiskError::Unavailable)?
+    }
+
+    /// Open an authorized immutable identity for bounded streaming. The caller
+    /// has already locked and checked the file manifest in its transaction.
+    pub(crate) async fn open_for_stream(self, id: Uuid, size: u64) -> Result<File, DiskError> {
+        tokio::task::spawn_blocking(move || {
+            let file = open_file(&root(&self.path, self.id)?, file_key(id).as_bytes())?;
+            if file.metadata()?.len() != size {
+                return Err(DiskError::Mismatch);
+            }
+            Ok(file)
+        })
+        .await
+        .map_err(|_| DiskError::Unavailable)?
+    }
+}
+
+pub(super) fn root(path: &Path, id: Uuid) -> Result<File, DiskError> {
+    let root = open_root(path)?;
+    let mut marker_value = String::new();
+    open_file(&root, b".store-uuid")?
+        .take(65)
+        .read_to_string(&mut marker_value)?;
+    if marker_value.len() > 64 || marker_value.trim() != id.to_string() {
+        return Err(DiskError::Unavailable);
+    }
+    Ok(root)
+}
+
+pub(super) fn open_root(path: &Path) -> Result<File, DiskError> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(DiskError::Unavailable);
+    }
+    open_path(
+        libc::AT_FDCWD,
+        path.as_os_str().as_bytes(),
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        0,
+        0,
+    )
+}
+
+fn matches_file(file: &File, size: u64, digest: [u8; 32]) -> Result<bool, DiskError> {
+    if file.metadata()?.len() != size {
+        return Ok(false);
+    }
+    let mut limited = file.take(size.saturating_add(1));
+    let mut actual = Sha256::new();
+    let count = io::copy(&mut limited, &mut actual)?;
+    Ok(count == size
+        && bool::from(subtle::ConstantTimeEq::ct_eq(
+            actual.finalize().as_slice(),
+            &digest,
+        )))
+}
+
+/// A missing entry counts as an interrupted unlink only below a verified
+/// store marker. In that case fsync the deepest directory that remains.
+fn unlink_managed(root: &File, id: Uuid, size: u64, digest: [u8; 32]) -> Result<bool, DiskError> {
+    fn existing_shard(parent: &File, name: &[u8]) -> Result<Option<File>, DiskError> {
+        match open_path(
+            parent.as_raw_fd(),
+            name,
+            libc::O_RDONLY | libc::O_DIRECTORY,
+            BENEATH,
+            0,
+        ) {
+            Ok(directory) => Ok(Some(directory)),
+            Err(DiskError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                parent.sync_all()?;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    let name = id.to_string();
+    let Some(first) = existing_shard(root, &name.as_bytes()[..2])? else {
+        return Ok(false);
+    };
+    let Some(shard) = existing_shard(&first, &name.as_bytes()[2..4])? else {
+        return Ok(false);
+    };
+    let file = match open_file(&shard, name.as_bytes()) {
+        Ok(file) => file,
+        Err(DiskError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            shard.sync_all()?;
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    let identity = file.metadata()?;
+    if identity.nlink() != 1 || !matches_file(&file, size, digest)? {
+        return Err(DiskError::Mismatch);
+    }
+    unlink_same_entry(&shard, &name, &identity)
+}
+
+fn open_shard(parent: &File, name: &str) -> Result<File, DiskError> {
+    let name = CString::new(name).expect("UUID shard is ASCII");
+    // The parent descriptor is already confined to the store.
+    let result = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o750) };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error.into());
+        }
+    }
+    // A racing replacement cannot redirect this descriptor to another store.
+    let shard = open_path(
+        parent.as_raw_fd(),
+        name.as_bytes(),
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        BENEATH,
+        0,
+    )?;
+    parent.sync_all()?;
+    Ok(shard)
+}
+
+fn anonymous_stage(directory: &File) -> Result<File, DiskError> {
+    open_path(
+        directory.as_raw_fd(),
+        b".",
+        libc::O_TMPFILE | libc::O_WRONLY,
+        BENEATH,
+        0o640,
+    )
+}
+
+fn publish(root: &File, id: Uuid, bytes: &[u8], digest: [u8; 32]) -> Result<(), DiskError> {
+    let simple = id.simple().to_string();
+    let shard = open_shard(&open_shard(root, &simple[..2])?, &simple[2..4])?;
+    let name = CString::new(id.to_string()).expect("UUID is ASCII");
+    // Reconcile exactly the same bytes after a lost database commit.
+    match open_file(&shard, name.as_bytes()) {
+        Ok(existing) => {
+            if !matches_file(&existing, bytes.len() as u64, digest)? {
+                return Err(DiskError::Mismatch);
+            }
+            shard.sync_all()?;
+            return Ok(());
+        }
+        Err(DiskError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // The anonymous staging inode is not published by cancellation or a crash.
+    let mut source = anonymous_stage(&shard)?;
+    source.write_all(bytes)?;
+    source.sync_all()?;
+    let fd_path = CString::new(format!("/proc/self/fd/{}", source.as_raw_fd()))
+        .expect("descriptor path is ASCII");
+    // source owns this descriptor throughout linkat. Following the kernel fd symlink
+    // permits unprivileged linking of an O_TMPFILE inode, and linkat never replaces.
+    let result = unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            fd_path.as_ptr(),
+            shard.as_raw_fd(),
+            name.as_ptr(),
+            libc::AT_SYMLINK_FOLLOW,
+        )
+    };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error.into());
+        }
+        if !matches_file(
+            &open_file(&shard, name.as_bytes())?,
+            bytes.len() as u64,
+            digest,
+        )? {
+            return Err(DiskError::Mismatch);
+        }
+    }
+    shard.sync_all()?;
+    Ok(())
+}
+
+pub(super) fn open_file(root: &File, name: &[u8]) -> Result<File, DiskError> {
+    let file = open_path(
+        root.as_raw_fd(),
+        name,
+        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY,
+        BENEATH,
+        0,
+    )?;
+    if !file.metadata()?.is_file() {
+        return Err(DiskError::Unavailable);
+    }
+    Ok(file)
+}
+
+pub(super) fn open_path(
+    directory: i32,
+    path: &[u8],
+    flags: i32,
+    resolve: u64,
+    mode: u64,
+) -> Result<File, DiskError> {
+    let path = CString::new(path).map_err(|_| DiskError::Unavailable)?;
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (flags | libc::O_CLOEXEC) as u64;
+    how.mode = mode;
+    how.resolve = resolve | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+    let descriptor = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            directory,
+            path.as_ptr(),
+            &how,
+            std::mem::size_of_val(&how),
+        )
+    };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // The successful syscall returned an owned descriptor.
+    Ok(unsafe { File::from_raw_fd(descriptor as i32) })
+}
+
+/// Remove one UUID from an already-authorized legacy single-shard store.
+/// A missing root is an error, not proof that storage has been purged. Only
+/// the committed deletion consumer should call this with its trusted root.
+pub(crate) fn unlink_legacy_uuid(path: &Path, id: Uuid) -> Result<bool, DiskError> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(DiskError::Unavailable);
+    }
+    let root = open_path(
+        libc::AT_FDCWD,
+        path.as_os_str().as_bytes(),
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        0,
+        0,
+    )?;
+    let id = id.to_string();
+    let shard = match open_path(
+        root.as_raw_fd(),
+        &id.as_bytes()[..2],
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        BENEATH,
+        0,
+    ) {
+        Ok(shard) => shard,
+        Err(DiskError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            root.sync_all()?;
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    let file = match open_file(&shard, id.as_bytes()) {
+        Ok(file) => file,
+        Err(DiskError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            shard.sync_all()?;
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    unlink_same_entry(&shard, &id, &file.metadata()?)
+}
+
+fn unlink_same_entry(
+    shard: &File,
+    id: &str,
+    identity: &std::fs::Metadata,
+) -> Result<bool, DiskError> {
+    let name = CString::new(id).expect("UUID is ASCII");
+    let mut current = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // Check the exact basename without following links. unlinkat itself
+    // never traverses a final symlink, including after a racing replacement.
+    if unsafe {
+        libc::fstatat(
+            shard.as_raw_fd(),
+            name.as_ptr(),
+            current.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    let current = unsafe { current.assume_init() };
+    if current.st_mode & libc::S_IFMT != libc::S_IFREG
+        || current.st_ino != identity.ino()
+        || current.st_dev != identity.dev()
+        || current.st_nlink != 1
+        || current.st_size != identity.len() as i64
+        || current.st_mtime != identity.mtime()
+        || current.st_mtime_nsec != identity.mtime_nsec()
+        || current.st_ctime != identity.ctime()
+        || current.st_ctime_nsec != identity.ctime_nsec()
+    {
+        return Err(DiskError::Mismatch);
+    }
+    if unsafe { libc::unlinkat(shard.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    shard.sync_all()?;
+    Ok(true)
+}

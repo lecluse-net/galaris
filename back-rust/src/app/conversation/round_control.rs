@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{
     execution::{self, NATIVE_TEXT_WORKER, OriginClaim},
     inference::RoundClaim,
-    task_command::{PREPARATION_PURPOSE, PREPARATION_WORKER, worker as task_preparation},
+    work_command::{PREPARATION_PURPOSE, PREPARATION_WORKER, worker as work_preparation},
 };
 use crate::app::{
     agent::contracts::{AIResult, InferenceError, InferenceRequest},
@@ -78,7 +78,7 @@ struct NativeAttempt {
     origin_claim: Value,
     input_ids: Vec<Uuid>,
     image_input: bool,
-    task_preparation: bool,
+    work_preparation: bool,
 }
 
 // The activity view can advertise this control only for the same kind of
@@ -100,9 +100,9 @@ pub(super) const NATIVE_ATTEMPT_WHERE: &str = "a.round_id=r.id AND a.attempt_num
                 AND i.authority#>>'{origin_claim,kind}'='round' AND i.authority#>>'{origin_claim,round_id}'=r.id::text
                 AND i.authority#>>'{origin_claim,attempt_id}'=a.id::text
                 AND i.authority#>>'{origin_claim,lease_token}'=a.lease_token::text)
-            OR (a.worker_id=$4 AND i.request->>'purpose'='conversation.task_objective'
+            OR (a.worker_id=$4 AND i.request->>'purpose'='conversation.work_objective'
                 AND i.request#>>'{output,kind}'='tool_json' AND i.request#>>'{output,name}'='final_result'
-                AND i.authority#>>'{origin_claim,kind}'='task_objective'
+                AND i.authority#>>'{origin_claim,kind}'='work_objective'
                 AND i.authority#>>'{origin_claim,round,round_id}'=r.id::text
                 AND i.authority#>>'{origin_claim,round,attempt_id}'=a.id::text
                 AND i.authority#>>'{origin_claim,round,lease_token}'=a.lease_token::text
@@ -138,11 +138,11 @@ async fn attempt(
     round: Uuid,
 ) -> Result<Option<NativeAttempt>, InferenceError> {
     sqlx::query_as::<_, NativeAttempt>(&format!(
-        "SELECT attempt.id,attempt.lease_token,attempt.origin_claim,attempt.input_ids,attempt.image_input,attempt.task_preparation
+        "SELECT attempt.id,attempt.lease_token,attempt.origin_claim,attempt.input_ids,attempt.image_input,attempt.work_preparation
          FROM public.conversation_rounds r JOIN LATERAL (
              SELECT a.id,a.lease_token,i.authority->'origin_claim' AS origin_claim,inputs.ids AS input_ids,
                     i.authority ? 'conversation_image' AS image_input,
-                    (i.request->>'purpose'='conversation.task_objective') AS task_preparation
+                    (i.request->>'purpose'='conversation.work_objective') AS work_preparation
              {NATIVE_ATTEMPT_FROM} {NATIVE_INPUT_LINKS} WHERE {NATIVE_ATTEMPT_WHERE}
          ) attempt ON true WHERE r.id=$1 AND r.room_id=$2",
     ))
@@ -176,9 +176,9 @@ pub(crate) async fn request(
     let Some(attempt) = attempt(db, room_id, round_id).await? else {
         return Ok(Control::Unavailable);
     };
-    // Image inputs and Task preparations retain the authority of the original
+    // Image inputs and Work preparations retain the authority of the original
     // request. They support stopping while running.
-    if (attempt.image_input || attempt.task_preparation) && action != Action::Stop {
+    if (attempt.image_input || attempt.work_preparation) && action != Action::Stop {
         return Ok(Control::Unavailable);
     }
     if action == Action::Resume {
@@ -215,7 +215,7 @@ pub(crate) async fn request(
     // The operation lock serializes with a worker claim. A pending control
     // blocks both lease renewal and publication while the stream drains.
     let source = format!("round:{round_id}:attempt:{}", attempt.id);
-    let purpose = if attempt.task_preparation {
+    let purpose = if attempt.work_preparation {
         PREPARATION_PURPOSE
     } else {
         "conversation.text"
@@ -232,9 +232,9 @@ pub(crate) async fn request(
         if !matches_authority(&attempt, &authority) {
             return Ok(Control::Unavailable);
         }
-        if attempt.task_preparation {
+        if attempt.work_preparation {
             set_control(db, round_id, action).await?;
-            task_preparation::project_terminal_in(
+            work_preparation::project_terminal_in(
                 db, store, attempt.id, &request, &authority, false, None,
             )
             .await?;
@@ -375,7 +375,7 @@ pub(super) async fn draining_source_attempt(
     Ok(native
         .filter(|attempt| {
             !attempt.image_input
-                && !attempt.task_preparation
+                && !attempt.work_preparation
                 && round.lease_token == Some(attempt.lease_token)
         })
         .map(|attempt| attempt.id))
@@ -397,7 +397,7 @@ pub(super) async fn paused_source(
     let Some(attempt) = attempt(db, room, id).await? else {
         return Ok(None);
     };
-    if attempt.image_input || attempt.task_preparation {
+    if attempt.image_input || attempt.work_preparation {
         return Ok(None);
     }
     let (request, draining_attempt) = match (

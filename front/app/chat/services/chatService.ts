@@ -1,4 +1,4 @@
-import { api, AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
+import { api, AUTH_TOKEN_CHANGED_EVENT, sessionGeneration, usesNativeWork } from '@/core/api'
 import { createSessionReadCache, invalidateSessionReads, saveBlobAsResource } from '@/core/util/facade'
 import { agentDialogueService } from '@/app/agent/facade'
 import type { DocumentFocus } from '@/core/util'
@@ -11,6 +11,7 @@ import type { ComposerTextFormat, DeepEvent, DeepRoom } from '../types'
 import type { ChatEditorContext, ActiveCall, ChatCommandCatalog, ChatIdentityMapping, ChatInboxSummary, ChatViewerAgent, ConversationActivityPage, ConversationActivityDetail, ConversationDocumentDetail, ConversationDocumentList, ConversationDocumentReference, ConversationDocumentUpdate, ConversationProcessList, ConversationTaskTree, DictationResult, FrequentEmojiList, MessagePage, MessageResourcePreview, MessageSpeechStatus, MessageTopicChangeScope, MessageTopicUpdateResult, MessengerMessage, MessengerRoom, MessengerStatus, Page, PushConfiguration, PushSubscriptionPayload, PushSubscriptionRead, ReasoningEffort, RecipientCatalog, VoiceCallStatus, WebRtcIceCandidate } from '../types'
 
 const base = '/chat'
+const workIntentField = usesNativeWork ? 'work_requested' : 'task_requested'
 const previewReads = createSessionReadCache<MessageResourcePreview[]>({
   sessionEvent: AUTH_TOKEN_CHANGED_EVENT, sessionKey: sessionGeneration,
   group: 'chat-preview-metadata', maxAgeMs: 30_000, maxEntries: 128,
@@ -143,7 +144,7 @@ export const chatService = {
   async send(roomId: string, text: string, replyToMessageId: string | null = null, topicId: string | null = null, clientMessageId: string = crypto.randomUUID(), reasoningEffortOverride: ReasoningEffort | null = null, taskRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend, editor: ChatEditorContext | null = null, textFormat?: ComposerTextFormat, expectedDeep?: boolean): Promise<MessengerMessage> {
     const generation = sessionGeneration()
     try {
-      return (await api.post<MessengerMessage>(`${base}/rooms/${roomId}/messages`, { client_message_id: draft?.clientMessageId ?? clientMessageId, ...(draft ? { draft_revision: draft.revision, draft_file_keys: draft.fileKeys } : {}), text, ...(textFormat ? { text_format: textFormat } : {}), ...(expectedDeep === undefined ? {} : { expected_deep: expectedDeep }), language, ...(resourceUris.length ? { resource_uris: resourceUris } : {}), topic_id: topicId, reply_to_message_id: draft ? draft.replyToMessageId ?? replyToMessageId : replyToMessageId, reasoning_effort_override: reasoningEffortOverride, task_requested: taskRequested, ...(displayedRepositoryId ? { displayed_repository_id: displayedRepositoryId } : {}), ...(displayedDocumentId ? { displayed_document_id: displayedDocumentId, ...(documentFocus ? { document_focus: documentFocus } : {}) } : {}), ...editor })).data
+      return (await api.post<MessengerMessage>(`${base}/rooms/${roomId}/messages`, { client_message_id: draft?.clientMessageId ?? clientMessageId, ...(draft ? { draft_revision: draft.revision, draft_file_keys: draft.fileKeys } : {}), text, ...(textFormat ? { text_format: textFormat } : {}), ...(expectedDeep === undefined ? {} : { expected_deep: expectedDeep }), language, ...(resourceUris.length ? { resource_uris: resourceUris } : {}), topic_id: topicId, reply_to_message_id: draft ? draft.replyToMessageId ?? replyToMessageId : replyToMessageId, reasoning_effort_override: reasoningEffortOverride, [workIntentField]: taskRequested, ...(displayedRepositoryId ? { displayed_repository_id: displayedRepositoryId } : {}), ...(displayedDocumentId ? { displayed_document_id: displayedDocumentId, ...(documentFocus ? { document_focus: documentFocus } : {}) } : {}), ...editor })).data
     } catch (error) {
       if (!draft?.fallbackFiles?.length || !draftFileUnavailable(error) || generation !== sessionGeneration()) throw error
       return chatService.upload(roomId, draft.fallbackFiles, text, replyToMessageId, topicId, clientMessageId,
@@ -187,7 +188,7 @@ export const chatService = {
     const reply = draft?.replyToMessageId ?? replyToMessageId
     if (reply) form.append('reply_to_message_id', reply)
     if (reasoningEffortOverride) form.append('reasoning_effort_override', reasoningEffortOverride)
-    if (taskRequested) form.append('task_requested', 'true')
+    if (taskRequested) form.append(workIntentField, 'true')
     if (displayedDocumentId) { form.append('displayed_document_id', displayedDocumentId); if (documentFocus) form.append('document_focus', JSON.stringify(documentFocus)) }
     if (editor) {
       if ('document_editor' in editor) form.append('document_editor', 'true')

@@ -82,6 +82,14 @@ La synthèse vocale personnelle vérifie le budget avant l’appel. Les embeddin
 et la synthèse vocale hors journal restent hors du calcul en dollars. Les appels sans compte imputable
 appartiennent à la consommation système.
 
+Le budget d’admission d’un travail est distinct du budget de compte. En mode
+Rust, `/api/work/{id}/budget` expose aux personnes autorisées les limites et la
+consommation de sa lignée. Le calcul inclut les appels physiques des travaux
+archivés et les réservations des baux valides. Une décision de dispatch déjà
+enregistrée peut attendre sans bail si sa phase suivante ne peut pas être admise.
+Le scheduler réessaie l’admission sans relancer le dispatch. Ces limites ne
+garantissent pas un plafond de facturation chez le fournisseur.
+
 ## Contrat de données et accès
 
 | Table | Rôle |

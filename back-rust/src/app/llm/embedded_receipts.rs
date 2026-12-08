@@ -41,17 +41,17 @@ impl EmbeddedReceiptScope {
         pool: &PgPool,
         result: &mut AIResult,
     ) -> Result<(), InferenceError> {
-        let (task_id, task_attempt_id, deep_session_id, deep_submission_id, correlation) =
+        let (work_id, work_attempt_id, deep_session_id, deep_submission_id, correlation) =
             match self.origin {
-                InferenceOrigin::Task {
-                    task_id,
+                InferenceOrigin::Work {
+                    work_id,
                     attempt_id,
                 } => (
-                    Some(task_id),
+                    Some(work_id),
                     Some(attempt_id),
                     None,
                     None,
-                    format!("task:{task_id}:attempt:{attempt_id}"),
+                    format!("work:{work_id}:attempt:{attempt_id}"),
                 ),
                 InferenceOrigin::Deep {
                     session_id,
@@ -75,8 +75,8 @@ impl EmbeddedReceiptScope {
             "SELECT id, status FROM public.llm_calls
              WHERE agent_run_id = $1 AND agent_id = $2 AND llm_id = $3
                AND purpose = $4 AND correlation_ref = $5
-               AND task_id IS NOT DISTINCT FROM $6
-               AND task_attempt_id IS NOT DISTINCT FROM $7
+               AND work_id IS NOT DISTINCT FROM $6
+               AND work_attempt_id IS NOT DISTINCT FROM $7
                AND deep_session_id IS NOT DISTINCT FROM $8
                AND deep_submission_id IS NOT DISTINCT FROM $9
                AND started_at >= $10 AND inference_attempt_id IS NULL
@@ -87,8 +87,8 @@ impl EmbeddedReceiptScope {
         .bind(self.llm_id)
         .bind(&self.purpose)
         .bind(correlation)
-        .bind(task_id)
-        .bind(task_attempt_id)
+        .bind(work_id)
+        .bind(work_attempt_id)
         .bind(deep_session_id)
         .bind(deep_submission_id)
         .bind(self.admitted_at)

@@ -431,6 +431,8 @@ async fn qualify_directory_history(
         0
     );
     gateway.abort();
+    sqlx::query("UPDATE public.llm_providers SET deleted_at=clock_timestamp() WHERE id=$1")
+        .bind(room.provider_id).execute(&pool).await.unwrap();
 }
 
 async fn enable_directory_budget(pool: &PgPool, deep: &DeepClaim) {

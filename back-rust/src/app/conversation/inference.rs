@@ -22,9 +22,12 @@ use crate::{
 mod subscription;
 pub(crate) use subscription::{NativeRoundSubscriber, authorize_native_round_subscription};
 
-use super::deep_text_admission::{
-    canonical_history, native_target,
-    pending_text::{REDIRECT_SOURCE_FIELD, verify_redirect_source},
+use super::{
+    deep_checkout::{self, CheckoutBinding},
+    deep_text_admission::{
+        canonical_history, native_target,
+        pending_text::{REDIRECT_SOURCE_FIELD, verify_redirect_source},
+    },
 };
 
 /// A claim issued by the Conversation worker after choosing the round model.
@@ -113,9 +116,14 @@ pub(crate) struct ConversationAuthority {
     pub request_limit: Option<u32>,
     pub correlation_ref: String,
     canonical_prompt_digest: Option<[u8; 32]>,
+    pub(super) checkout: Option<CheckoutBinding>,
 }
 
 impl ConversationAuthority {
+    pub(crate) fn has_checkout(&self) -> bool {
+        self.checkout.is_some()
+    }
+
     pub(super) fn validate_prompt_history(
         &self,
         request: &InferenceRequest,
@@ -127,6 +135,19 @@ impl ConversationAuthority {
         }
         Ok(())
     }
+}
+
+/// Select the transport features before minting. This is not authorization.
+pub(crate) async fn has_bound_checkout(
+    transaction: &mut Transaction<'_, Postgres>,
+    claim: &DeepClaim,
+) -> Result<bool, InferenceError> {
+    sqlx::query_scalar(
+        "SELECT workspace_bound OR workspace_id IS NOT NULL FROM public.deep_sessions
+         WHERE id=$1 AND agent_id=$2 FOR SHARE",
+    )
+    .bind(claim.session_id).bind(claim.agent_id).fetch_optional(&mut **transaction).await
+        .map_err(|_| InferenceError::Storage)?.ok_or(InferenceError::Forbidden)
 }
 
 #[derive(FromRow)]
@@ -157,6 +178,8 @@ struct ActiveSubmission {
     has_native_history: bool,
     #[sqlx(skip)]
     canonical_prompt_digest: Option<[u8; 32]>,
+    #[sqlx(skip)]
+    checkout: Option<CheckoutBinding>,
 }
 
 /// The caller commits the admission and journal before doing provider I/O.
@@ -256,6 +279,7 @@ async fn check_round(
         request_limit: claim.request_limit,
         correlation_ref: format!("round:{}:attempt:{}", claim.round_id, claim.attempt_id),
         canonical_prompt_digest: None,
+        checkout: None,
     })
 }
 
@@ -296,6 +320,7 @@ async fn live_deep_authority(
             claim.session_id, claim.submission_id
         ),
         canonical_prompt_digest: active.canonical_prompt_digest,
+        checkout: active.checkout,
     })
 }
 
@@ -360,6 +385,7 @@ async fn check_deep(
     .ok_or(InferenceError::Forbidden)?;
 
     let redirect_proof = active.admission.get(REDIRECT_SOURCE_FIELD);
+    let checkout_proof = active.admission.get(deep_checkout::FIELD);
     let mut binding = std::borrow::Cow::Borrowed(&active.admission);
     if redirect_proof.is_some() {
         binding
@@ -367,6 +393,10 @@ async fn check_deep(
             .as_object_mut()
             .ok_or(InferenceError::Forbidden)?
             .remove(REDIRECT_SOURCE_FIELD);
+    }
+    if checkout_proof.is_some() {
+        binding.to_mut().as_object_mut().ok_or(InferenceError::Forbidden)?
+            .remove(deep_checkout::FIELD);
     }
     if !matches_binding(
         &binding,
@@ -379,10 +409,41 @@ async fn check_deep(
     {
         return Err(InferenceError::Forbidden);
     }
-    if active.workspace_bound || active.workspace_id.is_some() {
-        return Err(InferenceError::Unavailable(
-            "Deep checkout admission is unavailable.",
-        ));
+    active.checkout = CheckoutBinding::read(
+        &active.target,
+        claim.agent_id,
+        active.workspace_bound,
+        active.workspace_id,
+    )?;
+    if active.checkout.as_ref().map(|binding| json!(binding)).as_ref() != checkout_proof {
+        return Err(InferenceError::Forbidden);
+    }
+    if let Some(binding) = active.checkout.as_ref() {
+        if claim.driver != DeepDriver::ClaudeEmbedded || parked || redirect_proof.is_some() {
+            return Err(InferenceError::Forbidden);
+        }
+        let current = CheckoutBinding::admit(
+            transaction,
+            binding.scope(active.room_id, claim.agent_id, active.requester_user_id),
+            encryption.ok_or(InferenceError::Forbidden)?,
+        )
+        .await
+        .map_err(|error| match error {
+            InferenceError::Unavailable(_) => InferenceError::Forbidden,
+            error => error,
+        })?;
+        if current != *binding {
+            return Err(InferenceError::Forbidden);
+        }
+        let matches_note: bool = sqlx::query_scalar(
+            "SELECT metadata->'rust_chat_displayed_repository' IS NULL
+                 OR metadata->'rust_chat_displayed_repository'=to_jsonb($2::uuid)
+             FROM public.messenger_messages WHERE id=$1 FOR SHARE",
+        ).bind(active.message_id).bind(binding.workspace).fetch_optional(&mut **transaction).await
+            .map_err(|_| InferenceError::Storage)?.unwrap_or(false);
+        if !matches_note {
+            return Err(InferenceError::Forbidden);
+        }
     }
     if let Some(proof) = redirect_proof {
         if active.target != native_target(claim.agent_id, claim.driver.code()) {
@@ -469,6 +530,7 @@ async fn check_deep(
                     archive,
                     successor: claim.session_id,
                     input: active.message_id,
+                    workspace: active.checkout.as_ref().map(|binding| binding.workspace),
                 },
             )
             .await?;

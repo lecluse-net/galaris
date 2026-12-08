@@ -73,7 +73,7 @@ fn credential_cannot_be_relabelled_rebound_or_extended() {
     let encryption = encryption();
     let payload = PYTHON_TOKEN.strip_prefix(DEEP_TOKEN).unwrap();
     for token in [
-        format!("{TASK_TOKEN}{payload}"),
+        format!("{WORK_TOKEN}{payload}"),
         format!("galaris-round-v1.{payload}"),
         format!("{DEEP_TOKEN}x{payload}"),
     ] {
@@ -86,7 +86,7 @@ fn credential_cannot_be_relabelled_rebound_or_extended() {
     let raw = encryption.decrypt(payload).unwrap();
     let mut fields: Map<String, Value> =
         serde_json::from_str(raw.strip_prefix(DEEP_PAYLOAD).unwrap()).unwrap();
-    for misplaced in ["task_id", "task_lease_token"] {
+    for misplaced in ["work_id", "work_lease_token"] {
         fields.insert(misplaced.into(), Value::Null);
         let signed = encryption.encrypt(&format!("{DEEP_PAYLOAD}{}", json!(fields)));
         assert_eq!(

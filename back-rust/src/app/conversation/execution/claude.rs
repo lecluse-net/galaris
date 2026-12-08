@@ -6,7 +6,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::{
     agent::contracts::AgentEvent,
-    conversation::{approval_wait::open_resume, deep_text_admission::pending_text},
+    code::checkout,
+    conversation::{approval_wait::open_resume, deep_checkout, deep_text_admission::pending_text},
     harness::{
         claude::{ApprovalReceipt, SessionReceipt, SteeringSignal},
         claude_execution::ClaudeExecution,
@@ -87,7 +88,7 @@ async fn drive(
     encryption: &Encryption,
     executor: &ClaudeExecution,
     deep: &DeepClaim,
-    request: InferenceRequest,
+    mut request: InferenceRequest,
     claim: &Claim,
     cancellation: CancellationToken,
     approval: ApprovalReceipt,
@@ -115,7 +116,7 @@ async fn drive(
         return (result, true);
     }
     let source = OriginClaim::Deep(deep.clone());
-    let (mut history, continuation) = match async {
+    let (mut history, continuation, current) = match async {
         let mut transaction = pool.begin().await.map_err(|_| InferenceError::Storage)?;
         let continuation = if resumed {
             Some(open_resume(&mut transaction, encryption, deep).await?)
@@ -140,7 +141,7 @@ async fn drive(
             .commit()
             .await
             .map_err(|_| InferenceError::Storage)?;
-        Ok((context, continuation))
+        Ok((context, continuation, current))
     }
     .await
     {
@@ -150,6 +151,27 @@ async fn drive(
             return (result, true);
         }
     };
+    if let Some(binding) = current.checkout {
+        let Some(requester) = current.requester_user_id else {
+            result.fail(InferenceError::Forbidden);
+            return (result, true);
+        };
+        let instructions = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => Err(InferenceError::Cancelled),
+            note = checkout::project_instructions(pool,
+                binding.scope(current.room_id, deep.agent_id, requester), &binding.fence, encryption,
+            ) => note.map_err(deep_checkout::rejection),
+        };
+        match instructions {
+            Ok(Some(note)) => request.system_prompt.push_str(&note),
+            Ok(None) => {},
+            Err(error) => {
+                result.fail(error);
+                return (result, error == InferenceError::Cancelled);
+            }
+        }
+    }
     let receipt = SessionReceipt::default();
     let steering = SteeringSignal::default();
     let stream = match (continuation, image) {

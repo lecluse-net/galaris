@@ -4,7 +4,7 @@ use sqlx::{PgConnection, PgPool};
 
 use crate::app::agent::contracts::InferenceRequest;
 
-const CURRENT_PROFILE_PARAM: &str = "llm_profile_id";
+pub(super) const CURRENT_PROFILE_PARAM: &str = "llm_profile_id";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct StandaloneProfileSelection {
@@ -86,15 +86,151 @@ const MODEL_FIELDS: [ModelField; 15] = [
     ModelField::new("vector_llm_id", None),
 ];
 
+pub(super) fn model_columns() -> impl Iterator<Item = &'static str> {
+    MODEL_FIELDS.into_iter().map(|field| field.model)
+}
+
 fn preferred_usage(purpose: &str) -> Option<ModelField> {
     match purpose {
         "conversation.text" | "conversation.audio" | "agent.dispatch" => Some(LOW),
-        "agent.exec" | "conversation.task_objective" | "process.exec" => Some(STANDARD),
+        "agent.exec" | "conversation.work_objective" | "process.exec" => Some(STANDARD),
         "agent.planning" | "agent.synthesis" | "agent.planning_recovery" => Some(HIGH),
         "goal.tracking" => Some(DECISION),
         purpose if purpose.starts_with("dream.") => Some(ULTRA_LOW),
         _ => None,
     }
+}
+
+fn chat_proxy_tier(selector: &str) -> Option<ModelField> {
+    let normalized = selector.to_ascii_lowercase().replace(['_', ' '], "-");
+    let alias = |word| match word {
+        "ultra-low" | "haiku" => Some(ULTRA_LOW),
+        "low" | "sonnet" | "luna" => Some(LOW),
+        "standard" | "opus" | "terra" => Some(STANDARD),
+        "high" | "fable" | "sol" => Some(HIGH),
+        _ => None,
+    };
+    alias(&normalized).or_else(|| normalized.split('-').find_map(alias))
+}
+
+pub(super) struct ChatProxySelection {
+    pub id: i32,
+    pub provider_active: Option<bool>,
+    pub reasoning_effort: Option<String>,
+}
+
+/// A selector from the public profile catalogue. No concrete model-code,
+/// current-profile or alternate-tier fallback is valid on this surface.
+pub(super) struct ProfileChatSelector<'a> {
+    code: &'a str,
+    field: ModelField,
+}
+
+impl<'a> ProfileChatSelector<'a> {
+    pub(super) fn parse(value: &'a str) -> Option<Self> {
+        if value.contains('\0') || value.chars().count() > 300 {
+            return None;
+        }
+        let (code, tier) = value.split_once('/')?;
+        let field = match tier {
+            "text/ultra-low" => ULTRA_LOW,
+            "text/low" => LOW,
+            "text/standard" | "text/default" => STANDARD,
+            "text/high" => HIGH,
+            _ => return None,
+        };
+        Some(Self { code, field })
+    }
+
+    pub(super) async fn resolve(
+        self,
+        pool: &PgPool,
+    ) -> Result<Option<ChatProxySelection>, sqlx::Error> {
+        let row: Option<(i32, Option<String>)> = sqlx::query_as(
+            "SELECT m.id, to_jsonb(p)->>($3::text) FROM public.llm_profiles p
+             JOIN public.llms m ON m.id=(to_jsonb(p)->>($2::text))::integer AND m.deleted_at IS NULL
+             JOIN public.llm_providers c ON c.id=m.llm_provider_id AND c.deleted_at IS NULL AND c.is_active
+             WHERE p.code=$1 AND (m.primary_capability='chat' OR m.service_capabilities ? 'chat')",
+        )
+        .bind(self.code)
+        .bind(self.field.model)
+        .bind(self.field.effort)
+        .fetch_optional(pool)
+        .await?;
+        Ok(row.map(|(id, effort)| ChatProxySelection {
+            id,
+            provider_active: Some(true),
+            reasoning_effort: normalized_profile_effort(effort.as_deref()),
+        }))
+    }
+}
+
+/// A saved code has priority over text aliases and the legacy numeric form.
+/// Only the currently selected profile supplies a human request's alias.
+pub(super) async fn resolve_chat_proxy_model(
+    pool: &PgPool,
+    selector: &str,
+    exact_id: bool,
+) -> Result<Option<ChatProxySelection>, sqlx::Error> {
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await?;
+    let query = "SELECT m.id, p.is_active FROM public.llms m
+         LEFT JOIN public.llm_providers p ON p.id=m.llm_provider_id AND p.deleted_at IS NULL
+         WHERE m.deleted_at IS NULL AND ";
+    let mut matched: Option<(i32, Option<bool>)> = if exact_id {
+        None
+    } else {
+        sqlx::query_as(&format!("{query}m.code=$1"))
+            .bind(selector)
+            .fetch_optional(&mut *tx)
+            .await?
+    };
+    let mut reasoning_effort = None;
+    if !exact_id
+        && matched.is_none()
+        && let Some(field) = chat_proxy_tier(selector)
+        && let Some(id) = current_profile_id(&mut tx).await?
+        && let Some(profile) = read_profile(&mut tx, Some(id)).await?
+        && let Some(id) = profile.model_id(field)
+    {
+        matched = sqlx::query_as(&format!("{query}m.id=$1"))
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if matched.is_some() {
+            reasoning_effort = profile.reasoning_effort(field);
+        }
+    }
+    if matched.is_none()
+        && let Ok(id) = selector
+            .strip_prefix("llm-")
+            .unwrap_or(selector)
+            .parse::<i32>()
+        && id > 0
+    {
+        matched = sqlx::query_as(&format!("{query}m.id=$1"))
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(matched.map(|(id, provider_active)| ChatProxySelection {
+        id,
+        provider_active,
+        reasoning_effort,
+    }))
+}
+
+async fn current_profile_id(connection: &mut PgConnection) -> Result<Option<i32>, sqlx::Error> {
+    Ok(
+        sqlx::query_scalar::<_, Option<String>>("SELECT value FROM params WHERE name = $1")
+            .bind(CURRENT_PROFILE_PARAM)
+            .fetch_optional(connection)
+            .await?
+            .flatten()
+            .and_then(|value| value.trim().parse::<i32>().ok()),
+    )
 }
 
 #[derive(Default, sqlx::FromRow)]
@@ -117,16 +253,135 @@ impl Profile {
     }
 
     fn reasoning_effort(&self, field: ModelField) -> Option<String> {
-        let value = self.fields[field.effort?]
-            .as_str()?
-            .trim()
-            .to_ascii_lowercase();
-        match value.as_str() {
-            "minimal" => Some("low".to_owned()),
-            "none" | "low" | "medium" | "high" | "xhigh" | "max" => Some(value),
-            _ => None,
-        }
+        normalized_profile_effort(self.fields[field.effort?].as_str())
     }
+}
+
+fn normalized_profile_effort(value: Option<&str>) -> Option<String> {
+    let value = value?.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "minimal" => Some("low".to_owned()),
+        "none" | "low" | "medium" | "high" | "xhigh" | "max" => Some(value),
+        _ => None,
+    }
+}
+
+/// Read the Dream slot and its alternate from the same profile snapshot.
+pub(super) async fn resolve_summary_model(
+    pool: &PgPool,
+    agent_id: Option<i32>,
+    purpose: &str,
+) -> Result<Option<(i32, StandaloneProfileSelection)>, sqlx::Error> {
+    let mut transaction = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await?;
+    let model: Option<i32> = sqlx::query_scalar(
+        "SELECT l.id FROM llm_profiles p
+         JOIN llms l ON l.id=p.text_ultra_low_llm_id AND l.deleted_at IS NULL
+         WHERE p.id = coalesce(
+             (SELECT profile_id FROM agents WHERE id=$1 AND deleted_at IS NULL),
+             (SELECT CASE WHEN pg_input_is_valid(btrim(value), 'integer')
+                         THEN btrim(value)::integer END FROM params WHERE name=$2))
+         AND ($1::integer IS NULL OR EXISTS(
+             SELECT 1 FROM agents WHERE id=$1 AND deleted_at IS NULL))",
+    )
+    .bind(agent_id)
+    .bind(CURRENT_PROFILE_PARAM)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some(model) = model else {
+        return Ok(None);
+    };
+    let selection = resolve(
+        &mut transaction,
+        agent_id,
+        model,
+        Some(ULTRA_LOW.model),
+        purpose,
+        true,
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(Some((model, selection)))
+}
+
+/// Distinguish an empty Goal Decision slot from an unavailable configured model.
+/// The caller keeps this transaction open through its state transition.
+pub(crate) async fn goal_decision_declared(
+    db: &mut PgConnection,
+    agent_id: i32,
+) -> Result<bool, sqlx::Error> {
+    Ok(goal_decision_model_id(db, agent_id).await?.is_some())
+}
+
+pub(super) async fn effective_goal_profile_id(
+    db: &mut PgConnection,
+    agent_id: i32,
+    lock: bool,
+) -> Result<Option<i32>, sqlx::Error> {
+    let suffix = if lock { " FOR SHARE" } else { "" };
+    let profile: Option<i32> = sqlx::query_scalar(&format!(
+        "SELECT profile_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL{suffix}",
+    ))
+    .bind(agent_id)
+    .fetch_one(&mut *db)
+    .await?;
+    let profile = match profile {
+        Some(profile) => profile,
+        None => {
+            let current: Option<Option<String>> = sqlx::query_scalar(&format!(
+                "SELECT value FROM public.params WHERE name=$1{suffix}"
+            ))
+            .bind(CURRENT_PROFILE_PARAM)
+            .fetch_optional(&mut *db)
+            .await?;
+            let Some(current) = current.flatten() else {
+                return Ok(None);
+            };
+            if current.trim().is_empty() {
+                return Ok(None);
+            }
+            current
+                .trim()
+                .parse::<i32>()
+                .ok()
+                .filter(|&id| id > 0)
+                .ok_or_else(|| {
+                    sqlx::Error::Protocol("Invalid current LLM profile identifier".into())
+                })?
+        }
+    };
+    Ok(Some(profile))
+}
+
+pub(crate) async fn goal_decision_model_id(
+    db: &mut PgConnection,
+    agent_id: i32,
+) -> Result<Option<i32>, sqlx::Error> {
+    let Some(profile) = effective_goal_profile_id(db, agent_id, true).await? else {
+        return Ok(None);
+    };
+    let model: Option<i32> =
+        sqlx::query_scalar("SELECT decision_llm_id FROM public.llm_profiles WHERE id=$1 FOR SHARE")
+            .bind(profile)
+            .fetch_one(&mut *db)
+            .await?;
+    let Some(model) = model else {
+        return Ok(None);
+    };
+    let decision: bool = sqlx::query_scalar(
+        "SELECT primary_capability='decision' OR service_capabilities ? 'decision'
+         FROM public.llms WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(model)
+    .fetch_one(db)
+    .await?;
+    if !decision {
+        return Err(sqlx::Error::Protocol(
+            "The configured Goal model does not expose Decision".into(),
+        ));
+    }
+    Ok(Some(model))
 }
 
 /// Resolve the same standalone profile settings as Python after the caller has
@@ -220,12 +475,7 @@ async fn resolve(
         None => {
             // Read the persisted pointer for each admission, so profile switches
             // made by either backend apply to subsequent requests.
-            sqlx::query_scalar::<_, Option<String>>("SELECT value FROM params WHERE name = $1")
-                .bind(CURRENT_PROFILE_PARAM)
-                .fetch_optional(&mut *connection)
-                .await?
-                .flatten()
-                .and_then(|value| value.trim().parse::<i32>().ok())
+            current_profile_id(connection).await?
         }
     };
     let Some(primary_id) = primary_id else {

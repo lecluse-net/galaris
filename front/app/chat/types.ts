@@ -34,7 +34,8 @@ export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'ma
 export type ChatCommandCode =
   | 'deep'
   | 'steer'
-  | 'task'
+  | 'work'
+  | 'task' // Legacy Python Chat only.
   | 'exec'
   | 'plan'
   | 'standard'

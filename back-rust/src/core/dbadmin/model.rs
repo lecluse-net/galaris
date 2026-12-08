@@ -763,11 +763,14 @@ impl Column {
             .then_some(options)
     }
 
-    pub fn needs_backfill(&self) -> bool {
+    pub(super) fn accepts_backfill(&self) -> bool {
         self.required
-            && self.default.is_none()
             && self.generation.is_none()
             && !matches!(self.data_type, "smallserial" | "serial" | "bigserial")
+    }
+
+    pub(super) fn needs_backfill_on_add(&self) -> bool {
+        self.accepts_backfill() && self.default.is_none()
     }
 }
 

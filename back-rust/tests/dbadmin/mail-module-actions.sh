@@ -77,8 +77,10 @@ mail_snapshot_expected=$'mail-action-detached|-||t\nmail-action-historic-label|m
 test "$(mail_snapshot_rows)" = "$mail_snapshot_expected"
 
 mail_snapshot_run=$(dbadmin synchronize --mode test)
+# Other modules can report a satisfied postcondition without running a handler.
 [[ "$mail_snapshot_run" == *'"verdict":"converged"'* && "$mail_snapshot_run" == *'"schema_changed":false'* &&
-   "$mail_snapshot_run" != *'"actions":'* ]]
+   "$mail_snapshot_run" != *'"status":"applied"'* &&
+   "$mail_snapshot_run" != *"\"key\":\"$mail_snapshot_key\""* ]]
 test "$(mail_snapshot_journal)" = "after_expand|$mail_snapshot_checksum|applied|1"
 test "$(mail_snapshot_rows)" = "$mail_snapshot_expected"
 
@@ -102,7 +104,10 @@ test "$(database -c "SELECT xmin FROM public.mail_outbound_deliveries
 
 database <<'SQL' >/dev/null
 DELETE FROM public.mail_outbound_deliveries WHERE idempotency_key LIKE 'mail-action-%';
-DELETE FROM public.connections WHERE service_id IN (SELECT id FROM public.services WHERE code='mail-action-service');
+-- Synchronization also provisions system connections for these fixture agents.
+DELETE FROM public.connections WHERE agent_id IN (
+    SELECT id FROM public.agents WHERE code IN ('mail-action-source','mail-action-historical')
+);
 DELETE FROM public.services WHERE code='mail-action-service';
 DELETE FROM public.agents WHERE code IN ('mail-action-source','mail-action-historical');
 DELETE FROM public.titles WHERE label='Mail action fixture';

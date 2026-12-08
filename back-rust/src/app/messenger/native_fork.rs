@@ -11,10 +11,13 @@ use super::{
     native_room::{self, DirectRoom},
 };
 
-const TEXT_MESSAGES: &str = "message.attachments = '[]'::jsonb
-    AND coalesce(message.metadata->'resource_uris', '[]'::jsonb) = '[]'::jsonb
-    AND NOT EXISTS (SELECT FROM public.messenger_message_files a WHERE a.message_id = message.id)
-    AND ((message.direction = 'inbound' AND message.status = 'admitted'
+/// A textual fork never drops content or duplicates a room-scoped file grant.
+/// Consumers use the same test to advertise forkable points in the journal.
+pub(crate) const NON_TEXT_CONTENT: &str = "message.attachments IS DISTINCT FROM '[]'::jsonb
+    OR coalesce(message.metadata->'resource_uris', '[]'::jsonb) <> '[]'::jsonb
+    OR EXISTS (SELECT FROM public.messenger_message_files a WHERE a.message_id = message.id)";
+
+const EXPECTED_SENDERS: &str = "((message.direction = 'inbound' AND message.status = 'admitted'
           AND message.sender_messenger_user_id = $5)
          OR (message.direction = 'outbound' AND message.status IN ('accepted','sent')
              AND message.sender_messenger_user_id = $6))";
@@ -49,7 +52,8 @@ pub(crate) async fn fork_text(
     }
     let rows = sqlx::query_scalar::<_, Uuid>(&format!(
         "SELECT message.id FROM public.messenger_messages message
-         WHERE {VISIBLE_MESSAGES} AND message.id = ANY($4) AND {TEXT_MESSAGES}
+         WHERE {VISIBLE_MESSAGES} AND message.id = ANY($4)
+           AND NOT ({NON_TEXT_CONTENT}) AND {EXPECTED_SENDERS}
          ORDER BY message.journal_position FOR SHARE"
     ))
     .bind(source.room_id)

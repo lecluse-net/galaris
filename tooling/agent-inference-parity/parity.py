@@ -138,7 +138,7 @@ async def seed(runtime: str) -> None:
                                  encrypt_value(PROVIDER_KEY))
             await browser_chat.seed(
                 connection, f"http://127.0.0.1:{PROVIDER_PORT}/{runtime}/{browser_chat.PROVIDER}/v1",
-                encrypt_value(PROVIDER_KEY),
+                encrypt_value(PROVIDER_KEY), rust=runtime == "rust",
             )
             await browser_image.seed(
                 connection, f"http://127.0.0.1:{PROVIDER_PORT}/{runtime}/{browser_image.PROVIDER}/v1",
@@ -546,7 +546,8 @@ def exercise(runtime: str, models: dict[str, int]) -> dict:
                     "request_limit": 1, "count_tokens_before_request": False,
                 }
                 if not interrupted and name == "chat":
-                    rejected = {**payload, "task_id": "00000000-0000-0000-0000-000000000001"}
+                    origin_field = "work_id" if runtime == "rust" else "task_id"
+                    rejected = {**payload, origin_field: "00000000-0000-0000-0000-000000000001"}
                     assert client.post("/inferences", json=rejected).status_code == 403
                     assert client.post("/inferences", json=payload, headers={
                         "Authorization": f"Bearer {DENIED_TOKEN}"

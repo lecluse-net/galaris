@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::app::agent::contracts::Usage;
+use crate::app::{agent::contracts::Usage, realtime::notify_llm_call};
 
 use super::super::model_admission::{
     CodexAdmission, insert_permit, lock_physical_admission, release_permit,
@@ -14,13 +14,21 @@ use super::{
     StoreError, database_now, finish_owned_attempt, next_event_sequence, notify_changed,
     partial_result, result_payload, validate_authority, verify_lease,
 };
+use crate::app::llm::chat_proxy::{
+    ExternalProtocol, NATIVE_RESPONSES_DOCUMENT, is_responses_stream_request, protocol_request,
+};
 
 mod codex_retry;
 mod decision;
 mod embedding;
+mod incident;
 mod output_retry;
+mod personal_audio;
 mod profile_fallback;
+mod responses;
 mod retry;
+pub(crate) mod voice;
+pub(crate) mod specialist;
 pub(crate) use decision::{DecisionTrace, DecisionUnavailableReason};
 pub(crate) use output_retry::{OutputRetryDecision, OutputRetryTicket};
 pub(crate) use profile_fallback::ProfileFallbackReason;
@@ -35,8 +43,8 @@ pub(crate) struct CallAdmission<'a> {
     pub provider_code: Option<&'a str>,
     pub model: &'a str,
     pub run_id: Uuid,
-    pub task_id: Option<Uuid>,
-    pub task_attempt_id: Option<Uuid>,
+    pub work_id: Option<Uuid>,
+    pub work_attempt_id: Option<Uuid>,
     pub conversation_round_id: Option<Uuid>,
     pub deep_session_id: Option<Uuid>,
     pub deep_submission_id: Option<Uuid>,
@@ -307,6 +315,25 @@ impl InferenceStore {
             cancelled,
         )
         .await?;
+        if is_external_responses(&operation.request, &operation.authority()?)
+            && result.success
+            && !cancelled
+            && let Some(document) = result.metadata.get(NATIVE_RESPONSES_DOCUMENT)
+            && let Some(upstream) = trace_field(document, "id", 300)?
+        {
+            let model = document["model"].as_str().filter(|model| {
+                !model.is_empty() && !model.contains('\0') && model.chars().count() <= 300
+            });
+            sqlx::query(
+                "UPDATE public.llm_calls SET upstream_request_id=$2,
+                         effective_model=COALESCE($3,effective_model) WHERE id=$1",
+            )
+            .bind(call_id)
+            .bind(upstream)
+            .bind(model)
+            .execute(&mut **transaction)
+            .await?;
+        }
         finish_owned_attempt(transaction, &operation, &attempt, result, interrupted).await
     }
 
@@ -421,8 +448,8 @@ async fn admit_owned_call(
     if admission.codex.is_some()
         && (!authority.authenticated_direct
             || operation.request["origin"]["kind"] != "standalone"
-            || admission.task_id.is_some()
-            || admission.task_attempt_id.is_some()
+            || admission.work_id.is_some()
+            || admission.work_attempt_id.is_some()
             || admission.conversation_round_id.is_some()
             || admission.deep_session_id.is_some()
             || admission.deep_submission_id.is_some())
@@ -455,9 +482,30 @@ async fn admit_owned_call(
         request,
         admission,
         started_at,
-        true,
+        !is_external_responses(request, &authority)
+            || is_external_responses_streaming(request, &authority),
     )
     .await
+}
+
+fn is_external_responses(request: &Value, authority: &InferenceAuthority) -> bool {
+    authority.authenticated_direct
+        && request["origin"]["kind"] == "standalone"
+        && request["output"]["kind"] == "text"
+        && matches!(protocol_request(&request["api_request"]), Some(ExternalProtocol::Responses | ExternalProtocol::Compact))
+}
+
+pub(super) fn is_external_compaction(request: &Value, authority: &InferenceAuthority) -> bool {
+    is_external_responses(request, authority)
+        && protocol_request(&request["api_request"]) == Some(ExternalProtocol::Compact)
+}
+
+pub(super) fn is_external_responses_streaming(
+    request: &Value,
+    authority: &InferenceAuthority,
+) -> bool {
+    is_external_responses(request, authority)
+        && is_responses_stream_request(&request["api_request"])
 }
 
 async fn follows_protocol_rejection(
@@ -526,6 +574,11 @@ async fn insert_physical_call(
     let system_prompt = request["system_prompt"].as_str().unwrap_or("");
     let request_messages = request.get("history").cloned().unwrap_or_else(|| json!([]));
     let correlation_ref = trace_field(request, "correlation_ref", 300)?;
+    let requested_model = if is_external_responses(request, authority) {
+        trace_field(&request["api_request"], "requested_model", 300)?.unwrap_or(admission.model)
+    } else {
+        admission.model
+    };
     let reasoning_effort = trace_field(request, "reasoning_effort", 20)?.or(trace_field(
         &request["parameters"],
         "reasoning_effort",
@@ -533,25 +586,26 @@ async fn insert_physical_call(
     )?);
     sqlx::query(
         "INSERT INTO llm_calls (
-            id,inference_attempt_id,deep_session_id,deep_submission_id,task_id,task_attempt_id,
+            id,inference_attempt_id,deep_session_id,deep_submission_id,work_id,work_attempt_id,
             agent_run_id,conversation_round_id,requester_user_id,user_id,api_token_label,purpose,
             agent_id,llm_id,provider_name,provider_code,requested_model,effective_model,status,stream,
             request_messages,prompt,system_prompt,response_text,reasoning,tool_calls,usage,
             input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,
             reasoning_tokens,started_at,duration,created_at,updated_at,correlation_ref,reasoning_effort,is_subscription
          ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$15,$16,$16,'running',$24,
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$15,$25,$16,'running',$24,
             $17,$18,$19,'','','[]','{}',0,0,0,0,0,0,$20,0,$20,$20,$21,$22,$23
          )",
     )
     .bind(call_id).bind(lease.map(|lease| lease.attempt_id)).bind(admission.deep_session_id).bind(admission.deep_submission_id)
-    .bind(admission.task_id).bind(admission.task_attempt_id).bind(admission.run_id)
+    .bind(admission.work_id).bind(admission.work_attempt_id).bind(admission.run_id)
     .bind(admission.conversation_round_id).bind(authority.requester_user_id).bind(authority.api_token_label.as_deref())
     .bind(admission.purpose).bind(admission.agent_id).bind(admission.llm_id).bind(admission.provider_name)
     .bind(admission.provider_code).bind(admission.model).bind(request_messages).bind(prompt).bind(system_prompt).bind(started_at)
     .bind(correlation_ref).bind(reasoning_effort)
     .bind(admission.codex.is_some_and(CodexAdmission::is_subscription))
     .bind(stream)
+    .bind(requested_model)
     .execute(&mut *connection).await?;
     insert_permit(
         connection,
@@ -571,6 +625,7 @@ async fn insert_physical_call(
         payload,
     )
     .await?;
+    notify_llm_call(connection, call_id).await?;
     Ok(call_id)
 }
 
@@ -691,6 +746,10 @@ async fn finish_call_in(
     )
     .await?;
     release_permit(connection, call_id).await?;
+    if status == "failed" {
+        incident::capture_failure(connection, call_id).await;
+    }
+    notify_llm_call(connection, call_id).await?;
     Ok(())
 }
 
@@ -875,6 +934,7 @@ async fn close_physical_call(
         )
         .await?;
     }
+    notify_llm_call(connection, id).await?;
     Ok(())
 }
 

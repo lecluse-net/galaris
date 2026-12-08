@@ -15,7 +15,7 @@ use crate::{
     app::{
         agent::dialogue::{human_dialogue_scope, lock_human_dialogue_for_role},
         conversation::{
-            deep_text_admission, task_command::admission as task_admission,
+            deep_text_admission, work_command::admission as work_admission,
             text_admission::TextRejection,
         },
         messenger::{
@@ -224,11 +224,11 @@ async fn commands(
         if !deep_enabled
             && let Some(language) = lock_chat_grant(&mut db, &actor, SEND).await?
             && language.as_deref().and_then(language_code) != Some("zh")
-            && task_admission::ready(&mut db, &target, encryption)
+            && work_admission::ready(&mut db, &target, encryption)
                 .await
                 .map_err(command_error)?
         {
-            commands.push("task");
+            commands.push("work");
         }
         if deep_text_admission::command_available(
             &mut db,

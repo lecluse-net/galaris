@@ -49,6 +49,14 @@ pub(crate) async fn lock_connection(
 }
 
 impl DirectConnection {
+    pub(crate) fn connection_id(&self) -> i32 {
+        self.connection_id
+    }
+
+    pub(crate) fn service_id(&self) -> i32 {
+        self.service_id
+    }
+
     /// Create both canonical identities as needed and write the room with its
     /// exact participants. The caller has already authorized the dialogue.
     pub(crate) async fn create(

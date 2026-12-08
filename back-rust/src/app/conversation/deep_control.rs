@@ -70,7 +70,7 @@ struct Failure {
 #[serde(rename_all = "snake_case")]
 enum FailureCode {
     Skills,
-    SkillsTaskRequired,
+    SkillsWorkRequired,
     Access,
     Http,
     Configuration,
@@ -275,7 +275,10 @@ pub(crate) async fn stop(
                 coalesce(
                     s.target#>'{metadata,rust_native_text}' = 'true'::jsonb
                     AND s.driver_code IN ('internal', 'claude_embedded')
-                    AND s.workspace_id IS NULL AND NOT s.workspace_bound AND NOT s.fork_pending,
+                    AND NOT s.fork_pending
+                    AND ((s.workspace_id IS NULL AND NOT s.workspace_bound)
+                         OR (s.driver_code='claude_embedded' AND s.workspace_bound
+                             AND s.workspace_id IS NOT NULL AND s.target#>'{metadata,rust_checkout}' IS NOT NULL)),
                     false
                 ) AS native_text,
                 d.response_message_id IS NOT NULL OR EXISTS (

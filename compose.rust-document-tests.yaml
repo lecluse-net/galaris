@@ -1,0 +1,6 @@
+services:
+    backend:
+        environment:
+            GALARIS_FILE_ROOT: /run/galaris-document-fixtures
+        tmpfs:
+            - /run/galaris-document-fixtures:size=16m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec

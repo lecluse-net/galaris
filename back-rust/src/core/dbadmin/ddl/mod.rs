@@ -10,6 +10,7 @@ mod column_options;
 mod composite;
 mod conversion;
 mod default_access;
+pub(super) mod definition_changes;
 mod directory;
 mod domain;
 mod enums;
@@ -994,6 +995,27 @@ mod tests {
 impl Schema {
     pub(super) fn enum_labels(&self, name: &str) -> Option<&[String]> {
         self.enums.get(name).map(|definition| definition.values.as_slice())
+    }
+
+    fn model_constraint_alias(
+        &self,
+        target: &Self,
+        desired: &Object,
+        matched: &BTreeSet<String>,
+    ) -> Option<(&String, &Object)> {
+        if !desired.is_constraint() {
+            return None;
+        }
+        // A PostgreSQL-generated name can differ from the model while the
+        // existing constraint implements exactly the declared definition.
+        self.objects.iter().find(|(key, actual)| {
+            !matched.contains(*key)
+                && !target.objects.contains_key(*key)
+                && desired.kind == actual.kind
+                && desired.parent == actual.parent
+                && desired.parent_schema == actual.parent_schema
+                && desired.same_definition(actual)
+        })
     }
 
     fn shell_type(&self, name: &str) -> Option<&Object> {

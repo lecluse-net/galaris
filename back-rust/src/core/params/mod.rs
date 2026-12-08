@@ -3,24 +3,72 @@ mod definitions;
 pub mod models;
 pub mod privileges;
 mod routes;
+// The Chat Web Push transport does not yet invoke the identity port.
+#[allow(dead_code)]
+pub(crate) mod web_push;
 
-use sqlx::{PgConnection, PgPool};
+use std::{borrow::Cow, collections::BTreeMap};
+
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::core::dbadmin::DbAdminError;
 use crypto::Encryption;
+pub(crate) use definitions::{
+    WORK_BUDGET_NAMES, WORK_BUDGET_SHARE_GOAL, WORK_ROOT_MAX_COST, WORK_ROOT_MAX_SECONDS,
+    WORK_ROOT_MAX_TOKENS, WORK_ROOT_RESERVE_COST, WORK_ROOT_RESERVE_TOKENS,
+};
 pub use routes::routes;
 
 pub const AUTH_SECRET_KEY: &str = "AUTH_SECRET_KEY";
 pub const ALLOW_USER_REGISTRATION: &str = "ALLOW_USER_REGISTRATION";
 
+fn is_dev() -> bool {
+    std::env::var("APP_ENV").as_deref() == Ok("dev")
+}
+
 pub async fn stored_value(pool: &PgPool, name: &str) -> Result<Option<String>, sqlx::Error> {
+    stored_value_in(pool, name).await
+}
+
+pub(crate) async fn stored_value_in<'e>(
+    database: impl PgExecutor<'e>,
+    name: &str,
+) -> Result<Option<String>, sqlx::Error> {
     Ok(
-        sqlx::query_scalar::<_, Option<String>>("SELECT value FROM params WHERE name = $1")
+        sqlx::query_scalar::<_, Option<String>>("SELECT value FROM public.params WHERE name = $1")
             .bind(name)
-            .fetch_optional(pool)
+            .fetch_optional(database)
             .await?
             .flatten(),
     )
+}
+
+pub(crate) async fn stored_values_in<'e>(
+    database: impl PgExecutor<'e>,
+    names: &[&str],
+) -> Result<BTreeMap<String, Option<String>>, sqlx::Error> {
+    Ok(sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT name, value FROM public.params WHERE name = ANY($1)",
+    )
+    .bind(names)
+    .fetch_all(database)
+    .await?
+    .into_iter()
+    .collect())
+}
+
+/// Old administrable values could be stored as plaintext. Authenticated
+/// envelopes are decoded, and unverified envelopes must never become credentials.
+/// Internal secrets deliberately do not use this fallback.
+pub(crate) fn reveal_managed_secret<'a>(
+    encryption: &Encryption,
+    stored: &'a str,
+) -> Result<Cow<'a, str>, &'static str> {
+    match encryption.decrypt(stored) {
+        Ok(value) => Ok(Cow::Owned(value)),
+        Err(error) if crypto::looks_encrypted(stored) => Err(error),
+        Err(_) => Ok(Cow::Borrowed(stored)),
+    }
 }
 
 pub async fn auth_key(pool: &PgPool, encryption: &Encryption) -> Result<String, DbAdminError> {
@@ -101,12 +149,67 @@ pub async fn seed_defaults(
             reveal_auth_key(current.as_deref(), encryption)?;
         }
     }
-    for parameter in definitions::PARAMETERS {
+    merge_catalogue(connection, encryption).await?;
+    Ok(())
+}
+
+async fn merge_catalogue(
+    connection: &mut PgConnection,
+    encryption: &Encryption,
+) -> Result<(), DbAdminError> {
+    let catalogue = definitions::catalogue();
+    let names = catalogue
+        .iter()
+        .map(|parameter| parameter.name.as_str())
+        .collect::<Vec<_>>();
+    let existing = stored_values_in(&mut *connection, &names).await?;
+    let development = is_dev();
+    for parameter in catalogue {
+        if matches!(
+            parameter.name.as_str(),
+            AUTH_SECRET_KEY | web_push::KEY_NAME
+        ) {
+            // Dedicated identities must not be synthesized or reset as normal
+            // settings. The Web Push transport still needs its native lifecycle.
+            continue;
+        }
+        let current_digest = parameter.prompt_digest();
+        if existing.contains_key(&parameter.name) {
+            if let Some(digest) = current_digest {
+                sqlx::query(
+                    "UPDATE public.params SET default_digest = $2
+                    WHERE name = $1 AND (value IS NULL OR default_digest IS NULL)
+                      AND default_digest IS DISTINCT FROM $2",
+                )
+                .bind(&parameter.name)
+                .bind(digest)
+                .execute(&mut *connection)
+                .await?;
+            }
+            continue;
+        }
+        let legacy = parameter
+            .legacy_environment
+            .then(|| std::env::var(&parameter.name).ok())
+            .flatten()
+            .filter(|value| !value.trim().is_empty());
+        let value = parameter
+            .normalize(legacy.or_else(|| parameter.default.clone()), development)
+            .map_err(DbAdminError::Message)?
+            .map(|value| {
+                if parameter.secret {
+                    encryption.encrypt(&value)
+                } else {
+                    value
+                }
+            });
         sqlx::query(
-            "INSERT INTO params(name, value) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
+            "INSERT INTO public.params(name, value, default_digest) VALUES ($1, $2, $3)
+            ON CONFLICT (name) DO NOTHING",
         )
-        .bind(parameter.name)
-        .bind(parameter.default)
+        .bind(&parameter.name)
+        .bind(value)
+        .bind(current_digest)
         .execute(&mut *connection)
         .await?;
     }

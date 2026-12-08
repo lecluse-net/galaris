@@ -19,8 +19,11 @@ pub(crate) enum InferenceOrigin {
         session_id: Uuid,
         submission_id: Uuid,
     },
-    Task {
-        task_id: Uuid,
+    // Frozen v1 run requests can predate the Work rename. Only the reader is compatible.
+    #[serde(alias = "task")]
+    Work {
+        #[serde(alias = "task_id")]
+        work_id: Uuid,
         attempt_id: Uuid,
     },
 }
@@ -270,7 +273,8 @@ pub(crate) type DriverStream = BoxStream<'static, Result<DriverEvent, InferenceE
 pub(crate) type AgentStream = BoxStream<'static, AgentEvent>;
 
 pub(crate) trait InferenceDriver: Send + Sync {
-    /// The driver yields its terminal event only once the provider's final outcome is known.
+    /// Yield one completion once the provider's final outcome is known, then end the adapter stream.
+    /// The facade rejects late events and bounds the wait for the adapter to close.
     fn stream(&self, request: InferenceRequest) -> DriverStream;
 }
 
@@ -324,3 +328,23 @@ impl fmt::Display for InferenceError {
 }
 
 impl Error for InferenceError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn historical_task_origin_deserializes_and_writes_only_the_work_wire() {
+        let work_id = Uuid::new_v4();
+        let attempt_id = Uuid::new_v4();
+        let historical = json!({"kind":"task", "task_id":work_id, "attempt_id":attempt_id});
+        let canonical = json!({"kind":"work", "work_id":work_id, "attempt_id":attempt_id});
+        let origin = serde_json::from_value::<InferenceOrigin>(historical).unwrap();
+        assert_eq!(origin, InferenceOrigin::Work { work_id, attempt_id });
+        assert_eq!(serde_json::to_value(origin).unwrap(), canonical);
+        assert!(serde_json::from_value::<InferenceOrigin>(json!({
+            "kind":"work", "task_id":work_id, "work_id":Uuid::new_v4(), "attempt_id":attempt_id,
+        })).is_err());
+    }
+}

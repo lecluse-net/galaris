@@ -1,5 +1,7 @@
 """Compare the active PostgreSQL schemas independently converged by both DbAdmin runtimes."""
 
+import re
+
 import asyncpg
 
 
@@ -72,8 +74,36 @@ async def read(db: asyncpg.Connection) -> Inventory:
         return {label: {tuple(row) for row in await db.fetch(query)} for label, query in QUERIES.items()}
 
 
+def project_legacy_work(inventory: Inventory) -> Inventory:
+    """Compare the pre-rename Python reference using the canonical Work names."""
+    if ("tasks",) not in inventory["tables"] or ("work",) in inventory["tables"]:
+        return inventory
+
+    exceptions = {
+        "ix_tasks_agent_recent": "ix_work_items_agent_recent",
+        "ix_tasks_recent": "ix_work_items_recent",
+        "lab_tasks": "lab_work_items",
+        "taskstatus": "workstatus",
+    }
+    exact_names = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(exceptions) + r")(?![A-Za-z0-9])")
+    domain_names = re.compile(r"(?<![A-Za-z0-9])(?:tasks?|TASK)(?![A-Za-z0-9])")
+
+    def project_value(value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        value = exact_names.sub(lambda match: exceptions[match[0]], value)
+        return domain_names.sub(lambda match: "WORK" if match[0] == "TASK" else "work", value)
+
+    projected = {}
+    for label, rows in inventory.items():
+        renamed = {tuple(map(project_value, row)) for row in rows}
+        assert len(renamed) == len(rows), f"Conflicting legacy Work names in PostgreSQL {label}"
+        projected[label] = renamed
+    return projected
+
+
 def compare(python: Inventory, rust: Inventory) -> None:
-    for label, expected in python.items():
+    for label, expected in project_legacy_work(python).items():
         actual = rust[label]
         assert expected == actual, (
             f"Public PostgreSQL {label} differ",

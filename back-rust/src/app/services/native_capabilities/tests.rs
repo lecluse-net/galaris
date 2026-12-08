@@ -1,0 +1,144 @@
+use super::*;
+
+#[test]
+fn native_directory_and_documentation_are_declared_on_their_exact_services() {
+    let codes = ["agent", "galaris", "file_sharing", "synthetic"];
+    for (name, owner) in [
+        (TEAM_LIST.name, "agent"),
+        (AGENT_LIST.name, "agent"),
+        (DocumentationTool::Catalogue.name(), "galaris"),
+        (DocumentationTool::Search.name(), "galaris"),
+        (FILE_READ.name, "file_sharing"),
+    ] {
+        let declared_for: Vec<_> = codes.into_iter()
+            .filter(|code| for_service(code, false).any(|tool| tool.name == name))
+            .collect();
+        assert_eq!(declared_for, [owner]);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_documentation_capabilities_recheck_the_same_active_account_and_both_permissions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let settings = crate::core::settings::Settings::from_env()?;
+    assert_eq!(settings.app_env, "test");
+    assert_eq!(settings.database.name, "rust_test");
+    let pool = crate::core::database::pool(&settings.database);
+    let mut tx = pool.begin().await?;
+    let agent = fixture_agent(&mut tx).await?;
+    let service = fixture_service(&mut tx, "galaris").await?;
+    assert_eq!(documentation_access(&mut tx, agent, DocumentationTool::Catalogue).await, Err(InferenceError::Forbidden));
+    let connection = fixture_account(&mut tx, service, agent).await?;
+    for tool in [DocumentationTool::Catalogue, DocumentationTool::Search] {
+        capabilities::write(&mut tx, connection, service, tool.declaration().capability(),
+            capabilities::Level::Service { inherit_connection: true }, State::Default).await
+            .expect("reset synthetic service policies in the test transaction");
+    }
+    documentation_access(&mut tx, agent, DocumentationTool::Search).await?;
+    capabilities::write(&mut tx, connection, service, DocumentationTool::Search.declaration().capability(),
+        capabilities::Level::Connection, State::Ask).await.expect("remember a local Ask");
+    documentation_access(&mut tx, agent, DocumentationTool::Catalogue).await?;
+    assert_eq!(documentation_access(&mut tx, agent, DocumentationTool::Search).await, Err(InferenceError::Forbidden));
+    capabilities::write(&mut tx, connection, service, DocumentationTool::Search.declaration().capability(),
+        capabilities::Level::Connection, State::Enabled).await.expect("enable search locally");
+    capabilities::write(&mut tx, connection, service, DocumentationTool::Catalogue.declaration().capability(),
+        capabilities::Level::Service { inherit_connection: false }, State::Disabled).await.expect("disable the catalogue globally");
+    assert_eq!(documentation_access(&mut tx, agent, DocumentationTool::Search).await, Err(InferenceError::Forbidden));
+    capabilities::write(&mut tx, connection, service, DocumentationTool::Catalogue.declaration().capability(),
+        capabilities::Level::Connection, State::Enabled).await.expect("restore the local override");
+    documentation_access(&mut tx, agent, DocumentationTool::Search).await?;
+    sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
+        .bind(connection).execute(&mut *tx).await?;
+    assert_eq!(documentation_access(&mut tx, agent, DocumentationTool::Catalogue).await, Err(InferenceError::Forbidden));
+    tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_documentation_file_read_requires_both_live_permissions_but_not_search()
+-> Result<(), Box<dyn std::error::Error>> {
+    let settings = crate::core::settings::Settings::from_env()?;
+    assert_eq!(settings.app_env, "test");
+    assert_eq!(settings.database.name, "rust_test");
+    let pool = crate::core::database::pool(&settings.database);
+    let mut tx = pool.begin().await?;
+    let agent = fixture_agent(&mut tx).await?;
+    let galaris = fixture_service(&mut tx, "galaris").await?;
+    let file_sharing = fixture_service(&mut tx, "file_sharing").await?;
+    let catalogue = fixture_account(&mut tx, galaris, agent).await?;
+    let catalogue_tool = DocumentationTool::Catalogue.declaration();
+    set_local(&mut tx, galaris, catalogue, catalogue_tool, State::Enabled).await;
+    set_local(&mut tx, galaris, catalogue, DocumentationTool::Search.declaration(), State::Disabled).await;
+    assert_eq!(documentation_file_read_access(&mut tx, agent).await, Err(InferenceError::Forbidden));
+
+    let file = fixture_account(&mut tx, file_sharing, agent).await?;
+    set_local(&mut tx, file_sharing, file, &FILE_READ, State::Enabled).await;
+    documentation_file_read_access(&mut tx, agent).await?;
+    assert_eq!(documentation_access(&mut tx, agent, DocumentationTool::Search).await, Err(InferenceError::Forbidden));
+
+    for (service, connection, tool) in [(galaris, catalogue, catalogue_tool), (file_sharing, file, &FILE_READ)] {
+        for state in [State::Ask, State::Disabled] {
+            set_local(&mut tx, service, connection, tool, state).await;
+            assert_eq!(documentation_file_read_access(&mut tx, agent).await, Err(InferenceError::Forbidden));
+        }
+        set_local(&mut tx, service, connection, tool, State::Enabled).await;
+        documentation_file_read_access(&mut tx, agent).await?;
+        for active in [false, true] {
+            sqlx::query("UPDATE public.connections SET active=$2 WHERE id=$1")
+                .bind(connection).bind(active).execute(&mut *tx).await?;
+            if active {
+                documentation_file_read_access(&mut tx, agent).await?;
+            } else {
+                assert_eq!(documentation_file_read_access(&mut tx, agent).await, Err(InferenceError::Forbidden));
+            }
+        }
+    }
+    tx.rollback().await?;
+    Ok(())
+}
+
+async fn fixture_agent(tx: &mut Transaction<'_, Postgres>) -> Result<i32, sqlx::Error> {
+    let marker = uuid::Uuid::new_v4().simple().to_string();
+    sqlx::query_scalar(
+        "WITH owner AS (
+            INSERT INTO public.users (email,hashed_password,is_active)
+            VALUES ($1,'synthetic',true) RETURNING id
+        ), title AS (
+            INSERT INTO public.titles (label,gender) VALUES ('Fixture','N') RETURNING id
+        )
+        INSERT INTO public.agents (code,user_id,title_id,first_name,last_name)
+        SELECT $2,owner.id,title.id,'Fixture','Documentation' FROM owner,title RETURNING id",
+    )
+    .bind(format!("docs-{marker}@example.invalid"))
+    .bind(format!("docs-{marker}"))
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn fixture_service(tx: &mut Transaction<'_, Postgres>, code: &str) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO public.services (code,label,description,connection_schema)
+         VALUES ($1,'Fixture documentation source','','{}') ON CONFLICT (code) DO UPDATE SET code=EXCLUDED.code
+         RETURNING id",
+    )
+    .bind(code)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn fixture_account(tx: &mut Transaction<'_, Postgres>, service: i32, agent: i32) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO public.connections (service_id,agent_id,active) VALUES ($1,$2,true) RETURNING id",
+    )
+    .bind(service)
+    .bind(agent)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn set_local(tx: &mut Transaction<'_, Postgres>, service: i32, connection: i32, tool: &Tool, state: State) {
+    capabilities::write(tx, connection, service, tool.capability(), capabilities::Level::Connection, state)
+        .await.expect("set the exact account policy");
+}

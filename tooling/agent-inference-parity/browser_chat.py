@@ -23,7 +23,7 @@ FALLBACK_PROMPT = "Merci de calculer trois plus trois."
 FALLBACK_FRAGMENTS = ("Six", " exactement.")
 
 
-async def seed(db: asyncpg.Connection, url: str, encrypted_key: str) -> None:
+async def seed(db: asyncpg.Connection, url: str, encrypted_key: str, *, rust: bool) -> None:
     # Keep background memory indexing outside this single-inference corpus.
     await db.execute("UPDATE llm_profiles SET vector_llm_id=NULL WHERE vector_llm_id IS NOT NULL")
     user = await db.fetchval(
@@ -77,8 +77,9 @@ async def seed(db: asyncpg.Connection, url: str, encrypted_key: str) -> None:
     )
     # A provider failover is one logical request, even though it uses two physical calls.
     await db.execute(
-        """INSERT INTO params(name,value) VALUES('TASK_AGENT_MAX_REQUESTS','1')
-           ON CONFLICT(name) DO UPDATE SET value=excluded.value"""
+        """INSERT INTO params(name,value) VALUES($1,'1')
+           ON CONFLICT(name) DO UPDATE SET value=excluded.value""",
+        "WORK_AGENT_MAX_REQUESTS" if rust else "TASK_AGENT_MAX_REQUESTS",
     )
     await db.execute(
         """INSERT INTO services(code,label,description,connection_schema,messenger_config)
@@ -147,7 +148,7 @@ def exercise(
     message_key = str(uuid4())
     response = client.post(messages, json={
         "client_message_id": message_key, "text": prompt, "language": "fr",
-        "text_format": "composer", "expected_deep": False, "task_requested": False,
+        "text_format": "composer", "expected_deep": False,
     })
     assert response.status_code == 201, response.text
     sent = response.json()
@@ -203,9 +204,10 @@ async def verify_fallback_journal(
     db: asyncpg.Connection, round_id: UUID, agent_id: int, user_id: int, *,
     rust: bool, input_tokens: int, output_tokens: int,
 ) -> None:
+    work_column = "work_id" if rust else "task_id"
     primary, secondary = await db.fetch(
-        """SELECT c.effective_model,c.status,c.stream,c.llm_id,c.purpose,c.agent_run_id,
-                  c.agent_id,c.requester_user_id,c.user_id,c.task_id,c.deep_submission_id,
+        f"""SELECT c.effective_model,c.status,c.stream,c.llm_id,c.purpose,c.agent_run_id,
+                  c.agent_id,c.requester_user_id,c.user_id,c.{work_column} AS work_id,c.deep_submission_id,
                   c.fallback_profile_id,c.fallback_from_llm_id,c.cost
            FROM llm_calls c WHERE c.conversation_round_id=$1 ORDER BY c.started_at,c.id""",
         round_id,
@@ -232,7 +234,7 @@ async def verify_fallback_journal(
         assert (call["agent_id"], call["requester_user_id"], call["user_id"]) == (
             agent_id, requester_id, user_id,
         ), call
-        assert (call["agent_run_id"], call["task_id"], call["deep_submission_id"]) == (
+        assert (call["agent_run_id"], call["work_id"], call["deep_submission_id"]) == (
             round_id, None, None,
         ), call
         assert call["fallback_profile_id"] == route["fallback_profile"], call

@@ -4,14 +4,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
 
-use crate::app::agent::{contracts::InferenceError, directory as agent_directory};
+use crate::app::{
+    agent::{contracts::InferenceError, directory as agent_directory},
+    connection::capabilities::{Capability, Kind, State},
+};
+
+use super::native_capabilities::{self, lock_active_manager};
+pub(crate) use super::native_capabilities::lock_internal_execute;
 
 pub(crate) mod approval;
 pub(crate) mod members;
 
-pub(crate) const NAME: &str = "team_list";
+pub(crate) const NAME: &str = native_capabilities::TEAM_LIST.name;
 pub(crate) const WIRE_NAME: &str = "mcp__galaris__team_list";
-pub(crate) const DESCRIPTION: &str = "Discover shared teams, including empty teams, with IDs, name and description previews, and counts of active humans and non-deleted agents. Search matches a literal case-insensitive substring. Follow next_offset until null, preserving the search.";
+pub(crate) const DESCRIPTION: &str = native_capabilities::TEAM_LIST.description;
 const MAX_PAGE_CHARS: usize = 4_000;
 pub(crate) const TEAM_NOT_FOUND_MESSAGE: &str =
     "Team not found; refresh team_list and select a current team ID";
@@ -58,7 +64,7 @@ impl DirectoryRead {
         match self {
             Self::List => NAME,
             Self::Members => "team_members",
-            Self::Agents => "agent_list",
+            Self::Agents => native_capabilities::AGENT_LIST.name,
         }
     }
 
@@ -76,9 +82,7 @@ impl DirectoryRead {
             Self::Members => {
                 "List one active team's users and non-deleted agents by team_id. The pair (kind, id) identifies a member. Filter by kind or a literal case-insensitive name substring. Follow next_offset until null, preserving the team and filters. Human account details are excluded and discovery grants no contact or management rights."
             }
-            Self::Agents => {
-                "List Galaris agents in compact JSON pages with ID, profile URI, photo avatar_uri (null if absent), code, name and job title. Optionally filter by team_id or exact team_name (case-insensitive); both filters intersect. Follow next_offset until null, preserving the same team filters. A page may contain fewer than limit entries to stay bounded."
-            }
+            Self::Agents => native_capabilities::AGENT_LIST.description,
         }
     }
 
@@ -233,70 +237,39 @@ pub(crate) async fn lock_policy_for(
     agent_id: i32,
     read: DirectoryRead,
 ) -> Result<(PolicyScope, PolicyMode, PolicySource), InferenceError> {
-    // The configuration writers lock the parent Service before changing a
-    // connection or a function override. Read overrides after taking that lock,
-    // including when either override row did not yet exist.
-    let service_id = sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.services WHERE code = 'agent' FOR SHARE",
-    )
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .ok_or(InferenceError::Forbidden)?;
-    let rows = sqlx::query_as::<_, (i32, Option<String>, Option<String>)>(
-        "SELECT connection.id, local.mode, global.mode
-         FROM public.connections connection
-         LEFT JOIN LATERAL (
-            SELECT COALESCE(state, CASE WHEN enabled THEN 'enabled' ELSE 'disabled' END) AS mode
-            FROM public.connection_function_state
-            WHERE connection_id = connection.id AND capability_kind = 'tool' AND function_name = $3
-            FOR SHARE
-         ) local ON true
-         LEFT JOIN LATERAL (
-            SELECT COALESCE(state, CASE WHEN enabled THEN 'enabled' ELSE 'disabled' END) AS mode
-            FROM public.service_function_state
-            WHERE service_id = $2 AND capability_kind = 'tool' AND function_name = $3
-            FOR SHARE
-         ) global ON true
-         WHERE connection.agent_id = $1 AND connection.service_id = $2 AND connection.active
-         ORDER BY connection.id LIMIT 2 FOR SHARE OF connection",
-    )
-    .bind(agent_id)
-    .bind(service_id)
-    .bind(read.name())
-    .fetch_all(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    let [(connection_id, local, global)] = rows.as_slice() else {
-        return Err(InferenceError::Forbidden);
+    let (service_id, connection_id) =
+        native_capabilities::lock_native_account(db, agent_id, "agent").await?;
+    let capability = match read {
+        DirectoryRead::List => native_capabilities::TEAM_LIST.capability(),
+        DirectoryRead::Agents => native_capabilities::AGENT_LIST.capability(),
+        DirectoryRead::Members => Capability {
+            name: read.name(),
+            kind: Kind::Tool,
+            default: State::Enabled,
+            native: true,
+        },
     };
-    let (mode, source) = resolve_policy(local.as_deref(), global.as_deref())?;
+    let current = native_capabilities::policy(db, service_id, connection_id, capability).await?;
+    let mode = match current.effective_state {
+        State::Enabled => PolicyMode::Enabled,
+        State::Ask => PolicyMode::Ask,
+        State::Disabled => PolicyMode::Disabled,
+        State::Default => return Err(InferenceError::Forbidden),
+    };
+    let source = match current.policy_source() {
+        "connection" => PolicySource::Connection,
+        "tool" => PolicySource::Tool,
+        "software" => PolicySource::Software,
+        _ => return Err(InferenceError::Forbidden),
+    };
     Ok((
         PolicyScope {
             service_id,
-            connection_id: *connection_id,
+            connection_id,
         },
         mode,
         source,
     ))
-}
-
-fn resolve_policy(
-    connection: Option<&str>,
-    service: Option<&str>,
-) -> Result<(PolicyMode, PolicySource), InferenceError> {
-    let (mode, source) = match (connection, service) {
-        (Some(mode), _) => (mode, PolicySource::Connection),
-        (None, Some(mode)) => (mode, PolicySource::Tool),
-        (None, None) => ("enabled", PolicySource::Software),
-    };
-    let mode = match mode {
-        "enabled" => PolicyMode::Enabled,
-        "ask" => PolicyMode::Ask,
-        "disabled" => PolicyMode::Disabled,
-        _ => return Err(InferenceError::Forbidden),
-    };
-    Ok((mode, source))
 }
 
 /// Authorize the directory read through the existing enabled-only path.
@@ -338,51 +311,6 @@ pub(crate) async fn lock_proposal_scope(
     (mode == PolicyMode::Ask)
         .then_some(scope)
         .ok_or(InferenceError::Forbidden)
-}
-
-async fn lock_active_manager(
-    db: &mut Transaction<'_, Postgres>,
-    agent_id: i32,
-) -> Result<(), InferenceError> {
-    let active_manager = sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM public.agents agent
-         JOIN public.users manager ON manager.id = agent.user_id AND manager.is_active
-         WHERE agent.id = $1 AND agent.deleted_at IS NULL
-         FOR SHARE OF agent, manager",
-    )
-    .bind(agent_id)
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    active_manager.map(|_| ()).ok_or(InferenceError::Forbidden)
-}
-
-pub(crate) async fn lock_internal_execute(
-    db: &mut Transaction<'_, Postgres>,
-) -> Result<(), InferenceError> {
-    // Claude's Galaris MCP mount uses the internal tool runtime. Its live
-    // execute policy is independent of the model driver's admission.
-    let runtime_policy = sqlx::query_scalar::<_, Value>(
-        "SELECT policy FROM public.harness_execution_configurations
-         WHERE provider_code = 'internal' AND deleted_at IS NULL FOR SHARE",
-    )
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    if runtime_policy.is_some_and(|policy| {
-        !policy.is_object()
-            || policy.get("disabled_capabilities").is_some_and(|disabled| {
-                disabled.as_array().is_none_or(|capabilities| {
-                    capabilities
-                        .iter()
-                        .any(|name| name.as_str().is_none_or(|name| name == "execute"))
-                })
-            })
-    }) {
-        return Err(InferenceError::Forbidden);
-    }
-
-    Ok(())
 }
 
 #[derive(FromRow)]
@@ -532,30 +460,6 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    #[test]
-    fn team_list_policy_preserves_connection_service_and_default_precedence() {
-        use PolicyMode::*;
-        use PolicySource::*;
-        assert_eq!(resolve_policy(None, None), Ok((Enabled, Software)));
-        assert_eq!(resolve_policy(None, Some("ask")), Ok((Ask, Tool)));
-        assert_eq!(
-            resolve_policy(Some("ask"), Some("disabled")),
-            Ok((Ask, Connection))
-        );
-        assert_eq!(
-            resolve_policy(Some("enabled"), Some("ask")),
-            Ok((Enabled, Connection))
-        );
-        assert_eq!(
-            resolve_policy(Some("disabled"), Some("enabled")),
-            Ok((Disabled, Connection))
-        );
-        assert_eq!(
-            resolve_policy(Some("unknown"), None),
-            Err(InferenceError::Forbidden)
-        );
-    }
-
     #[tokio::test]
     #[ignore = "requires the synchronized disposable Rust integration database"]
     async fn postgres_team_list_policy_is_locked_and_ask_does_not_authorize()
@@ -632,6 +536,23 @@ mod tests {
             Some("55P03")
         );
         observer.rollback().await?;
+
+        use crate::app::connection::capabilities::{Level, write};
+        let declaration = native_capabilities::TEAM_LIST.capability();
+        let scope = PolicyScope { service_id: service, connection_id: connection };
+        for (global, local, expected_mode, expected_source) in [
+            (State::Default, State::Default, PolicyMode::Enabled, PolicySource::Software),
+            (State::Ask, State::Default, PolicyMode::Ask, PolicySource::Tool),
+            (State::Disabled, State::Ask, PolicyMode::Ask, PolicySource::Connection),
+            (State::Ask, State::Enabled, PolicyMode::Enabled, PolicySource::Connection),
+            (State::Enabled, State::Disabled, PolicyMode::Disabled, PolicySource::Connection),
+        ] {
+            write(&mut fixture, connection, service, declaration,
+                Level::Service { inherit_connection: false }, global).await.expect("store global team policy");
+            write(&mut fixture, connection, service, declaration,
+                Level::Connection, local).await.expect("store local team policy");
+            assert_eq!(lock_policy(&mut fixture, agent).await?, (scope, expected_mode, expected_source));
+        }
         fixture.rollback().await?;
         Ok(())
     }

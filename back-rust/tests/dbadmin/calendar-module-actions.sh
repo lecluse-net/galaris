@@ -11,6 +11,11 @@ calendar_legacy_dbadmin() {
 calendar_legacy_first=$(calendar_legacy_dbadmin synchronize --mode test)
 [[ "$calendar_legacy_first" == *'"verdict":"converged"'* && "$calendar_legacy_first" != *'"app.calendar.archive_legacy_agendas"'* ]]
 calendar_legacy_database <<'SQL' >/dev/null 2>&1
+ALTER TABLE public.work RENAME TO tasks;
+-- Keep the Python column/index paired with the Task table. A native work_id
+-- pointing at the renamed table is not a historical Memory source.
+ALTER TABLE public.memory_usages RENAME COLUMN work_id TO task_id;
+ALTER INDEX public.ix_memory_usages_work_id RENAME TO ix_memory_usages_task_id;
 DROP TABLE public.calendar_actions, public.calendar_event_exceptions, public.calendar_event_revisions,
     public.calendar_events, public.calendar_occurrences, public.calendar_projection_windows,
     public.calendar_sync_operations, public.calendar_sync_runs, public.calendar_triggers, public.calendar_feeds CASCADE;
@@ -139,7 +144,7 @@ calendar_legacy_feeds=$(calendar_legacy_rows public calendar_feeds)
 calendar_legacy_receipts=$(calendar_legacy_rows public calendar_triggers)
 calendar_legacy_preview=$(calendar_legacy_dbadmin synchronize --mode test --dry-run)
 [[ "$calendar_legacy_preview" == *'"verdict":"converged"'* &&
-   "$calendar_legacy_preview" == *"\"schema_projections\":[\"$calendar_legacy_key\"]"* &&
+   "$calendar_legacy_preview" == *"\"schema_projections\":[\"$calendar_legacy_key\",\"app.work.rename_persisted_domain\"]"* &&
    "$calendar_legacy_preview" != *'"actions":'* ]]
 test "$(calendar_legacy_database -c "SELECT to_regnamespace('dbadmin_calendar_legacy') IS NULL
     AND NOT EXISTS (SELECT FROM public.dbadmin_actions WHERE key='$calendar_legacy_key')")" = t
@@ -198,6 +203,11 @@ INSERT INTO public.tasks (id,agent_id,label,status,ai,cost,data) VALUES
      '{"calendar_trigger_id":"00000000-0000-4000-8000-000000003033","calendar_id":7320,"trigger_kind":"alarm","event":{"uid":"fixture-pending"}}'),
     ('00000000-0000-4000-8000-000000003034',7310,'Fixture retry Calendar Task','ERROR',true,0,
      '{"calendar_trigger_id":"00000000-0000-4000-8000-000000003035","calendar_id":7320,"trigger_kind":"start","event":{"uid":"fixture-retry"}}');
+INSERT INTO public.memory_items(id,owner_agent_id,resource_id,content_hash)
+VALUES ('00000000-0000-4000-8000-000000003037',7310,'calendar-legacy-fixture',repeat('0',64));
+INSERT INTO public.memory_usages(id,item_id,agent_id,task_id,access_kind)
+VALUES ('00000000-0000-4000-8000-000000003038','00000000-0000-4000-8000-000000003037',7310,
+        '9fcd449b-6096-5436-bb96-a601e9483d55','read');
 SQL
 calendar_legacy_receipts=$(calendar_legacy_rows public calendar_triggers)
 calendar_legacy_tasks=$(calendar_legacy_rows public tasks)
@@ -241,7 +251,9 @@ calendar_legacy_upgrade=$(calendar_legacy_dbadmin synchronize --mode test)
    "$calendar_legacy_upgrade" == *"\"key\":\"$calendar_legacy_key\",\"phase\":\"before_expand\",\"status\":\"applied\""* ]]
 test "$(calendar_legacy_rows dbadmin_calendar_legacy calendar_feeds)" = "$calendar_legacy_feeds"
 test "$(calendar_legacy_rows dbadmin_calendar_legacy calendar_triggers)" = "$calendar_legacy_receipts"
-test "$(calendar_legacy_rows public tasks)" = "$calendar_legacy_tasks"
+test "$(calendar_legacy_rows public work)" = "$calendar_legacy_tasks"
+test "$(calendar_legacy_database -c "SELECT work_id FROM public.memory_usages
+    WHERE id='00000000-0000-4000-8000-000000003038'")" = '9fcd449b-6096-5436-bb96-a601e9483d55'
 calendar_legacy_admissions=$(calendar_legacy_database -c "SELECT trigger_id, task_id
     FROM dbadmin_calendar_legacy.calendar_task_admissions ORDER BY trigger_id")
 test "$calendar_legacy_admissions" = $'00000000-0000-4000-8000-000000003033|9fcd449b-6096-5436-bb96-a601e9483d55\n00000000-0000-4000-8000-000000003035|86a701f6-d598-500a-93e7-f4d0dcd11887'
@@ -258,9 +270,11 @@ test "$(calendar_legacy_database -c "SELECT checksum,status,attempts FROM public
 calendar_legacy_second=$(calendar_legacy_dbadmin synchronize --mode test)
 [[ "$calendar_legacy_second" == *'"verdict":"converged"'* && "$calendar_legacy_second" == *'"schema_changed":false'* &&
    "$calendar_legacy_second" != *'"app.calendar.archive_legacy_agendas"'* ]]
-test "$(calendar_legacy_rows public tasks)" = "$calendar_legacy_tasks"
+test "$(calendar_legacy_rows public work)" = "$calendar_legacy_tasks"
+test "$(calendar_legacy_database -c "SELECT work_id FROM public.memory_usages
+    WHERE id='00000000-0000-4000-8000-000000003038'")" = '9fcd449b-6096-5436-bb96-a601e9483d55'
 calendar_legacy_database -c 'DELETE FROM public.calendar_feeds' >/dev/null
-calendar_legacy_database -c "DELETE FROM public.tasks WHERE id IN
+calendar_legacy_database -c "DELETE FROM public.work WHERE id IN
     ('00000000-0000-4000-8000-000000003032','9fcd449b-6096-5436-bb96-a601e9483d55')" >/dev/null
 test "$(calendar_legacy_rows dbadmin_calendar_legacy calendar_feeds)" = "$calendar_legacy_feeds"
 test "$(calendar_legacy_rows dbadmin_calendar_legacy calendar_triggers)" = "$calendar_legacy_receipts"

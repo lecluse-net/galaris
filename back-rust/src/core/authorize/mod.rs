@@ -1,3 +1,7 @@
+mod account_assignments;
+#[cfg(test)]
+mod access_observer_tests;
+mod catalogue_admin;
 mod default_lists;
 pub(crate) mod migration;
 pub mod models;
@@ -11,7 +15,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::get,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 
 use self::privileges::*;
@@ -29,7 +33,12 @@ pub async fn seed_privileges(
         sqlx::query("INSERT INTO privileges (code, display_name) VALUES ($1, $2) ON CONFLICT (code) DO UPDATE SET display_name = EXCLUDED.display_name WHERE privileges.display_name IS DISTINCT FROM EXCLUDED.display_name")
             .bind(code).bind(format!("privilege.{code}")).execute(&mut *connection).await?;
     }
-    sqlx::query("INSERT INTO roles(code, display_name) VALUES ('admin', 'role.admin') ON CONFLICT (code) DO NOTHING").execute(&mut *connection).await?;
+    sqlx::query(
+        "INSERT INTO roles(code,display_name,domain_privileges_initialized_at,functional_isolation_initialized_at)
+         VALUES('admin','role.admin',now(),now()) ON CONFLICT (code) DO NOTHING",
+    )
+    .execute(&mut *connection)
+    .await?;
     sqlx::query("INSERT INTO role_privileges (role_id, privilege_id) SELECT roles.id, privileges.id FROM roles CROSS JOIN privileges WHERE roles.code = 'admin' ON CONFLICT DO NOTHING")
         .execute(&mut *connection).await?;
     default_lists::initialize(connection).await?;
@@ -84,6 +93,10 @@ pub async fn require_any(
     if check_any(pool, actor, codes).await? {
         return Ok(());
     }
+    Err(missing_privileges(headers, codes))
+}
+
+fn missing_privileges(headers: &HeaderMap, codes: &[&str]) -> ApiError {
     let prefix = localized(
         headers,
         ["Missing privilege: ", "Privilège manquant : ", "缺少权限："],
@@ -93,13 +106,66 @@ pub async fn require_any(
         .map(|code| format!("'{code}'"))
         .collect::<Vec<_>>()
         .join(", ");
-    Err(ApiError::new(
-        StatusCode::FORBIDDEN,
-        format!("{prefix}[{required}]"),
-    ))
+    ApiError::new(StatusCode::FORBIDDEN, format!("{prefix}[{required}]"))
 }
 
-#[derive(FromRow, Serialize)]
+pub(crate) async fn lock_administration(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    // Same lock as Python's account and assignment administrator guard.
+    sqlx::query("SELECT pg_advisory_xact_lock(20042655670612::bigint)")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn preserve_administrator(
+    db: &mut PgConnection,
+    user: Option<i32>,
+    assignment: Option<i32>,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
+    lock_administration(db).await?;
+    let would_remove_last: bool = sqlx::query_scalar("WITH admins AS (
+        SELECT (a.user_id IS NOT DISTINCT FROM $1::integer OR a.id IS NOT DISTINCT FROM $2::integer) AS affected
+        FROM assignments a JOIN roles r ON r.id=a.role_id JOIN users u ON u.id=a.user_id
+        WHERE r.code='admin' AND u.is_active AND a.deleted_at IS NULL
+    ) SELECT EXISTS (SELECT FROM admins WHERE affected) AND NOT EXISTS (SELECT FROM admins WHERE NOT affected)")
+        .bind(user).bind(assignment).fetch_one(db).await?;
+    if would_remove_last {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            localized(
+                headers,
+                [
+                    "Keep at least one active administrator before removing this access",
+                    "Conservez au moins un administrateur actif avant de retirer cet accès",
+                    "移除此访问权限前，请保留至少一位处于启用状态的管理员",
+                ],
+            ),
+        ));
+    }
+    Ok(())
+}
+
+async fn admin_write<'a>(
+    pool: &'a PgPool,
+    actor: &Actor,
+    headers: &HeaderMap,
+    privilege: &'static str,
+) -> Result<Transaction<'a, Postgres>, ApiError> {
+    require_any(pool, actor, headers, &[privilege]).await?;
+    let mut tx = pool.begin().await?;
+    lock_administration(&mut tx).await?;
+    crate::core::user::lock_account_sharing(&mut tx).await?;
+    if actor.web_session {
+        actor.lock_web_session(&mut tx, headers).await?;
+    }
+    if !lock_any(&mut tx, actor.user.id, actor.role_id, &[privilege]).await? {
+        return Err(missing_privileges(headers, &[privilege]));
+    }
+    Ok(tx)
+}
+
+#[derive(FromRow, Deserialize, Serialize)]
 struct Privilege {
     id: i32,
     code: String,
@@ -128,6 +194,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/authorize/role-options", get(role_options))
         .route("/api/authorize/roles", get(list_roles))
         .route("/api/authorize/roles/{id}", get(get_role))
+        .merge(account_assignments::routes())
+        .merge(catalogue_admin::routes())
 }
 
 async fn my_privileges(
@@ -217,19 +285,36 @@ async fn get_role(
     headers: HeaderMap,
 ) -> Result<Json<RoleWithPrivileges>, ApiError> {
     require_any(&state.pool, &actor, &headers, &[READ_ROLE, MANAGE_ROLE]).await?;
-    let role = sqlx::query_as("SELECT id, code, display_name FROM roles WHERE id = $1")
+    Ok(Json(role_with_privileges(&state.pool, id, &headers).await?))
+}
+
+async fn role_with_privileges(
+    db: impl PgExecutor<'_>,
+    id: i32,
+    headers: &HeaderMap,
+) -> Result<RoleWithPrivileges, ApiError> {
+    let (id, code, display_name, privileges): (i32, String, Option<String>, sqlx::types::Json<Vec<Privilege>>) = sqlx::query_as(
+        "SELECT r.id, r.code, r.display_name, coalesce((SELECT json_agg(p ORDER BY p.id)
+            FROM role_privileges rp JOIN privileges p ON p.id=rp.privilege_id WHERE rp.role_id=r.id), '[]'::json)
+         FROM roles r WHERE r.id=$1")
         .bind(id)
-        .fetch_optional(&state.pool)
+        .fetch_optional(db)
         .await?
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::NOT_FOUND,
                 localized(
-                    &headers,
+                    headers,
                     ["Role not found", "Rôle introuvable", "未找到角色"],
                 ),
             )
         })?;
-    let privileges = sqlx::query_as("SELECT p.id, p.code, p.display_name, p.privilege_list_id FROM privileges p JOIN role_privileges rp ON p.id = rp.privilege_id WHERE rp.role_id = $1").bind(id).fetch_all(&state.pool).await?;
-    Ok(Json(RoleWithPrivileges { role, privileges }))
+    Ok(RoleWithPrivileges {
+        role: Role {
+            id,
+            code,
+            display_name,
+        },
+        privileges: privileges.0,
+    })
 }

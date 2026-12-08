@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::{
     execution::NATIVE_TEXT_WORKER,
     round_control::{NATIVE_ATTEMPT_FROM, NATIVE_ATTEMPT_WHERE, NATIVE_INPUT_LINKS, STOPPABLE},
-    task_command::PREPARATION_WORKER,
+    work_command::PREPARATION_WORKER,
 };
 use crate::app::agent::contracts::{AIMessage, AIResult, StreamMode};
 
@@ -112,7 +112,7 @@ const CAN_CONTINUE: &str = "CASE WHEN a.inference_admission->>'request_limit' ~ 
     THEN (SELECT count(*) FROM public.llm_calls c
            WHERE c.agent_run_id=r.id AND c.conversation_round_id=r.id AND c.purpose='conversation.text'
              AND c.agent_id::text=i.authority#>>'{origin_claim,agent_id}'
-             AND c.task_id IS NULL AND c.deep_session_id IS NULL
+             AND c.work_id IS NULL AND c.deep_session_id IS NULL
              AND NOT EXISTS (SELECT FROM public.llm_call_events event
                  WHERE event.call_id=c.id AND event.sequence=1 AND event.payload->>'runtime'='rust'
                    AND event.payload#>>'{request,profile_fallback_from_call}' IS NOT NULL))
@@ -518,4 +518,21 @@ async fn public_text(db: &mut Tx<'_>, value: String, limit: i32) -> Result<Strin
         .bind(limit)
         .fetch_one(&mut **db)
         .await
+}
+
+/// Publish only a change hint for a committed round. The HTTP activity reader
+/// remains the source for progress and for the content of private traces.
+pub(crate) async fn notify(
+    db: &mut sqlx::PgConnection,
+    room: Uuid,
+    round: Uuid,
+) -> Result<(), sqlx::Error> {
+    let name = format!("ChatRoom:{room}");
+    crate::core::websocket::notify(
+        db,
+        "chat.activity",
+        Some(&name),
+        json!({"room_id":room, "round_id":round}),
+    )
+    .await
 }

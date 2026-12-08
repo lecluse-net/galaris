@@ -10,10 +10,12 @@ RUN npm ci
 # Accept build args for Vite environment variables
 ARG VITE_APP_ENV=prod
 ARG VITE_APP_NAME
+ARG VITE_BACK_MODE=python
 ARG GALARIS_BUILD_VERSION=unknown
 ENV GALARIS_BUILD_VERSION=${GALARIS_BUILD_VERSION}
 ENV VITE_APP_ENV=${VITE_APP_ENV}
 ENV VITE_APP_NAME=${VITE_APP_NAME}
+ENV VITE_BACK_MODE=${VITE_BACK_MODE}
 
 # Change ownership to node user (UID 1000)
 RUN chown -R node:node /app
@@ -34,10 +36,12 @@ COPY . .
 # Accept build args for Vite environment variables
 ARG VITE_APP_ENV=prod
 ARG VITE_APP_NAME
+ARG VITE_BACK_MODE=python
 ARG GALARIS_BUILD_VERSION=unknown
 ENV GALARIS_BUILD_VERSION=${GALARIS_BUILD_VERSION}
 ENV VITE_APP_ENV=${VITE_APP_ENV}
 ENV VITE_APP_NAME=${VITE_APP_NAME}
+ENV VITE_BACK_MODE=${VITE_BACK_MODE}
 RUN npm run build
 
 # Production stage

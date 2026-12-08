@@ -116,6 +116,7 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
             reply: None,
             language: "en",
             resource_uris: &[],
+            displayed_repository: None,
         },
         None,
     )

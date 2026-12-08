@@ -3,7 +3,7 @@
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::native_history::{VISIBLE_MESSAGES, membership_for_read_marker};
+use super::native_history::{VISIBLE_MESSAGES, membership_for_update};
 
 pub(crate) enum ReadMarker {
     Acknowledged,
@@ -17,7 +17,7 @@ pub(crate) async fn mark_read(
     room_id: Uuid,
     message_id: Option<Uuid>,
 ) -> Result<ReadMarker, sqlx::Error> {
-    let Some(membership) = membership_for_read_marker(db, room_id, viewer).await? else {
+    let Some(membership) = membership_for_update(db, room_id, viewer).await? else {
         return Ok(ReadMarker::RoomDenied);
     };
     let anchor: Option<(Uuid, i64)> = sqlx::query_as(&format!(

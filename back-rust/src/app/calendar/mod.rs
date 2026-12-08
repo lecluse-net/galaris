@@ -1,9 +1,28 @@
 use crate::{core::dbadmin::schema_projection::SchemaProjection, modules::Module};
 
 mod dbadmin;
+mod dispatch;
+mod event_commands;
+mod event_read;
+mod event_store;
+mod execution_read;
+mod feed_commands;
+mod feeds;
+mod ical;
+mod ical_wire;
+mod journal;
 mod legacy_task_admissions;
 mod models;
 mod privileges;
+pub(crate) mod provider_codec;
+mod router;
+mod sync;
+
+pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
+    router::routes()
+}
+pub(crate) use dispatch::serve as serve_dispatch;
+pub(crate) use sync::serve as serve_sync;
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

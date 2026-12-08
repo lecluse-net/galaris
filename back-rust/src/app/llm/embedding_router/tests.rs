@@ -3,7 +3,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use axum::response::{IntoResponse, Response};
+use axum::{
+    extract::OriginalUri,
+    response::{IntoResponse, Response},
+};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -12,6 +15,7 @@ use crate::app::llm::{inference_router::ownership_tests::token, rig::provider_tr
 
 async fn upstream(
     State(calls): State<Arc<AtomicUsize>>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
@@ -27,9 +31,15 @@ async fn upstream(
     assert_eq!(headers["authorization"], "Bearer embedding-fixture-key");
     let vectors = match body["input"][0].as_str().unwrap() {
         "first" => {
+            let model = match uri.path() {
+                "/perplexity/v1/embeddings" => "fixture-perplexity-embed",
+                "/compatibility/v1/embeddings" => "fixture-cohere-embed",
+                "/fireworks/inference/v1/embeddings" => "accounts/fireworks/models/fixture-embed",
+                _ => "fixture-embed",
+            };
             assert_eq!(
                 body,
-                json!({"model":"fixture-embed","input":["first","second"],"dimensions":2})
+                json!({"model":model,"input":["first","second"],"dimensions":2})
             );
             json!([{"index":1, "embedding":[0.0,1.0]}, {"index":0,"embedding":[1.0,0.0]}])
         }
@@ -67,26 +77,54 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let upstream_router = Router::new()
         .route("/compatible/v1/embeddings", post(upstream))
+        .route("/compatibility/v1/embeddings", post(upstream))
+        .route("/fireworks/inference/v1/embeddings", post(upstream))
+        .route("/perplexity/v1/embeddings", post(upstream))
         .route("/ollama/v1/embeddings", post(upstream))
         .with_state(calls.clone());
     let provider_server =
         tokio::spawn(async move { axum::serve(listener, upstream_router).await.unwrap() });
     let marker = Uuid::new_v4().simple().to_string();
     let mut aliases = Vec::new();
-    for (kind, path, key, owner, model) in [
+    for (kind, catalog, path, key, owner, model) in [
         (
             "openai_compatible",
+            None,
             "compatible/v1",
             Some("embedding-fixture-key"),
             Some(requester),
             "fixture-embed",
         ),
-        ("ollama", "ollama", None, None, "fixture-ollama"),
+        ("ollama", None, "ollama", None, None, "fixture-ollama"),
+        (
+            "openai_compatible",
+            Some("perplexity"),
+            "perplexity",
+            Some("embedding-fixture-key"),
+            Some(requester),
+            "fixture-perplexity-embed",
+        ),
+        (
+            "openai_compatible",
+            Some("cohere"),
+            "compatibility/v1/",
+            Some("embedding-fixture-key"),
+            Some(requester),
+            "fixture-cohere-embed",
+        ),
+        (
+            "openai_compatible",
+            Some("fireworks"),
+            "fireworks/inference/v1/",
+            Some("embedding-fixture-key"),
+            Some(requester),
+            "accounts/fireworks/models/fixture-embed",
+        ),
     ] {
-        let code = format!("{model}-{marker}");
+        let code = format!("{}-{marker}", model.replace('/', "-"));
         let provider: i32 = sqlx::query_scalar(
-            "INSERT INTO llm_providers(name,provider_type,base_url,api_key,user_id) VALUES($1,$2,$3,$4,$5) RETURNING id",
-        ).bind(&code).bind(kind).bind(format!("{base_url}/{path}")).bind(key).bind(owner)
+            "INSERT INTO llm_providers(name,provider_type,base_url,api_key,user_id,catalog_code) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+        ).bind(&code).bind(kind).bind(format!("{base_url}/{path}")).bind(key).bind(owner).bind(catalog)
         .fetch_one(&pool).await.unwrap();
         let llm: i32 = sqlx::query_scalar(
             "INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities,cost_per_input_token,cost_per_output_token)
@@ -103,7 +141,7 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
         .unwrap();
         aliases.push(format!("{code}/embedding/default"));
     }
-    let [openai, ollama]: [String; 2] = aliases.try_into().unwrap();
+    let [openai, ollama, perplexity, cohere, fireworks]: [String; 5] = aliases.try_into().unwrap();
     let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,
@@ -130,37 +168,39 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
             .body(body.to_string())
             .send()
     };
-    let response = request(
-        &bearer,
-        json!({"model":openai,"input":[" first ","second"],"dimensions":2,"user":"ignored"}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(response.status(), StatusCode::OK, "{}", response.status());
-    let id: Uuid = response.headers()["x-galaris-llm-call-id"]
-        .to_str()
-        .unwrap()
-        .parse()
+    for model in [&openai, &cohere, &fireworks] {
+        let response = request(
+            &bearer,
+            json!({"model":model,"input":[" first ","second"],"dimensions":2,"user":"ignored"}),
+        )
+        .await
         .unwrap();
-    let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-    assert_eq!(
-        body,
-        json!({"object":"list", "model":openai,
-            "data":[{"index":0,"object":"embedding","embedding":[1.0,0.0]},
-                    {"index":1,"object":"embedding","embedding":[0.0,1.0]}],
-            "usage":{"prompt_tokens":8,"total_tokens":9,"cost":0.027,"fixture_extra":true},
-        })
-    );
-    assert_eq!(
-        journal(&pool, id).await,
-        json!({
-            "purpose":"profile.embedding", "status":"completed", "stream":false,
-            "requester_user_id":requester, "has_token_label":true, "agent_run_id":null,
-            "requested_model":openai, "effective_model":"fixture-effective", "upstream_request_id":"embedding-receipt",
-            "input_tokens":8,"output_tokens":0,"total_tokens":9,"cost":0.027,"cost_estimated":false,
-            "source":"provider", "events":2, "released":true,
-        })
-    );
+        assert_eq!(response.status(), StatusCode::OK, "{}", response.status());
+        let id: Uuid = response.headers()["x-galaris-llm-call-id"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"object":"list", "model":model,
+                "data":[{"index":0,"object":"embedding","embedding":[1.0,0.0]},
+                        {"index":1,"object":"embedding","embedding":[0.0,1.0]}],
+                "usage":{"prompt_tokens":8,"total_tokens":9,"cost":0.027,"fixture_extra":true},
+            })
+        );
+        assert_eq!(
+            journal(&pool, id).await,
+            json!({
+                "purpose":"profile.embedding", "status":"completed", "stream":false,
+                "requester_user_id":requester, "has_token_label":true, "agent_run_id":null,
+                "requested_model":model, "effective_model":"fixture-effective", "upstream_request_id":"embedding-receipt",
+                "input_tokens":8,"output_tokens":0,"total_tokens":9,"cost":0.027,"cost_estimated":false,
+                "source":"provider", "events":2, "released":true,
+            })
+        );
+    }
     let response = request(
         &bearer,
         json!({"model":ollama,"input":"one","encoding_format":"base64"}),
@@ -184,10 +224,35 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
     assert_eq!(stored["source"], "pricing");
     assert_eq!(stored["effective_model"], "fixture-ollama");
 
+    let legacy = request(
+        &bearer,
+        json!({"model":perplexity,"input":["first","second"],"dimensions":2}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(legacy.status(), StatusCode::OK);
+    let id: Uuid = legacy.headers()["x-galaris-llm-call-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let body: Value = serde_json::from_slice(&legacy.bytes().await.unwrap()).unwrap();
+    assert_eq!(body["data"][0]["embedding"], json!([1.0, 0.0]));
+    assert_eq!(journal(&pool, id).await["status"], "completed");
     for (bearer, body, status) in [
         (
             &other_bearer,
             json!({"model":openai,"input":"first"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &other_bearer,
+            json!({"model":cohere,"input":"first"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &other_bearer,
+            json!({"model":fireworks,"input":"first"}),
             StatusCode::NOT_FOUND,
         ),
         (
@@ -245,12 +310,23 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
             .status(),
         StatusCode::BAD_GATEWAY
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    assert_eq!(calls.load(Ordering::SeqCst), 8);
     let failures = sqlx::query_as::<_, (i64, i64)>(
         "SELECT count(*), count(*) FILTER (WHERE input_tokens=8 AND cost=0.027)
          FROM llm_calls WHERE requester_user_id=$1 AND status='failed' AND purpose='profile.embedding'",
     ).bind(requester).fetch_one(&pool).await.unwrap();
     assert_eq!(failures, (5, 1));
+    sqlx::query("UPDATE llm_providers SET deleted_at=clock_timestamp() WHERE name = ANY($1)")
+        .bind([
+            format!("fixture-embed-{marker}"),
+            format!("fixture-ollama-{marker}"),
+            format!("fixture-perplexity-embed-{marker}"),
+            format!("fixture-cohere-embed-{marker}"),
+            format!("accounts-fireworks-models-fixture-embed-{marker}"),
+        ])
+        .execute(&pool)
+        .await
+        .unwrap();
     api.abort();
     provider_server.abort();
 }

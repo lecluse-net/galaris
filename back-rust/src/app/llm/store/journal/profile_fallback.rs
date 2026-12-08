@@ -115,8 +115,8 @@ impl<'a> ProfileRoute<'a> {
             && admission.run_id == self.run_id
             && admission.purpose == self.purpose
             && admission.agent_id == Some(self.agent_id)
-            && admission.task_id.is_none()
-            && admission.task_attempt_id.is_none()
+            && admission.work_id.is_none()
+            && admission.work_attempt_id.is_none()
             && admission.conversation_round_id == self.conversation_round_id
             && admission.deep_session_id.is_none()
             && admission.deep_submission_id.is_none()
@@ -177,7 +177,7 @@ impl InferenceStore {
             "SELECT count(*)=1 AND COALESCE(bool_or(
                  id=$2 AND llm_id=$3 AND agent_id=$4 AND agent_run_id=$5 AND purpose=$6
                  AND requester_user_id=$7 AND fallback_profile_id IS NULL
-                 AND task_id IS NULL AND task_attempt_id IS NULL
+                 AND work_id IS NULL AND work_attempt_id IS NULL
                  AND conversation_round_id IS NOT DISTINCT FROM $8 AND deep_session_id IS NULL
                  AND deep_submission_id IS NULL
              ),false) FROM llm_calls WHERE inference_attempt_id=$1",
@@ -275,7 +275,7 @@ impl InferenceStore {
                AND c.requester_user_id=$8 AND c.fallback_from_llm_id IS NULL
                AND (c.fallback_profile_id=$9 OR c.fallback_profile_id IS NULL)
                AND c.conversation_round_id IS NOT DISTINCT FROM $10
-               AND c.task_id IS NULL AND c.task_attempt_id IS NULL
+               AND c.work_id IS NULL AND c.work_attempt_id IS NULL
                AND c.deep_session_id IS NULL AND c.deep_submission_id IS NULL
                AND (SELECT count(*) FROM llm_calls WHERE inference_attempt_id=$2)=1",
         )

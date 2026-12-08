@@ -32,12 +32,12 @@ fn deterministic(
     let DispatchSelection::Deterministic {
         decision,
         reason,
-        task_route_directive,
+        work_route_directive,
     } = selection
     else {
         panic!("expected a deterministic decision")
     };
-    (decision, reason, task_route_directive)
+    (decision, reason, work_route_directive)
 }
 
 #[test]
@@ -87,11 +87,11 @@ fn driver_declarations_set_the_route_and_effort_matrix() {
 }
 
 #[test]
-fn task_forcing_and_assigned_child_effort_are_resolved_without_a_model() {
+fn work_forcing_and_assigned_child_effort_are_resolved_without_a_model() {
     let (plan, reason, _) = deterministic(
-        task_dispatch(
+        work_dispatch(
             internal(),
-            TaskConstraints {
+            WorkConstraints {
                 forced_route: Some(" plan "),
                 language: " FR ",
                 current_message: "@exec @high",
@@ -105,9 +105,9 @@ fn task_forcing_and_assigned_child_effort_are_resolved_without_a_model() {
     assert_eq!(reason, DispatchReason::OnlyPermittedChoice);
 
     let (child, _, _) = deterministic(
-        task_dispatch(
+        work_dispatch(
             internal(),
-            TaskConstraints {
+            WorkConstraints {
                 child_effort: Some(Effort::High),
                 ..Default::default()
             },
@@ -153,9 +153,9 @@ fn task_forcing_and_assigned_child_effort_are_resolved_without_a_model() {
             DispatchError::InvalidForcedEffort,
         ),
     ] {
-        let result = task_dispatch(
+        let result = work_dispatch(
             DriverPolicy::for_driver(Some(driver)).unwrap(),
-            TaskConstraints {
+            WorkConstraints {
                 forced_route: route,
                 forced_effort: effort,
                 child_effort: child,
@@ -167,16 +167,16 @@ fn task_forcing_and_assigned_child_effort_are_resolved_without_a_model() {
 }
 
 #[test]
-fn task_message_tags_are_bounded_by_human_authority_and_driver_capabilities() {
+fn work_message_tags_are_bounded_by_human_authority_and_driver_capabilities() {
     for (message, sender_is_ai) in [
         ("@exec @plan @standard @high @approve", false),
         ("alice@plan.example, éclair@exec.example; @planned", false),
         ("@plan @high @approve", true),
     ] {
         let choices = inferred(
-            task_dispatch(
+            work_dispatch(
                 internal(),
-                TaskConstraints {
+                WorkConstraints {
                     current_message: message,
                     sender_is_ai,
                     ..Default::default()
@@ -187,9 +187,9 @@ fn task_message_tags_are_bounded_by_human_authority_and_driver_capabilities() {
         assert_eq!(choices.choices(), internal().choices());
     }
     let scoped = inferred(
-        task_dispatch(
+        work_dispatch(
             DriverPolicy::for_driver(Some("hermes")).unwrap(),
-            TaskConstraints {
+            WorkConstraints {
                 current_message: "@plan @approve",
                 ..Default::default()
             },
@@ -201,9 +201,9 @@ fn task_message_tags_are_bounded_by_human_authority_and_driver_capabilities() {
         [DispatchChoice::EXEC_STANDARD, DispatchChoice::EXEC_HIGH]
     );
     let applied = deterministic(
-        task_dispatch(
+        work_dispatch(
             internal(),
-            TaskConstraints {
+            WorkConstraints {
                 current_message: "(@exec), @standard. @approve",
                 ..Default::default()
             },
@@ -233,10 +233,10 @@ fn conversation_reply_gate_protects_peer_limits_and_human_directness() {
             objective: "@plan Charge autorisée.",
         }
     };
-    let (human, reason, task_directive) =
+    let (human, reason, work_directive) =
         deterministic(conversation_dispatch(options(false, 50, true, true, true)));
     assert_eq!(human.choice, DispatchChoice::EXEC_STANDARD);
-    assert_eq!(task_directive, Some(Route::Plan));
+    assert_eq!(work_directive, Some(Route::Plan));
     assert_eq!(reason, DispatchReason::HumanSender);
     for (input, reason, expected) in [
         (
@@ -297,7 +297,7 @@ impl InferenceDriver for ScriptedDecision {
 
 #[tokio::test]
 async fn typed_routing_runs_through_the_model_neutral_facade() {
-    let selection = inferred(task_dispatch(internal(), TaskConstraints::default()).unwrap());
+    let selection = inferred(work_dispatch(internal(), WorkConstraints::default()).unwrap());
     let request = InferenceRequest {
         run_id: Uuid::new_v4(),
         llm_id: 1,

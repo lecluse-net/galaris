@@ -187,7 +187,7 @@ const PROCESS_NODE_ATTEMPTS: Model = Model {
         C::required("node_run_id", "uuid"),
         C::required("number", "integer"),
         C::required("status", "varchar(30)").default("'intent'"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::optional("child_run_id", "uuid"),
         C::optional("prompt", "text"),
         C::required("input", "jsonb").default("'{}'::jsonb"),
@@ -200,7 +200,7 @@ const PROCESS_NODE_ATTEMPTS: Model = Model {
     foreign_keys: &[
         "FOREIGN KEY (child_run_id) REFERENCES process_runs (id) ON DELETE RESTRICT",
         "FOREIGN KEY (node_run_id) REFERENCES process_node_runs (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE RESTRICT",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE RESTRICT",
     ],
     indexes: &[
         I::new("ix_process_node_attempts_node_run_id", &["node_run_id"]),
@@ -330,8 +330,8 @@ const PROCESS_RUNS: Model = Model {
         C::optional("caller_node_attempt_id", "uuid"),
         C::required("launcher_agent_id", "integer"),
         C::optional("requester_user_id", "integer"),
-        C::optional("task_id", "uuid"),
-        C::optional("await_task_id", "uuid"),
+        C::optional("work_id", "uuid"),
+        C::optional("await_work_id", "uuid"),
         C::required("launch_snapshot", "jsonb").default("'{}'::jsonb"),
         C::required("engine_code", "varchar(50)"),
         C::optional("engine_run_id", "varchar(255)"),
@@ -363,7 +363,7 @@ const PROCESS_RUNS: Model = Model {
         "PRIMARY KEY (id)",
     ],
     foreign_keys: &[
-        "FOREIGN KEY (await_task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (await_work_id) REFERENCES work (id) ON DELETE SET NULL",
         "FOREIGN KEY (caller_node_attempt_id) REFERENCES process_node_attempts (id) ON DELETE RESTRICT",
         "FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL",
         "FOREIGN KEY (deleted_by) REFERENCES users (id) ON DELETE SET NULL",
@@ -372,11 +372,11 @@ const PROCESS_RUNS: Model = Model {
         "FOREIGN KEY (process_id) REFERENCES process_definitions (id)",
         "FOREIGN KEY (requester_user_id) REFERENCES users (id)",
         "FOREIGN KEY (root_run_id) REFERENCES process_runs (id) ON DELETE RESTRICT",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
         "FOREIGN KEY (updated_by) REFERENCES users (id) ON DELETE SET NULL",
     ],
     indexes: &[
-        I::new("ix_process_runs_await_task_id", &["await_task_id"]),
+        I::new("ix_process_runs_await_work_id", &["await_work_id"]),
         I::new("ix_process_runs_callback_token", &["callback_token"]),
         I::new(
             "ix_process_runs_caller_node_attempt_id",
@@ -395,7 +395,7 @@ const PROCESS_RUNS: Model = Model {
         I::new("ix_process_runs_requester_user_id", &["requester_user_id"]),
         I::new("ix_process_runs_root_run_id", &["root_run_id"]),
         I::new("ix_process_runs_status", &["status"]),
-        I::new("ix_process_runs_task_id", &["task_id"]),
+        I::new("ix_process_runs_work_id", &["work_id"]),
         I::sql(
             "uq_process_runs_engine_execution",
             true,

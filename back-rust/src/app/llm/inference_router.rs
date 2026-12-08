@@ -52,6 +52,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/llm/openai/inferences/{id}", get(read))
         .route("/api/llm/openai/inferences/{id}/commands", post(command))
         .route("/api/llm/openai/inferences/{id}/events", get(events))
+        .merge(super::chat_proxy::routes())
 }
 
 async fn inference_retry_policy(mut response: Response) -> Response {
@@ -132,6 +133,9 @@ impl InferenceInput {
     ) -> Result<(InferenceRequest, Value, Option<i32>), ApiError> {
         let is_set = |name| self.extra.get(name).is_some_and(|value| !value.is_null());
         if [
+            "work_id",
+            "work_attempt_id",
+            // Obsolete caller-supplied authority is still rejected, never mapped.
             "task_id",
             "task_attempt_id",
             "agent_run_id",
@@ -250,7 +254,7 @@ fn invalid_request(headers: &HeaderMap) -> ApiError {
     )
 }
 
-fn runtime_required(headers: &HeaderMap) -> ApiError {
+pub(super) fn runtime_required(headers: &HeaderMap) -> ApiError {
     ApiError::new(
         StatusCode::FORBIDDEN,
         localized(
@@ -631,7 +635,8 @@ async fn visible_inference(
         .await
         .map_err(|error| map_store_error(error, headers))?;
     if snapshot.request["schema_version"] == NATIVE_REQUEST
-        && !snapshot.request["api_request"].is_object()
+        && (!snapshot.request["api_request"].is_object()
+            || super::document_summary::is_private_request(&snapshot.request))
     {
         return Err(not_found(headers));
     }
@@ -656,13 +661,15 @@ fn public_snapshot(mut snapshot: InferenceSnapshot) -> InferenceSnapshot {
             }
             public[field] = std::mem::take(&mut snapshot.request[field]);
         }
-        public["schema_version"] = json!(if public.get("output").is_some() {
-            STRUCTURED_REQUEST
-        } else {
-            TEXT_REQUEST
-        });
+        if !super::chat_proxy::is_protocol_request(&public) {
+            public["schema_version"] = json!(if public.get("output").is_some() {
+                STRUCTURED_REQUEST
+            } else {
+                TEXT_REQUEST
+            });
+        }
         for field in [
-            "task_id",
+            "work_id",
             "agent_run_id",
             "conversation_round_id",
             "process_run_id",
@@ -819,7 +826,7 @@ mod tests {
     #[test]
     fn explicit_runtime_authority_and_conflicting_limits_are_refused() {
         for (fields, expected) in [
-            (json!({"task_id": Uuid::new_v4()}), StatusCode::FORBIDDEN),
+            (json!({"work_id": Uuid::new_v4()}), StatusCode::FORBIDDEN),
             (
                 json!({"parameters": {"max_tokens": 64, "max_completion_tokens": 32}}),
                 StatusCode::UNPROCESSABLE_ENTITY,

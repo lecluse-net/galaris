@@ -67,7 +67,7 @@
                             </div>
                         </div>
                         <div class="row justify-end q-gutter-sm">
-                            <ResourceReferenceMenu :uri="`galaris://task/${task.id}`" :title="task.label" target=".task-detail" />
+                            <ResourceReferenceMenu :uri="taskResourceUri(task.id)" :title="task.label" target=".task-detail" />
                             <component
                                 :is="taskDiagnostics?.component"
                                 v-if="canEditLab"
@@ -488,6 +488,7 @@ import { useInterval, useQuasar } from 'quasar'
 import { isAxiosError } from 'axios'
 import type { AIResult, Task, TaskChildSummary, TaskContextCapsule, TaskContextKind, TaskFull } from '../types'
 import { taskService } from '../services/taskService'
+import { taskResourceUri } from '../resourceUri'
 import {
   getTaskDisplayStatus,
   canRetryTask,

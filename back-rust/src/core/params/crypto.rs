@@ -4,6 +4,21 @@ use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
 use sha2::Sha256;
 
+// Fernet binary tokens contain a version byte, timestamp, IV, at least one
+// ciphertext block and an HMAC. Check the encoding for legacy plaintext;
+// this function does not authenticate the token.
+pub(super) fn looks_encrypted(value: &str) -> bool {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let payload = value.trim_end_matches('=');
+    if payload.len() < 98 || !payload.starts_with('g') {
+        return false;
+    }
+    URL_SAFE_NO_PAD.decode(payload).is_ok_and(|bytes| {
+        bytes.len() >= 73 && bytes[0] == 0x80 && (bytes.len() - 57).is_multiple_of(16)
+    })
+}
+
 pub struct Encryption {
     fernet: Fernet,
     authentication: Hmac<Sha256>,

@@ -15,6 +15,7 @@ declare module '*.vue' {
 
 interface ImportMetaEnv {
     readonly VITE_APP_NAME: string
+    readonly VITE_BACK_MODE?: 'python' | 'rust'
 }
 
 interface ImportMeta {

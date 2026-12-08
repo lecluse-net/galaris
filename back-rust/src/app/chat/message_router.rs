@@ -17,11 +17,11 @@ use crate::{
         agent::{contracts::InferenceError, dialogue::lock_human_dialogue_for_role},
         conversation::{
             deep_text_admission::{self as deep, Mode},
-            task_command::{self, admission as task_admission},
+            work_command::{self, admission as work_admission},
             text_admission::{self, TextRejection, Turn},
         },
         llm::store::InferenceStore,
-        messenger::native_input::{self as journal, Receipt, TextInput},
+        messenger::native_input::{self as journal, Receipt, TextInput, WorkInput},
     },
     core::{
         authorize,
@@ -76,7 +76,7 @@ struct MessageCreate {
     topic_id: Option<Uuid>,
     reasoning_effort_override: Option<String>,
     #[serde(default)]
-    task_requested: bool,
+    work_requested: bool,
     #[serde(default)]
     resource_uris: Vec<String>,
     displayed_document_id: Option<Uuid>,
@@ -98,14 +98,12 @@ impl MessageCreate {
             return Err(Rejection::Invalid("A valid text message is required."));
         }
         if self.topic_id.is_some()
-            || self.reasoning_effort_override.is_some()
             || self.resource_uris.len() > 1
             || self
                 .draft_file_keys
                 .as_ref()
                 .is_some_and(|keys| !keys.is_empty())
             || self.displayed_document_id.is_some()
-            || self.displayed_repository_id.is_some()
             || self.document_focus.is_some()
             || self.process_editor_context.is_some()
             || self.document_editor
@@ -113,6 +111,18 @@ impl MessageCreate {
             return Err(Rejection::Unsupported);
         }
         Ok(())
+    }
+
+    fn work(&self) -> Result<WorkInput<'_>, Rejection> {
+        let reasoning_effort_override = match self.reasoning_effort_override.as_deref() {
+            Some("minimal") => Some("low"),
+            effort @ (None | Some("none" | "low" | "medium" | "high" | "xhigh" | "max")) => effort,
+            Some(_) => return Err(Rejection::Invalid("Invalid Work reasoning effort.")),
+        };
+        Ok(WorkInput {
+            requested: self.work_requested,
+            reasoning_effort_override,
+        })
     }
 }
 
@@ -129,7 +139,7 @@ fn contains_directive(text: &str) -> bool {
         matches!(
             remaining[..end].to_ascii_lowercase().as_str(),
             "deep"
-                | "task"
+                | "work"
                 | "exec"
                 | "plan"
                 | "standard"
@@ -252,6 +262,7 @@ async fn submit(
     body: &MessageCreate,
 ) -> Result<Receipt, Rejection> {
     body.validate()?;
+    let work = body.work()?;
     let mut db = pool.begin().await?;
     let target = journal::lock_target(&mut db, room_id, actor.user.id)
         .await
@@ -297,6 +308,7 @@ async fn submit(
         reply: reply.as_ref().map(journal::Anchor::remote_id),
         language,
         resource_uris: &body.resource_uris,
+        displayed_repository: body.displayed_repository_id,
     };
     let standard = TextInput {
         text: if body.text_format.is_some() {
@@ -308,8 +320,8 @@ async fn submit(
         ..raw
     };
     if let Some(existing) = journal::existing(&mut db, &target, raw.client_id).await? {
-        return if existing.matches(&target, &standard, body.task_requested)
-            || existing.matches(&target, &raw, body.task_requested)
+        return if existing.matches(&target, &standard, work)
+            || existing.matches(&target, &raw, work)
         {
             Ok(existing.receipt(&target))
         } else {
@@ -327,24 +339,27 @@ async fn submit(
         !raw.resource_uris.is_empty(),
     )
     .await?;
+    if raw.displayed_repository.is_some() && !matches!(mode, Mode::Deep { .. }) {
+        return Err(Rejection::Unsupported);
+    }
     let input = if matches!(mode, Mode::Standard) {
         &standard
     } else {
         &raw
     };
-    let task = if matches!(mode, Mode::Standard)
-        && (body.task_requested || contains_directive(input.text))
+    let direct_work = if matches!(mode, Mode::Standard)
+        && (work.requested() || contains_directive(input.text))
     {
         if reply.is_some() || !input.resource_uris.is_empty() {
             return Err(Rejection::Unsupported);
         }
-        let task = task_command::parse_directive(input.text, body.task_requested)
+        let command = work_command::parse_directive(input.text, work.requested())
             .ok_or(Rejection::Unsupported)?;
-        if !crate::app::task::chat_admission::valid_source_text(input.text) {
+        if !crate::app::work::chat_admission::valid_source_text(input.text) {
             return Err(Rejection::Unsupported);
         }
-        Some(task)
-    } else if body.task_requested {
+        Some(command)
+    } else if work.requested() {
         return Err(Rejection::Unsupported);
     } else {
         None
@@ -372,26 +387,24 @@ async fn submit(
         None
     };
     let draft_completion = draft::verify(&mut db, actor, room_id, body).await?;
-    let message_id = if body.task_requested {
-        journal::insert_with_task(&mut db, &target, input, image.as_ref(), true).await?
-    } else {
-        journal::insert(&mut db, &target, input, image.as_ref()).await?
-    }
-    .ok_or(Rejection::IdConflict)?;
+    let message_id = journal::insert_with_work(&mut db, &target, input, image.as_ref(), work)
+        .await?
+        .ok_or(Rejection::IdConflict)?;
     let store = InferenceStore::new(pool.clone());
     match mode {
-        Mode::Standard if task.is_some() => {
-            let (effort, demand) = task.ok_or(Rejection::Unsupported)?;
-            task_admission::admit(
+        Mode::Standard if direct_work.is_some() => {
+            let (effort, demand) = direct_work.ok_or(Rejection::Unsupported)?;
+            work_admission::admit(
                 &mut db,
                 &store,
                 &target,
-                task_admission::Command {
+                work_admission::Command {
                     message_id,
                     raw: input.text,
                     demand: &demand,
                     language,
                     effort,
+                    reasoning_effort_override: work.reasoning_effort_override,
                     role_id: actor.role_id,
                 },
                 encryption,
@@ -419,7 +432,7 @@ async fn submit(
             deep::toggle(&mut db, &target, message_id, enabled, language, encryption).await?;
         }
         Mode::Deep { prompt } => {
-            deep::admit(
+            deep::admit_for_requester_role(
                 &mut db,
                 &store,
                 &target,
@@ -431,6 +444,8 @@ async fn submit(
                     image_uri: input.resource_uris.first().map(String::as_str),
                 },
                 encryption,
+                input.displayed_repository,
+                actor.role_id,
             )
             .await?;
         }

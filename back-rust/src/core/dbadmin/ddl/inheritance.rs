@@ -118,6 +118,17 @@ pub async fn protect(
         .map(|_| ())
 }
 
+pub(super) async fn protect_constraint_validation(
+    connection: &mut PgConnection,
+    schema: &str,
+    table: &str,
+    scope: &BTreeSet<(String, String)>,
+) -> Result<(), DbAdminError> {
+    protect_tree(connection, schema, table, scope, true)
+        .await
+        .map(|_| ())
+}
+
 pub(super) async fn protect_generation_drop(
     connection: &mut PgConnection,
     schema: &str,

@@ -1,0 +1,348 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use axum::{body::Bytes, extract::State};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::*;
+use crate::app::llm::{inference_router::ownership_tests::token, provider_resources};
+
+#[test]
+fn audio_usage_never_invents_tokens_for_duration_only() {
+    let unknown = super::super::audio_transport::usage(&json!({"type":"duration","seconds":8}));
+    assert_eq!(unknown, Usage::default());
+    let partial = super::super::audio_transport::usage(&json!({"input_tokens":11}));
+    assert_eq!(partial.input_tokens, 11);
+    assert_eq!(
+        partial.token_quality,
+        crate::app::agent::contracts::UsageQuality::Partial
+    );
+    assert!(AudioFormat::from_mime(" audio/ogg; codecs=opus").is_some());
+    assert!(AudioFormat::from_mime("application/octet-stream").is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_personal_transcription_uses_personal_model_and_budget() {
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let (person, credential) = token(&pool, "dictation", false).await;
+    let marker = Uuid::new_v4();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let upstream=tokio::spawn(axum::serve(listener,Router::new().route("/v1/audio/transcriptions",post(
+        |State(count):State<Arc<AtomicUsize>>,headers:HeaderMap,bytes:Bytes|async move{
+            count.fetch_add(1,Ordering::SeqCst);
+            let text=String::from_utf8_lossy(&bytes);
+            assert_eq!(headers["authorization"],"Bearer synthetic-asr-provider-key");
+            assert!(text.contains("filename=\"dictation.wav\""));
+            assert!(text.contains("synthetic-personal-asr"));
+            assert!(!text.contains("untrusted-model-override"));
+            assert!(text.contains("\r\n\r\nfr\r\n"));
+            let mut response_headers=HeaderMap::new();
+            response_headers.insert("x-request-id",HeaderValue::from_static("synthetic-asr-receipt"));
+            (response_headers,Json(json!({"text":" Transcription synthétique. ","usage":{"input_tokens":11,"output_tokens":5}})))
+        }
+    )).with_state(seen.clone())).into_future());
+    let provider: i32 = sqlx::query_scalar(
+        "INSERT INTO public.llm_providers(name,base_url,api_key)
+        VALUES($1,$2,'synthetic-asr-provider-key') RETURNING id",
+    )
+    .bind(format!("Synthetic ASR {marker}"))
+    .bind(&base)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let model:i32=sqlx::query_scalar("INSERT INTO public.llms(llm_provider_id,code,llm_name,label,
+        primary_capability,service_capabilities,input_text,input_audio,cost_per_input_token,cost_per_output_token)
+        VALUES($1,$2,'synthetic-personal-asr','Synthetic dictation','transcription','[\"transcription\"]',false,true,1,1) RETURNING id")
+        .bind(provider).bind(format!("dictation-{marker}")).fetch_one(&pool).await.unwrap();
+    let profile: i32 = sqlx::query_scalar(
+        "INSERT INTO public.llm_profiles(code,label,created_at,updated_at,transcription_llm_id)
+        VALUES($1,$1,now(),now(),$2) RETURNING id",
+    )
+    .bind(format!("dictation-{marker}"))
+    .bind(model)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO public.user_llm_preferences(user_id,profile_id) VALUES($1,$2)")
+        .bind(person)
+        .bind(profile)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "http://{}/api/llm/me/transcription",
+        listener.local_addr().unwrap()
+    );
+    let state = AppState {
+        pool: pool.clone(),
+        encryption: None,
+        secure_cookies: false,
+        shutdown: CancellationToken::new(),
+    };
+    let api = tokio::spawn(axum::serve(listener, routes().with_state(state)).into_future());
+    let client = provider_resources::client().unwrap();
+    let send = |mime: &str| {
+        let file = reqwest::multipart::Part::bytes(b"RIFF-synthetic-audio-marker".to_vec())
+            .file_name("untrusted-filename.wav")
+            .mime_str(mime)
+            .unwrap();
+        client
+            .post(&endpoint)
+            .bearer_auth(&credential)
+            .multipart(
+                reqwest::multipart::Form::new()
+                    .text("language", "fr-FR")
+                    .text("model", "untrusted-model-override")
+                    .part("file", file),
+            )
+            .send()
+    };
+
+    let response = send("audio/wav").await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let id: Uuid = response.headers()["x-galaris-llm-call-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let payload: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(payload, json!({"text":"Transcription synthétique."}));
+    let row:(i32,i32,String,String,Option<String>,bool,i32,i32,f64)=sqlx::query_as(
+        "SELECT requester_user_id,llm_id,purpose,status,upstream_request_id,stream,input_tokens,output_tokens,cost
+         FROM public.llm_calls WHERE id=$1").bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        row,
+        (
+            person,
+            model,
+            "audio.transcription".into(),
+            "completed".into(),
+            Some("synthetic-asr-receipt".into()),
+            false,
+            11,
+            5,
+            0.000016
+        )
+    );
+    let events: Vec<Value> =
+        sqlx::query_scalar("SELECT payload FROM public.llm_call_events WHERE call_id=$1")
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|row| row.to_string().contains("synthetic-audio-marker")
+                || row.to_string().contains("untrusted-filename"))
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.llm_provider_permits WHERE call_id=$1)"
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        send("image/png").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    sqlx::query("UPDATE public.llm_profiles SET transcription_llm_id=NULL WHERE id=$1")
+        .bind(profile)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        send("audio/wav").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    sqlx::query("UPDATE public.llm_profiles SET transcription_llm_id=$2 WHERE id=$1")
+        .bind(profile)
+        .bind(model)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE public.llm_user_budgets SET monthly_limit=0 WHERE user_id=$1")
+        .bind(person)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        send("audio/wav").await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    api.abort();
+    upstream.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_personal_speech_reads_only_editorial_text_and_returns_offsets() {
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let (person, credential) = token(&pool, "read-aloud", false).await;
+    let marker = Uuid::new_v4();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(
+        axum::serve(
+            listener,
+            Router::new()
+                .route(
+                    "/v1/audio/speech",
+                    post(
+                        |State(count): State<Arc<AtomicUsize>>,
+                         headers: HeaderMap,
+                         Json(data): Json<Value>| async move {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            assert_eq!(
+                                headers["authorization"],
+                                "Bearer synthetic-tts-provider-key"
+                            );
+                            assert_eq!(data["model"], "gpt-4o-mini-tts");
+                            assert_eq!(data["voice"], "alloy");
+                            assert_eq!(data["input"], "Bonjour & 音声\nligne");
+                            assert_eq!(data["response_format"], "mp3");
+                            let mut response_headers = HeaderMap::new();
+                            response_headers
+                                .insert("content-type", HeaderValue::from_static("audio/mpeg"));
+                            response_headers.insert(
+                                "x-request-id",
+                                HeaderValue::from_static("synthetic-tts-receipt"),
+                            );
+                            (response_headers, b"ID3synthetic".as_slice())
+                        },
+                    ),
+                )
+                .with_state(seen.clone()),
+        )
+        .into_future(),
+    );
+
+    let provider: i32 = sqlx::query_scalar(
+        "INSERT INTO public.llm_providers(name,base_url,api_key)
+        VALUES($1,$2,'synthetic-tts-provider-key') RETURNING id",
+    )
+    .bind(format!("Synthetic speech {marker}"))
+    .bind(&base)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let model: i32 = sqlx::query_scalar(
+        "INSERT INTO public.llms(llm_provider_id,code,llm_name,label,
+        resource_type,primary_capability,service_capabilities)
+        VALUES($1,$2,'voice:alloy','Synthetic voice','voice','speech','[\"speech\"]') RETURNING id",
+    )
+    .bind(provider)
+    .bind(format!("speech-{marker}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO public.user_llm_preferences(user_id,voice_llm_id) VALUES($1,$2)")
+        .bind(person)
+        .bind(model)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "http://{}/api/llm/me/speech",
+        listener.local_addr().unwrap()
+    );
+    let state = AppState {
+        pool: pool.clone(),
+        encryption: None,
+        secure_cookies: false,
+        shutdown: CancellationToken::new(),
+    };
+    let api = tokio::spawn(axum::serve(listener, routes().with_state(state)).into_future());
+    let client = provider_resources::client().unwrap();
+    let html = "<p>Bonjour &amp; 音声<br>ligne</p><script>doNotRead()</script>";
+    let send = |offset: usize| {
+        client
+            .post(&endpoint)
+            .bearer_auth(&credential)
+            .json(&json!({"html":html,"offset":offset,"model":"untrusted-override"}))
+            .send()
+    };
+
+    let response = send(0).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let id: Uuid = response.headers()["x-galaris-llm-call-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(response.headers()["content-type"], "audio/mpeg");
+    assert_eq!(response.headers()["x-speech-done"], "true");
+    let next: usize = response.headers()["x-next-offset"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(next, "Bonjour & 音声\nligne".chars().count());
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"ID3synthetic");
+    let row: (i32, i32, String, String, Option<String>, String) = sqlx::query_as(
+        "SELECT requester_user_id,llm_id,purpose,status,upstream_request_id,effective_model
+         FROM public.llm_calls WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            person,
+            model,
+            "audio.speech".into(),
+            "completed".into(),
+            Some("synthetic-tts-receipt".into()),
+            "gpt-4o-mini-tts".into()
+        )
+    );
+    let events: Vec<Value> =
+        sqlx::query_scalar("SELECT payload FROM public.llm_call_events WHERE call_id=$1")
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|row| row.to_string().contains("Bonjour")
+                || row.to_string().contains("ID3synthetic"))
+    );
+    assert_eq!(send(next).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    api.abort();
+    upstream.abort();
+}

@@ -2,7 +2,7 @@
   <section class="q-mt-sm text-caption" :aria-label="t('task.startup.title')">
     <div class="text-weight-medium">{{ t('task.startup.title') }}</div>
     <div v-if="showTask" class="startup-task q-mb-xs">
-      {{ timing.label }} · {{ `galaris://task/${timing.task_id}` }}
+      {{ timing.label }} · {{ taskResourceUri(timing.task_id) }}
     </div>
     <dl class="q-my-sm">
       <div v-for="stage in stages" :key="stage.label" class="row q-col-gutter-sm">
@@ -48,6 +48,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TaskStartupTiming } from '../activity'
+import { taskResourceUri } from '../resourceUri'
 import { LlmExecutionTiming } from '@/app/llm'
 
 const { timing, showTask = false } = defineProps<{ timing: TaskStartupTiming; showTask?: boolean }>()

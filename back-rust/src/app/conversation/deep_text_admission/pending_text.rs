@@ -4,10 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Acquire, FromRow, PgPool};
 
+use super::super::deep_checkout::{self, CheckoutBinding};
+use super::super::image_input::{same_image_role, supports_target as supports_image};
 use super::{
     DeepClaim, DeepDriver, Encryption, INITIAL_LEASE_SECONDS, Model, Target, TextRejection, Tx,
-    Uuid, canonical_history, check_model, configured_driver, execution, freeze_history,
-    native_target, open_session, set_enabled, text_admission,
+    Uuid, canonical_history, check_image, check_model, configured_driver, execution,
+    freeze_history, native_target, open_session, set_enabled, text_admission,
 };
 use crate::{
     app::{
@@ -16,8 +18,9 @@ use crate::{
         },
         llm::store::InferenceStore,
         messenger::{
-            native_input::{channel_enabled, target_enabled, text_target},
+            native_input::{ConversationImage, channel_enabled, target_enabled, text_target},
             native_reply::lock_text_room,
+            native_resources::resolve_chat_image,
         },
     },
     core::authorize,
@@ -37,6 +40,8 @@ pub(super) struct PreparedText<'a> {
     pub prompt: String,
     pub system_prompt: String,
     pub redirect: Option<RedirectRole>,
+    pub image: Option<ConversationImage>,
+    pub checkout: Option<CheckoutBinding>,
 }
 
 pub(super) struct RedirectRole(pub Option<i32>);
@@ -54,6 +59,10 @@ struct PendingText {
     request: InferenceRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     redirect: Option<redirect::Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<ConversationImage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<CheckoutBinding>,
 }
 
 pub(super) async fn stage(
@@ -68,27 +77,43 @@ pub(super) async fn stage(
         prompt,
         mut system_prompt,
         redirect,
+        image,
+        checkout,
     } = text;
-    let (session_id, session_target) = sqlx::query_as::<_, (Uuid, Value)>(
-        "SELECT id,target FROM public.deep_sessions
+    let (session_id, session_target, workspace_bound, workspace_id) =
+        sqlx::query_as::<_, (Uuid, Value, bool, Option<Uuid>)>(
+            "SELECT id,target,workspace_bound,workspace_id FROM public.deep_sessions
          WHERE room_id=$1 AND agent_id=$2 AND requester_user_id=$3 AND driver_code=$4
            AND target#>'{metadata,rust_native_text}'='true'::jsonb
-           AND closed_at IS NULL AND NOT workspace_bound AND workspace_id IS NULL
+           AND closed_at IS NULL
            AND native_session IS NULL AND NOT fork_pending AND fork_native_source IS NULL
            AND inference_credential IS NULL AND control_credential IS NULL
          FOR NO KEY UPDATE",
+        )
+        .bind(target.room_id)
+        .bind(target.agent_id)
+        .bind(target.requester)
+        .bind(driver.code())
+        .fetch_optional(&mut **db)
+        .await?
+        .ok_or(TextRejection::Busy)?;
+    let active_checkout = CheckoutBinding::read(
+        &session_target,
+        target.agent_id,
+        workspace_bound,
+        workspace_id,
     )
-    .bind(target.room_id)
-    .bind(target.agent_id)
-    .bind(target.requester)
-    .bind(driver.code())
-    .fetch_optional(&mut **db)
-    .await?
-    .ok_or(TextRejection::Busy)?;
-    if !supported_target(&session_target, target.agent_id, driver)
+    .map_err(TextRejection::Inference)?;
+    if active_checkout != checkout
+        || checkout.is_none() && !supported_target(&session_target, target.agent_id, driver)
         || redirect.is_some()
             && (driver != DeepDriver::ClaudeEmbedded
                 || session_target != native_target(target.agent_id, driver.code()))
+        || image.as_ref().is_some_and(|image| {
+            driver != DeepDriver::ClaudeEmbedded
+                || !supports_image(&session_target, target.agent_id, checkout.as_ref())
+                || !same_image_role(checkout.as_ref(), image)
+        })
     {
         return Err(TextRejection::Busy);
     }
@@ -119,12 +144,15 @@ pub(super) async fn stage(
     };
     let redirects_submission_id = redirect.as_ref().map(|source| source.submission_id);
     let request_limit = text_admission::request_limit(db).await?;
-    let tool_limit = if driver == DeepDriver::ClaudeEmbedded {
-        Some(tool_call_limit(db).await?)
-    } else {
-        system_prompt.push_str(super::super::TEXT_ONLY_INSTRUCTIONS);
-        None
-    };
+    let tool_limit =
+        if driver == DeepDriver::ClaudeEmbedded && image.is_none() && checkout.is_none() {
+            Some(tool_call_limit(db).await?)
+        } else {
+            if driver != DeepDriver::ClaudeEmbedded {
+                system_prompt.push_str(super::super::TEXT_ONLY_INSTRUCTIONS);
+            }
+            None
+        };
     let id = Uuid::new_v4();
     let mut parameters = ModelParameters {
         temperature: (driver == DeepDriver::Internal).then_some(0.0),
@@ -145,6 +173,8 @@ pub(super) async fn stage(
         request_limit,
         tool_limit,
         redirect,
+        image,
+        checkout,
         request: InferenceRequest {
             run_id: id,
             llm_id: model.id,
@@ -172,7 +202,7 @@ pub(super) async fn stage(
 
 pub(super) async fn tool_call_limit(db: &mut Tx<'_>) -> Result<u32, sqlx::Error> {
     let configured = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='TASK_AGENT_MAX_TOOL_CALLS' FOR SHARE",
+        "SELECT value FROM public.params WHERE name='WORK_AGENT_MAX_TOOL_CALLS' FOR SHARE",
     )
     .fetch_optional(&mut **db)
     .await?
@@ -237,6 +267,8 @@ struct Head {
     requester: i32,
     driver_code: String,
     target: Value,
+    workspace_bound: bool,
+    workspace_id: Option<Uuid>,
     pending: Option<Value>,
     redirects_submission_id: Option<Uuid>,
 }
@@ -258,13 +290,13 @@ async fn promote_room(
         return Ok(());
     }
     let Some(head) = sqlx::query_as::<_, Head>(&format!(
-        "SELECT d.id,d.message_id,s.agent_id,s.requester_user_id AS requester,s.driver_code,s.target,
+        "SELECT d.id,d.message_id,s.agent_id,s.requester_user_id AS requester,s.driver_code,s.target,s.workspace_bound,s.workspace_id,
                 d.inference_admission->'rust_text_queue' AS pending,d.redirects_submission_id
          FROM public.deep_submissions d
          JOIN public.deep_sessions s ON s.id=d.session_id AND s.room_id=$1
          JOIN public.messenger_messages input ON input.id=d.message_id
          WHERE s.id=$2 AND s.closed_at IS NULL AND s.target#>'{{metadata,rust_native_text}}'='true'::jsonb
-           AND NOT s.workspace_bound AND s.workspace_id IS NULL AND s.native_session IS NULL
+           AND s.native_session IS NULL
            AND NOT s.fork_pending AND s.fork_native_source IS NULL
            AND s.inference_credential IS NULL AND s.control_credential IS NULL
            AND d.state='queued' AND d.lease_token IS NULL AND d.lease_until IS NULL
@@ -288,7 +320,12 @@ async fn promote_room(
         Err(TextRejection::Inference(InferenceError::Storage)) => {
             return Err(InferenceError::Storage);
         }
-        Err(_) => {
+        Err(error) => {
+            let code = if matches!(error, TextRejection::Inference(InferenceError::Forbidden)) {
+                "access"
+            } else {
+                "runtime"
+            };
             claim.rollback().await.map_err(storage)?;
             sqlx::query(
                 "UPDATE public.deep_submissions SET state='failed',inference_admission=NULL
@@ -302,7 +339,7 @@ async fn promote_room(
                 &mut db,
                 head.id,
                 "failure",
-                json!({"code":"runtime","http_status":null}),
+                json!({"code":code,"http_status":null}),
             )
             .await?;
         }
@@ -320,11 +357,24 @@ async fn launch_head(
     let mut pending: PendingText =
         serde_json::from_value(head.pending.clone().ok_or(TextRejection::Unsupported)?)
             .map_err(|_| TextRejection::Unsupported)?;
+    let current_checkout = CheckoutBinding::read(
+        &head.target,
+        head.agent_id,
+        head.workspace_bound,
+        head.workspace_id,
+    )
+    .map_err(TextRejection::Inference)?;
     if pending.agent_id != head.agent_id
         || pending.requester != head.requester
         || pending.message_id != head.message_id
         || pending.driver.code() != head.driver_code
-        || !supported_target(&head.target, head.agent_id, pending.driver)
+        || current_checkout != pending.checkout
+        || pending.checkout.is_none()
+            && !supported_target(&head.target, head.agent_id, pending.driver)
+        || pending.checkout.is_some()
+            && (pending.driver != DeepDriver::ClaudeEmbedded
+                || pending.redirect.is_some()
+                || pending.tool_limit.is_some())
         || pending.redirect.as_ref().map(|source| source.submission_id)
             != head.redirects_submission_id
     {
@@ -340,7 +390,11 @@ async fn launch_head(
         || !authorize::lock_any(
             db,
             head.requester,
-            pending.redirect.as_ref().and_then(|source| source.role_id),
+            pending
+                .checkout
+                .as_ref()
+                .and_then(|binding| binding.role)
+                .or_else(|| pending.redirect.as_ref().and_then(|source| source.role_id)),
             &["CHAT_SEND"],
         )
         .await?
@@ -348,13 +402,60 @@ async fn launch_head(
     {
         return Err(TextRejection::Unsupported);
     }
+    if let Some(binding) = &pending.checkout {
+        let current = CheckoutBinding::admit(
+            db,
+            binding.scope(room.room_id, head.agent_id, head.requester),
+            encryption.ok_or(TextRejection::Unsupported)?,
+        )
+        .await
+        .map_err(TextRejection::Inference)?;
+        if current != *binding {
+            return Err(TextRejection::Inference(InferenceError::Forbidden));
+        }
+    }
     let model = Model {
         id: pending.request.llm_id,
         code: pending.model_code,
         reasoning_effort: pending.reasoning_effort,
     };
     check_model(db, &model, pending.driver, head.requester).await?;
-    let session = open_session(db, &target, pending.driver, &model, encryption).await?;
+    let current_image = super::super::image_input::bound_image(db, &[head.message_id])
+        .await
+        .map_err(TextRejection::Inference)?;
+    if current_image != pending.image {
+        return Err(TextRejection::Unsupported);
+    }
+    if let Some(image) = &pending.image {
+        if pending.redirect.is_some()
+            || pending.tool_limit.is_some()
+            || !supports_image(&head.target, head.agent_id, pending.checkout.as_ref())
+            || !same_image_role(pending.checkout.as_ref(), image)
+            || resolve_chat_image(
+                db,
+                room.room_id,
+                head.agent_id,
+                head.requester,
+                image.binding.role_id,
+                &image.uri,
+            )
+            .await
+            .map_err(TextRejection::Inference)?
+                != Some(image.binding.file_id)
+        {
+            return Err(TextRejection::Unsupported);
+        }
+        check_image(db, pending.driver, model.id, image).await?;
+    }
+    let session = open_session(
+        db,
+        &target,
+        pending.driver,
+        &model,
+        encryption,
+        pending.checkout.as_ref(),
+    )
+    .await?;
     if session.id != room.session_id {
         return Err(TextRejection::Unsupported);
     }
@@ -394,6 +495,9 @@ async fn launch_head(
         "model_id":claim.model_id, "model_code":claim.model_code, "reasoning_effort":claim.reasoning_effort,
         "request_limit":pending.request_limit, "claim":claim.lease_token,
     });
+    if let Some(binding) = &pending.checkout {
+        admission[deep_checkout::FIELD] = json!(binding);
+    }
     if let Some(tool_limit) = pending.tool_limit {
         admission["tool_call_limit"] = json!(tool_limit);
         admission["tool_calls_used"] = json!(0);

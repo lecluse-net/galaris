@@ -211,6 +211,47 @@ pub(crate) struct TextInput<'a> {
     pub reply: Option<&'a str>,
     pub language: &'a str,
     pub resource_uris: &'a [String],
+    pub displayed_repository: Option<Uuid>,
+}
+
+const WORK_REQUESTED: &str = "work_requested";
+const WORK_REASONING_EFFORT: &str = "work_reasoning_effort";
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WorkInput<'a> {
+    pub requested: bool,
+    pub reasoning_effort_override: Option<&'a str>,
+}
+
+impl WorkInput<'_> {
+    pub(crate) fn requested(self) -> bool {
+        self.requested || self.reasoning_effort_override.is_some()
+    }
+
+    fn write_to(self, metadata: &mut Value) {
+        if self.requested() {
+            metadata[WORK_REQUESTED] = json!(true);
+        }
+        if let Some(effort) = self.reasoning_effort_override {
+            metadata[WORK_REASONING_EFFORT] = json!(effort);
+        }
+    }
+
+    fn matches(self, metadata: &Value) -> bool {
+        let requested = metadata
+            .get(WORK_REQUESTED)
+            // Older Rust receipts predate the Work rename. Never prefer them
+            // over the current value when both keys are present.
+            .or_else(|| metadata.get("task_requested"))
+            .unwrap_or(&Value::Null);
+        let expected = if self.requested() {
+            Value::Bool(true)
+        } else {
+            Value::Null
+        };
+        requested == &expected
+            && metadata[WORK_REASONING_EFFORT] == json!(self.reasoning_effort_override)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -252,7 +293,7 @@ impl JournalEntry {
         &self,
         target: &Target,
         input: &TextInput<'_>,
-        task_requested: bool,
+        work: WorkInput<'_>,
     ) -> bool {
         self.live
             && self.messenger_room_id == Some(target.room_id)
@@ -266,12 +307,8 @@ impl JournalEntry {
             && !self.topic_overridden
             && self.metadata["chat_composer_text_format"].as_str() == input.format
             && self.metadata["chat_expected_deep"].as_bool() == input.expected_deep
-            && self.metadata["task_requested"]
-                == if task_requested {
-                    json!(true)
-                } else {
-                    Value::Null
-                }
+            && self.metadata["rust_chat_displayed_repository"] == json!(input.displayed_repository)
+            && work.matches(&self.metadata)
             && (self.metadata["resource_uris"] == json!(input.resource_uris)
                 || input.resource_uris.is_empty() && self.metadata["resource_uris"].is_null())
     }
@@ -376,15 +413,15 @@ pub(crate) async fn insert(
     input: &TextInput<'_>,
     image: Option<&ImageBinding>,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    insert_with_task(db, target, input, image, false).await
+    insert_with_work(db, target, input, image, WorkInput::default()).await
 }
 
-pub(crate) async fn insert_with_task(
+pub(crate) async fn insert_with_work(
     db: &mut Tx<'_>,
     target: &Target,
     input: &TextInput<'_>,
     image: Option<&ImageBinding>,
-    task_requested: bool,
+    work: WorkInput<'_>,
 ) -> Result<Option<Uuid>, sqlx::Error> {
     let mut metadata = json!({
         "sender_id": target.sender_external, "sender_display_name": target.sender_name,
@@ -398,9 +435,13 @@ pub(crate) async fn insert_with_task(
     if let Some(expected) = input.expected_deep {
         metadata["chat_expected_deep"] = json!(expected);
     }
-    if task_requested {
-        metadata["task_requested"] = json!(true);
+    if let Some(workspace) = input.displayed_repository {
+        metadata["rust_chat_displayed_repository"] = json!(workspace);
+        metadata["repository_context"] = json!({
+            "displayed_repository_uri": format!("galaris://code/{workspace}"),
+        });
     }
+    work.write_to(&mut metadata);
     if let Some(image) = image {
         metadata["resource_uris"] = json!(input.resource_uris);
         metadata["rust_native_image"] = json!(image);
@@ -418,13 +459,14 @@ pub(crate) async fn insert_with_task(
      .bind(target.room_id).bind(target.sender_id).bind(target.requester).bind(&target.locator)
      .bind(&target.sender_external).bind(input.text).bind(input.reply).bind(metadata)
      .fetch_optional(&mut **db).await?;
-    if id.is_some() {
+    if let Some(message) = id {
         sqlx::query(
             "UPDATE public.messenger_rooms SET updated_at = clock_timestamp() WHERE id = $1",
         )
         .bind(target.room_id)
         .execute(&mut **db)
         .await?;
+        super::notify_message(db, target.room_id, message, true).await?;
     }
     Ok(id)
 }
@@ -441,7 +483,7 @@ pub(crate) fn visible_message_text(text: &str) -> String {
         let end = tag.find(|character| !word(character)).unwrap_or(tag.len());
         if !matches!(
             tag[..end].to_ascii_lowercase().as_str(),
-            "task" | "eff" | "effort"
+            "work" | "eff" | "effort"
         ) {
             continue;
         }
@@ -486,3 +528,6 @@ pub(crate) async fn history(
         })
         .collect())
 }
+
+#[cfg(test)]
+mod tests;

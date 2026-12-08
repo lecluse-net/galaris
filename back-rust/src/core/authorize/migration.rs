@@ -5,6 +5,9 @@ use crate::core::dbadmin::{
     module_actions::{ModuleAction, Phase, Requirement, TransitionSet},
 };
 
+#[cfg(test)]
+mod tests;
+
 // Keep the migration key, checksum and mapping compatible with the Python
 // implementation. The marker on each role is what prevents restoring a grant
 // that an administrator revoked after the original migration.
@@ -19,7 +22,7 @@ const DOMAIN_GRANTS: &[(&str, &[&str])] = &[
     ),
     ("MEMORY_ADMIN", &["CONTACT_ACCESS"]),
     (
-        "TASK_ACCESS",
+        "WORK_ACCESS",
         &[
             "CONVERSATION_ACCESS",
             "VOICE_HISTORY_ACCESS",
@@ -29,7 +32,7 @@ const DOMAIN_GRANTS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "TASK_EDIT",
+        "WORK_EDIT",
         &[
             "CONVERSATION_CONTROL",
             "VOICE_HISTORY_CONTROL",
@@ -70,7 +73,7 @@ const FUNCTIONAL_GRANTS: &[(&str, &[&str])] = &[
             "VOICE_CONFIG_ACCESS",
             "AUDIO_CONFIG_ACCESS",
             "PROCESS_CONFIG_ACCESS",
-            "TASK_CONFIG_ACCESS",
+            "WORK_CONFIG_ACCESS",
             "SEARCH_CONFIG_ACCESS",
             "JANUS_CONFIG_ACCESS",
             "INSTRUCTION_CONFIG_ACCESS",
@@ -89,7 +92,7 @@ const FUNCTIONAL_GRANTS: &[(&str, &[&str])] = &[
             "VOICE_CONFIG_EDIT",
             "AUDIO_CONFIG_EDIT",
             "PROCESS_CONFIG_EDIT",
-            "TASK_CONFIG_EDIT",
+            "WORK_CONFIG_EDIT",
             "SEARCH_CONFIG_EDIT",
             "JANUS_CONFIG_EDIT",
             "INSTRUCTION_CONFIG_EDIT",

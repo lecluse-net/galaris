@@ -1,10 +1,11 @@
-//! Admit native text into a workspace-free Deep session under the Chat room lock.
+//! Admit native text into a scoped Deep session under the Chat room lock.
 
 use serde_json::{Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
+    deep_checkout::{self, CheckoutBinding},
     execution,
     inference::{DeepClaim, DeepDriver},
     text_admission::{self, Model, TextRejection, TextTier},
@@ -14,8 +15,9 @@ use crate::{
         agent::contracts::{
             InferenceError, InferenceRequest, ModelParameters, Output, PromptMessage, PromptRole,
         },
+        code::checkout::CheckoutScope,
         llm::{rig::RigProtocol, store::InferenceStore},
-        messenger::native_input::{Anchor, Target},
+        messenger::native_input::{Anchor, ConversationImage, Target},
         services::team_directory::{self, DirectoryRead},
     },
     core::params::crypto::Encryption,
@@ -165,12 +167,25 @@ async fn check_enable(
     check_model(db, &model, driver, target.requester).await
 }
 
+#[cfg(test)]
 pub(crate) async fn admit(
     db: &mut Tx<'_>,
     store: &InferenceStore,
     target: &Target,
     turn: text_admission::Turn<'_>,
     encryption: Option<&Encryption>,
+) -> Result<Uuid, TextRejection> {
+    admit_for_requester_role(db, store, target, turn, encryption, None, None).await
+}
+
+pub(crate) async fn admit_for_requester_role(
+    db: &mut Tx<'_>,
+    store: &InferenceStore,
+    target: &Target,
+    turn: text_admission::Turn<'_>,
+    encryption: Option<&Encryption>,
+    displayed_repository: Option<Uuid>,
+    role: Option<i32>,
 ) -> Result<Uuid, TextRejection> {
     let text_admission::Turn {
         message_id,
@@ -184,33 +199,42 @@ pub(crate) async fn admit(
     }
     let pending = text_admission::deep_pending(db, target.room_id).await?;
     let driver = configured_driver(db, target.agent_id, encryption).await?;
+    let active = sqlx::query_as::<_, (bool, Option<Uuid>)>(
+        "SELECT workspace_bound, workspace_id FROM public.deep_sessions
+         WHERE room_id=$1 AND closed_at IS NULL FOR SHARE",
+    ).bind(target.room_id).fetch_optional(&mut **db).await?;
+    if active == Some((true, None)) && displayed_repository.is_none() {
+        return Err(TextRejection::Inference(InferenceError::Forbidden));
+    }
+    let workspace = displayed_repository.or_else(|| active.and_then(|scope| scope.1));
+    let checkout = if let Some(workspace) = workspace {
+        if driver != DeepDriver::ClaudeEmbedded {
+            return Err(TextRejection::Unsupported);
+        }
+        Some(CheckoutBinding::admit(db, CheckoutScope {
+            workspace, room: target.room_id, agent: target.agent_id, requester: target.requester, role,
+        }, encryption.ok_or(TextRejection::Unsupported)?).await.map_err(TextRejection::Inference)?)
+    } else {
+        None
+    };
     let (model, mut system_prompt) =
         text_admission::model_context(db, target.agent_id, language, TextTier::StandardExecution)
             .await?;
     check_model(db, &model, driver, target.requester).await?;
-    if image_uri.is_some() {
-        if pending {
-            return Err(TextRejection::Busy);
-        }
-        if driver != DeepDriver::ClaudeEmbedded
-            || !text_admission::model_accepts_image(db, model.id).await?
-        {
-            return Err(TextRejection::ModelUnavailable);
-        }
-        let binding = super::image_input::bound_image(db, &[message_id])
+    let image = if let Some(uri) = image_uri {
+        let image = super::image_input::bound_image(db, &[message_id])
             .await
             .map_err(TextRejection::Inference)?
+            .filter(|binding| binding.uri == uri)
             .ok_or(TextRejection::Unsupported)?;
-        let allowed = sqlx::query_scalar::<_, bool>(
-            "SELECT size_bytes BETWEEN 1 AND $2 AND lower(trim(split_part(media_type,';',1))) IN ('image/png','image/jpeg')
-             FROM public.files WHERE id=$1 AND backend='disk' AND deleted_at IS NULL AND purged_at IS NULL FOR SHARE",
-        ).bind(binding.binding.file_id)
-         .bind(crate::app::llm::embedded_anthropic::MAX_CLAUDE_IMAGE_BYTES as i64)
-         .fetch_optional(&mut **db).await?.unwrap_or(false);
-        if !allowed {
-            return Err(TextRejection::Unsupported);
+        if !super::image_input::same_image_role(checkout.as_ref(), &image) {
+            return Err(TextRejection::Inference(InferenceError::Forbidden));
         }
-    }
+        check_image(db, driver, model.id, &image).await?;
+        Some(image)
+    } else {
+        None
+    };
     if pending {
         return pending_text::stage(
             db,
@@ -219,17 +243,16 @@ pub(crate) async fn admit(
             pending_text::PreparedText {
                 driver,
                 model: &model,
-                prompt: text_admission::reply_prompt(text, reply),
+                prompt: text_admission::turn_prompt(text, reply, image_uri),
                 system_prompt,
                 redirect: None,
+                image,
+                checkout,
             },
         )
         .await;
     }
-    let session = open_session(db, target, driver, &model, encryption).await?;
-    if image_uri.is_some() && matches!(session.history, History::Canonical { archive: Some(_) }) {
-        return Err(TextRejection::Unsupported);
-    }
+    let session = open_session(db, target, driver, &model, encryption, checkout.as_ref()).await?;
     let session_id = session.id;
     let (history, canonical_digest) = freeze_history(db, target, &session, message_id).await?;
     let request_limit = text_admission::request_limit(db).await?;
@@ -250,10 +273,13 @@ pub(crate) async fn admit(
     let mut admission = json!({"model_id": claim.model_id, "model_code": claim.model_code,
         "reasoning_effort": claim.reasoning_effort, "request_limit": request_limit,
         "claim": claim.lease_token});
+    if let Some(binding) = &checkout {
+        admission[deep_checkout::FIELD] = json!(binding);
+    }
     if let Some(digest) = canonical_digest {
         admission[canonical_history::DIGEST_FIELD] = json!(digest);
     }
-    if driver == DeepDriver::ClaudeEmbedded && image_uri.is_none() {
+    if driver == DeepDriver::ClaudeEmbedded && image_uri.is_none() && checkout.is_none() {
         let tool_limit = pending_text::tool_call_limit(db).await?;
         admission["tool_call_limit"] = json!(tool_limit);
         admission["tool_calls_used"] = json!(0);
@@ -303,6 +329,29 @@ pub(crate) async fn admit(
     .map_err(TextRejection::Inference)
 }
 
+async fn check_image(
+    db: &mut Tx<'_>,
+    driver: DeepDriver,
+    model_id: i32,
+    image: &ConversationImage,
+) -> Result<(), TextRejection> {
+    if driver != DeepDriver::ClaudeEmbedded
+        || !text_admission::model_accepts_image(db, model_id).await?
+    {
+        return Err(TextRejection::ModelUnavailable);
+    }
+    let allowed = sqlx::query_scalar::<_, bool>(
+        "SELECT size_bytes BETWEEN 1 AND $2 AND lower(trim(split_part(media_type,';',1))) IN ('image/png','image/jpeg')
+         FROM public.files WHERE id=$1 AND backend='disk' AND deleted_at IS NULL AND purged_at IS NULL FOR SHARE",
+    )
+    .bind(image.binding.file_id)
+    .bind(crate::app::llm::embedded_anthropic::MAX_CLAUDE_IMAGE_BYTES as i64)
+    .fetch_optional(&mut **db)
+    .await?
+    .unwrap_or(false);
+    allowed.then_some(()).ok_or(TextRejection::Unsupported)
+}
+
 pub(crate) async fn admit_redirect(
     db: &mut Tx<'_>,
     target: &Target,
@@ -333,6 +382,8 @@ pub(crate) async fn admit_redirect(
             prompt: prompt.to_owned(),
             system_prompt,
             redirect: Some(pending_text::RedirectRole(role_id)),
+            image: None,
+            checkout: None,
         },
     )
     .await
@@ -391,6 +442,8 @@ struct Session {
     requester_user_id: i32,
     driver_code: String,
     target: Value,
+    workspace_bound: bool,
+    workspace_id: Option<Uuid>,
     incompatible: bool,
     has_native_history: bool,
     native_history: Option<String>,
@@ -403,7 +456,7 @@ struct SessionContext {
 
 enum History {
     Existing,
-    Canonical { archive: Option<Uuid> },
+    Canonical { archive: Option<Uuid>, workspace: Option<Uuid> },
 }
 
 async fn open_session(
@@ -412,19 +465,23 @@ async fn open_session(
     driver: DeepDriver,
     model: &Model,
     encryption: Option<&Encryption>,
+    checkout: Option<&CheckoutBinding>,
 ) -> Result<SessionContext, TextRejection> {
     let existing = sqlx::query_as::<_, Session>(
-        "SELECT id, agent_id, requester_user_id, driver_code, target,
+        "SELECT id, agent_id, requester_user_id, driver_code, target, workspace_bound, workspace_id,
                 native_history IS NOT NULL AS has_native_history,
                 CASE WHEN target#>'{metadata,rust_native_text}' = 'true'::jsonb
                      AND NOT ((target->'metadata') ? 'canonical_history_source')
                      THEN native_history END AS native_history,
-                workspace_bound OR workspace_id IS NOT NULL OR native_session IS NOT NULL
+                native_session IS NOT NULL
                   OR fork_pending OR fork_native_source IS NOT NULL
                   OR inference_credential IS NOT NULL OR control_credential IS NOT NULL AS incompatible
          FROM public.deep_sessions WHERE room_id = $1 AND closed_at IS NULL FOR NO KEY UPDATE",
     ).bind(target.room_id).fetch_optional(&mut **db).await?;
-    let mut frozen = native_target(target.agent_id, driver.code());
+    let mut frozen = checkout.map_or_else(
+        || native_target(target.agent_id, driver.code()),
+        |binding| binding.target(target.agent_id),
+    );
     let mut history = History::Existing;
     if let Some(existing) = existing {
         if existing.incompatible
@@ -436,6 +493,51 @@ async fn open_session(
             )
         {
             return Err(TextRejection::Unsupported);
+        }
+        if let Some(binding) = checkout
+            && existing.workspace_bound
+            && existing.workspace_id == Some(binding.workspace)
+            && existing.driver_code == DeepDriver::ClaudeEmbedded.code()
+            && legacy_embedded_target(&existing.target, &native_target(target.agent_id, driver.code()))
+        {
+            // Preserve a finished Python session intact. Its visible journal
+            // is portable, but its SDK tape and opaque tool receipts are not.
+            if canonical_history::source_target(
+                db, existing.id, target.room_id, target.agent_id, target.requester,
+                false, Some(binding.workspace),
+            ).await?.is_none() {
+                return Err(TextRejection::Unsupported);
+            }
+            let frozen = canonical_history::with_source(frozen, existing.id);
+            sqlx::query("UPDATE public.deep_sessions SET closed_at = clock_timestamp() WHERE id = $1")
+                .bind(existing.id).execute(&mut **db).await?;
+            return insert_session(db, target, driver, frozen, checkout, History::Canonical {
+                archive: Some(existing.id), workspace: Some(binding.workspace),
+            }).await;
+        }
+        let current_checkout = CheckoutBinding::read(
+            &existing.target, target.agent_id, existing.workspace_bound, existing.workspace_id,
+        ).map_err(TextRejection::Inference)?;
+        if checkout.is_some() || current_checkout.is_some() {
+            if let Some(binding) = checkout.filter(|binding| existing.workspace_id == Some(binding.workspace)) {
+                if current_checkout.as_ref() != Some(binding) || existing.driver_code != driver.code() {
+                    return Err(TextRejection::Inference(InferenceError::Forbidden));
+                }
+                if let Some(source) = canonical_history::source(&existing.target, target.agent_id)
+                    .map_err(TextRejection::Inference)?
+                {
+                    if existing.has_native_history {
+                        return Err(TextRejection::Inference(InferenceError::Forbidden));
+                    }
+                    history = History::Canonical { archive: Some(source), workspace: Some(binding.workspace) };
+                }
+                return Ok(SessionContext { id: existing.id, history });
+            }
+            // A new selection requires a new native transcript. The old one
+            // stays visible in Chat but is never passed to the new checkout.
+            sqlx::query("UPDATE public.deep_sessions SET closed_at = clock_timestamp() WHERE id = $1")
+                .bind(existing.id).execute(&mut **db).await?;
+            return insert_session(db, target, driver, frozen, checkout, history).await;
         }
         let canonical_source = canonical_history::source(&existing.target, target.agent_id)
             .map_err(TextRejection::Inference)?;
@@ -450,6 +552,7 @@ async fn open_session(
                 id: existing.id,
                 history: History::Canonical {
                     archive: Some(source),
+                    workspace: None,
                 },
             });
         } else if existing.target != native_target(target.agent_id, &existing.driver_code) {
@@ -480,6 +583,7 @@ async fn open_session(
                     target.agent_id,
                     target.requester,
                     false,
+                    None,
                 )
                 .await?
                 .is_none()
@@ -488,6 +592,7 @@ async fn open_session(
             }
             history = History::Canonical {
                 archive: Some(existing.id),
+                workspace: None,
             };
             frozen = canonical_history::successor_target(target.agent_id, existing.id);
         } else if existing.driver_code == driver.code() {
@@ -501,13 +606,19 @@ async fn open_session(
                     existing.id,
                     target.agent_id,
                     target.requester,
-                )
-                .map_err(TextRejection::Inference)?;
-                let needs_fresh_proposal = saved.tape.tools().is_ok_and(|tools| !tools.is_empty())
-                    && directory_proposal_available(db, target.agent_id).await?;
-                if needs_fresh_proposal {
-                    // The preceding tool receipt and tape belong to the completed
-                    // submission. The next Ask starts from the visible journal.
+                );
+                let needs_canonical_history = match &saved {
+                    Ok(saved) => {
+                        saved.tape.tools().is_ok_and(|tools| !tools.is_empty())
+                            && directory_proposal_available(db, target.agent_id).await?
+                    }
+                    Err(InferenceError::Forbidden) => true,
+                    Err(error) => return Err(TextRejection::Inference(*error)),
+                };
+                if needs_canonical_history {
+                    // Retire only a pointer to a completed submission. Its original
+                    // tape and effect receipts remain under that submission. The next
+                    // attempt binds the visible journal before it has a provider lease.
                     let retired = sqlx::query(
                         "UPDATE public.deep_sessions s SET native_history = NULL
                          WHERE s.id = $1 AND EXISTS (
@@ -519,10 +630,11 @@ async fn open_session(
                     .execute(&mut **db)
                     .await?;
                     if retired.rows_affected() != 1 {
-                        return Err(TextRejection::Unsupported);
+                        return Err(saved.err().map_or(TextRejection::Unsupported, TextRejection::Inference));
                     }
-                    history = History::Canonical { archive: None };
+                    history = History::Canonical { archive: None, workspace: None };
                 } else if !saved
+                    .map_err(TextRejection::Inference)?
                     .valid(
                         db,
                         encryption.ok_or(TextRejection::Unsupported)?,
@@ -552,10 +664,22 @@ async fn open_session(
             .execute(&mut **db)
             .await?;
     }
+    insert_session(db, target, driver, frozen, checkout, history).await
+}
+
+async fn insert_session(
+    db: &mut Tx<'_>,
+    target: &Target,
+    driver: DeepDriver,
+    frozen: Value,
+    checkout: Option<&CheckoutBinding>,
+    history: History,
+) -> Result<SessionContext, TextRejection> {
     let id = sqlx::query_scalar(
-        "INSERT INTO public.deep_sessions (id, room_id, agent_id, requester_user_id, driver_code, target)
-         VALUES (gen_random_uuid(), $1, $2, $3, $4, $5) RETURNING id",
+        "INSERT INTO public.deep_sessions (id, room_id, agent_id, requester_user_id, driver_code, target, workspace_id, workspace_bound)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7) RETURNING id",
     ).bind(target.room_id).bind(target.agent_id).bind(target.requester).bind(driver.code()).bind(frozen)
+     .bind(checkout.map(|binding| binding.workspace)).bind(checkout.is_some())
      .fetch_one(&mut **db).await?;
     Ok(SessionContext { id, history })
 }
@@ -661,7 +785,7 @@ async fn freeze_history(
     session: &SessionContext,
     message_id: Uuid,
 ) -> Result<(Vec<PromptMessage>, Option<String>), TextRejection> {
-    let History::Canonical { archive } = session.history else {
+    let History::Canonical { archive, workspace } = session.history else {
         return Ok((history(db, target.room_id, session.id).await?, None));
     };
     let history = canonical_history::snapshot(
@@ -673,6 +797,7 @@ async fn freeze_history(
             archive,
             successor: session.id,
             input: message_id,
+            workspace,
         },
     )
     .await

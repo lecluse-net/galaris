@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     app::{agent::contracts::InferenceError, llm::embedding::EmbeddingDriver},
+    bridge::perplexity,
     core::params::crypto::Encryption,
 };
 
@@ -73,6 +74,11 @@ pub(in crate::app::llm) async fn admit_embedding_in(
     .await?
     .ok_or(AdmissionError::Inference(InferenceError::ModelNotFound))?;
     let model = selected.model;
+    if model.signed_code().is_some() {
+        return Err(AdmissionError::Inference(InferenceError::Unavailable(
+            "The selected provider has no embedding adapter.",
+        )));
+    }
     model
         .subscription_access(ModelAccess::Scoped(Some(requester)))
         .map_err(AdmissionError::Inference)?;
@@ -94,8 +100,10 @@ pub(in crate::app::llm) async fn admit_embedding_in(
     let driver = if huggingface {
         EmbeddingDriver::huggingface(model.model_name.clone(), &api_key, dimensions)
     } else {
+        let versioned = (model.catalog_code.as_deref() == Some("perplexity"))
+            .then(|| perplexity::configured_base_url(&model.base_url));
         EmbeddingDriver::new(
-            &model.base_url,
+            versioned.as_deref().unwrap_or(&model.base_url),
             model.model_name.clone(),
             api_key,
             ollama,

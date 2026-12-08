@@ -1,0 +1,723 @@
+//! Owns the editable local REST, HTTP MCP and listener Service definition.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::core::params::crypto::Encryption;
+use serde_json::{Map, Value, json};
+use sqlx::{Error, PgConnection, Postgres, Row, Transaction, query, query_scalar};
+
+use super::catalog_validation as validation;
+use super::parameter_schema::{MANAGEMENT, ParameterSources, effective_schema};
+use super::{configuration_fields as fields, management_read as read, protocol_catalogue};
+
+const CONFIG: &[(&str, &str, &[&str])] = &[
+    ("mcp", "mcp_config", &["http", "sse", "stdio"]),
+    ("api", "rest_config", &["rest"]),
+    (
+        "file_share",
+        "file_share_config",
+        &["affine", "nextcloud", "samba"],
+    ),
+    (
+        "messenger",
+        "messenger_config",
+        &[
+            "matrix",
+            "nextcloud_talk",
+            "one_bot",
+            "telegram",
+            "whatsapp",
+        ],
+    ),
+    ("listener", "listener_config", &["webhook"]),
+    ("mail", "mail_config", &["imap_smtp"]),
+    ("calendar", "calendar_config", &["caldav"]),
+];
+const ROOT_BINDING: &[&str] = &[
+    "file_share_config",
+    "global_params",
+    "connection_schema",
+    "mcp_config",
+];
+const SCHEMA_CHANGES: &[&str] = &[
+    "connection_schema",
+    "mcp_config",
+    "rest_config",
+    "file_share_config",
+    "messenger_config",
+    "mail_config",
+    "calendar_config",
+];
+const FIELDS: &[&str] = &[
+    "label",
+    "description",
+    "icon",
+    "catalog",
+    "capabilities",
+    "connection_schema",
+    "task_config",
+    "expected_mcp_auth_type",
+    "mcp_config",
+    "rest_config",
+    "file_share_config",
+    "messenger_config",
+    "listener_config",
+    "mail_config",
+    "calendar_config",
+];
+const SECRET_MASK: &str = "********";
+
+pub enum Rejection {
+    ReadOnly,
+    AlreadyExists,
+    AuthConfirmation,
+    PasswordDefaults(String),
+    MissingSecret(String),
+    Invalid(String),
+    Unsupported(&'static str),
+    EncryptionUnavailable,
+}
+
+pub enum Outcome {
+    Updated {
+        definition: Value,
+        publish_roots: bool,
+    },
+    Rejected(Rejection),
+}
+
+fn bad(reason: impl Into<String>) -> Rejection {
+    Rejection::Invalid(reason.into())
+}
+
+pub async fn can_edit(db: &mut PgConnection, id: i32) -> Result<Option<bool>, Error> {
+    let row = query("SELECT code, can_disable FROM public.services WHERE id=$1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    row.map(|row| {
+        Ok(read::can_edit_service(
+            row.try_get("code")?,
+            row.try_get("can_disable")?,
+        ))
+    })
+    .transpose()
+}
+
+fn normalize(request: Value) -> Result<Map<String, Value>, Rejection> {
+    let Value::Object(request) = request else {
+        return Err(bad("Invalid Service definition"));
+    };
+    let mut updates: Map<_, _> = request
+        .into_iter()
+        .filter(|(field, _)| FIELDS.contains(&field.as_str()))
+        .collect();
+    let mut validation_input: Map<_, _> = updates
+        .iter()
+        .filter(|(_, value)| !value.is_null())
+        .map(|(key, value)| (key.to_owned(), value.clone()))
+        .collect();
+    validation_input.entry("label").or_insert(json!("Service"));
+    validation_input.insert("code".into(), json!("local-service"));
+    validation::validate(&Value::Object(validation_input)).map_err(bad)?;
+    for (field, normalize) in [
+        (
+            "catalog",
+            fields::metadata as fn(&Value) -> Result<Value, &'static str>,
+        ),
+        ("connection_schema", fields::connection_schema),
+        ("mcp_config", fields::mcp),
+        ("rest_config", fields::rest),
+    ] {
+        if let Some(value) = updates.get_mut(field).filter(|value| !value.is_null()) {
+            *value = normalize(value).map_err(bad)?;
+        }
+    }
+    for (field, default) in [
+        (
+            "icon",
+            json!({"data":null,"media_type":null,"encoding":null}),
+        ),
+        (
+            "listener_config",
+            json!({"url":null,"connection_key":null,"token":null}),
+        ),
+        ("task_config", json!({"label":null,"objective":null})),
+        (
+            "file_share_config",
+            json!({"service":null,"base_url":null,"param_map":{}}),
+        ),
+    ] {
+        if let Some(value) = updates.get_mut(field).filter(|value| !value.is_null()) {
+            *value = fields::merge_defaults(default, value);
+        }
+    }
+    if updates
+        .get("label")
+        .and_then(Value::as_str)
+        .is_some_and(|label| label.chars().count() > 255)
+    {
+        return Err(bad("Invalid Service label length"));
+    }
+    if updates.get("expected_mcp_auth_type").is_some_and(|value| {
+        !value.is_null()
+            && !matches!(
+                value.as_str(),
+                Some("none" | "bearer" | "header" | "basic" | "oauth")
+            )
+    }) {
+        return Err(bad("Invalid expected MCP authentication type"));
+    }
+    Ok(updates)
+}
+
+fn config_selection(kind: &str, protocols: &[&str], config: &Value) -> Option<String> {
+    if config.is_null() {
+        return None;
+    }
+    let protocol = match kind {
+        "mcp" => config["type"].as_str(),
+        "file_share" | "messenger" => config["service"].as_str(),
+        _ => protocols.first().copied(),
+    }?;
+    (!protocol.is_empty()).then(|| format!("{protocol}.{kind}"))
+}
+
+fn capability_kind(value: &str) -> &str {
+    value.rsplit('.').next().unwrap_or(value)
+}
+
+fn inferred(record: &Map<String, Value>) -> Vec<String> {
+    CONFIG
+        .iter()
+        .filter_map(|(kind, name, protocols)| {
+            config_selection(kind, protocols, record.get(*name).unwrap_or(&Value::Null))
+        })
+        .collect()
+}
+
+fn select_configs(
+    original: &Map<String, Value>,
+    changes: &mut Map<String, Value>,
+) -> Result<Map<String, Value>, Rejection> {
+    let mut target: Map<_, _> = CONFIG
+        .iter()
+        .map(|(_, key, _)| {
+            (
+                (*key).to_owned(),
+                changes.get(*key).unwrap_or(&original[*key]).clone(),
+            )
+        })
+        .collect();
+    let selected = match changes.get("capabilities").and_then(Value::as_array) {
+        None => {
+            let mut selected = inferred(&target);
+            let concrete = inferred(original);
+            let occupied: BTreeSet<_> = selected
+                .iter()
+                .map(|value| capability_kind(value).to_owned())
+                .collect();
+            if let Some(previous) = original["capabilities"].as_array() {
+                selected.extend(
+                    previous
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|value| {
+                            !concrete.iter().any(|old| old == value)
+                                && !occupied.contains(capability_kind(value))
+                        })
+                        .map(str::to_owned),
+                );
+            }
+            selected
+        }
+        Some(declared) => {
+            let declared: Vec<_> = declared
+                .iter()
+                .map(|value| {
+                    value
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim_matches(|ch: char| {
+                            ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch)
+                        })
+                        .to_owned()
+                })
+                .collect();
+            let selections: BTreeMap<_, _> = declared
+                .iter()
+                .map(|value| (capability_kind(value), value.as_str()))
+                .collect();
+            for (kind, name, protocols) in CONFIG {
+                let config = target.get_mut(*name).expect("all Service config fields");
+                let Some(selection) = selections.get(kind) else {
+                    *config = Value::Null;
+                    continue;
+                };
+                if config.is_null() && matches!(*selection, "imap_smtp.mail" | "caldav.calendar") {
+                    *config = json!({});
+                }
+                if let Some(actual) = config_selection(kind, protocols, config) {
+                    if actual != *selection {
+                        return Err(bad(format!(
+                            "Configuration does not match selected capability {selection}"
+                        )));
+                    }
+                } else if protocols
+                    .iter()
+                    .any(|protocol| format!("{protocol}.{kind}") == *selection)
+                {
+                    return Err(bad(format!(
+                        "Configuration is required for selected capability {selection}"
+                    )));
+                }
+            }
+            declared
+        }
+    };
+    changes.insert("capabilities".into(), json!(selected));
+    for (_, key, _) in CONFIG {
+        if target[*key] != *changes.get(*key).unwrap_or(&original[*key]) {
+            changes.insert((*key).to_owned(), target[*key].clone());
+        }
+    }
+    Ok(target)
+}
+
+fn connection_reference(value: &str) -> bool {
+    value
+        .strip_prefix("${connection:")
+        .and_then(|name| name.strip_suffix('}'))
+        .is_some_and(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+        })
+}
+
+fn protect_value(
+    value: &str,
+    previous: Option<&str>,
+    field: &str,
+    encryption: Option<&Encryption>,
+) -> Result<String, Rejection> {
+    let value = if value == SECRET_MASK {
+        let value = previous.ok_or_else(|| Rejection::MissingSecret(field.to_owned()))?;
+        if read::sealed_value(value) {
+            return Ok(value.to_owned());
+        }
+        value
+    } else {
+        value
+    };
+    if value.is_empty() || connection_reference(value) {
+        return Ok(value.to_owned());
+    }
+    let key = encryption.ok_or(Rejection::EncryptionUnavailable)?;
+    Ok(if key.decrypt(value).is_ok() {
+        value.to_owned()
+    } else {
+        key.encrypt(value)
+    })
+}
+
+fn protect_token(
+    config: &mut Value,
+    previous: &Value,
+    key: &str,
+    field: &str,
+    encryption: Option<&Encryption>,
+) -> Result<(), Rejection> {
+    let existing = previous[key].as_str();
+    match config[key].as_str() {
+        None if existing.is_some_and(|value| !value.is_empty()) => {
+            config[key] = previous[key].clone();
+        }
+        Some("") => {
+            config[key] = Value::Null;
+        }
+        Some(value) => {
+            config[key] = json!(protect_value(value, existing, field, encryption)?);
+        }
+        None => (),
+    }
+    Ok(())
+}
+
+fn protect_mcp(
+    config: &mut Value,
+    previous: &Value,
+    encryption: Option<&Encryption>,
+) -> Result<(), Rejection> {
+    protect_token(
+        &mut config["auth"],
+        &previous["auth"],
+        "token_static",
+        "mcp_config.auth.token_static",
+        encryption,
+    )?;
+    for field in ["headers", "env"] {
+        for (name, value) in config[field]
+            .as_object_mut()
+            .ok_or_else(|| bad("Invalid MCP settings"))?
+        {
+            let literal = value.as_str().ok_or_else(|| bad("Invalid MCP settings"))?;
+            *value = json!(protect_value(
+                literal,
+                previous[field][name].as_str(),
+                &format!("mcp_config.{field}.{name}"),
+                encryption
+            )?);
+        }
+    }
+    config["auth_mode_explicit"] = json!(true);
+    Ok(())
+}
+
+fn auth_mode(config: &Value) -> &str {
+    config["auth"]["type"].as_str().unwrap_or("none")
+}
+
+fn rest_parameters(rest: &Value, schema: &Value) -> Result<(), Rejection> {
+    if rest.is_null() {
+        return Ok(());
+    }
+    let params = &schema["params"];
+    let references = validation::rest_parameter_references(rest).map_err(bad)?;
+    if let Some(name) = rest["base_url"]
+        .as_str()
+        .and_then(|url| url.strip_prefix("${connection:"))
+        .and_then(|url| url.strip_suffix('}'))
+        && params[name]["type"] == "password"
+    {
+        return Err(bad("The REST base URL parameter cannot be secret"));
+    }
+    if references
+        .iter()
+        .any(|name| name.is_empty() || params.get(name).is_none())
+    {
+        return Err(bad(
+            "REST configuration must reference declared connection parameters",
+        ));
+    }
+    let auth = &rest["auth"];
+    let credential = match auth["type"].as_str().unwrap_or("none") {
+        "none" => None,
+        "basic" => Some(auth["password_param"].as_str().unwrap_or("password")),
+        _ => Some(auth["param"].as_str().unwrap_or("api_token")),
+    };
+    if credential.is_some_and(|name| params[name]["type"] != "password") {
+        return Err(bad(
+            "REST authentication parameters must use the password type",
+        ));
+    }
+    Ok(())
+}
+
+fn plan(
+    code: &str,
+    original: &Map<String, Value>,
+    mut changes: Map<String, Value>,
+    encryption: Option<&Encryption>,
+) -> Result<Map<String, Value>, Rejection> {
+    let mut configurations = select_configs(original, &mut changes)?;
+    let old_mcp = &original["mcp_config"];
+    let new_mcp = &configurations["mcp_config"];
+    let from = auth_mode(old_mcp);
+    let auth_changed = !old_mcp.is_null() && from != auth_mode(new_mcp);
+    let expected = changes.remove("expected_mcp_auth_type");
+    let expected = expected.as_ref().and_then(Value::as_str);
+    if (auth_changed || expected.is_some()) && expected != Some(from) {
+        return Err(Rejection::AuthConfirmation);
+    }
+    if auth_changed {
+        return Err(Rejection::Unsupported(
+            "MCP authentication replacement requires retiring Connection credentials",
+        ));
+    }
+    if [old_mcp, new_mcp]
+        .iter()
+        .any(|config| config["type"] == "stdio")
+    {
+        return Err(Rejection::Unsupported(
+            "Editing executable STDIO Services is not supported on this runtime",
+        ));
+    }
+    if configurations["messenger_config"] != original["messenger_config"] {
+        return Err(Rejection::Unsupported(
+            "Changing a Messenger binding needs its owning editor",
+        ));
+    }
+    let old_files = &original["file_share_config"];
+    let new_files = &configurations["file_share_config"];
+    if old_files != new_files
+        && (old_files.is_null()
+            || new_files.is_null()
+            || fields::merge_defaults(
+                json!({"service":null,"base_url":null,"param_map":{}}),
+                old_files,
+            ) != *new_files)
+    {
+        return Err(Rejection::Unsupported(
+            "Changing a File Share binding needs its owning editor",
+        ));
+    }
+    let normalized_code = code.trim();
+    if normalized_code.is_empty() {
+        return Err(bad("A Tool code is required."));
+    }
+    if fields::reserved_external_code(&normalized_code.to_lowercase()) {
+        return Err(bad(format!(
+            "Tool code '{normalized_code}' is reserved by Galaris."
+        )));
+    }
+    if !new_files.is_null() && !fields::external_file_code(normalized_code) {
+        return Err(bad(
+            "A File Share Service requires a lower-case resource namespace",
+        ));
+    }
+
+    let previous_schema = &original["connection_schema"];
+    let supplied_schema = changes.get("connection_schema");
+    let declared = supplied_schema
+        .filter(|schema| !schema.is_null())
+        .unwrap_or(previous_schema);
+    rest_parameters(&configurations["rest_config"], declared)?;
+    if supplied_schema.is_some_and(Value::is_null) {
+        rest_parameters(&configurations["rest_config"], &Value::Null)?;
+    }
+    if let Some(schema) = supplied_schema.and_then(|schema| schema["params"].as_object()) {
+        let mut forbidden: Vec<_> = schema
+            .iter()
+            .filter(|(_, definition)| {
+                definition["type"] == "password"
+                    && protocol_catalogue::truthy(&definition["default"])
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        forbidden.sort_unstable();
+        if !forbidden.is_empty() {
+            return Err(Rejection::PasswordDefaults(forbidden.join(", ")));
+        }
+    }
+
+    for field in ["mcp_config", "listener_config"] {
+        if let Some(config) = changes.get_mut(field).filter(|config| !config.is_null()) {
+            if field == "mcp_config" {
+                protect_mcp(config, old_mcp, encryption)?
+            } else {
+                protect_token(
+                    config,
+                    &original[field],
+                    "token",
+                    "listener_config.token",
+                    encryption,
+                )?
+            }
+            configurations.insert(field.into(), config.clone());
+        }
+    }
+    if SCHEMA_CHANGES
+        .iter()
+        .any(|field| changes.contains_key(*field))
+    {
+        let source = protocol_catalogue::catalogue()
+            .map_err(|_| bad("Invalid protocol parameter catalogue"))?;
+        let schema = Value::Object(
+            effective_schema(
+                &ParameterSources {
+                    code,
+                    schema: changes.get("connection_schema").unwrap_or(previous_schema),
+                    mcp: &configurations["mcp_config"],
+                    rest: &configurations["rest_config"],
+                    files: &configurations["file_share_config"],
+                    messenger: &configurations["messenger_config"],
+                    listener: &configurations["listener_config"],
+                    mail: &configurations["mail_config"],
+                    calendar: &configurations["calendar_config"],
+                },
+                source,
+            )
+            .map_err(bad)?,
+        );
+        let mut globals = original["global_params"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        globals.retain(|_, entry| entry.is_object());
+        if let Some(parameters) = schema["params"].as_object() {
+            for (name, definition) in parameters {
+                if name == MANAGEMENT || globals.contains_key(name) {
+                    continue;
+                }
+                let default = definition["default"]
+                    .as_str()
+                    .filter(|value| !value.is_empty());
+                globals.insert(name.to_owned(), json!({"value":default,"forced":false}));
+            }
+        }
+        changes.insert("connection_schema".into(), schema);
+        changes.insert("global_params".into(), Value::Object(globals));
+    }
+    for text in ["label", "description"] {
+        if changes.get(text).is_some_and(Value::is_null) {
+            changes.remove(text);
+        }
+    }
+    changes.retain(|key, value| original.get(key) != Some(&*value));
+    Ok(changes)
+}
+
+/// A new definition has no installed accounts or credentials to retire.
+pub async fn create_locked(
+    tx: &mut Transaction<'_, Postgres>,
+    request: Value,
+    encryption: Option<&Encryption>,
+) -> Result<Outcome, Error> {
+    let result = (|| {
+        validation::validate(&request).map_err(bad)?;
+        let code = request["code"]
+            .as_str()
+            .ok_or_else(|| bad("A Service code is required"))?;
+        if code.trim() != code
+            || code.contains('\0')
+            || code.chars().count() > 100
+            || !read::can_edit_service(code, true)
+        {
+            return Err(bad("Invalid or reserved Service code"));
+        }
+        let mut original: Map<String, Value> = FIELDS
+            .iter()
+            .copied()
+            .chain(["global_params"])
+            .map(|name| (name.into(), Value::Null))
+            .collect();
+        // A newly defined file-share provider is resolved at activation. Current
+        // native clients do not own the other providers' registration.
+        if !request["file_share_config"].is_null() {
+            return Err(Rejection::Unsupported(
+                "Creating a File Share binding needs its owning editor",
+            ));
+        }
+        original.insert("connection_schema".into(), json!({"params":{}}));
+        original.insert("description".into(), json!(""));
+        original.insert("global_params".into(), json!({}));
+        let changes = plan(code, &original, normalize(request.clone())?, encryption)?;
+        original.extend(changes);
+        Ok((code.to_owned(), Value::Object(original)))
+    })();
+    let (code, record) = match result {
+        Ok(record) => record,
+        Err(error) => return Ok(Outcome::Rejected(error)),
+    };
+    let saved: Option<i32> = query_scalar("INSERT INTO public.services
+        (code,label,description,icon,catalog,capabilities,connection_schema,global_params,
+         mcp_config,rest_config,listener_config,mail_config,calendar_config,work_config)
+         VALUES($1,$2::jsonb->>'label',$2->>'description',NULLIF($2->'icon','null'::jsonb),NULLIF($2->'catalog','null'::jsonb),
+                $2->'capabilities',$2->'connection_schema',$2->'global_params',
+                NULLIF($2->'mcp_config','null'::jsonb),NULLIF($2->'rest_config','null'::jsonb),
+                NULLIF($2->'listener_config','null'::jsonb),NULLIF($2->'mail_config','null'::jsonb),
+                NULLIF($2->'calendar_config','null'::jsonb),NULLIF($2->'task_config','null'::jsonb))
+         ON CONFLICT(code) DO NOTHING RETURNING id")
+        .bind(code).bind(record).fetch_optional(&mut **tx).await?;
+    let Some(id) = saved else {
+        return Ok(Outcome::Rejected(Rejection::AlreadyExists));
+    };
+    let definition = read::detail(&mut **tx, id)
+        .await?
+        .ok_or(Error::RowNotFound)?
+        .public;
+    Ok(Outcome::Updated {
+        definition,
+        publish_roots: false,
+    })
+}
+
+/// Called only after taking the shared Service administration and authorization locks.
+pub async fn write_locked(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i32,
+    request: Value,
+    encryption: Option<&Encryption>,
+) -> Result<Outcome, Error> {
+    let row = query(&format!("{} WHERE id=$1", read::COLUMNS))
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let code: &str = row.try_get("code")?;
+    if !read::can_edit_service(code, row.try_get("can_disable")?) {
+        return Ok(Outcome::Rejected(Rejection::ReadOnly));
+    }
+    let mut original = Map::new();
+    for name in FIELDS.iter().copied().chain(["global_params"]) {
+        if name == "expected_mcp_auth_type" {
+            continue;
+        }
+        let value = if matches!(name, "label" | "description") {
+            json!(row.try_get::<Option<&str>, _>(name)?)
+        } else {
+            read::field(&row, name)?
+        };
+        original.insert(name.to_owned(), value);
+    }
+    let changes = match normalize(request) {
+        Ok(changes) => changes,
+        Err(reason) => return Ok(Outcome::Rejected(reason)),
+    };
+    let label_supplied = changes.contains_key("label");
+    let changes = match plan(code, &original, changes, encryption) {
+        Ok(changes) => changes,
+        Err(reason) => return Ok(Outcome::Rejected(reason)),
+    };
+    if !original["mail_config"].is_null() && changes.get("mail_config").is_some_and(Value::is_null)
+    {
+        let duplicate:bool=query_scalar("SELECT EXISTS(SELECT FROM public.connections WHERE service_id=$1 GROUP BY agent_id HAVING count(*)>1)")
+            .bind(id).fetch_one(&mut **tx).await?;
+        if duplicate {
+            return Ok(Outcome::Rejected(bad(
+                "Remove duplicate mailbox accounts before changing the Service protocol",
+            )));
+        }
+        query("UPDATE public.connections SET singleton_key=0 WHERE service_id=$1 AND singleton_key IS NULL")
+            .bind(id).execute(&mut **tx).await?;
+    }
+    let binding_changed = ROOT_BINDING
+        .iter()
+        .any(|field| changes.contains_key(*field));
+    if binding_changed && !original["file_share_config"].is_null() {
+        return Ok(Outcome::Rejected(Rejection::Unsupported(
+            "A File Share rename cannot change the active observation binding",
+        )));
+    }
+    if label_supplied && binding_changed && query_scalar::<_, bool>("SELECT EXISTS (
+        SELECT 1 FROM public.file_catalog_entries e JOIN public.connections c ON c.id=e.connection_id
+        WHERE c.service_id=$1 AND e.present AND e.memory_url_id IS NOT NULL AND e.uri ~* '^[a-z][a-z0-9+.-]*:///?$'
+    )").bind(id).fetch_one(&mut **tx).await? {
+        return Ok(Outcome::Rejected(Rejection::Unsupported("A catalogue root rename cannot change its observation binding")));
+    }
+    if !changes.is_empty() {
+        // JSON null is defined by the mapping of each Service column. Unchanged
+        // columns retain their existing SQL/JSON Null representation.
+        query("UPDATE public.services SET
+            label=COALESCE($2::jsonb->>'label',label), description=COALESCE($2->>'description',description),
+            icon=CASE WHEN $2 ? 'icon' THEN NULLIF($2->'icon','null'::jsonb) ELSE icon END,
+            catalog=CASE WHEN $2 ? 'catalog' THEN NULLIF($2->'catalog','null'::jsonb) ELSE catalog END,
+            capabilities=COALESCE($2->'capabilities',capabilities),
+            mcp_config=COALESCE($2->'mcp_config',mcp_config), rest_config=COALESCE($2->'rest_config',rest_config),
+            listener_config=COALESCE($2->'listener_config',listener_config),
+            mail_config=COALESCE($2->'mail_config',mail_config), calendar_config=COALESCE($2->'calendar_config',calendar_config),
+            work_config=COALESCE($2->'task_config',work_config),
+            connection_schema=COALESCE($2->'connection_schema',connection_schema),
+            global_params=COALESCE($2->'global_params',global_params), updated_at=clock_timestamp()
+            WHERE id=$1")
+            .bind(id).bind(Value::Object(changes)).execute(&mut **tx).await?;
+    }
+    let service = read::detail(&mut **tx, id)
+        .await?
+        .ok_or(Error::RowNotFound)?;
+    Ok(Outcome::Updated {
+        definition: service.public,
+        publish_roots: label_supplied,
+    })
+}

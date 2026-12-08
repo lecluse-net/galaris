@@ -12,9 +12,34 @@ use crate::app::{
 use crate::core::params::{self, crypto::Encryption};
 
 use super::{
-    deep_text_admission::native_target,
+    deep_checkout::CheckoutBinding,
+    deep_text_admission::{canonical_history, native_target},
     inference::{ConversationAuthority, DeepClaim, DeepDriver, authorize_deep},
 };
+
+/// Accept only the native target or its exact canonical successor. History and
+/// media remain distinct receipts. A Python target never directly admits files.
+pub(super) fn supports_target(
+    target: &Value,
+    agent: i32,
+    checkout: Option<&CheckoutBinding>,
+) -> bool {
+    let base = checkout.map_or_else(
+        || native_target(agent, DeepDriver::ClaudeEmbedded.code()),
+        |binding| binding.target(agent),
+    );
+    *target == base
+        || canonical_history::source(target, agent).is_ok_and(|archive| {
+            archive.is_some_and(|archive| *target == canonical_history::with_source(base, archive))
+        })
+}
+
+pub(super) fn same_image_role(
+    checkout: Option<&CheckoutBinding>,
+    image: &ConversationImage,
+) -> bool {
+    checkout.is_none_or(|binding| binding.role == Some(image.binding.role_id))
+}
 
 pub(crate) async fn input_budget(
     pool: &PgPool,
@@ -69,6 +94,9 @@ pub(super) async fn can_read(
     agent: i32,
     image: &ConversationImage,
 ) -> Result<bool, InferenceError> {
+    if !same_image_role(scope.checkout.as_ref(), image) {
+        return Ok(false);
+    }
     let requester = scope.requester_user_id.ok_or(InferenceError::Forbidden)?;
     let resolved = resolve_chat_image(
         db,
@@ -126,14 +154,20 @@ pub(crate) async fn authorize_claude_image(
         return Err(InferenceError::Forbidden);
     }
     let current = authorize_deep(db, claim, Some(encryption)).await?;
-    let capable: Option<bool> = sqlx::query_scalar(
-        "SELECT true FROM public.deep_sessions s
+    let target: Option<Value> = sqlx::query_scalar(
+        "SELECT s.target FROM public.deep_sessions s
             JOIN public.agents a ON a.id=s.agent_id AND a.agent_driver='claude_embedded' AND a.deleted_at IS NULL
-            JOIN public.llms m ON m.id=$3 AND m.input_image AND m.deleted_at IS NULL
-            WHERE s.id=$1 AND s.target=$2 AND s.closed_at IS NULL FOR SHARE OF m",
-    ).bind(claim.session_id).bind(native_target(claim.agent_id, claim.driver.code()))
-        .bind(claim.model_id).fetch_optional(&mut **db).await.map_err(|_| InferenceError::Storage)?;
-    if capable != Some(true)
+            JOIN public.llms m ON m.id=$2 AND m.input_image AND m.deleted_at IS NULL
+            WHERE s.id=$1 AND s.closed_at IS NULL FOR SHARE OF s,m",
+    )
+    .bind(claim.session_id)
+    .bind(claim.model_id)
+    .fetch_optional(&mut **db)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    if !target.as_ref().is_some_and(|target| {
+        supports_target(target, claim.agent_id, current.checkout.as_ref())
+    })
         || deep_image(db, claim).await?.as_ref() != Some(source)
         || !can_read(db, &current, claim.agent_id, source).await?
     {

@@ -176,7 +176,7 @@ pub(crate) struct PlanResultRequirements {
     pub conversation_owns_delivery: bool,
 }
 
-/// Requirements and canonical targets come from the caller's frozen Task scope.
+/// Requirements and canonical targets come from the caller's frozen Work scope.
 /// A checked plan does not grant tool effects. Every effect still requires the
 /// live domain authorization for its arguments.
 pub(crate) struct PlanScope<'a> {
@@ -310,7 +310,7 @@ impl std::fmt::Display for PlanError {
 impl std::error::Error for PlanError {}
 
 impl Plan {
-    /// Validate new model output before any task is materialized. Historic snapshots
+    /// Validate new model output before any work is materialized. Historic snapshots
     /// can deserialize as DTOs before the current execution scope is revalidated.
     pub fn from_output(
         value: Value,

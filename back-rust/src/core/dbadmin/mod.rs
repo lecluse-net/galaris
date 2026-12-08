@@ -2,7 +2,9 @@ mod contraction;
 #[cfg(test)]
 mod contraction_tests;
 pub mod dataset;
+mod dataset_schedule;
 pub mod ddl;
+mod diagnostics;
 mod directory;
 pub(crate) mod driver;
 pub mod maintenance;
@@ -41,12 +43,27 @@ use crate::{
 };
 use model::{Enum, Model, ModuleObject, RowSecurity, StagedColumns};
 use contraction::Contractions;
+pub use dataset_schedule::ModuleDataset;
+use dataset_schedule::DatasetSchedule;
+use diagnostics::DiagnosticPolicy;
 use module_actions::{
     ActionReport, ModuleAction, ModuleReconciler, Phase, Schedule, TransitionSet,
 };
 use schema_projection::SchemaProjection;
 
 const LOCK_KEY: i64 = 6_749_151_842_021_806_167;
+
+/// A post-commit account observer consumes the same catalogue as DbAdmin.
+/// Take this transaction lock before acquiring domain locks.
+pub(crate) async fn lock_catalogue_for_account_observer(
+    db: &mut PgConnection,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(LOCK_KEY)
+        .execute(db)
+        .await?;
+    Ok(())
+}
 const REQUIRED_EXTENSIONS: &[&str] = &["vector", "pg_trgm"];
 
 pub struct DatasetContext<'a> {
@@ -119,12 +136,9 @@ struct Issue {
 }
 
 impl ResultSummary {
-    fn issue(&mut self, phase: &'static str, object: Option<String>, fatal: bool, message: String) {
-        let message = message
-            .chars()
-            .filter(|character| *character != '\0')
-            .take(4_000)
-            .collect::<String>();
+    fn issue(&mut self, phase: &'static str, object: Option<String>, fatal: bool, message: &str, diagnostics: DiagnosticPolicy<'_>) {
+        let message = diagnostics.sanitize(message);
+        let object = object.map(|name| diagnostics.sanitize(&name));
         self.issues.push(match &object {
             Some(object) => format!("{object}: {message}"),
             None => message.clone(),
@@ -150,6 +164,7 @@ struct Catalogue {
     privileges: BTreeSet<&'static str>,
     actions: Vec<&'static ModuleAction>,
     schema_projections: BTreeMap<&'static str, SchemaProjection>,
+    datasets: DatasetSchedule,
     reconcilers: Vec<&'static ModuleReconciler>,
 }
 
@@ -165,7 +180,7 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
     let mut actions = BTreeMap::new();
     let mut schema_projections = BTreeMap::new();
     let mut reconcilers = BTreeMap::new();
-    let mut datasets = BTreeSet::new();
+    let mut datasets = Vec::new();
     for module in modules {
         for &model in module.models {
             if !names.insert(model.table) {
@@ -291,10 +306,10 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
                 )));
             }
         }
-        if module.dataset.is_some() {
-            datasets.insert(module.name);
-        }
+        datasets.push(module);
     }
+    let datasets = DatasetSchedule::prepare(datasets, &models)?;
+    let reconcilers = module_actions::ordered_reconcilers(reconcilers, datasets.keys())?;
     Ok(Catalogue {
         models,
         enums,
@@ -303,7 +318,8 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
         privileges,
         actions: actions.into_values().collect(),
         schema_projections,
-        reconcilers: module_actions::ordered_reconcilers(reconcilers, datasets)?,
+        datasets,
+        reconcilers,
     })
 }
 
@@ -348,7 +364,17 @@ pub async fn synchronize(
     mode: &'static str,
     dry_run: bool,
 ) -> Result<ResultSummary, DbAdminError> {
-    let catalogue = catalogue(ACTIVE)?;
+    synchronize_modules(pool, settings, mode, dry_run, ACTIVE).await
+}
+
+async fn synchronize_modules(
+    pool: &PgPool,
+    settings: &Settings,
+    mode: &'static str,
+    dry_run: bool,
+    modules: impl IntoIterator<Item = &'static Module>,
+) -> Result<ResultSummary, DbAdminError> {
+    let catalogue = catalogue(modules)?;
     synchronize_catalogue(pool, settings, mode, dry_run, &catalogue).await
 }
 
@@ -359,6 +385,7 @@ async fn synchronize_catalogue(
     dry_run: bool,
     catalogue: &Catalogue,
 ) -> Result<ResultSummary, DbAdminError> {
+    let diagnostics = DiagnosticPolicy::new(&settings.database.password);
     let mut canonical = model::render(&catalogue.models, &catalogue.enums, &StagedColumns::new());
     for object in &catalogue.objects {
         canonical.push_str(&object.definition.statement());
@@ -417,7 +444,7 @@ async fn synchronize_catalogue(
     .await;
     if let Err(error) = outcome {
         result.verdict = "fatal";
-        result.issue("orchestrator", None, true, error.to_string());
+        result.issue("orchestrator", None, true, &error.to_string(), diagnostics);
     }
     for issue in &result.issues {
         tracing::error!(%run_id, %issue, "DbAdmin synchronization failed");
@@ -442,12 +469,12 @@ async fn synchronize_catalogue(
         )
         .await
         {
-            let issue = format!(
+            let issue = diagnostics.sanitize(&format!(
                 "Could not persist DbAdmin journal: {}",
                 DbAdminError::from(error)
-            );
+            ));
             tracing::error!(%run_id, %issue);
-            result.issue("journal", None, true, issue);
+            result.issue("journal", None, true, &issue, diagnostics);
             result.verdict = "fatal";
         }
     }
@@ -487,6 +514,7 @@ async fn converge(
     encryption: Option<&Encryption>,
     result: &mut ResultSummary,
 ) -> Result<(), DbAdminError> {
+    let diagnostics = DiagnosticPolicy::new(&settings.database.password);
     let models = &catalogue.models;
     let objects = &catalogue.objects;
     let registry_tables = models.iter().map(|model| model.table).collect::<Vec<_>>();
@@ -517,13 +545,13 @@ async fn converge(
     )
     .await?;
     let delta = TransitionSet::new(&live, &target, &staged);
-    let schedule = Schedule::prepare(connection, &catalogue.actions, &delta, result).await?;
+    let schedule = Schedule::prepare(connection, &catalogue.actions, &delta, result, diagnostics, encryption.is_some()).await?;
     if encryption.is_none()
         && schedule
             .before_expand_keys()
             .any(|key| catalogue.schema_projections.contains_key(key))
     {
-        preview(connection, catalogue, &schedule, owned, result).await?;
+        preview(connection, catalogue, &schedule, owned, result, diagnostics).await?;
         transaction.rollback().await?;
         return Ok(());
     }
@@ -568,7 +596,7 @@ async fn converge(
     }
     ddl::search_path(connection, "public").await?;
     let ready = schedule
-        .run(connection, Phase::BeforeExpand, &delta, result)
+        .run(connection, Phase::BeforeExpand, &delta, result, diagnostics)
         .await?;
     check_action_failures(result)?;
     if !ready {
@@ -595,30 +623,15 @@ async fn converge(
         .check_model_convergence()?;
     ddl::search_path(connection, "public").await?;
     schedule
-        .run(connection, Phase::AfterExpand, &delta, result)
+        .run(connection, Phase::AfterExpand, &delta, result, diagnostics)
         .await?;
     check_action_failures(result)?;
 
-    for module in ACTIVE {
-        if let Some(apply) = module.dataset {
-            let mut transaction = connection.begin().await?;
-            if let Err(error) = apply(DatasetContext {
-                connection: &mut transaction,
-                encryption,
-                privileges: &catalogue.privileges,
-            })
-            .await
-            {
-                tracing::error!(module = module.name, %error, "DbAdmin dataset failed");
-                return Err(error);
-            }
-            transaction.commit().await?;
-        }
-    }
-    module_actions::run_reconcilers(connection, &catalogue.reconcilers, result).await?;
+    let datasets = catalogue.datasets.run(connection, encryption, &catalogue.privileges, result, diagnostics).await?;
+    module_actions::run_reconcilers(connection, &catalogue.reconcilers, datasets.failed, result, diagnostics).await?;
     check_action_failures(result)?;
     schedule
-        .run(connection, Phase::AfterDataset, &delta, result)
+        .run(connection, Phase::AfterDataset, &delta, result, diagnostics)
         .await?;
     check_action_failures(result)?;
 
@@ -674,13 +687,19 @@ async fn converge(
                 .check_model_convergence()?;
         }
         result.required_columns = required_columns(&remaining);
-        if remaining.is_empty() && schedule.has_phase(Phase::AfterContract) {
-            ddl::search_path(connection, "public").await?;
-            schedule
-                .run(connection, Phase::AfterContract, &delta, result)
-                .await?;
-            check_action_failures(result)?;
-            let canonical =
+        if remaining.is_empty() {
+            if schedule.has_phase(Phase::AfterContract) {
+                ddl::search_path(connection, "public").await?;
+                schedule
+                    .run(connection, Phase::AfterContract, &delta, result, diagnostics)
+                    .await?;
+                check_action_failures(result)?;
+            }
+            // An action or dataset can change managed DDL after the expansion
+            // check, even on a run that did not have to contract anything.
+            let canonical = if staged.is_empty() {
+                target
+            } else {
                 schema_from_models(
                     connection,
                     models,
@@ -689,11 +708,30 @@ async fn converge(
                     &catalogue.row_security,
                     &remaining,
                 )
-                .await?;
+                .await?
+            };
             module_plan(connection, &canonical, &owned, &catalogue.enums, None)
                 .await?
                 .check_model_convergence()?;
         }
+    } else {
+        // A non-fatal contribution may have left semantic work undone even
+        // where historical values are non-NULL. Tighten only columns whose
+        // declared producer completed and whose rows are all filled. Do not
+        // plan other DDL, run after-contract hooks or retire source objects.
+        let mut pending = staged.clone();
+        for entry @ (table, column) in staged.difference(&remaining) {
+            if !datasets.backfilled.contains(&(table.as_str(), column.as_str())) {
+                continue;
+            }
+            sqlx::query(&format!(
+                "ALTER TABLE ONLY {} ALTER COLUMN {} SET NOT NULL",
+                ddl::qualified("public", table), ddl::ident(column),
+            )).execute(&mut *connection).await?;
+            pending.remove(entry);
+            result.schema_changed = true;
+        }
+        result.required_columns = required_columns(&pending);
     }
     transaction.commit().await?;
     result.verdict = verdict(result, &remaining);
@@ -725,6 +763,7 @@ async fn preview(
     schedule: &Schedule<'_>,
     mut owned: BTreeSet<&'static str>,
     result: &mut ResultSummary,
+    diagnostics: DiagnosticPolicy<'_>,
 ) -> Result<(), DbAdminError> {
     if !result.issues.is_empty() {
         result.verdict = "degraded";
@@ -753,7 +792,7 @@ async fn preview(
     )
     .await?;
     let delta = TransitionSet::new(&live, &target, &staged);
-    let projected = Schedule::prepare(&mut simulated, &catalogue.actions, &delta, result).await?;
+    let projected = Schedule::prepare(&mut simulated, &catalogue.actions, &delta, result, diagnostics, false).await?;
     let contractions = projected.contractions();
     owned.extend(contractions.retired_tables());
     let plan = ddl::Plan::module(
@@ -791,13 +830,15 @@ fn staged_columns(models: &[&Model], live: &ddl::Schema) -> StagedColumns {
         for column in model
             .columns
             .iter()
-            .filter(|column| column.needs_backfill())
+            .filter(|column| column.accepts_backfill())
         {
+            // A server DEFAULT fills rows when adding a column. It does not
+            // replace NULL values already stored in an existing column.
             if table
                 .columns
                 .iter()
                 .find(|existing| existing.name == column.name)
-                .is_none_or(|existing| existing.nullable)
+                .map_or_else(|| column.needs_backfill_on_add(), |existing| existing.nullable)
             {
                 staged.insert((model.table.to_owned(), column.name.to_owned()));
             }

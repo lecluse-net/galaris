@@ -568,7 +568,7 @@ const DOCUMENT_REVISIONS: Model = Model {
         C::required("id", "uuid"),
         C::required("document_id", "uuid"),
         C::required("revision", "integer"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::required("provider_code", "varchar(80)"),
         C::required("resource_id", "varchar(1024)"),
         C::optional("content", "text"),
@@ -600,7 +600,7 @@ const DOCUMENT_REVISIONS: Model = Model {
         "FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE CASCADE",
         "FOREIGN KEY (document_source_revision_id) REFERENCES document_revisions (id) ON DELETE RESTRICT",
         "FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE RESTRICT",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
     ],
     indexes: &[
         I::new(
@@ -615,7 +615,7 @@ const DOCUMENT_REVISIONS: Model = Model {
             false,
             "(resource_id) WHERE provider_code = 'native' AND content IS NOT NULL",
         ),
-        I::new("ix_document_revisions_task_id", &["task_id"]),
+        I::new("ix_document_revisions_work_id", &["work_id"]),
     ],
 };
 
@@ -640,7 +640,7 @@ const DOCUMENT_SOURCES: Model = Model {
     columns: &[
         C::required("id", "uuid"),
         C::required("document_id", "uuid"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::optional("conversation_round_id", "uuid"),
         C::required("source_kind", "varchar(80)"),
         C::required("source_ref", "varchar(1024)"),
@@ -656,7 +656,7 @@ const DOCUMENT_SOURCES: Model = Model {
     foreign_keys: &[
         "FOREIGN KEY (conversation_round_id) REFERENCES conversation_rounds (id) ON DELETE CASCADE",
         "FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE CASCADE",
     ],
     indexes: &[
         I::new("ix_document_sources_content_hash", &["content_hash"]),
@@ -666,7 +666,7 @@ const DOCUMENT_SOURCES: Model = Model {
         ),
         I::new("ix_document_sources_document_id", &["document_id"]),
         I::new("ix_document_sources_source_kind", &["source_kind"]),
-        I::new("ix_document_sources_task_id", &["task_id"]),
+        I::new("ix_document_sources_work_id", &["work_id"]),
     ],
 };
 

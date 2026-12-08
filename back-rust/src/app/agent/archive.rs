@@ -1,0 +1,106 @@
+//! Archive the Agent without deleting its identity or leaving derived authority.
+
+use axum::{
+    Extension, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::delete,
+};
+use futures_util::future::BoxFuture;
+use sqlx::{FromRow, PgConnection};
+
+use super::{
+    creation::{release_code, require_locked},
+    edit::SkillCatalogueLock,
+};
+use crate::core::{
+    authorize,
+    http::{ApiError, AppState, localized},
+    user::{Actor, lock_account_sharing},
+};
+
+type Effect = fn(&mut PgConnection, i32) -> BoxFuture<'_, Result<(), sqlx::Error>>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Projections {
+    pub(crate) lock_skills: SkillCatalogueLock,
+    pub(crate) deactivate_owned_skills: Effect,
+    pub(crate) document: Effect,
+}
+
+pub(crate) fn routes(project: Projections) -> Router<AppState> {
+    Router::new()
+        .route("/api/agents/{id}", delete(archive))
+        .layer(Extension(project))
+}
+
+#[derive(FromRow)]
+struct Agent {
+    user_id: i32,
+    code: String,
+}
+
+async fn archive(
+    State(state): State<AppState>,
+    Extension(project): Extension<Projections>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<i32>,
+) -> Result<StatusCode, ApiError> {
+    let edit = &["AGENT_EDIT"];
+    authorize::require_any(&state.pool, &actor, &headers, edit).await?;
+    let mut db = state.pool.begin().await?;
+    lock_account_sharing(&mut db).await?;
+    if actor.web_session {
+        actor.lock_web_session(&mut db, &headers).await?;
+    }
+    require_locked(&mut db, &actor, &headers, edit).await?;
+    let global =
+        authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    (project.lock_skills)(&mut db).await?;
+    let current = sqlx::query_as::<_, Agent>(
+        "SELECT user_id,code FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?;
+    if !global
+        && current
+            .as_ref()
+            .is_none_or(|agent| agent.user_id != actor.user.id)
+    {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            localized(
+                &headers,
+                [
+                    "Only the assigned manager or a global Agent manager can archive this agent",
+                    "Seul le gestionnaire désigné ou un gestionnaire global des agents peut archiver cet agent",
+                    "只有指定的管理者或全局智能体管理者可以归档此智能体",
+                ],
+            ),
+        ));
+    }
+    let current = current.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            localized(
+                &headers,
+                ["Agent not found", "Agent introuvable", "未找到智能体"],
+            ),
+        )
+    })?;
+    release_code(&mut db, id, &current.code, &headers).await?;
+    sqlx::query("UPDATE public.agents SET deleted_at=clock_timestamp(),deleted_by=$2 WHERE id=$1")
+        .bind(id)
+        .bind(actor.user.id)
+        .execute(&mut *db)
+        .await?;
+    (project.deactivate_owned_skills)(&mut db, id).await?;
+    (project.document)(&mut db, id).await?;
+    db.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests;

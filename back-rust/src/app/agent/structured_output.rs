@@ -8,6 +8,7 @@ use super::decision::DecisionQuestions;
 use super::inference::OutputViolation;
 
 const DECISION: &str = "galaris.decision.selection/v1";
+pub(crate) const DOCUMENT_SUMMARY: &str = "galaris.document.generated-summary/v1";
 const SCHEMAS: &str = include_str!("structured_output/schemas.json");
 const SHAPE_ERROR: InferenceError =
     InferenceError::InvalidOutput("The structured result does not match its contract.");
@@ -178,6 +179,7 @@ impl ResolvedOutput {
             coerce_boolean(object, "requires_action");
         }
         match self.key {
+            DOCUMENT_SUMMARY => object.retain(|name, _| name == "description"),
             "galaris.dispatcher.active/v5" => {
                 insert_default(object, "clarification_questions", json!([]))
             }

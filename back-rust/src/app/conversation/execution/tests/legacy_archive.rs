@@ -10,10 +10,16 @@ use jsonwebtoken::{EncodingKey, Header, encode};
 use reqwest::{Client, Url};
 use tokio::sync::{Notify, watch};
 
-use super::*;
+use super::{
+    claude_checkout::{FIRST_NOTE, checkouts},
+    *,
+};
 use crate::{
-    app::{chat::message_router, llm::rig::provider_transport},
-    core::params,
+    app::{
+        chat::message_router, llm::rig::provider_transport,
+        messenger::native_resources::image_fixture::{PNG, publish_image},
+    },
+    core::{params, storage::configured_image_root},
 };
 
 const OLD_INPUT: &str = "Question historique visible et synthétique.";
@@ -49,6 +55,16 @@ async fn pause_at_gateway(
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_agent_official_claude_deep_rebuilds_python_history_from_the_live_journal() {
+    rebuild_python_history(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized PostgreSQL, OpenSSH and the pinned Claude Agent executable"]
+async fn claude_checkout_with_ssh_migrates_visible_python_history_without_replaying_tools() {
+    rebuild_python_history(true).await;
+}
+
+async fn rebuild_python_history(with_checkout: bool) {
     let pool = test_pool().await;
     let binary = PathBuf::from(
         std::env::var_os("GALARIS_TEST_CLAUDE_CLI").expect("set the bundled CLI path"),
@@ -89,6 +105,30 @@ async fn postgres_agent_official_claude_deep_rebuilds_python_history_from_the_li
     let (old, old_input) = room.deep(&pool, DeepDriver::ClaudeEmbedded).await;
     let (old_reply, archived_history, archived_checkpoint) =
         finish_python_turn(&pool, &room, &old, old_input, &encryption).await;
+    let checkout = if with_checkout {
+        sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id)
+            SELECT a.role_id,p.id FROM public.assignments a JOIN public.privileges p ON p.code IN ('CODE_ACCESS','FILE_ACCESS')
+            WHERE a.user_id=$1 AND a.is_default")
+            .bind(room.requester).execute(&pool).await.unwrap();
+        let checkout = checkouts(&pool, &room, &encryption).await.0;
+        sqlx::query("UPDATE public.deep_sessions SET workspace_id=$2,workspace_bound=true WHERE id=$1")
+            .bind(old.session_id).bind(checkout).execute(&pool).await.unwrap();
+        Some(checkout)
+    } else {
+        None
+    };
+    let images = if with_checkout {
+        sqlx::query("UPDATE public.llms SET input_image=true WHERE id=$1")
+            .bind(room.model_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        vec![publish_image(
+            &pool, &configured_image_root().unwrap(), room.id, room.requester, room.connection_id,
+        ).await]
+    } else {
+        vec![]
+    };
 
     let root = Scratch::new();
     let cancellation = CancellationToken::new();
@@ -129,7 +169,9 @@ async fn postgres_agent_official_claude_deep_rebuilds_python_history_from_the_li
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let endpoint = format!("{web}/api/chat/rooms/{}/messages", room.id);
-    let first = chat(client, &pool, &endpoint, &token, "Premier tour natif.").await;
+    let first = chat_with_resources(
+        client, &pool, &endpoint, &token, "Premier tour natif.", &images,
+    ).await;
     assert_ne!(first.0, old.session_id);
     let worker = tokio::spawn(claude_queue::serve(
         pool.clone(),
@@ -147,16 +189,21 @@ async fn postgres_agent_official_claude_deep_rebuilds_python_history_from_the_li
         let first = turns[0]["messages"].to_string();
         assert!(first.contains(OLD_INPUT) && first.contains(OLD_REPLY));
         assert!(!first.contains(OPAQUE_TOOL) && !first.contains("tool_result"));
+        if with_checkout {
+            assert!(turns[0]["system"].to_string().contains(FIRST_NOTE));
+            assert!(first.contains(PNG));
+        }
     }
 
     let counts_before = provider.counts.load(Ordering::SeqCst);
     fence.block.store(true, Ordering::SeqCst);
-    let denied = chat(
+    let denied = chat_with_resources(
         client,
         &pool,
         &endpoint,
         &token,
         "Tour retiré avant l’appel.",
+        &images,
     )
     .await;
     assert_eq!(denied.0, first.0);
@@ -203,6 +250,7 @@ async fn postgres_agent_official_claude_deep_rebuilds_python_history_from_the_li
         assert_eq!(turns.len(), 2);
         let last = turns[1]["messages"].to_string();
         assert!(last.contains("Premier tour natif.") && last.contains(RUST_REPLY));
+        assert!(!last.contains(PNG));
         assert!(
             !last.contains(OLD_REPLY) && !last.contains(OLD_INPUT) && !last.contains(OPAQUE_TOOL)
         );
@@ -222,15 +270,15 @@ async fn postgres_agent_official_claude_deep_rebuilds_python_history_from_the_li
             Some(old_reply),
         )
     );
-    let successor: (String, bool) = sqlx::query_as(
-        "SELECT target#>>'{metadata,canonical_history_source}',native_history IS NULL
+    let successor: (String, bool, Option<Uuid>, bool) = sqlx::query_as(
+        "SELECT target#>>'{metadata,canonical_history_source}',native_history IS NULL,workspace_id,workspace_bound
          FROM deep_sessions WHERE id=$1 AND closed_at IS NULL",
     )
     .bind(first.0)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(successor, (old.session_id.to_string(), true));
+    assert_eq!(successor, (old.session_id.to_string(), true, checkout, with_checkout));
     sqlx::query("UPDATE llm_providers SET catalog_code=NULL WHERE id=$1")
         .bind(room.provider_id)
         .execute(&pool)
@@ -374,8 +422,20 @@ pub(super) async fn chat(
     token: &str,
     prompt: &str,
 ) -> (Uuid, Uuid) {
+    chat_with_resources(client, pool, endpoint, token, prompt, &[]).await
+}
+
+async fn chat_with_resources(
+    client: &Client,
+    pool: &PgPool,
+    endpoint: &str,
+    token: &str,
+    prompt: &str,
+    resources: &[String],
+) -> (Uuid, Uuid) {
     let response = client.post(endpoint).bearer_auth(token).json(&json!({
         "client_message_id":Uuid::new_v4(),"text":format!("@deep {prompt}"),"text_format":"composer",
+        "resource_uris":resources,
     })).send().await.unwrap();
     let status = response.status();
     let body: Value = response.json().await.unwrap();

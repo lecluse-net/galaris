@@ -5,14 +5,24 @@ services:
             io.galaris.backend-mode: rust
         build: !override
             context: ./back-rust
+            additional_contexts:
+                galaris_exec_source: ./galaris-exec
+                code_executor: ./code-executor
+                skills_source: ./back/app/skill/system_skills
+                product_docs: ./docs
+                project_docs: ./project
+            args:
+                GALARIS_BUILD_VERSION: ${GALARIS_BUILD_VERSION:-unknown}
             target: runtime
         env_file: !reset []
         environment: !override
             APP_NAME: ${APP_NAME:-galaris}
             APP_ENV: ${APP_ENV-prod}
             APP_HOST: ${APP_HOST-http://localhost:8484}
+            TZ: ${TZ:-UTC}
             LOG_LEVEL: ${LOG_LEVEL-INFO}
             ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY-}
+            GALARIS_EXECUTOR_CONTROL_SOCKET: /data/ssh-executor/run/control.sock
             POSTGRES_HOST: ${POSTGRES_HOST-postgres}
             POSTGRES_PORT: ${POSTGRES_PORT-5432}
             POSTGRES_DB: ${POSTGRES_DB-galaris}
@@ -26,12 +36,21 @@ services:
             DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS-120000}
             DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS-10000}
             DBADMIN_COMMAND_TIMEOUT_SECONDS: ${DBADMIN_COMMAND_TIMEOUT_SECONDS-600}
+            PLUGIN_TRUSTED_PUBLISHERS: ${PLUGIN_TRUSTED_PUBLISHERS-}
+            PLUGIN_EXECUTABLE_PUBLISHERS: ${PLUGIN_EXECUTABLE_PUBLISHERS-}
+            PLUGIN_CATALOG_DIRECTORY: ${PLUGIN_CATALOG_DIRECTORY:-/data/plugins/catalog}
+            PLUGIN_CATALOG_REMOTE_URL: ${PLUGIN_CATALOG_REMOTE_URL-}
+            PLUGIN_CATALOG_REMOTE_PUBLIC_KEY: ${PLUGIN_CATALOG_REMOTE_PUBLIC_KEY-}
         entrypoint: !reset null
         command: !reset null
-        group_add: !reset []
+        # The daemon rejects executor UIDs and accepts its reserved management group.
+        user: "1000:1000"
+        group_add: !override ["19999"]
         volumes: !reset []
+        volumes_from:
+            - ssh-executor:ro
         tmpfs: !override
-            - /run/galaris-claude/workspaces:size=256m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
+            - /run/galaris-claude/workspaces:size=256m,mode=0700,uid=1000,gid=1000,nosuid,nodev,noexec
         ports: !reset []
         read_only: true
         healthcheck: !override

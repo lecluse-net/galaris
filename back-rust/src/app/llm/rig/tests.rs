@@ -9,8 +9,13 @@ use serde_json::json;
 use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
 use uuid::Uuid;
 
+mod cohere_chat;
+mod fireworks_chat;
 mod image;
+mod mistral_chat;
 mod partial_failure;
+mod together_chat;
+mod perplexity_policy;
 
 use super::*;
 use crate::app::{
@@ -714,7 +719,7 @@ async fn registered_process_tool_does_not_close_open_dictionaries() {
         let mut input = request();
         input.output = Output::Registered {
             spec: StructuredOutputSpec::specification(
-                "galaris.process.task-answer/v1",
+                "galaris.process.work-answer/v1",
                 StructuredMode::Tool,
                 serde_json::Map::new(),
             )
@@ -1334,51 +1339,251 @@ async fn temperature_follows_the_selected_model_and_its_reasoning_mode() {
 }
 
 #[tokio::test]
-async fn groq_gpt_oss_responses_keeps_the_profile_reasoning_effort() {
+async fn groq_endpoints_keep_the_model_specific_reasoning_effort() {
     let responses = RigProtocol::for_provider("openai_compatible", Some("groq")).unwrap();
-    let cases = [
-        (None, None),
-        (Some("none"), Some("low")),
-        (Some("low"), Some("low")),
-        (Some("medium"), Some("medium")),
-        (Some("high"), Some("high")),
-        (Some("xhigh"), Some("high")),
-        (Some("max"), Some("high")),
-    ];
+    let chat = RigProtocol::Compatible {
+        dialect: &wire::GROQ,
+        responses: false,
+    };
     let mut provider = mock_provider(StatusCode::BAD_REQUEST, HeaderMap::new(), "{}".into()).await;
     provider.base_url = provider.base_url.replacen("/v1", "/openai/v1", 1);
-    for model in ["openai/gpt-oss-20b", "openai/gpt-oss-120b"] {
-        let driver = driver(&provider, responses, model);
-        for (requested, expected) in cases {
-            let mut input = request();
-            input.parameters.temperature = Some(0.0);
-            if let Some(requested) = requested {
+    let requested = [
+        None,
+        Some("none"),
+        Some("minimal"),
+        Some("low"),
+        Some("medium"),
+        Some("high"),
+        Some("xhigh"),
+        Some("max"),
+    ];
+    let graded = [
+        None,
+        Some("low"),
+        Some("low"),
+        Some("low"),
+        Some("medium"),
+        Some("high"),
+        Some("high"),
+        Some("high"),
+    ];
+    let toggle = [
+        None,
+        Some("none"),
+        Some("default"),
+        Some("default"),
+        Some("default"),
+        Some("default"),
+        Some("default"),
+        Some("default"),
+    ];
+    let always_on = [
+        None,
+        Some("default"),
+        Some("default"),
+        Some("default"),
+        Some("default"),
+        Some("default"),
+        Some("default"),
+        Some("default"),
+    ];
+    for (model, expected) in [
+        ("openai/gpt-oss-20b", graded),
+        ("openai/gpt-oss-120b", graded),
+        ("qwen/qwen3-32b", toggle),
+        ("qwen-qwq-32b", always_on),
+        ("deepseek-r1-distill-llama-70b", always_on),
+        ("llama-4-maverick-17b-128e-instruct", always_on),
+        ("llama-3.1-8b-instant", [None; 8]),
+    ] {
+        for protocol in [responses, chat] {
+            let driver = driver(&provider, protocol, model);
+            for (requested, expected) in requested.into_iter().zip(expected).chain(
+                matches!(model, "qwen/qwen3-32b" | "qwen-qwq-32b")
+                    .then_some((Some("default"), Some("default"))),
+            ) {
+                let mut input = request();
+                input.parameters.temperature = Some(0.0);
+                input.parameters.top_p = Some(0.8);
+                input.parameters.additional.extend([
+                    ("seed".to_owned(), json!(51)),
+                    ("user".to_owned(), json!("synthetic-user")),
+                    ("logit_bias".to_owned(), json!({"1": 4})),
+                    ("presence_penalty".to_owned(), json!(0.2)),
+                ]);
+                if let Some(requested) = requested {
+                    input
+                        .parameters
+                        .additional
+                        .insert("reasoning_effort".into(), json!(requested));
+                }
+                driver
+                    .validate_request(&input)
+                    .unwrap_or_else(|error| panic!("{protocol:?} {model} {requested:?}: {error}"));
+                let events = driver.stream(input).collect::<Vec<_>>().await;
+                assert!(matches!(
+                    events.as_slice(),
+                    [Err(InferenceError::Provider(_))]
+                ));
+                let sent = provider.requests.try_recv().unwrap();
+                assert_eq!(sent.headers["authorization"], "Bearer synthetic-key");
+                assert_eq!(sent.body["model"], model);
+                assert_eq!(sent.body["temperature"], 0.0);
+                assert_eq!(sent.body["top_p"], 0.8);
+                assert!(sent.body.get("logit_bias").is_none());
+                assert!(sent.body.get("presence_penalty").is_none());
+                let effort = if protocol == responses {
+                    assert_eq!(sent.path, "/openai/v1/responses");
+                    assert_eq!(sent.body["max_output_tokens"], 64);
+                    assert!(sent.body.get("reasoning_effort").is_none());
+                    assert!(sent.body.get("user").is_none());
+                    assert!(sent.body.get("seed").is_none());
+                    sent.body.pointer("/reasoning/effort")
+                } else {
+                    assert_eq!(sent.path, "/openai/v1/chat/completions");
+                    assert_eq!(sent.body["max_tokens"], 64);
+                    assert!(sent.body.get("reasoning").is_none());
+                    assert_eq!(sent.body["user"], "synthetic-user");
+                    assert_eq!(sent.body["seed"], 51);
+                    sent.body.get("reasoning_effort")
+                };
+                assert_eq!(
+                    effort.and_then(Value::as_str),
+                    expected,
+                    "{model} {requested:?}"
+                );
+                assert!(provider.requests.try_recv().is_err());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn groq_omits_raw_effort_only_when_unset_or_not_supported_by_the_model() {
+    let responses = RigProtocol::for_provider("openai_compatible", Some("groq")).unwrap();
+    let chat = RigProtocol::Compatible {
+        dialect: &wire::GROQ,
+        responses: false,
+    };
+    let mut provider = mock_provider(StatusCode::BAD_REQUEST, HeaderMap::new(), "{}".into()).await;
+    provider.base_url = provider.base_url.replacen("/v1", "/openai/v1", 1);
+    for (protocol, path) in [
+        (responses, "/openai/v1/responses"),
+        (chat, "/openai/v1/chat/completions"),
+    ] {
+        for (model, supports_effort) in [
+            ("llama-3.3-70b-versatile", false),
+            ("openai/gpt-oss-20b", true),
+        ] {
+            let driver = driver(&provider, protocol, model);
+            for value in [Value::Null, json!({"unknown": true}), json!("unrecognized")] {
+                let mut input = request();
                 input
                     .parameters
                     .additional
-                    .insert("reasoning_effort".into(), json!(requested));
+                    .insert("reasoning_effort".into(), value.clone());
+                if supports_effort && !value.is_null() {
+                    assert!(matches!(
+                        driver.validate_request(&input),
+                        Err(InferenceError::InvalidRequest("Unsupported reasoning effort"))
+                    ));
+                    assert!(matches!(
+                        driver.stream(input).next().await,
+                        Some(Err(InferenceError::InvalidRequest("Unsupported reasoning effort")))
+                    ));
+                } else {
+                    driver.validate_request(&input).unwrap();
+                    assert!(matches!(
+                        driver.stream(input).next().await,
+                        Some(Err(InferenceError::Provider(_)))
+                    ));
+                    let sent = provider.requests.try_recv().unwrap();
+                    assert_eq!(sent.path, path);
+                    assert_eq!(sent.body["model"], model);
+                    assert!(sent.body.get("reasoning").is_none());
+                    assert!(sent.body.get("reasoning_effort").is_none());
+                }
+                assert!(provider.requests.try_recv().is_err());
             }
-            driver.validate_request(&input).unwrap();
-            let events = driver.stream(input).collect::<Vec<_>>().await;
-            assert!(matches!(
-                events.as_slice(),
-                [Err(InferenceError::Provider(_))]
-            ));
-            let sent = provider.requests.try_recv().unwrap();
-            assert_eq!(sent.path, "/openai/v1/responses");
-            assert_eq!(sent.body["model"], model);
-            assert_eq!(sent.body["temperature"], 0.0);
-            assert_eq!(sent.body["max_output_tokens"], 64);
-            assert_eq!(
-                sent.body
-                    .pointer("/reasoning/effort")
-                    .and_then(Value::as_str),
-                expected
-            );
-            assert!(sent.body.get("reasoning_effort").is_none());
-            assert!(provider.requests.try_recv().is_err());
         }
     }
+}
+
+#[tokio::test]
+async fn groq_responses_retry_reuses_tool_call_but_not_provider_item_ids() {
+    let responses = RigProtocol::for_provider("openai_compatible", Some("groq")).unwrap();
+    let model = "openai/gpt-oss-20b";
+    let fixture = |arguments: &str| {
+        let items = [
+            json!({"type":"reasoning","id":"rs_synthetic","encrypted_content":"synthetic-private-state","summary":[]}),
+            json!({"type":"function_call","id":"fc_synthetic","call_id":"call_synthetic_retry",
+                "status":"completed","name":"final_result","arguments":arguments}),
+        ];
+        event_stream(vec![
+            json!({"type":"response.output_item.done","output_index":0,"item":items[0]}),
+            json!({"type":"response.output_item.done","output_index":1,"item":items[1]}),
+            json!({"type":"response.completed","response":{
+                "id":"resp_synthetic","object":"response","model":model,
+                "status":"completed","output":items,
+                "usage":{"input_tokens":11,"output_tokens":4,"total_tokens":15}
+            }}),
+        ])
+    };
+    let provider = sse_provider(fixture(r#"{"decision":"true"}"#)).await;
+    let initial = driver(&provider, responses, model);
+    let mut input = request();
+    input.output = Output::Registered {
+        spec: StructuredOutputSpec::specification(
+            "galaris.process.binary-answer/v1",
+            StructuredMode::Tool,
+            serde_json::Map::new(),
+        )
+        .unwrap(),
+    };
+    let events = InferenceFacade::physical_stream(
+        &initial,
+        input.clone(),
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .collect::<Vec<_>>()
+    .await;
+    let [
+        PhysicalAgentEvent::Result {
+            retry: Some(retry), ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("Expected an invalid structured result with a retry.");
+    };
+    let retry = serde_json::to_value(retry).unwrap();
+    let retry_json = retry.to_string();
+    assert!(retry_json.contains("fc_synthetic"), "{retry_json}");
+    assert!(retry_json.contains("rs_synthetic"), "{retry_json}");
+    serde_json::from_value::<ValidationRetry>(retry)
+        .unwrap()
+        .apply_to(&mut input);
+
+    let mut provider = sse_provider(fixture(r#"{"decision":true}"#)).await;
+    let corrected = driver(&provider, responses, model);
+    let result = InferenceFacade::run(&corrected, input).await;
+    assert!(result.success);
+    assert_eq!(result.structured_output, Some(json!({"decision":true})));
+    let request = provider.requests.try_recv().unwrap();
+    let input = request.body["input"].as_array().unwrap();
+    assert!(input.iter().all(|item| item["type"] != "reasoning"));
+    let tool = input
+        .iter()
+        .find(|item| item["type"] == "function_call")
+        .unwrap();
+    assert_eq!(tool["name"], "final_result");
+    assert_ne!(tool["id"], "fc_synthetic");
+    assert_eq!(tool["call_id"], "call_synthetic_retry");
+    let feedback = input
+        .iter()
+        .find(|item| item["type"] == "function_call_output")
+        .unwrap();
+    assert_eq!(feedback["call_id"], "call_synthetic_retry");
+    assert!(feedback["output"].as_str().unwrap().contains("/decision"));
 }
 
 #[tokio::test]
@@ -1631,6 +1836,54 @@ async fn a_redirect_cannot_forward_an_anthropic_credential() {
         "synthetic-key"
     );
     assert!(foreign_origin.requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn cerebras_chat_adapts_parameters_before_admission_and_keeps_stream_usage() {
+    let rows = [
+        ("gpt-oss-120b", "xhigh", Some("high")),
+        ("zai-glm-4.7", "none", Some("none")),
+        ("zai-glm-4.7", "high", None),
+        ("unmapped-synthetic", "high", None),
+    ];
+    let mut provider = sse_provider(chat_fixture(false)).await;
+    let protocol = RigProtocol::for_provider("openai_compatible", Some("cerebras")).unwrap();
+    for (model, effort, expected) in rows {
+        let driver = driver(&provider, protocol, model);
+        let mut input = request();
+        input.parameters.temperature = Some(0.7);
+        input.parameters.top_p = Some(0.9);
+        input.parameters.additional.extend([
+            ("reasoning_effort".into(), json!(effort)),
+            ("seed".into(), json!(51)),
+            ("user".into(), json!("synthetic-user")),
+            ("logit_bias".into(), json!({"1": 4})),
+        ]);
+        driver.validate_request(&input).unwrap();
+        let events = driver.stream(input).collect::<Vec<_>>().await;
+        let sent = provider.requests.try_recv().unwrap();
+        assert_eq!(sent.path, "/v1/chat/completions");
+        assert_eq!(sent.headers["authorization"], "Bearer synthetic-key");
+        assert_eq!(sent.body["model"], model);
+        assert_eq!(sent.body["temperature"], 0.7);
+        assert_eq!(sent.body["top_p"], 0.9);
+        assert_eq!(sent.body["seed"], 51);
+        assert_eq!(sent.body["max_tokens"], 64);
+        assert!(sent.body.get("user").is_none());
+        assert!(sent.body.get("logit_bias").is_none());
+        assert_eq!(
+            sent.body.get("reasoning_effort").and_then(Value::as_str),
+            expected
+        );
+        assert!(events.iter().any(|event| matches!(event, Ok(DriverEvent::Message(message)) if message.content == "Réponse.")));
+        let Some(Ok(DriverEvent::Completed(result))) = events.last() else {
+            panic!("missing Cerebras result for {model}");
+        };
+        assert_eq!(result.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(result.usage.input_tokens, 12);
+        assert_eq!(result.usage.output_tokens, 4);
+        assert!(provider.requests.try_recv().is_err());
+    }
 }
 
 #[tokio::test]

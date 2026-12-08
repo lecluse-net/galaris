@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 
 mod cancel;
+mod catalogue;
 use crate::{
     app::{
         conversation::{

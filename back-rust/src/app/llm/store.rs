@@ -11,6 +11,9 @@ use uuid::Uuid;
 use crate::app::agent::contracts::{AIMessage, AIResult};
 
 mod journal;
+mod projected_prompt;
+pub(crate) use journal::specialist;
+pub(crate) use journal::voice::cancel_voice_calls_in;
 pub(crate) use journal::{
     CallAccounting, CallAdmission, DecisionTrace, DecisionUnavailableReason, DetachedCall,
     OutputRetryDecision, OutputRetryTicket, ProfileFallbackReason, usage_for_calls,
@@ -106,7 +109,7 @@ pub(crate) struct InferenceAuthority {
     /// Proof set by the authenticated standalone API, never by its request body.
     #[serde(skip_serializing_if = "is_false")]
     pub authenticated_direct: bool,
-    /// Opaque server-owned proof for revalidating a Task, round or Deep lease.
+    /// Opaque server-owned proof for revalidating a Work, round or Deep lease.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin_claim: Option<Value>,
     /// The authorized profile route frozen before queuing the request.
@@ -482,12 +485,14 @@ impl InferenceStore {
         let allowed_agents =
             agent_ids.map(|ids| ids.iter().map(i32::to_string).collect::<Vec<_>>());
         Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM llm_inferences WHERE id=$1 AND
+            "SELECT EXISTS(SELECT 1 FROM llm_inferences WHERE id=$1
+             AND (authority->>'source_kind') IS DISTINCT FROM $4 AND
              ($3::text[] IS NULL OR requester_user_id=$2 OR request->>'agent_id'=ANY($3)))",
         )
         .bind(id)
         .bind(requester_user_id)
         .bind(allowed_agents)
+        .bind(crate::app::goal::TRACKING_SOURCE_KIND)
         .fetch_one(&self.pool)
         .await?)
     }
@@ -623,13 +628,22 @@ impl InferenceStore {
                 "This inference belongs to the Python runtime",
             ));
         }
-        if operation.authority()?.origin_claim.is_some()
+        let authority = operation.authority()?;
+        if authority.origin_claim.is_some()
             || operation.request["origin"]["kind"]
                 .as_str()
                 .is_some_and(|kind| kind != "standalone")
         {
             return Err(StoreError::Conflict(
                 "This inference is controlled by its source execution",
+            ));
+        }
+        if action != InferenceAction::Stop
+            && (journal::is_external_responses_streaming(&operation.request, &authority)
+                || journal::is_external_compaction(&operation.request, &authority))
+        {
+            return Err(StoreError::Conflict(
+                "A public Responses stream or compaction cannot be resumed or replayed",
             ));
         }
 
@@ -758,6 +772,21 @@ impl InferenceStore {
         notify_changed(&mut transaction, id).await?;
         transaction.commit().await?;
         Ok(receipt)
+    }
+
+    pub(super) async fn current_result(
+        &self,
+        id: Uuid,
+    ) -> Result<(InferenceState, Option<Value>), StoreError> {
+        sqlx::query_as(
+            "SELECT i.status::text,a.result FROM llm_inferences i
+             JOIN llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
+             WHERE i.id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound)
     }
 
     pub(crate) async fn read(&self, id: Uuid) -> Result<InferenceSnapshot, StoreError> {

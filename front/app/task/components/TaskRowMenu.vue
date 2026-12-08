@@ -8,6 +8,7 @@ import { showConfirmationDialog, useResourceCopy } from '@/core/util'
 import { ActionContextMenu, type ContextAction } from '@/core/util'
 import type { Task } from '../types'
 import { useTaskStore } from '../stores/taskStore'
+import { taskResourceUri } from '../resourceUri'
 import { canRetryTask, isUserPaused } from '../services/taskStatusService'
 const { task } = defineProps<{ task: Task }>()
 const emit = defineEmits<{ select: [id: string] }>()
@@ -36,7 +37,7 @@ function terminate(): void {
   })
 }
 const actions = computed<ContextAction[]>(() => {
-  const result: ContextAction[] = [{ key: 'details', icon: 'visibility', label: t('task.detailTitle'), run: () => emit('select', task.id) }, copyAction(`galaris://task/${task.id}`)]
+  const result: ContextAction[] = [{ key: 'details', icon: 'visibility', label: t('task.detailTitle'), run: () => emit('select', task.id) }, copyAction(taskResourceUri(task.id))]
   if (!permissions.hasPrivilege(privileges.TASK_EDIT)) return result
   const terminal = ['SUCCESS', 'ERROR'].includes(task.status)
   const executable = task.execution_expected !== false && task.coordination_type !== 'await_reply' && !task.is_coordination && !task.data?.awaiting_reply

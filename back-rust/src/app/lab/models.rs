@@ -15,8 +15,8 @@ pub(super) const MODELS: &[&Model] = &[
     &LAB_PROCESS_CAMPAIGNS,
     &LAB_PROCESS_CASES,
     &LAB_PROCESS_TESTS,
-    &LAB_TASK_DIAGNOSES,
-    &LAB_TASKS,
+    &LAB_WORK_DIAGNOSES,
+    &LAB_WORK_ITEMS,
 ];
 
 const LAB_AGENT_REVIEWS: Model = Model {
@@ -24,7 +24,7 @@ const LAB_AGENT_REVIEWS: Model = Model {
     columns: &[
         C::required("id", "uuid"),
         C::required("agent_id", "integer"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::required("result_id", "uuid"),
         C::required("campaign_id", "uuid"),
         C::required("assessment", "jsonb"),
@@ -47,7 +47,7 @@ const LAB_AGENT_REVIEWS: Model = Model {
         "FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL",
         "FOREIGN KEY (deleted_by) REFERENCES users (id) ON DELETE SET NULL",
         "FOREIGN KEY (result_id) REFERENCES lab_evaluation_run_cases (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
         "FOREIGN KEY (updated_by) REFERENCES users (id) ON DELETE SET NULL",
     ],
     indexes: &[
@@ -62,7 +62,7 @@ const LAB_COMMANDS: Model = Model {
     columns: &[
         C::required("id", "uuid"),
         C::required("agent_id", "integer"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::required("action", "varchar(100)"),
         C::required("invocation_key", "varchar(200)"),
         C::required("fingerprint", "varchar(64)"),
@@ -82,7 +82,7 @@ const LAB_COMMANDS: Model = Model {
         "FOREIGN KEY (agent_id) REFERENCES agents (id)",
         "FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL",
         "FOREIGN KEY (deleted_by) REFERENCES users (id) ON DELETE SET NULL",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
         "FOREIGN KEY (updated_by) REFERENCES users (id) ON DELETE SET NULL",
     ],
     indexes: &[I::new("ix_lab_commands_agent_id", &["agent_id"])],
@@ -96,8 +96,8 @@ const LAB_EVALUATION_CASES: Model = Model {
         C::required("revision", "integer").default("'1'"),
         C::required("dataset_id", "uuid"),
         C::optional("derived_from_case_id", "uuid"),
-        C::optional("source_task_id", "uuid"),
-        C::optional("source_task_revision", "integer"),
+        C::optional("source_work_id", "uuid"),
+        C::optional("source_work_revision", "integer"),
         C::required("name", "varchar(400)"),
         C::required("enabled", "boolean").default("'true'"),
         C::required("readiness", "varchar(20)").default("'ready'"),
@@ -132,8 +132,8 @@ const LAB_EVALUATION_CASES: Model = Model {
         ),
         I::new("ix_lab_evaluation_cases_readiness", &["readiness"]),
         I::new(
-            "ix_lab_evaluation_cases_source_task_id",
-            &["source_task_id"],
+            "ix_lab_evaluation_cases_source_work_id",
+            &["source_work_id"],
         ),
     ],
 };
@@ -222,7 +222,7 @@ const LAB_EVALUATION_RUNS: Model = Model {
     table: "lab_evaluation_runs",
     columns: &[
         C::optional("requester_agent_id", "integer"),
-        C::optional("requester_task_id", "uuid"),
+        C::optional("requester_work_id", "uuid"),
         C::optional("requester_action", "varchar(100)"),
         C::required("repetitions", "integer").default("'1'"),
         C::optional("max_cost", "float"),
@@ -272,7 +272,7 @@ const LAB_EVALUATION_RUNS: Model = Model {
         "FOREIGN KEY (judge_llm_id) REFERENCES llms (id) ON DELETE SET NULL",
         "FOREIGN KEY (llm_id) REFERENCES llms (id) ON DELETE SET NULL",
         "FOREIGN KEY (requester_agent_id) REFERENCES agents (id) ON DELETE SET NULL",
-        "FOREIGN KEY (requester_task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (requester_work_id) REFERENCES work (id) ON DELETE SET NULL",
         "FOREIGN KEY (updated_by) REFERENCES users (id) ON DELETE SET NULL",
     ],
     indexes: &[
@@ -424,7 +424,7 @@ const LAB_OPERATIONS: Model = Model {
     columns: &[
         C::required("id", "uuid"),
         C::required("agent_id", "integer"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::optional("idempotency_key", "varchar(255)"),
         C::required("input", "jsonb"),
         C::required("checkpoint", "jsonb").default("'{}'::jsonb"),
@@ -442,13 +442,13 @@ const LAB_OPERATIONS: Model = Model {
     constraints: &["PRIMARY KEY (id)", "UNIQUE (agent_id, idempotency_key)"],
     foreign_keys: &[
         "FOREIGN KEY (agent_id) REFERENCES agents (id)",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
     ],
     indexes: &[
         I::new("ix_lab_operations_agent_id", &["agent_id"]),
         I::new("ix_lab_operations_lease_expires_at", &["lease_expires_at"]),
         I::new("ix_lab_operations_status", &["status"]),
-        I::new("ix_lab_operations_task_id", &["task_id"]),
+        I::new("ix_lab_operations_work_id", &["work_id"]),
     ],
 };
 
@@ -554,12 +554,12 @@ const LAB_PROCESS_TESTS: Model = Model {
     ],
 };
 
-const LAB_TASK_DIAGNOSES: Model = Model {
-    table: "lab_task_diagnoses",
+const LAB_WORK_DIAGNOSES: Model = Model {
+    table: "lab_work_diagnoses",
     columns: &[
         C::required("id", "uuid"),
-        C::required("task_id", "uuid"),
-        C::required("task_revision", "integer"),
+        C::required("work_id", "uuid"),
+        C::required("work_revision", "integer"),
         C::required("language", "varchar(2)"),
         C::required("prompt_version", "varchar(100)"),
         C::required("model", "varchar(500)"),
@@ -580,19 +580,19 @@ const LAB_TASK_DIAGNOSES: Model = Model {
     foreign_keys: &[
         "FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL",
         "FOREIGN KEY (deleted_by) REFERENCES users (id) ON DELETE SET NULL",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE CASCADE",
         "FOREIGN KEY (updated_by) REFERENCES users (id) ON DELETE SET NULL",
     ],
     indexes: &[I::new(
-        "ix_lab_task_diagnoses_task_created",
-        &["task_id", "created_at"],
+        "ix_lab_work_diagnoses_work_created",
+        &["work_id", "created_at"],
     )],
 };
 
-const LAB_TASKS: Model = Model {
-    table: "lab_tasks",
-    columns: &[C::required("task_id", "uuid")],
-    constraints: &["PRIMARY KEY (task_id)"],
-    foreign_keys: &["FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE"],
+const LAB_WORK_ITEMS: Model = Model {
+    table: "lab_work_items",
+    columns: &[C::required("work_id", "uuid")],
+    constraints: &["PRIMARY KEY (work_id)"],
+    foreign_keys: &["FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE CASCADE"],
     indexes: &[],
 };

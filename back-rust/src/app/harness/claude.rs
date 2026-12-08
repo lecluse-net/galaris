@@ -246,7 +246,7 @@ impl InferenceDriver for ClaudeDriver {
         let config = Arc::clone(&self.config);
         Box::pin(try_stream! {
             let prefix = match request.origin {
-                InferenceOrigin::Task { .. } => "galaris-task-v1.",
+                InferenceOrigin::Work { .. } => "galaris-work-v1.",
                 InferenceOrigin::Deep { .. } => "galaris-deep-v1.",
                 _ => Err(InferenceError::Forbidden)?,
             };
@@ -461,16 +461,21 @@ async fn refuse_callback(input: &mut ChildStdin, frame: &Value) -> Result<(), In
 
 struct Workspace(PathBuf);
 
+pub(super) fn usable_workspace_root(root: &Path) -> bool {
+    std::fs::symlink_metadata(root).is_ok_and(|metadata| {
+        // SAFETY: geteuid has no preconditions and returns this process's UID.
+        metadata.is_dir()
+            && metadata.mode() & 0o077 == 0
+            && metadata.mode() & 0o300 == 0o300
+            && metadata.uid() == unsafe { libc::geteuid() }
+    })
+}
+
 impl Workspace {
     fn new(root: &Path, system_prompt: &str) -> Result<Self, InferenceError> {
         let unavailable = || InferenceError::Unavailable("Claude Agent workspace is unavailable.");
-        let metadata = std::fs::symlink_metadata(root).map_err(|_| unavailable())?;
         // The configured parent is provisioned for the backend's own user.
-        // SAFETY: geteuid has no preconditions and returns this process's UID.
-        if !metadata.is_dir()
-            || metadata.mode() & 0o077 != 0
-            || metadata.uid() != unsafe { libc::geteuid() }
-        {
+        if !usable_workspace_root(root) {
             return Err(unavailable());
         }
         let path = root.join(format!("claude-turn-{}", Uuid::new_v4()));

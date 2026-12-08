@@ -1,0 +1,88 @@
+use serde_json::Value;
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use super::{
+    AIResult, CallAccounting, CallAdmission, DetachedCall, InferenceAuthority, InferenceStore,
+    StoreError, finish_call_in, insert_physical_call, validate_admission, validate_authority,
+    verify_detached_permit,
+};
+use crate::app::llm::model_admission::personal_audio::{AdmittedAudio, AudioKind, PRIORITY};
+
+impl InferenceStore {
+    pub(in crate::app::llm) async fn start_personal_audio_call_in<Driver: Sync>(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        authority: &InferenceAuthority,
+        model: &AdmittedAudio<Driver>,
+        trace: &Value,
+    ) -> Result<DetachedCall, StoreError> {
+        validate_authority(authority)?;
+        if !authority.authenticated_direct || authority.requester_user_id != Some(model.requester) {
+            return Err(StoreError::Conflict("Invalid personal audio authority"));
+        }
+        let admission = CallAdmission {
+            llm_id: model.llm_id,
+            provider_id: model.provider_id,
+            priority: PRIORITY,
+            provider_name: &model.provider_name,
+            provider_code: model.provider_code.as_deref(),
+            model: &model.model,
+            run_id: Uuid::new_v4(),
+            purpose: model.kind.purpose(),
+            work_id: None,
+            work_attempt_id: None,
+            conversation_round_id: None,
+            deep_session_id: None,
+            deep_submission_id: None,
+            agent_id: None,
+            codex: None,
+        };
+        validate_admission(&admission)?;
+        let id = insert_physical_call(
+            tx,
+            None,
+            authority,
+            trace,
+            &admission,
+            model.started_at,
+            false,
+        )
+        .await?;
+        sqlx::query("UPDATE public.llm_calls SET agent_run_id=NULL WHERE id=$1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        Ok(DetachedCall(id))
+    }
+
+    pub(in crate::app::llm) async fn settle_personal_audio_call(
+        &self,
+        call: &DetachedCall,
+        kind: AudioKind,
+        result: &AIResult,
+        accounting: CallAccounting,
+        effective_model: Option<&str>,
+        upstream_request_id: Option<&str>,
+        cancelled: bool,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        verify_detached_permit(&mut tx, call.id()).await?;
+        let matched = sqlx::query(
+            "UPDATE public.llm_calls SET effective_model=COALESCE($2,effective_model),
+            upstream_request_id=$3 WHERE id=$1 AND purpose=$4",
+        )
+        .bind(call.id())
+        .bind(effective_model.filter(|name| name.chars().count() <= 300 && !name.is_empty()))
+        .bind(upstream_request_id)
+        .bind(kind.purpose())
+        .execute(&mut *tx)
+        .await?;
+        if matched.rows_affected() != 1 {
+            return Err(StoreError::Conflict("Invalid personal audio call permit"));
+        }
+        finish_call_in(&mut tx, None, call.id(), result, accounting, cancelled).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}

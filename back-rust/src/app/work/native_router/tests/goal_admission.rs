@@ -1,0 +1,678 @@
+use super::*;
+use crate::app::work::{
+    goal_outcome::{TerminalStatus, load_terminal},
+    scheduled_admission::{GoalDraft, admit_goal},
+};
+use futures_util::FutureExt;
+
+const OBJECTIVE: &str = "<p>Compute the synthetic Goal summary.</p>";
+const ORIGINAL: &str = "<p>Report the synthetic measure.</p>";
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_work_scheduled_goal_admission_is_atomic_and_executes_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    let pool = PgPoolOptions::new()
+        .max_connections(12)
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)
+        .await?;
+    exercise(pool, DispatchMode::Text).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispatchMode {
+    Text,
+    Decision,
+    DecisionFallback,
+}
+
+#[derive(Default)]
+struct ProviderProbe {
+    native: AtomicUsize,
+    low: AtomicUsize,
+    executor: AtomicUsize,
+    fail_native: bool,
+}
+
+impl ProviderProbe {
+    fn observed(&self) -> (usize, usize, usize) {
+        (
+            self.native.load(Ordering::SeqCst),
+            self.low.load(Ordering::SeqCst),
+            self.executor.load(Ordering::SeqCst),
+        )
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_work_goal_decision_dispatch_uses_live_authority_and_low_fallback()
+-> Result<(), Box<dyn std::error::Error>> {
+    let pool = PgPoolOptions::new()
+        .max_connections(12)
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)
+        .await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await?,
+        "rust_test"
+    );
+    let seeded: Option<i32> = sqlx::query_scalar(
+        "UPDATE llm_providers SET catalog_code=NULL WHERE catalog_code='openrouter' AND deleted_at IS NULL RETURNING id",
+    ).fetch_optional(&pool).await?;
+    let result = std::panic::AssertUnwindSafe(async {
+        exercise(pool.clone(), DispatchMode::Decision).await?;
+        exercise(pool.clone(), DispatchMode::DecisionFallback).await
+    })
+    .catch_unwind()
+    .await;
+    let mut cleanup = pool.begin().await?;
+    sqlx::query(
+        "UPDATE llm_providers SET catalog_code=NULL,is_active=false
+                 WHERE catalog_code='openrouter' AND id IS DISTINCT FROM $1 AND deleted_at IS NULL",
+    )
+    .bind(seeded)
+    .execute(&mut *cleanup)
+    .await?;
+    sqlx::query("UPDATE llm_providers SET catalog_code='openrouter' WHERE id=$1")
+        .bind(seeded)
+        .execute(&mut *cleanup)
+        .await?;
+    cleanup.commit().await?;
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+async fn exercise(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await?,
+        "rust_test"
+    );
+    let fixture = Uuid::new_v4().simple();
+    let (owner, _) = user(&pool, &format!("goal-work-owner-{fixture}"), "en").await;
+    let (requester, _) = user(&pool, &format!("goal-work-requester-{fixture}"), "fr").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let upstream_url = format!("http://{}", listener.local_addr()?);
+    let calls = Arc::new(ProviderProbe {
+        fail_native: mode == DispatchMode::DecisionFallback,
+        ..Default::default()
+    });
+    let upstream = Router::new()
+        .route("/v1/chat/completions", post(model))
+        .route("/api/alpha/decisions", post(specialized_decision))
+        .with_state(calls.clone());
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let provider: i32 = sqlx::query_scalar(
+        "INSERT INTO llm_providers(name,base_url,max_concurrent_calls,user_id) VALUES($1,$2,2,$3) RETURNING id",
+    ).bind(format!("Synthetic Goal provider {fixture}")).bind(format!("{upstream_url}/v1")).bind(requester).fetch_one(&pool).await?;
+    let llm: i32 = sqlx::query_scalar(
+        "INSERT INTO llms(llm_provider_id,code,llm_name,label) VALUES($1,$2,'synthetic-goal','Synthetic goal') RETURNING id",
+    ).bind(provider).bind(format!("synthetic-goal-{fixture}")).fetch_one(&pool).await?;
+    let low: i32 = sqlx::query_scalar(
+        "INSERT INTO llms(llm_provider_id,code,llm_name,label) VALUES($1,$2,'synthetic-goal-low','Synthetic low') RETURNING id",
+    ).bind(provider).bind(format!("synthetic-goal-low-{fixture}")).fetch_one(&pool).await?;
+    let (decision_provider, decision_model) = if mode != DispatchMode::Text {
+        let provider: i32 = sqlx::query_scalar(
+            "INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,api_key,user_id)
+             VALUES($1,'openrouter','openai_compatible',$2,'synthetic-goal-decision-key',$3) RETURNING id",
+        ).bind(format!("Synthetic Goal Decision provider {fixture}")).bind(format!("{upstream_url}/api/v1")).bind(requester)
+            .fetch_one(&pool).await?;
+        let model: i32 = sqlx::query_scalar(
+            "INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
+             VALUES($1,$2,'synthetic-goal-decision','Synthetic goal Decision','decision','[\"decision\"]') RETURNING id",
+        ).bind(provider).bind(format!("synthetic-goal-decision-{fixture}")).fetch_one(&pool).await?;
+        (Some(provider), Some(model))
+    } else {
+        (None, None)
+    };
+    let profile: i32 = sqlx::query_scalar(
+        "INSERT INTO llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id,
+                   decision_llm_id,decision_fallback_policy)
+         VALUES($1,'Synthetic Goal',now(),now(),$2,$3,$4,'text_on_failure') RETURNING id",
+    ).bind(format!("synthetic-goal-{fixture}")).bind(low).bind(llm).bind(decision_model).fetch_one(&pool).await?;
+    let title: i32 =
+        sqlx::query_scalar("INSERT INTO titles(label,gender) VALUES('Synthetic','F') RETURNING id")
+            .fetch_one(&pool)
+            .await?;
+    let agent: i32 = sqlx::query_scalar(
+        "INSERT INTO agents(code,user_id,title_id,first_name,last_name,agent_driver,profile_id)
+         VALUES($1,$2,$3,'Synthetic','Goal runner','internal',$4) RETURNING id",
+    )
+    .bind(format!("goal-work-agent-{fixture}"))
+    .bind(owner)
+    .bind(title)
+    .bind(profile)
+    .fetch_one(&pool)
+    .await?;
+    let (goal, cycle, document, blocker) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let mut setup = pool.begin().await?;
+    sqlx::query("INSERT INTO share_configs(id,resource_kind) VALUES($1,'document')")
+        .bind(document)
+        .execute(&mut *setup)
+        .await?;
+    sqlx::query("INSERT INTO documents(id,share_id,share_kind,title,provider_code,resource_id,content_hash,owner_agent_id,content)
+                VALUES($1,$1,'document','Synthetic Goal tracking','native',$1::uuid::text,'synthetic',$2,'<p>Synthetic tracking</p>')")
+        .bind(document).bind(agent).execute(&mut *setup).await?;
+    let intent: chrono::DateTime<Utc> = sqlx::query_scalar(
+        "INSERT INTO goals(id,agent_id,requester_user_id,title,description,tracking_document_id,manual_run_requested_at)
+         VALUES($1,$2,$3,'Synthetic Goal',$4,$5,clock_timestamp()) RETURNING manual_run_requested_at",
+    ).bind(goal).bind(agent).bind(requester).bind(ORIGINAL).bind(document).fetch_one(&mut *setup).await?;
+    sqlx::query("INSERT INTO work(id,label,status,ai,cost,agent_id,lease_token,lease_owner,lease_expires_at)
+                 VALUES($1,'Occupied slot','EXEC',false,0,$2,$3,'fixture',clock_timestamp()+interval '60 seconds')")
+        .bind(blocker).bind(agent).bind(Uuid::new_v4()).execute(&mut *setup).await?;
+    let limit: Option<String> = sqlx::query_scalar(
+        "UPDATE params SET value=value WHERE name='WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER' RETURNING value",
+    ).fetch_one(&mut *setup).await?;
+    sqlx::query("UPDATE params SET value='1' WHERE name='WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER'")
+        .execute(&mut *setup)
+        .await?;
+    setup.commit().await?;
+
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    let draft = |objective| GoalDraft {
+        goal,
+        cycle,
+        agent,
+        requester: Some(requester),
+        label: "Synthetic Goal — cycle 1",
+        objective,
+        original_demand: ORIGINAL,
+    };
+    let absent = || async {
+        let rows: (i64, i64, i64) = sqlx::query_as(
+            "SELECT
+              (SELECT count(*) FROM work WHERE goal_id=$1),
+              (SELECT count(*) FROM goal_cycles WHERE goal_id=$1),
+              (SELECT count(*) FROM llm_inferences WHERE requester_user_id=$2)",
+        )
+        .bind(goal)
+        .bind(requester)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, (0, 0, 0));
+    };
+    let mut saturated = pool.begin().await?;
+    let pending: chrono::DateTime<Utc> =
+        sqlx::query_scalar("SELECT manual_run_requested_at FROM goals WHERE id=$1 FOR UPDATE")
+            .bind(goal)
+            .fetch_one(&mut *saturated)
+            .await?;
+    assert_eq!(pending, intent);
+    assert!(matches!(
+        admit_goal(&pool, &mut saturated, &encryption, draft(OBJECTIVE)).await,
+        Err(LaunchError::Conflict)
+    ));
+    // Even committing the outer transaction cannot expose the refused draft.
+    saturated.commit().await?;
+    absent().await;
+    sqlx::query("DELETE FROM work WHERE id=$1")
+        .bind(blocker)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE params SET value=$1 WHERE name='WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER'")
+        .bind(limit)
+        .execute(&pool)
+        .await?;
+
+    if let Some(decision_provider) = decision_provider {
+        sqlx::query("UPDATE llm_providers SET user_id=$2 WHERE id=$1")
+            .bind(decision_provider)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        let mut denied = pool.begin().await?;
+        assert!(matches!(
+            admit_goal(&pool, &mut denied, &encryption, draft(OBJECTIVE)).await,
+            Err(LaunchError::Inference(
+                InferenceError::Forbidden | InferenceError::ModelNotFound
+            ))
+        ));
+        denied.commit().await?;
+        absent().await;
+        sqlx::query("UPDATE llm_providers SET user_id=$2 WHERE id=$1")
+            .bind(decision_provider)
+            .bind(requester)
+            .execute(&pool)
+            .await?;
+    }
+
+    let mut abandoned = pool.begin().await?;
+    sqlx::query("SELECT id FROM goals WHERE id=$1 FOR UPDATE")
+        .bind(goal)
+        .execute(&mut *abandoned)
+        .await?;
+    let attempted = admit_goal(&pool, &mut abandoned, &encryption, draft(OBJECTIVE))
+        .await
+        .unwrap();
+    absent().await;
+    abandoned.rollback().await?;
+    absent().await;
+
+    let mut tx = pool.begin().await?;
+    let pending: chrono::DateTime<Utc> =
+        sqlx::query_scalar("SELECT manual_run_requested_at FROM goals WHERE id=$1 FOR UPDATE")
+            .bind(goal)
+            .fetch_one(&mut *tx)
+            .await?;
+    assert_eq!(pending, intent);
+    let id = admit_goal(&pool, &mut tx, &encryption, draft(OBJECTIVE))
+        .await
+        .unwrap();
+    assert_eq!(id, attempted);
+    assert_eq!(
+        admit_goal(&pool, &mut tx, &encryption, draft(OBJECTIVE))
+            .await
+            .unwrap(),
+        id
+    );
+    assert!(matches!(
+        admit_goal(
+            &pool,
+            &mut tx,
+            &encryption,
+            draft("<p>A different demand.</p>")
+        )
+        .await,
+        Err(LaunchError::Conflict)
+    ));
+    sqlx::query("INSERT INTO goal_cycles(id,goal_id,work_id,sequence,trigger_kind) VALUES($1,$2,$3,1,'MANUAL')")
+        .bind(cycle).bind(goal).bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE goals SET manual_run_requested_at=NULL WHERE id=$1")
+        .bind(goal)
+        .execute(&mut *tx)
+        .await?;
+    absent().await;
+    tx.commit().await?;
+
+    let stored: (Uuid, i32, Value) =
+        sqlx::query_as("SELECT goal_id, requester_user_id, data FROM work WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!((stored.0, stored.1), (goal, requester));
+    let data = stored.2;
+    assert_eq!(data["goal_cycle_id"], json!(cycle));
+    assert_eq!(
+        data["native_goal_admission"]["schema_version"],
+        "galaris.goal-work-admission/v1"
+    );
+    assert_eq!(data["retention_reasons"], json!(["goal_judgement"]));
+    assert_eq!(
+        data["execution_scope"]["requirements"][0],
+        json!({"key":"demand","instruction":ORIGINAL,
+        "source_reference":format!("galaris://goal/{goal}")})
+    );
+    assert_eq!(data["execution_scope"]["grants"], json!([]));
+    assert_eq!(calls.observed(), (0, 0, 0));
+    let mut before = pool.begin().await?;
+    assert!(load_terminal(&mut before, goal, cycle, id).await?.is_none());
+    before.rollback().await?;
+
+    let shutdown = CancellationToken::new();
+    let work_worker = tokio::spawn(native_text::serve(
+        pool.clone(),
+        Some(encryption.clone()),
+        shutdown.clone(),
+    ));
+    let inference_worker = tokio::spawn(worker::serve(
+        pool.clone(),
+        Some(encryption.clone()),
+        shutdown.clone(),
+    ));
+    let outcome: (String, Option<Value>) = tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let result: (String, Option<Value>) =
+                sqlx::query_as("SELECT status::text,execution_result FROM work WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            if matches!(result.0.as_str(), "SUCCESS" | "ERROR") {
+                break result;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
+    assert_eq!(outcome.0, "SUCCESS", "{outcome:?}");
+    let original_summary = fixture_summary();
+    assert!(original_summary.chars().count() > 20_000);
+    assert_eq!(outcome.1.unwrap()["result"], original_summary);
+    let expected_calls = match mode {
+        DispatchMode::Text => (0, 1, 1),
+        DispatchMode::Decision => (1, 0, 1),
+        DispatchMode::DecisionFallback => (1, 1, 1),
+    };
+    assert_eq!(calls.observed(), expected_calls);
+    let physical: Vec<(i32,String,Uuid,Uuid,i32,bool,Option<i32>)> = sqlx::query_as(
+        "SELECT llm_id,purpose,work_attempt_id,agent_run_id,requester_user_id,stream,fallback_from_llm_id
+         FROM llm_calls WHERE work_id=$1 ORDER BY started_at,id",
+    ).bind(id).fetch_all(&pool).await?;
+    let expected_models: Vec<i32> = decision_model
+        .into_iter()
+        .chain((mode != DispatchMode::Decision).then_some(low))
+        .chain([llm])
+        .collect();
+    assert_eq!(
+        physical.iter().map(|call| call.0).collect::<Vec<_>>(),
+        expected_models
+    );
+    let (exec, dispatch) = physical.split_last().unwrap();
+    assert_eq!((&*exec.1, exec.4, exec.5), ("agent.exec", requester, true));
+    assert!(dispatch.iter().all(|leg| leg.1 == "agent.dispatch"
+        && leg.4 == requester
+        && leg.2 == dispatch[0].2
+        && leg.3 == dispatch[0].3));
+    assert_ne!(dispatch[0].2, exec.2);
+    if let Some(decision) = decision_model {
+        assert!(!dispatch[0].5);
+        let result: Value = sqlx::query_scalar("SELECT dispatch_result FROM work WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(result["decision"]["language"], "zh");
+        let kind = if mode == DispatchMode::DecisionFallback {
+            "text"
+        } else {
+            "specialized"
+        };
+        assert_eq!(
+            result["decision_inference"]["provider_decision"]["source"],
+            kind
+        );
+        if mode == DispatchMode::DecisionFallback {
+            assert_eq!(dispatch[1].6, Some(decision));
+        }
+    }
+
+    let mut judgment = pool.begin().await?;
+    sqlx::query("SELECT id FROM goals WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(goal)
+        .execute(&mut *judgment)
+        .await?;
+    sqlx::query("SELECT id FROM goal_cycles WHERE id=$1 AND work_id=$2 FOR NO KEY UPDATE")
+        .bind(cycle)
+        .bind(id)
+        .execute(&mut *judgment)
+        .await?;
+    assert!(
+        load_terminal(&mut judgment, goal, Uuid::new_v4(), id)
+            .await?
+            .is_none()
+    );
+    assert!(
+        load_terminal(&mut judgment, Uuid::new_v4(), cycle, id)
+            .await?
+            .is_none()
+    );
+    let settled = load_terminal(&mut judgment, goal, cycle, id)
+        .await?
+        .expect("the Goal cycle can consume the actual Work completion");
+    let history: (Uuid, i32, chrono::DateTime<Utc>, f64, Value) = sqlx::query_as(
+        "SELECT a.id,w.revision,a.finished_at,w.cost,w.data->'retention_reasons'
+         FROM work w JOIN work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
+         WHERE w.id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut *judgment)
+    .await?;
+    assert_eq!(settled.status, TerminalStatus::Success);
+    assert_eq!(settled.context.as_deref(), Some(original_summary.as_str()));
+    assert_eq!(
+        (
+            settled.attempt_id,
+            settled.revision,
+            settled.finished_at,
+            settled.cost
+        ),
+        (history.0, history.1, history.2, history.3)
+    );
+    assert_eq!(history.4, json!(["goal_judgement"]));
+    assert_eq!(
+        load_terminal(&mut judgment, goal, cycle, id).await?,
+        Some(settled)
+    );
+    judgment.commit().await?;
+
+    let mut replay = pool.begin().await?;
+    sqlx::query("SELECT id FROM goals WHERE id=$1 FOR UPDATE")
+        .bind(goal)
+        .execute(&mut *replay)
+        .await?;
+    assert_eq!(
+        admit_goal(&pool, &mut replay, &encryption, draft(OBJECTIVE))
+            .await
+            .unwrap(),
+        id
+    );
+    replay.commit().await?;
+    let linked: (Uuid, Option<chrono::DateTime<Utc>>, i64, i64) = sqlx::query_as(
+        "SELECT c.work_id,g.manual_run_requested_at,(SELECT count(*) FROM work_attempts WHERE work_id=c.work_id),
+            (SELECT count(*) FROM llm_calls WHERE work_id=c.work_id)
+         FROM goal_cycles c JOIN goals g ON g.id=c.goal_id WHERE c.id=$1",
+    ).bind(cycle).fetch_one(&pool).await?;
+    assert_eq!(linked, (id, None, 2, physical.len() as i64));
+    shutdown.cancel();
+    work_worker.await?;
+    inference_worker.await?;
+
+    let editor = role(&pool, &format!("goal-work-editor-{fixture}")).await;
+    sqlx::query(
+        "INSERT INTO role_privileges (role_id,privilege_id)
+                 SELECT $1,id FROM privileges WHERE code='WORK_EDIT'",
+    )
+    .bind(editor)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO assignments (user_id,role_id,is_default) VALUES ($1,$2,true)")
+        .bind(owner)
+        .bind(editor)
+        .execute(&pool)
+        .await?;
+    let cancelled_cycle = Uuid::new_v4();
+    let mut next = pool.begin().await?;
+    sqlx::query("SELECT id FROM goals WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(goal)
+        .execute(&mut *next)
+        .await?;
+    let cancelled_work = admit_goal(
+        &pool,
+        &mut next,
+        &encryption,
+        GoalDraft {
+            cycle: cancelled_cycle,
+            label: "Synthetic Goal — cycle 2",
+            ..draft(OBJECTIVE)
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO goal_cycles(id,goal_id,work_id,sequence,trigger_kind) VALUES($1,$2,$3,2,'MANUAL')")
+        .bind(cancelled_cycle).bind(goal).bind(cancelled_work).execute(&mut *next).await?;
+    let revision: i32 = sqlx::query_scalar("SELECT revision FROM work WHERE id=$1")
+        .bind(cancelled_work)
+        .fetch_one(&mut *next)
+        .await?;
+    next.commit().await?;
+    native_control::cancel(
+        &pool,
+        cancelled_work,
+        owner,
+        Some(editor),
+        revision,
+        "Synthetic Work cancelled.",
+    )
+    .await
+    .unwrap();
+    let mut provisional = pool.begin().await?;
+    assert!(
+        load_terminal(&mut provisional, goal, cancelled_cycle, cancelled_work)
+            .await?
+            .is_none()
+    );
+    provisional.rollback().await?;
+
+    if decision_model.is_some() {
+        let inference: Uuid =
+            sqlx::query_scalar("SELECT id FROM llm_inferences WHERE authority->>'source_id'=$1")
+                .bind(cancelled_work.to_string())
+                .fetch_one(&pool)
+                .await?;
+        let blocked = CancellationToken::new();
+        worker::execute(
+            inference,
+            &crate::app::llm::store::InferenceStore::new(pool.clone()),
+            &pool,
+            Some(&encryption),
+            &blocked,
+        )
+        .await?;
+        assert_eq!(calls.observed(), expected_calls);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM llm_calls WHERE work_id=$1")
+                .bind(cancelled_work)
+                .fetch_one(&pool)
+                .await?,
+            0
+        );
+    }
+
+    // Let Work acknowledge the cancellation, but do not start an LLM worker.
+    let settling = CancellationToken::new();
+    let settlement = tokio::spawn(native_text::serve(
+        pool.clone(),
+        Some(encryption),
+        settling.clone(),
+    ));
+    let cancelled = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let mut tx = pool.begin().await.unwrap();
+            let outcome = load_terminal(&mut tx, goal, cancelled_cycle, cancelled_work)
+                .await
+                .unwrap();
+            tx.rollback().await.unwrap();
+            if let Some(outcome) = outcome {
+                break outcome;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
+    assert_eq!(cancelled.status, TerminalStatus::Cancelled);
+    assert_eq!(
+        cancelled.context.as_deref(),
+        Some("Synthetic Work cancelled.")
+    );
+    assert_eq!(calls.observed(), expected_calls);
+    settling.cancel();
+    settlement.await?;
+    upstream_task.abort();
+    sqlx::query("UPDATE llm_providers SET catalog_code=NULL,is_active=false WHERE id=$1")
+        .bind(decision_provider)
+        .execute(&pool)
+        .await?;
+    Ok(())
+}
+
+async fn model(
+    State(calls): State<Arc<ProviderProbe>>,
+    Json(request): Json<Value>,
+) -> impl IntoResponse {
+    let name = request["model"].as_str().unwrap();
+    assert!(
+        request["messages"]
+            .to_string()
+            .contains("Compute the synthetic Goal summary")
+    );
+    let (delta, reason) = if let Some(tool) = request["tools"][0]["function"]["name"].as_str() {
+        assert_eq!(name, "synthetic-goal-low");
+        calls.low.fetch_add(1, Ordering::SeqCst);
+        let fallback = request["messages"]
+            .to_string()
+            .contains("Select exactly one criterion for each question.");
+        let arguments = if fallback {
+            json!({"selections":{"dispatch":"EXEC:standard","language":"zh","organization":"direct"}})
+        } else {
+            json!({"route":"EXEC","effort":"standard","organization":"direct","language":"fr"})
+        };
+        (
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":"goal_fixture_tool","type":"function",
+           "function":{"name":tool,"arguments":arguments.to_string()}}]}),
+            "tool_calls",
+        )
+    } else {
+        assert_eq!(name, "synthetic-goal");
+        calls.executor.fetch_add(1, Ordering::SeqCst);
+        if calls.native.load(Ordering::SeqCst) > 0 {
+            assert!(
+                request["messages"]
+                    .to_string()
+                    .contains("Respond in the work language (zh)")
+            );
+        }
+        (
+            json!({"role":"assistant","content":fixture_summary()}),
+            "stop",
+        )
+    };
+    let first = json!({"id":"goal_fixture","object":"chat.completion.chunk","created":1,"model":name,
+        "choices":[{"index":0,"delta":delta,"finish_reason":null}]});
+    let end = json!({"id":"goal_fixture","object":"chat.completion.chunk","created":1,"model":name,
+        "choices":[{"index":0,"delta":{},"finish_reason":reason}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}});
+    (
+        [(CONTENT_TYPE, "text/event-stream")],
+        format!("data: {first}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+    )
+}
+
+fn fixture_summary() -> String {
+    (0..1_000)
+        .map(|index| format!("Synthetic Work observation {index:04}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn specialized_decision(
+    State(calls): State<Arc<ProviderProbe>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    calls.native.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(
+        headers["authorization"],
+        "Bearer synthetic-goal-decision-key"
+    );
+    assert_eq!(body["model"], "synthetic-goal-decision");
+    assert!(
+        body["state"]
+            .as_str()
+            .unwrap()
+            .contains("Compute the synthetic Goal summary")
+    );
+    let questions = body["questions"].as_object().unwrap();
+    assert_eq!(questions.len(), 3);
+    for (field, supported) in [
+        ("dispatch", "EXEC:standard"),
+        ("language", "zh"),
+        ("organization", "direct"),
+    ] {
+        assert!(questions[field]["criteria"].get(supported).is_some());
+    }
+    assert!(questions.get("verdict").is_none());
+    if calls.fail_native {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    Json(json!({"model":"synthetic-goal-decision","id":"goal-dispatch-decision-fixture",
+        "answers":{"dispatch":{"choice":"EXEC:standard"},"language":{"choice":"zh"},"organization":{"choice":"direct"}},
+        "usage":{"input_tokens":8,"output_tokens":2,"cost":0.01}})).into_response()
+}

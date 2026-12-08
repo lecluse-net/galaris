@@ -1,0 +1,303 @@
+[
+  {
+    "code": "agent",
+    "label": "Agent",
+    "description": "## Purpose\n\nDiscover agents and their roles. Administer agents, avatars, teams, connections and existing Harness selections within your human manager's current privileges and management scope.\n\n## Capabilities\n\nCreate, update and soft-delete agents; manage shared titles, groups and team memberships; configure optional connections, masked parameters and local function permissions; select and supervise existing Harnesses. Generate or regenerate another agent's avatar with agent_avatar_generate and explicit appearance/style instructions, including realistic human portraits, when your effective image model is configured. No separate Image Service is required.\n\n## Access\n\nActive by default with usage scope. Scope is bounded by services.management_scope (usage, team, all), excludes self-modification, and follows your active human manager's current privileges. Global management extends target scope but does not replace domain rights. Shared reference mutations require global management. Only humans can change administrative delegation. System Services remain protected. The usage scope exposes agent_list and agent_get. No skills, provider provisioning or work termination functions are included.\n\n## Portrait registration\n\nGeneration waits for registration and returns registered=true on success; it does not create a Process. A changed target profile/avatar or revoked delegation prevents late publication and preserves the current avatar.",
+    "capabilities": [],
+    "connection_schema": {
+      "params": {
+        "services.management_scope": {
+          "builtin": true,
+          "default": "usage",
+          "description": "services.connectionParamDescriptions.managementScope",
+          "label": "services.connectionParamLabels.managementScope",
+          "options": [
+            {
+              "label": "services.connectionParamOptions.managementScope.usage",
+              "value": "usage"
+            },
+            {
+              "label": "services.connectionParamOptions.managementScope.team",
+              "value": "team"
+            },
+            {
+              "label": "services.connectionParamOptions.managementScope.all",
+              "value": "all"
+            }
+          ],
+          "order": 0,
+          "required": false,
+          "type": "string"
+        }
+      }
+    },
+    "global_params": {}
+  },
+  {
+    "code": "browser",
+    "label": "Browser",
+    "description": "## Purpose\n\nOpen and navigate web pages in an isolated browser session. Read accessible content, take screenshots, click controls, type, scroll and close the session. Actions on signed-in sites use that session’s access. Search the public web through the configured SearXNG provider.\n\n## Capabilities\n\n- **Navigate:** open pages, follow addresses, go back and close sessions.\n- **Understand interfaces:** read accessible page content and identify interactive elements.\n- **Act:** click, fill fields, submit input, use the keyboard and scroll.\n- **Inspect appearance:** capture screenshots and change viewport size to examine an interface.\n\n## When to use it\n\nUse it when complete pages must be read or websites require interaction. **Example:** read documentation, fill an authorized form or inspect a page's mobile layout.\n\n## Requirements and limits\n\nOptional Service, inactive by default. Sessions are isolated and tied to their work; they do not automatically reuse your personal browser. Actions use the account rights in that session. Enabling the Service does not itself authorize publishing, purchasing or sending data.\n\nUse search_web to find source URLs before opening selected pages. Search and browsing each have their own tool permissions.",
+    "capabilities": [],
+    "connection_schema": {
+      "params": {
+        "allow_local_network": {
+          "builtin": true,
+          "default": "false",
+          "description": "Allow asking permission for local network access; otherwise block it",
+          "label": "services.connectionParamLabels.allow_local_network",
+          "options": [],
+          "order": 1,
+          "required": false,
+          "type": "boolean"
+        },
+        "default_output": {
+          "builtin": true,
+          "default": "content",
+          "description": "Default browser response: content or screenshot",
+          "label": "services.connectionParamLabels.default_output",
+          "options": [
+            {
+              "label": "services.connectionParamOptions.browser.default_output.content",
+              "value": "content"
+            },
+            {
+              "label": "services.connectionParamOptions.browser.default_output.screenshot",
+              "value": "screenshot"
+            }
+          ],
+          "order": 5,
+          "required": false,
+          "type": "string"
+        },
+        "network_filter": {
+          "builtin": true,
+          "default": "",
+          "description": "Domains, *.subdomains, IPs or CIDRs separated by commas; optional :port (IPv6 in brackets)",
+          "label": "services.connectionParamLabels.network_filter",
+          "options": [],
+          "order": 3,
+          "required": false,
+          "type": "string"
+        },
+        "network_filter_mode": {
+          "builtin": true,
+          "default": "block",
+          "description": "block: deny listed destinations; allow: permit only listed destinations",
+          "label": "services.connectionParamLabels.network_filter_mode",
+          "options": [
+            {
+              "label": "services.connectionParamOptions.browser.network_filter_mode.block",
+              "value": "block"
+            },
+            {
+              "label": "services.connectionParamOptions.browser.network_filter_mode.allow",
+              "value": "allow"
+            }
+          ],
+          "order": 2,
+          "required": false,
+          "type": "string"
+        },
+        "permission_methods": {
+          "builtin": true,
+          "default": "POST PUT PATCH DELETE WEBSOCKET",
+          "description": "HTTP methods requiring remembered approval in per-site mode or on local networks, separated by spaces",
+          "label": "services.connectionParamLabels.permission_methods",
+          "options": [],
+          "order": 4,
+          "required": false,
+          "type": "string"
+        },
+        "public_access_mode": {
+          "builtin": true,
+          "default": "ask",
+          "description": "Allow public sites without per-site approval, or ask per site; local network restrictions and explicit denials remain active",
+          "label": "services.connectionParamLabels.public_access_mode",
+          "options": [
+            {
+              "label": "services.connectionParamOptions.browser.public_access_mode.allow",
+              "value": "allow"
+            },
+            {
+              "label": "services.connectionParamOptions.browser.public_access_mode.ask",
+              "value": "ask"
+            }
+          ],
+          "order": 0,
+          "required": false,
+          "type": "string"
+        }
+      }
+    },
+    "global_params": {
+      "allow_local_network": {
+        "forced": false,
+        "value": "false"
+      },
+      "default_output": {
+        "forced": false,
+        "value": "content"
+      },
+      "network_filter": {
+        "forced": false,
+        "value": null
+      },
+      "network_filter_mode": {
+        "forced": false,
+        "value": "block"
+      },
+      "permission_methods": {
+        "forced": false,
+        "value": "POST PUT PATCH DELETE WEBSOCKET"
+      },
+      "public_access_mode": {
+        "forced": false,
+        "value": "allow"
+      }
+    }
+  },
+  {
+    "code": "goal",
+    "label": "Goals",
+    "description": "## Purpose\n\nCreate, track and manage long-running Goals. Every agent starts with an active connection and personal scope; team and global scope require explicit delegation.\n\n## Capabilities\n\nCreate and update durable goals, track progress, start cycles and manage the lifecycle. The connection starts active with personal scope. An authorized person can delegate team or global scope. Changes use the current revision to prevent concurrent overwrites.",
+    "capabilities": [],
+    "connection_schema": {
+      "params": {
+        "services.management_scope": {
+          "builtin": true,
+          "default": "personal",
+          "description": "services.connectionParamDescriptions.managementScope",
+          "label": "services.connectionParamLabels.managementScope",
+          "options": [
+            {
+              "label": "services.connectionParamOptions.managementScope.usage",
+              "value": "usage"
+            },
+            {
+              "label": "services.connectionParamOptions.managementScope.personal",
+              "value": "personal"
+            },
+            {
+              "label": "services.connectionParamOptions.managementScope.team",
+              "value": "team"
+            },
+            {
+              "label": "services.connectionParamOptions.managementScope.all",
+              "value": "all"
+            }
+          ],
+          "order": 0,
+          "required": false,
+          "type": "string"
+        }
+      }
+    },
+    "global_params": {}
+  },
+  {
+    "code": "lab",
+    "label": "Lab",
+    "description": "## Purpose\n\nOperate all eleven AI Labs, compare experiments and diagnose WorkItems.\n\n## Capabilities\n\nCreate and clone datasets, capture cases, generate synthetic drafts, edit experimental prompts, run repeated benchmarks, cancel/resume, rejudge, compare and review results. Long analyses and generations return durable Process references.\n\n## Access\n\nDisabled by default. Enable this connection and assign the galaris-lab skill to an experimenting agent. Real-source capture and Work diagnostics additionally require the relevant inspection functions on Galaris and Chat. Agent assessments are attributed separately from human reviews. Experimental edits do not promote production settings.",
+    "capabilities": [],
+    "connection_schema": {
+      "params": {}
+    },
+    "global_params": {}
+  },
+  {
+    "code": "multimedia",
+    "label": "Multimedia",
+    "description": "## Purpose\n\nAnalyze and generate media, transcribe speech and extract PDF pages as images.\n\n## Capabilities\n\nTranscribe audio or video and retrieve available public YouTube captions. Generate or read images, convert PDF pages into images, analyze audio and video, or generate sound, music and video. Tools use authorized resource URIs and the configured specialist model when required.",
+    "capabilities": [],
+    "connection_schema": {
+      "params": {}
+    },
+    "global_params": {}
+  },
+  {
+    "code": "process",
+    "label": "Processes",
+    "description": "## Purpose\n\nCreate and manage native business processes, run assigned workflows, and inspect authorized runs. Each agent starts with personal scope. Team and global management require explicit delegation.\n\n## Capabilities\n\nCreate and edit native definitions, start assigned workflows, inspect progress and manage run history. Existing sharing and function permissions apply.\n\n## Management scope\n\nThe connection starts active with personal scope. An authorized person can delegate team or global scope. Discovering and synchronizing engines or binding external workflows requires global scope.",
+    "capabilities": [],
+    "connection_schema": {
+      "params": {
+        "services.management_scope": {
+          "builtin": true,
+          "default": "personal",
+          "description": "services.connectionParamDescriptions.managementScope",
+          "label": "services.connectionParamLabels.managementScope",
+          "options": [
+            {
+              "label": "services.connectionParamOptions.managementScope.usage",
+              "value": "usage"
+            },
+            {
+              "label": "services.connectionParamOptions.managementScope.personal",
+              "value": "personal"
+            },
+            {
+              "label": "services.connectionParamOptions.managementScope.team",
+              "value": "team"
+            },
+            {
+              "label": "services.connectionParamOptions.managementScope.all",
+              "value": "all"
+            }
+          ],
+          "order": 0,
+          "required": false,
+          "type": "string"
+        }
+      }
+    },
+    "global_params": {}
+  },
+  {
+    "code": "skills",
+    "label": "Skills",
+    "description": "## Purpose\n\nUse authorized generic and private personal skill packages. The single Skills Service has server-owned usage, personal, team and all scopes. Personal permits managing only your own packages; team covers agents sharing any active team; all permits explicit global administration and generic distribution. Maintain files at galaris://skill/personnal/<your-agent-id>/<code>/ through File Sharing. A personal package cannot be shared or assigned. Ownership release is explicit, revisioned and replay-safe; the resulting generic starts disabled for everyone. Only a global human manager can delegate scope through services.management_scope on the Skills connection. System package files are read-only.\n\nUse authorized generic and private personal skill packages. The single Skills Service has server-owned usage, personal, team and all scopes. Personal permits managing only your own packages; team covers agents sharing any active team; all permits explicit global administration and generic distribution. Maintain files at galaris://skill/personnal/<your-agent-id>/<code>/ through File Sharing. A personal package cannot be shared or assigned. Ownership release is explicit, revisioned and replay-safe; the resulting generic starts disabled for everyone. Only a global human manager can delegate scope through services.management_scope on the Skills connection. System package files are read-only.",
+    "capabilities": [],
+    "connection_schema": {
+      "params": {
+        "services.management_scope": {
+          "builtin": true,
+          "default": "personal",
+          "description": "services.connectionParamDescriptions.skillsScope",
+          "label": "services.connectionParamLabels.skillsScope",
+          "options": [
+            {
+              "label": "services.connectionParamOptions.skillsScope.usage",
+              "value": "usage"
+            },
+            {
+              "label": "services.connectionParamOptions.skillsScope.personal",
+              "value": "personal"
+            },
+            {
+              "label": "services.connectionParamOptions.skillsScope.team",
+              "value": "team"
+            },
+            {
+              "label": "services.connectionParamOptions.skillsScope.all",
+              "value": "all"
+            }
+          ],
+          "order": 0,
+          "required": false,
+          "type": "string"
+        }
+      }
+    },
+    "global_params": {}
+  },
+  {
+    "code": "topic",
+    "label": "Topics",
+    "description": "## Purpose\n\nAdminister the shared thematic organization of WorkItems, messages, conversation rounds, memories and documents. Create and edit Topics, inspect their contents, reassign items and merge or split Topics.\n\n## Capabilities\n\n- **Build shared organization:** create topics with a title, description and keywords, then update their metadata.\n- **Explore a topic:** inspect its record and list its assigned objects.\n- **Reorganize:** move items between topics, merge topics or split one by selecting the items to transfer.\n\n## When to use it\n\nUse it to keep activities and agents organized consistently. **Example:** group a project's work_items, exchanges and documents, then separate a subproject that has become independent.\n\n## Requirements and limits\n\nOptional administrative Service. Topics are shared across the instance, so reorganization has a collective scope. Updates check the current revision. Merging or moving changes organization without granting new content access rights.",
+    "capabilities": [],
+    "connection_schema": {
+      "params": {}
+    },
+    "global_params": {}
+  }
+]

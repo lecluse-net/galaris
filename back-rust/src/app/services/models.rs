@@ -6,7 +6,7 @@ pub(super) const MODELS: &[&Model] = &[
     &RUNTIME_ACTION_PERMISSIONS,
     &RUNTIME_RUN_GRANTS,
     &SERVICE_ACTION_AUTHORIZATIONS,
-    &SERVICE_TASK_MCP_RECEIPTS,
+    &SERVICE_WORK_MCP_RECEIPTS,
     &SERVICES,
     &TOOL_SEARCH_DOCUMENTS,
 ];
@@ -191,23 +191,23 @@ const SERVICE_ACTION_AUTHORIZATIONS: Model = Model {
     ],
 };
 
-const SERVICE_TASK_MCP_RECEIPTS: Model = Model {
-    table: "service_task_mcp_receipts",
+const SERVICE_WORK_MCP_RECEIPTS: Model = Model {
+    table: "service_work_mcp_receipts",
     columns: &[
         C::required("id", "uuid"),
-        C::required("task_id", "uuid"),
+        C::required("work_id", "uuid"),
         C::required("agent_id", "integer"),
         C::required("operation_uuid", "uuid"),
         C::required("tool_name", "text"),
         C::required("acknowledged", "boolean").default("true"),
     ],
-    constraints: &["PRIMARY KEY (id)", "UNIQUE (task_id, operation_uuid)"],
+    constraints: &["PRIMARY KEY (id)", "UNIQUE (work_id, operation_uuid)"],
     foreign_keys: &[
         "FOREIGN KEY (agent_id) REFERENCES agents (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE CASCADE",
     ],
     indexes: &[I::new(
-        "ix_service_task_mcp_receipts_agent_id",
+        "ix_service_work_mcp_receipts_agent_id",
         &["agent_id"],
     )],
 };
@@ -233,7 +233,7 @@ const SERVICES: Model = Model {
         C::optional("listener_config", "jsonb"),
         C::required("connection_schema", "jsonb"),
         C::optional("global_params", "jsonb"),
-        C::optional("task_config", "jsonb"),
+        C::optional("work_config", "jsonb"),
         C::required("conversation_tools", "jsonb").default("'{}'::jsonb"),
         C::required("created_at", "timestamptz").default("now()"),
         C::required("updated_at", "timestamptz").default("now()"),

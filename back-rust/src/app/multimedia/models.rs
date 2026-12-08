@@ -31,7 +31,7 @@ const MULTIMEDIA_GENERATIONS: Model = Model {
     columns: &[
         C::required("id", "uuid"),
         C::required("agent_id", "integer"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::optional("idempotency_key", "varchar(320)"),
         C::required("input", "jsonb"),
         C::required("checkpoint", "jsonb").default("'{}'::jsonb"),
@@ -50,7 +50,7 @@ const MULTIMEDIA_GENERATIONS: Model = Model {
     constraints: &["PRIMARY KEY (id)", "UNIQUE (agent_id, idempotency_key)"],
     foreign_keys: &[
         "FOREIGN KEY (agent_id) REFERENCES agents (id)",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
     ],
     indexes: &[
         I::new("ix_multimedia_generations_agent_id", &["agent_id"]),
@@ -59,7 +59,7 @@ const MULTIMEDIA_GENERATIONS: Model = Model {
             &["lease_expires_at"],
         ),
         I::new("ix_multimedia_generations_status", &["status"]),
-        I::new("ix_multimedia_generations_task_id", &["task_id"]),
+        I::new("ix_multimedia_generations_work_id", &["work_id"]),
     ],
 };
 

@@ -12,7 +12,7 @@ AuthenticationMethods publickey
 PermitEmptyPasswords no
 UsePAM no
 
-AuthorizedKeysFile /data/ssh-executor/state/authorized_keys/%u
+AuthorizedKeysFile /data/ssh-executor/authorized_keys/%u
 StrictModes yes
 AllowAgentForwarding no
 AllowTcpForwarding no

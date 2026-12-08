@@ -15,10 +15,47 @@ pub(super) const DEFINITIONS: &[&str] = &[
     "PLANNER_EVALUATION_EDIT",
     "PROCESS_EVALUATION_ACCESS",
     "PROCESS_EVALUATION_EDIT",
-    "TASK_EXECUTOR_EVALUATION_ACCESS",
-    "TASK_EXECUTOR_EVALUATION_EDIT",
+    "WORK_EXECUTOR_EVALUATION_ACCESS",
+    "WORK_EXECUTOR_EVALUATION_EDIT",
     "TOPIC_CLASSIFICATION_EVALUATION_ACCESS",
     "TOPIC_CLASSIFICATION_EVALUATION_EDIT",
     "VOICE_EXECUTOR_EVALUATION_ACCESS",
     "VOICE_EXECUTOR_EVALUATION_EDIT",
 ];
+
+pub(super) fn read_privileges(mechanism: &str) -> Option<[&'static str; 2]> {
+    Some(match mechanism {
+        "dispatcher" => ["DISPATCHER_EVALUATION_ACCESS", "DISPATCHER_EVALUATION_EDIT"],
+        "work_analysis" | "task_analysis" => ["EVALUATION_ACCESS", "EVALUATION_EDIT"],
+        "planner" => ["PLANNER_EVALUATION_ACCESS", "PLANNER_EVALUATION_EDIT"],
+        "topic_classification" => [
+            "TOPIC_CLASSIFICATION_EVALUATION_ACCESS",
+            "TOPIC_CLASSIFICATION_EVALUATION_EDIT",
+        ],
+        "memory_extraction" => [
+            "MEMORY_EXTRACTION_EVALUATION_ACCESS",
+            "MEMORY_EXTRACTION_EVALUATION_EDIT",
+        ],
+        "outcome_reflection" => [
+            "OUTCOME_REFLECTION_EVALUATION_ACCESS",
+            "OUTCOME_REFLECTION_EVALUATION_EDIT",
+        ],
+        "goal_tracking" => [
+            "GOAL_TRACKING_EVALUATION_ACCESS",
+            "GOAL_TRACKING_EVALUATION_EDIT",
+        ],
+        "work_executor" | "task_executor" => [
+            "WORK_EXECUTOR_EVALUATION_ACCESS",
+            "WORK_EXECUTOR_EVALUATION_EDIT",
+        ],
+        "conversation_executor" => [
+            "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
+            "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
+        ],
+        "voice_executor" => [
+            "VOICE_EXECUTOR_EVALUATION_ACCESS",
+            "VOICE_EXECUTOR_EVALUATION_EDIT",
+        ],
+        _ => return None,
+    })
+}

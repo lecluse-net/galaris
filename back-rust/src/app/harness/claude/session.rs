@@ -80,6 +80,29 @@ impl TextSession {
     pub(crate) fn tools(&self) -> Result<Vec<ToolExchange>, InferenceError> {
         Ok(project(&self.transcript, self.id)?.tools)
     }
+
+    /// Fork the validated SDK message graph without copying execution identity.
+    /// An exchange with a tool belongs to its original lease and cannot follow it.
+    pub(crate) fn fork_text_only(&self) -> Result<Option<Self>, InferenceError> {
+        let projected = project(&self.transcript, self.id)?;
+        if !projected.tools.is_empty() {
+            return Ok(None);
+        }
+        let id = Uuid::new_v4();
+        let mut previous = None;
+        let mut transcript = String::with_capacity(projected.transcript.len());
+        for line in projected.transcript.lines() {
+            let mut row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
+            let next = Uuid::new_v4();
+            row["sessionId"] = serde_json::json!(id);
+            row["uuid"] = serde_json::json!(next);
+            row["parentUuid"] = serde_json::json!(previous);
+            transcript.push_str(&row.to_string());
+            transcript.push('\n');
+            previous = Some(next);
+        }
+        Ok(Some(Self { id, transcript }))
+    }
 }
 
 fn read_transcript(workspace: &Path, id: Uuid) -> Result<String, InferenceError> {
@@ -314,6 +337,17 @@ mod tests {
         let trace = format!("{user}\n{assistant}\n");
         assert!(project(&trace, id).is_ok());
         assert_eq!(project(&trace, Uuid::new_v4()).unwrap_err(), INVALID);
+        let original = TextSession { id, transcript: trace };
+        let fork = original.fork_text_only().unwrap().unwrap();
+        assert_ne!(fork.id, id);
+        let rows: Vec<Value> = fork.transcript.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows[0]["message"], user["message"]);
+        assert_eq!(rows[1]["message"], assistant["message"]);
+        assert_ne!(rows[0]["uuid"], user["uuid"]);
+        assert_ne!(rows[1]["uuid"], assistant["uuid"]);
+        assert!(rows[0]["parentUuid"].is_null());
+        assert_eq!(rows[1]["parentUuid"], rows[0]["uuid"]);
+        assert!(project(&fork.transcript, fork.id).is_ok());
         for kind in ["tool_use", "thinking", "image"] {
             let mut opaque = assistant.clone();
             opaque["message"]["content"][0]["type"] = json!(kind);
@@ -345,6 +379,7 @@ mod tests {
         assert_eq!(lines.next().unwrap()["uuid"], user["uuid"]);
         assert_eq!(lines.next().unwrap()["parentUuid"], user["uuid"]);
         assert_eq!(lines.next().unwrap()["parentUuid"], tool["uuid"]);
+        assert!(TextSession { id, transcript: saved.transcript }.fork_text_only().unwrap().is_none());
         assert!(project(&format!("{user}\n{tool}\n"), id).is_err());
         assert!(project(&format!("{user}\n{tool}\n{answer}\n{tool}\n{answer}\n"), id).is_err());
         let mut mismatched = answer;

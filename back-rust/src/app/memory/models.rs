@@ -559,7 +559,7 @@ const MEMORY_REVISIONS: Model = Model {
         C::required("id", "uuid"),
         C::required("item_id", "uuid"),
         C::required("revision", "integer"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::required("provider_code", "varchar(80)"),
         C::required("resource_id", "varchar(1024)"),
         C::optional("content", "text"),
@@ -583,7 +583,7 @@ const MEMORY_REVISIONS: Model = Model {
     foreign_keys: &[
         "FOREIGN KEY (author_agent_id) REFERENCES agents (id) ON DELETE SET NULL",
         "FOREIGN KEY (item_id) REFERENCES memory_items (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
     ],
     indexes: &[
         I::new("ix_memory_revisions_author_agent_id", &["author_agent_id"]),
@@ -593,7 +593,7 @@ const MEMORY_REVISIONS: Model = Model {
             false,
             "(resource_id) WHERE provider_code = 'native' AND content IS NOT NULL",
         ),
-        I::new("ix_memory_revisions_task_id", &["task_id"]),
+        I::new("ix_memory_revisions_work_id", &["work_id"]),
     ],
 };
 
@@ -602,7 +602,7 @@ const MEMORY_SOURCES: Model = Model {
     columns: &[
         C::required("id", "uuid"),
         C::required("item_id", "uuid"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::optional("conversation_round_id", "uuid"),
         C::required("source_kind", "varchar(80)"),
         C::required("source_ref", "varchar(1024)"),
@@ -618,7 +618,7 @@ const MEMORY_SOURCES: Model = Model {
     foreign_keys: &[
         "FOREIGN KEY (conversation_round_id) REFERENCES conversation_rounds (id) ON DELETE CASCADE",
         "FOREIGN KEY (item_id) REFERENCES memory_items (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE CASCADE",
     ],
     indexes: &[
         I::new("ix_memory_sources_content_hash", &["content_hash"]),
@@ -628,7 +628,7 @@ const MEMORY_SOURCES: Model = Model {
         ),
         I::new("ix_memory_sources_item_id", &["item_id"]),
         I::new("ix_memory_sources_source_kind", &["source_kind"]),
-        I::new("ix_memory_sources_task_id", &["task_id"]),
+        I::new("ix_memory_sources_work_id", &["work_id"]),
     ],
 };
 
@@ -716,7 +716,7 @@ const MEMORY_USAGES: Model = Model {
         C::required("id", "uuid"),
         C::required("item_id", "uuid"),
         C::required("agent_id", "integer"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::required("access_kind", "varchar(40)"),
         C::required("query", "text").default("''"),
         C::optional("rank", "integer"),
@@ -724,19 +724,19 @@ const MEMORY_USAGES: Model = Model {
         C::required("created_at", "timestamptz").default("now()"),
     ],
     constraints: &[
-        "CONSTRAINT uq_memory_usage_task_item UNIQUE (item_id, agent_id, task_id, access_kind)",
+        "CONSTRAINT uq_memory_usage_work_item UNIQUE (item_id, agent_id, work_id, access_kind)",
         "PRIMARY KEY (id)",
     ],
     foreign_keys: &[
         "FOREIGN KEY (agent_id) REFERENCES agents (id) ON DELETE CASCADE",
         "FOREIGN KEY (item_id) REFERENCES memory_items (id) ON DELETE CASCADE",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
     ],
     indexes: &[
         I::new("ix_memory_usages_access_kind", &["access_kind"]),
         I::new("ix_memory_usages_agent_id", &["agent_id"]),
         I::new("ix_memory_usages_created_at", &["created_at"]),
         I::new("ix_memory_usages_item_id", &["item_id"]),
-        I::new("ix_memory_usages_task_id", &["task_id"]),
+        I::new("ix_memory_usages_work_id", &["work_id"]),
     ],
 };

@@ -24,14 +24,14 @@ pub(crate) async fn enforce(
     purpose: &str,
     request_limit: Option<u32>,
 ) -> Result<(), LimitError> {
-    let (task_id, round_id, deep_session_id) = match origin {
-        InferenceOrigin::Task { task_id, .. }
+    let (work_id, round_id, deep_session_id) = match origin {
+        InferenceOrigin::Work { work_id, .. }
             if matches!(
                 purpose,
                 "agent.exec" | "agent.dispatch" | "agent.planning" | "agent.synthesis"
             ) =>
         {
-            (Some(task_id), None, None)
+            (Some(work_id), None, None)
         }
         InferenceOrigin::Conversation { round_id }
             if run_id == round_id
@@ -41,7 +41,7 @@ pub(crate) async fn enforce(
         }
         InferenceOrigin::Conversation { round_id }
             if run_id == round_id
-                && purpose == "conversation.task_objective"
+                && purpose == "conversation.work_objective"
                 && request_limit == Some(3) =>
         {
             (None, Some(round_id), None)
@@ -67,7 +67,7 @@ pub(crate) async fn enforce(
         Some(limit) => limit,
         None => {
             let configured = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT value FROM public.params WHERE name = 'TASK_AGENT_MAX_REQUESTS'",
+                "SELECT value FROM public.params WHERE name = 'WORK_AGENT_MAX_REQUESTS'",
             )
             .fetch_optional(&mut **transaction)
             .await
@@ -83,7 +83,7 @@ pub(crate) async fn enforce(
     let count = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM public.llm_calls c
          WHERE c.agent_run_id = $1 AND c.agent_id = $2 AND c.purpose = $3
-           AND c.task_id IS NOT DISTINCT FROM $4 AND c.deep_session_id IS NOT DISTINCT FROM $5
+           AND c.work_id IS NOT DISTINCT FROM $4 AND c.deep_session_id IS NOT DISTINCT FROM $5
            AND ($6::uuid IS NULL OR c.conversation_round_id = $6)
            AND NOT ($6::uuid IS NOT NULL AND $3 = 'conversation.text' AND EXISTS (
                 SELECT 1 FROM public.llm_call_events e WHERE e.call_id = c.id AND e.sequence = 1
@@ -94,7 +94,7 @@ pub(crate) async fn enforce(
     .bind(run_id)
     .bind(agent_id)
     .bind(purpose)
-    .bind(task_id)
+    .bind(work_id)
     .bind(deep_session_id)
     .bind(round_id)
     .fetch_one(&mut **transaction)

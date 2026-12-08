@@ -1,6 +1,10 @@
-//! Connect the Claude transport to a Task or Deep worker's live authority.
+//! Connect the Claude transport to a Work or Deep worker's live authority.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    ffi::CString,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
@@ -19,7 +23,7 @@ use crate::{
             TEXT_ONLY_INSTRUCTIONS,
             deep_tools::DeepTeamDirectory,
             image_input::{authorize_claude_image, input_budget},
-            inference::{DeepClaim, DeepDriver},
+            inference::{DeepClaim, DeepDriver, has_bound_checkout},
         },
         llm::{
             embedded_anthropic::{
@@ -29,14 +33,14 @@ use crate::{
         },
         messenger::native_input::ConversationImage,
         services::team_directory::{self, DirectoryRead},
-        task::inference::{TaskClaim, TaskDriver},
+        work::inference::{WorkClaim, WorkDriver},
     },
     core::{params::crypto::Encryption, storage},
 };
 
 use super::claude::{
     ApprovalReceipt, ClaudeConfig, ClaudeDriver, ClaudeGrant, DirectoryProposal, SessionReceipt,
-    SteeringSignal, TextSession, ToolContinuation,
+    SteeringSignal, TextSession, ToolContinuation, usable_workspace_root,
 };
 
 const GATEWAY: &str = "http://127.0.0.1:8000/api/llm/anthropic";
@@ -45,8 +49,27 @@ const CLAUDE_BINARY: &str = "/usr/local/bin/claude";
 const WORKSPACE_ROOT: &str = "/run/galaris-claude/workspaces";
 const RESUME_PROMPT: &str = "Continue the conversation using Galaris's tool authorization result.";
 
+/// Observe the packaged runtime's local prerequisites without spawning it.
+pub(crate) fn runtime_unavailability(encryption_configured: bool) -> Option<&'static str> {
+    if !encryption_configured {
+        return Some("Claude Agent requires backend encryption.");
+    }
+    if !Path::new(CLAUDE_BINARY).metadata().is_ok_and(|metadata| metadata.is_file())
+        || !CString::new(CLAUDE_BINARY).is_ok_and(|path| {
+            // SAFETY: path owns a NUL-terminated string for the duration of this syscall.
+            unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
+        })
+    {
+        return Some("The packaged Claude Agent executable is unavailable.");
+    }
+    if !usable_workspace_root(Path::new(WORKSPACE_ROOT)) {
+        return Some("Claude Agent workspace is unavailable.");
+    }
+    None
+}
+
 pub(crate) enum ClaudeClaim<'a> {
-    Task(&'a TaskClaim, Uuid),
+    Work(&'a WorkClaim, Uuid),
     Deep(&'a DeepClaim),
 }
 
@@ -54,10 +77,10 @@ impl ClaudeClaim<'_> {
     fn admit(&self, request: &InferenceRequest) -> Result<EmbeddedOrigin, InferenceError> {
         let wire_model = Some(WIRE_MODEL.into());
         match self {
-            Self::Task(claim, lease_token)
-                if claim.driver == TaskDriver::ClaudeEmbedded && claim.permits(request) =>
+            Self::Work(claim, lease_token)
+                if claim.driver == WorkDriver::ClaudeEmbedded && claim.permits(request) =>
             {
-                Ok(EmbeddedOrigin::from_task_lease(
+                Ok(EmbeddedOrigin::from_work_lease(
                     claim,
                     wire_model,
                     *lease_token,
@@ -74,7 +97,7 @@ impl ClaudeClaim<'_> {
 
     fn agent_id(&self) -> i32 {
         match self {
-            Self::Task(claim, _) => claim.agent_id,
+            Self::Work(claim, _) => claim.agent_id,
             Self::Deep(claim) => claim.agent_id,
         }
     }
@@ -292,7 +315,7 @@ impl ClaudeExecution {
             biased;
             _ = cancellation.cancelled() => return Err(InferenceError::Cancelled),
             minted = self.mint(
-                &origin, matches!(claim, ClaudeClaim::Deep(_)), session.as_ref(),
+                &origin, match claim { ClaudeClaim::Deep(claim) => Some(claim), _ => None }, session.as_ref(),
                 image.as_ref().map(|(source, image)| (*source, image)),
             ) => minted?,
         };
@@ -433,7 +456,7 @@ impl ClaudeExecution {
     async fn mint(
         &self,
         origin: &EmbeddedOrigin,
-        deep: bool,
+        deep: Option<&DeepClaim>,
         session: Option<&Session>,
         image: Option<(&ConversationImage, &ClaudeInputImage)>,
     ) -> Result<(String, DateTime<Utc>, DirectoryGrant), InferenceError> {
@@ -442,6 +465,11 @@ impl ClaudeExecution {
             .begin()
             .await
             .map_err(|_| InferenceError::Storage)?;
+        // This only selects the credential shape. The mint still verifies the
+        // lease, live grants, and exact Code target through the origin guard.
+        let checkout = if let Some(deep) = deep {
+            has_bound_checkout(&mut transaction, deep).await?
+        } else { false };
         let (credential, directory) = if let Some((source, image)) = image {
             (
                 origin
@@ -456,7 +484,7 @@ impl ClaudeExecution {
                     .await?,
                 DirectoryGrant::None,
             )
-        } else if deep {
+        } else if deep.is_some() && !checkout {
             let proposal = if let Some(Session::Retained {
                 previous,
                 approval: Some(_),
@@ -541,9 +569,9 @@ mod tests {
     use crate::app::agent::contracts::{InferenceOrigin, ModelParameters, Output};
     use serde_json::json;
 
-    fn task() -> TaskClaim {
-        TaskClaim {
-            task_id: Uuid::new_v4(),
+    fn work() -> WorkClaim {
+        WorkClaim {
+            work_id: Uuid::new_v4(),
             attempt_id: Uuid::new_v4(),
             run_id: Uuid::new_v4(),
             agent_id: 7,
@@ -552,7 +580,7 @@ mod tests {
             reasoning_effort: Some("high".into()),
             executor_profile_effort: Some("standard".into()),
             request_limit: Some(5),
-            driver: TaskDriver::ClaudeEmbedded,
+            driver: WorkDriver::ClaudeEmbedded,
         }
     }
 
@@ -582,17 +610,17 @@ mod tests {
     }
 
     #[test]
-    fn claude_task_uses_only_the_frozen_source_run_and_model() {
-        let task = task();
+    fn claude_work_uses_only_the_frozen_source_run_and_model() {
+        let work = work();
         let lease = Uuid::new_v4();
-        let claim = ClaudeClaim::Task(&task, lease);
-        let request = request(task.origin(), task.run_id, task.model_id, "agent.exec");
+        let claim = ClaudeClaim::Work(&work, lease);
+        let request = request(work.origin(), work.run_id, work.model_id, "agent.exec");
         let origin = claim.admit(&request).unwrap();
-        assert_eq!(origin.scope(), task.origin());
+        assert_eq!(origin.scope(), work.origin());
         assert_eq!(origin.gateway_model(), WIRE_MODEL);
         assert_ne!(
             origin,
-            ClaudeClaim::Task(&task, Uuid::new_v4())
+            ClaudeClaim::Work(&work, Uuid::new_v4())
                 .admit(&request)
                 .unwrap()
         );
@@ -615,8 +643,8 @@ mod tests {
         };
         assert_eq!(claim.admit(&wrong), Err(InferenceError::Forbidden));
         wrong = request;
-        wrong.origin = InferenceOrigin::Task {
-            task_id: task.task_id,
+        wrong.origin = InferenceOrigin::Work {
+            work_id: work.work_id,
             attempt_id: Uuid::new_v4(),
         };
         assert_eq!(claim.admit(&wrong), Err(InferenceError::Forbidden));
@@ -666,7 +694,7 @@ mod tests {
         )
         .unwrap();
         let execution = ClaudeExecution::configured(pool, Arc::new(encryption));
-        let claim = task();
+        let claim = work();
         let lease = Uuid::new_v4();
         let request = request(claim.origin(), claim.run_id, claim.model_id, "agent.exec");
         let mut wrong = request.clone();
@@ -674,7 +702,7 @@ mod tests {
         assert!(matches!(
             execution
                 .stream_with_cancellation(
-                    ClaudeClaim::Task(&claim, lease),
+                    ClaudeClaim::Work(&claim, lease),
                     wrong,
                     CancellationToken::new()
                 )
@@ -685,7 +713,7 @@ mod tests {
         cancellation.cancel();
         assert!(matches!(
             execution
-                .stream_with_cancellation(ClaudeClaim::Task(&claim, lease), request, cancellation)
+                .stream_with_cancellation(ClaudeClaim::Work(&claim, lease), request, cancellation)
                 .await,
             Err(InferenceError::Cancelled)
         ));

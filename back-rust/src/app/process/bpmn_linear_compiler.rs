@@ -1,0 +1,1309 @@
+//! Compile closed historical workflows with plain activities, deterministic
+//! gateways and explicit embedded loop bodies.
+//!
+//! An unfamiliar shape is not invalid; the caller must keep the existing
+//! compiler in charge of it. Archival validation does not imply launch
+//! admission. This compiler never reserializes the input diagram.
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use xml::reader::{ParserConfig, XmlEvent};
+
+#[path = "bpmn_legacy_activities.rs"]
+mod activities;
+#[path = "bpmn_legacy_actors.rs"]
+mod actors;
+#[path = "bpmn_legacy_calls.rs"]
+mod calls;
+#[path = "bpmn_legacy_collections.rs"]
+mod collections;
+#[path = "bpmn_document_ports.rs"]
+mod document_ports;
+#[path = "bpmn_legacy_human.rs"]
+mod human;
+#[path = "bpmn_legacy_timers.rs"]
+mod timers;
+#[path = "bpmn_legacy_variables.rs"]
+mod variables;
+
+use calls::CalledElement;
+use collections::{Binding, Scopes};
+use variables::{Registry, Variable};
+
+const BPMN: &str = "http://www.omg.org/spec/BPMN/20100524/MODEL";
+const GALARIS: &str = "https://galaris.ai/bpmn/v1";
+const DIAGRAM: &str = "http://www.omg.org/spec/BPMN/20100524/DI";
+const COORDINATES: &str = "http://www.omg.org/spec/DD/20100524/DC";
+const WAYPOINT: &str = "http://www.omg.org/spec/DD/20100524/DI";
+const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+const XPATH: &str = "http://www.w3.org/1999/XPath";
+const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
+
+#[derive(Serialize)]
+pub(super) struct Workflow {
+    schema_version: String,
+    token_semantics: String,
+    execution_agent_id: Option<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    actors: Vec<actors::Actor>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    variables: Vec<Variable>,
+    nodes: Vec<Node>,
+    flows: Vec<Flow>,
+}
+
+#[derive(Serialize)]
+struct Node {
+    id: String,
+    kind: &'static str,
+    title: String,
+    config: BTreeMap<String, Value>,
+    x: f64,
+    y: f64,
+    #[serde(flatten)]
+    selections: Selections,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<Workflow>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    repetition: Option<Repetition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    called_element: Option<CalledElement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    global_task: Option<calls::GlobalTask>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    human_performer: Option<human::HumanPerformer>,
+    #[serde(skip)]
+    direction: Option<GatewayDirection>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Repetition {
+    StandardLoop {
+        condition: String,
+        #[serde(skip_serializing_if = "is_false")]
+        test_before: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        maximum: Option<u64>,
+    },
+    MultiInstance {
+        #[serde(flatten)]
+        count: Cardinality,
+        #[serde(skip_serializing_if = "is_true")]
+        is_sequential: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        completion_after: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<Binding>,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Cardinality {
+    Literal { cardinality: u64 },
+    Declared { count_variable: String },
+    Collection(Binding),
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+#[derive(Serialize)]
+struct Flow {
+    id: String,
+    source: String,
+    target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    condition: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    called_start_event_id: Option<String>,
+    loop_return: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GatewayDirection {
+    Diverging,
+    Converging,
+    Mixed,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    schema_version: String,
+    token_semantics: String,
+    execution_agent_id: Option<i64>,
+    actors: Vec<actors::Actor>,
+    variables: Vec<Variable>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: "galaris.bpmn/v1".into(),
+            token_semantics: "galaris".into(),
+            execution_agent_id: None,
+            actors: vec![],
+            variables: vec![],
+        }
+    }
+}
+
+impl Settings {
+    fn typed(&self) -> bool {
+        self.schema_version == "galaris.bpmn/v2"
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct Selections {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inputs: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    outputs: Vec<String>,
+}
+
+impl Selections {
+    fn admits(&self, registry: &Registry, kind: &str, typed: bool, repeated: bool) -> bool {
+        if self.inputs.is_empty() && self.outputs.is_empty() {
+            return true;
+        }
+        let valid_ports = match kind {
+            "start" | "timer" => self.outputs.is_empty(),
+            "if" => self.outputs.is_empty(),
+            "end" => self.inputs.is_empty(),
+            "task" | "human_task" | "call" | "tool_call" | "rest" | "program" | "code"
+            | "python" => true,
+            // Embedded standard/MI and plain subprocess data ports are
+            // declared inside their bodies, unlike historical FOR/WHILE.
+            "for" | "while" => !repeated,
+            _ => false,
+        };
+        typed && valid_ports && registry.selects(&self.inputs) && registry.selects(&self.outputs)
+    }
+}
+
+struct Element {
+    ns: String,
+    name: String,
+    attrs: BTreeMap<String, String>,
+    called_namespace: Option<String>,
+    text: String,
+    items: Vec<Self>,
+}
+
+impl Element {
+    fn is(&self, ns: &str, name: &str) -> bool {
+        self.ns == ns && self.name == name
+    }
+    fn only(&self, attrs: &[&str]) -> bool {
+        self.attrs.keys().all(|key| attrs.contains(&key.as_str()))
+    }
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.get(name).map(String::as_str)
+    }
+    fn quiet(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+    fn leaf(&self) -> bool {
+        self.items.is_empty()
+    }
+    fn id(&self) -> Option<&str> {
+        self.attr("id").filter(|id| valid_id(id))
+    }
+}
+
+fn documentation(element: &Element) -> bool {
+    element.is(BPMN, "documentation") && element.only(&["id", "textFormat"]) && element.leaf()
+}
+
+fn flow_index(element: &Element) -> bool {
+    (element.is(BPMN, "incoming") || element.is(BPMN, "outgoing"))
+        && element.only(&[])
+        && element.leaf()
+        && valid_id(trim_legacy(&element.text))
+}
+
+fn skip_prefix(mut elements: &[Element], predicate: impl Fn(&Element) -> bool) -> &[Element] {
+    while let [first, rest @ ..] = elements
+        && predicate(first)
+    {
+        elements = rest;
+    }
+    elements
+}
+
+fn valid_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    id.len() <= 255
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn tree(xml: &str) -> Option<Element> {
+    if xml.len() > 2_000_000 {
+        return None;
+    }
+    // The existing executable parser rejects declarations even when hidden
+    // in otherwise ignored XML. Preserve that bound for this admitted subset.
+    if xml.as_bytes().windows(2).enumerate().any(|(i, part)| {
+        part == b"<!" && {
+            let declaration = xml[i + 2..].trim_start();
+            declaration
+                .get(..7)
+                .is_some_and(|tag| tag.eq_ignore_ascii_case("doctype"))
+                || declaration
+                    .get(..6)
+                    .is_some_and(|tag| tag.eq_ignore_ascii_case("entity"))
+        }
+    }) {
+        return None;
+    }
+    let reader = ParserConfig::new()
+        .override_encoding(Some(xml::Encoding::Utf8))
+        .allow_multiple_root_elements(false);
+    let mut stack: Vec<Element> = vec![];
+    let mut ids = HashSet::new();
+    let mut root = None;
+    for event in reader.create_reader(xml.as_bytes()) {
+        match event.ok()? {
+            XmlEvent::StartElement {
+                name,
+                attributes,
+                namespace,
+            } => {
+                if stack.len() >= 12 {
+                    return None;
+                }
+                let mut attrs = BTreeMap::new();
+                let mut called_namespace = None;
+                for attr in attributes {
+                    match attr.name.namespace.as_deref() {
+                        None => {
+                            if attr.name.local_name == "calledElement"
+                                && name.local_name == "callActivity"
+                                && name.namespace.as_deref() == Some(BPMN)
+                                && let Some((prefix, _)) = trim_legacy(&attr.value).split_once(':')
+                            {
+                                if prefix.is_empty() {
+                                    return None;
+                                }
+                                called_namespace = Some(namespace.get(prefix)?.into());
+                            }
+                            attrs.insert(attr.name.local_name, attr.value);
+                        }
+                        Some(GALARIS)
+                            if attr.name.local_name == "processRef"
+                                && name.local_name == "definitions"
+                                && name.namespace.as_deref() == Some(BPMN) =>
+                        {
+                            attrs.insert("galaris:processRef".into(), attr.value);
+                        }
+                        Some(XSI)
+                            if attr.name.local_name == "type"
+                                && name.namespace.as_deref() == Some(BPMN)
+                                && name.local_name == "expression"
+                                && stack.last().is_some_and(|parent| {
+                                    parent.is(BPMN, "resourceAssignmentExpression")
+                                }) =>
+                        {
+                            let qualified = attr.value.trim();
+                            let (prefix, local) = match qualified.split_once(':') {
+                                Some((prefix, local)) if !prefix.is_empty() => (prefix, local),
+                                Some(_) => return None,
+                                None => ("", qualified),
+                            };
+                            if local != "tFormalExpression" || namespace.get(prefix) != Some(BPMN) {
+                                return None;
+                            }
+                            attrs.insert("xsi:type".into(), local.into());
+                        }
+                        Some(XSI)
+                            if attr.name.local_name == "type"
+                                && name.namespace.as_deref() == Some(BPMN)
+                                && matches!(
+                                    name.local_name.as_str(),
+                                    "timeDate" | "timeDuration" | "timeCycle"
+                                ) =>
+                        {
+                            let qualified = attr.value.as_str();
+                            let local = if let Some((prefix, local)) = qualified.split_once(':') {
+                                if prefix.is_empty() || namespace.get(prefix) != Some(BPMN) {
+                                    return None;
+                                }
+                                local
+                            } else {
+                                qualified
+                            };
+                            if !matches!(local, "tExpression" | "tFormalExpression") {
+                                return None;
+                            }
+                            attrs.insert("xsi:type".into(), local.into());
+                        }
+                        Some(XSI)
+                            if attr.name.local_name == "type"
+                                && name.namespace.as_deref() == Some(BPMN)
+                                && matches!(
+                                    name.local_name.as_str(),
+                                    "loopCondition" | "loopCardinality" | "completionCondition"
+                                ) =>
+                        {
+                            // A textual QName is relative to this XML node,
+                            // not to the serialization prefix or to the root.
+                            let (prefix, local) = trim_legacy(&attr.value).split_once(':')?;
+                            if prefix.is_empty()
+                                || local != "tFormalExpression"
+                                || namespace.get(prefix) != Some(BPMN)
+                            {
+                                return None;
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                if attrs.get("id").is_some_and(|id| !ids.insert(id.clone())) {
+                    return None;
+                }
+                stack.push(Element {
+                    ns: name.namespace.unwrap_or_default(),
+                    name: name.local_name,
+                    attrs,
+                    called_namespace,
+                    text: String::new(),
+                    items: vec![],
+                });
+            }
+            XmlEvent::EndElement { .. } => {
+                let element = stack.pop()?;
+                if let Some(parent) = stack.last_mut() {
+                    parent.items.push(element);
+                } else if root.replace(element).is_some() {
+                    return None;
+                }
+            }
+            XmlEvent::Characters(text) | XmlEvent::Whitespace(text) | XmlEvent::CData(text) => {
+                if let Some(nearest) = stack.last_mut() {
+                    nearest.text.push_str(&text);
+                }
+            }
+            XmlEvent::Doctype { .. } => return None,
+            _ => {}
+        }
+    }
+    root.filter(|_| stack.is_empty())
+}
+
+fn trim_legacy(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
+}
+
+fn trim_xpath(text: &str) -> &str {
+    text.trim_matches([' ', '\n', '\r', '\t'])
+}
+
+fn bool_attribute(text: &str) -> Option<bool> {
+    match trim_legacy(text) {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn exact_integer(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let digits = text.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some(0);
+    }
+    digits
+        .parse()
+        .ok()
+        .filter(|value| *value <= MAX_EXACT_INTEGER)
+}
+
+fn standard_maximum(text: &str) -> Option<u64> {
+    let text = trim_legacy(text);
+    match text.strip_prefix('-') {
+        Some(negative) => exact_integer(negative).filter(|value| *value == 0),
+        None => exact_integer(text.strip_prefix('+').unwrap_or(text)),
+    }
+}
+
+fn boolean_function(text: &str, name: &str) -> bool {
+    text.strip_prefix(name)
+        .and_then(|tail| trim_xpath(tail).strip_prefix('('))
+        .and_then(|tail| trim_xpath(tail).strip_suffix(')'))
+        .is_some_and(|tail| trim_xpath(tail).is_empty())
+}
+
+fn counter_condition(text: &str) -> bool {
+    // Validate a closed XPath subset, without evaluating it or rewriting
+    // the source. Comparisons of the counter and literal arithmetic return
+    // a Boolean; arbitrary variables, functions and paths stay with the owner.
+    if boolean_function(text, "true") || boolean_function(text, "false") {
+        return true;
+    }
+    let mut expression = CounterArithmetic(text);
+    if expression.arithmetic(0).is_none() {
+        return false;
+    }
+    ["<=", ">=", "!=", "=", "<", ">"]
+        .iter()
+        .any(|op| expression.take(op))
+        && expression.arithmetic(0).is_some()
+        && trim_xpath(expression.0).is_empty()
+}
+
+struct CounterArithmetic<'a>(&'a str);
+
+impl CounterArithmetic<'_> {
+    fn take(&mut self, token: &str) -> bool {
+        let Some(tail) = trim_xpath(self.0).strip_prefix(token) else {
+            return false;
+        };
+        self.0 = tail;
+        true
+    }
+
+    fn arithmetic(&mut self, depth: u8) -> Option<()> {
+        // All three operators have numeric operands. Precedence and evaluation
+        // belong to the unchanged XPath expression, not to the storage migration.
+        self.operand(depth)?;
+        while self.take("+") || self.take("-") || self.take("*") {
+            self.operand(depth)?;
+        }
+        Some(())
+    }
+
+    fn operand(&mut self, depth: u8) -> Option<()> {
+        if self.take("(") {
+            if depth >= 32 {
+                return None;
+            }
+            self.arithmetic(depth + 1)?;
+            return self.take(")").then_some(());
+        }
+        if self.take("$loopCounter") {
+            // A hyphen without whitespace here is part of the variable QName,
+            // not a subtraction operator (in contrast to a numeric literal).
+            return (!self.0.starts_with('-')).then_some(());
+        }
+        let tail = trim_xpath(self.0);
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        exact_integer(&tail[..digits])?;
+        self.0 = &tail[digits..];
+        Some(())
+    }
+}
+
+fn formal_xpath<'a>(element: &'a Element, tag: &str) -> Option<&'a str> {
+    // A reference ID can alter which multi-instance expression variant the
+    // owner compiles. Leave reference-bearing cases to that compiler.
+    if !element.is(BPMN, tag)
+        || !element.only(&["language"])
+        || !element.leaf()
+        || element
+            .attr("language")
+            .is_some_and(|language| language != XPATH)
+    {
+        return None;
+    }
+    let text = trim_legacy(&element.text);
+    (!text.is_empty() && text.len() <= 4096).then_some(text)
+}
+
+fn is_repetition(marker: &Element) -> bool {
+    marker.is(BPMN, "standardLoopCharacteristics")
+        || marker.is(BPMN, "multiInstanceLoopCharacteristics")
+}
+
+fn repetition(
+    marker: &Element,
+    ports: &[Element],
+    embedded: bool,
+    registry: &Registry,
+    scopes: &mut Scopes<'_>,
+) -> Option<Repetition> {
+    if !marker.quiet() || marker.attr("id").is_some_and(|id| !valid_id(id)) {
+        return None;
+    }
+    if marker.is(BPMN, "standardLoopCharacteristics") {
+        if !ports.is_empty() || !marker.only(&["id", "testBefore", "loopMaximum"]) {
+            return None;
+        }
+        let [condition] = marker.items.as_slice() else {
+            return None;
+        };
+        let condition = formal_xpath(condition, "loopCondition")?;
+        if !counter_condition(condition) {
+            return None;
+        }
+        return Some(Repetition::StandardLoop {
+            condition: condition.into(),
+            test_before: bool_attribute(marker.attr("testBefore").unwrap_or("false"))?,
+            maximum: match marker.attr("loopMaximum") {
+                Some(limit) => Some(standard_maximum(limit)?),
+                None => None,
+            },
+        });
+    }
+    collections::multi_instance(marker, ports, embedded, registry, scopes)
+}
+
+fn node<'xml>(
+    node: &'xml Element,
+    settings: &Settings,
+    registry: &Registry,
+    actors: &actors::Roles,
+    scopes: &mut Scopes<'xml>,
+) -> Option<Node> {
+    let mut kind = match (node.ns.as_str(), node.name.as_str()) {
+        (BPMN, "startEvent") => "start",
+        (BPMN, "task") => "task",
+        (BPMN, "userTask") => "human_task",
+        (BPMN, "serviceTask") => "tool_call",
+        (BPMN, "scriptTask") => "program",
+        (BPMN, "callActivity") => "call",
+        (BPMN, "parallelGateway") => "parallel",
+        (BPMN, "exclusiveGateway") if settings.token_semantics == "galaris" => "if",
+        (BPMN, "subProcess") => "subprocess",
+        (BPMN, "intermediateCatchEvent") => "timer",
+        (BPMN, "intermediateThrowEvent") => "event_none",
+        (BPMN, "endEvent") => "end",
+        _ => return None,
+    };
+    let attributes: &[&str] = match kind {
+        "parallel" => &["id", "name", "gatewayDirection"],
+        "call" => &["id", "name", "calledElement"],
+        _ => &["id", "name"],
+    };
+    if !node.only(attributes) || !node.quiet() {
+        return None;
+    }
+    let direction = match node.attr("gatewayDirection") {
+        None | Some("Unspecified") => None,
+        Some("Diverging") => Some(GatewayDirection::Diverging),
+        Some("Converging") => Some(GatewayDirection::Converging),
+        Some("Mixed") => Some(GatewayDirection::Mixed),
+        _ => return None,
+    };
+    let mut config = BTreeMap::<String, Value>::new();
+    let mut selections = Selections::default();
+    let mut body = None;
+    let mut repeated = None;
+    let (extension, children) = match skip_prefix(&node.items, documentation) {
+        [extension, children @ ..] if extension.is(BPMN, "extensionElements") => {
+            (Some(extension), children)
+        }
+        children => (None, children),
+    };
+    // Imported diagrams commonly list their incident connections on each
+    // node. The executable graph is still owned by the sequenceFlow entries.
+    let children = skip_prefix(children, flow_index);
+    let (human_performer, children) = match children {
+        [rest @ .., role] if kind == "call" && role.is(BPMN, "humanPerformer") => {
+            (Some(human::performer(role)?), rest)
+        }
+        _ => (None, children),
+    };
+    let (definition, children) = if kind == "timer" {
+        let [definition] = children else { return None };
+        (Some(definition), &children[..0])
+    } else {
+        (None, children)
+    };
+    if let Some(extension) = extension {
+        if !extension.only(&[]) || !extension.quiet() {
+            return None;
+        }
+        let (ports, children) = collections::take_activity_ports(children);
+        let children = if let [marker, children @ ..] = children
+            && is_repetition(marker)
+        {
+            if !matches!(kind, "task" | "subprocess")
+                && !(kind == "call"
+                    && ports.is_empty()
+                    && marker.is(BPMN, "multiInstanceLoopCharacteristics"))
+            {
+                return None;
+            }
+            repeated = Some(repetition(
+                marker,
+                ports,
+                kind == "subprocess",
+                registry,
+                scopes,
+            )?);
+            children
+        } else {
+            if !ports.is_empty() {
+                return None;
+            }
+            children
+        };
+        // Document-backed definitions were originally serialized with
+        // g:config alone. g:variables was added after the storage cutover.
+        let extensions = match extension.items.as_slice() {
+            [variables, extensions @ ..] if variables.is(GALARIS, "variables") => {
+                if !variables.only(&[]) || !variables.leaf() {
+                    return None;
+                }
+                selections = serde_json::from_str(&variables.text).ok()?;
+                extensions
+            }
+            extensions => extensions,
+        };
+        let (configuration, embedded) = match extensions {
+            [configuration, workflow] if kind == "subprocess" => (configuration, Some(workflow)),
+            [configuration] if kind != "subprocess" && children.is_empty() => (configuration, None),
+            _ => return None,
+        };
+        if !configuration.is(GALARIS, "config") || !configuration.only(&[]) || !configuration.leaf()
+        {
+            return None;
+        }
+        config = serde_json::from_str(&configuration.text).ok()?;
+        if let Some(embedded) = embedded {
+            // Legacy expression loops are outside the executable profile.
+            if !config.is_empty() {
+                return None;
+            } else if repeated.is_some() {
+                // The owner imports repeated embedded activities as FOR.
+                kind = "for";
+            }
+            let body_settings = workflow_settings(embedded)?;
+            if body_settings.schema_version != settings.schema_version {
+                return None;
+            }
+            body = Some(scope(
+                children,
+                body_settings,
+                Some(registry),
+                Some(actors),
+                scopes,
+            )?);
+        }
+    } else if !children.is_empty() || matches!(kind, "if" | "subprocess") {
+        // An exclusive gateway without the historical config element uses
+        // formal BPMN routing and is outside this cohort.
+        return None;
+    }
+    // The historical author stored both variants under the standard BPMN
+    // activity tags. Only the extension distinguishes their contracts.
+    if kind == "program" && config.get("activity_kind").and_then(Value::as_str) == Some("python") {
+        config.remove("activity_kind");
+        kind = "python";
+    } else if matches!(kind, "tool_call" | "program") {
+        kind = activities::activity_kind(kind, &mut config)?;
+    }
+    let called_element = if kind == "call" {
+        calls::reference(node, &config, settings.typed())?
+    } else {
+        None
+    };
+    if matches!(kind, "task" | "human_task") {
+        let prompt = config.get("prompt")?.as_str()?;
+        if trim_legacy(prompt).is_empty()
+            || config
+                .keys()
+                .any(|key| !matches!(key.as_str(), "prompt" | "actor"))
+        {
+            return None;
+        }
+        let wanted = if kind == "task" {
+            actors::Kind::Agent
+        } else {
+            actors::Kind::Human
+        };
+        match config.get("actor") {
+            None if kind == "task" => (),
+            Some(actor) if actors.get(actor.as_str()?) == Some(&wanted) => (),
+            _ => return None,
+        }
+    } else if kind == "python" {
+        if !settings.typed()
+            || repeated.is_some()
+            || !direct_python_config(config.keys().map(String::as_str), |key| config.get(key))
+        {
+            return None;
+        }
+    } else if matches!(kind, "tool_call" | "program" | "rest" | "code") {
+        activities::read(kind, &mut config, settings.typed(), actors)?;
+    } else if kind == "if" && config.get("mode").and_then(Value::as_str) == Some("human") {
+        human::binary_config(&config, &selections.inputs)?;
+        if !settings.typed()
+            || actors.get(config.get("actor")?.as_str()?) != Some(&actors::Kind::Human)
+            || config
+                .get("human_prompt_variable")
+                .and_then(Value::as_str)
+                .is_some_and(|name| !registry.is_string(name))
+        {
+            return None;
+        }
+    } else if kind == "if" && !selections.inputs.is_empty() {
+        return None;
+    } else if kind == "parallel" {
+        if !config.is_empty()
+            && (config.len() != 1 || config.get("join_mode").and_then(Value::as_str) != Some("all"))
+        {
+            return None;
+        }
+        // The canonical compatibility compiler supplies this setting for an
+        // explicit converging or mixed gateway only with historical tokens.
+        if settings.token_semantics == "galaris"
+            && matches!(
+                direction,
+                Some(GatewayDirection::Converging | GatewayDirection::Mixed)
+            )
+        {
+            config.insert("join_mode".into(), Value::String("all".into()));
+        }
+    } else if let Some(definition) = definition {
+        timers::read(definition, &mut config)?;
+        if let Some(variable) = config.get("date_variable") {
+            let variable = variable.as_str()?;
+            if !registry.is_datetime(variable)
+                || !selections.inputs.iter().any(|name| name == variable)
+            {
+                return None;
+            }
+        }
+    } else if matches!(kind, "start" | "end")
+        && config.len() == 1
+        && config.get("actor").and_then(Value::as_str) == Some("_launching_agent")
+    {
+        // The editor emits this implicit actor for an empty native workflow.
+    } else if kind == "end" && !config.is_empty() {
+        // The owner ignores this retired payload, even though its exact XML
+        // remains in the current definition and in its historical revisions.
+        if settings.schema_version != "galaris.bpmn/v1"
+            || config.len() != 1
+            || config.remove("output").is_none()
+        {
+            return None;
+        }
+    } else if !matches!(kind, "call" | "for" | "while") && !config.is_empty() {
+        return None;
+    }
+    if !selections.admits(registry, kind, settings.typed(), repeated.is_some()) {
+        return None;
+    }
+    let node = Node {
+        id: node.id()?.into(),
+        kind,
+        title: node.attr("name").unwrap_or("").into(),
+        config,
+        x: 0.0,
+        y: 0.0,
+        selections,
+        body,
+        repetition: repeated,
+        called_element,
+        global_task: None,
+        human_performer,
+        direction,
+    };
+    collections::validates(&node, registry, settings.typed()).then_some(node)
+}
+
+fn flow(element: &Element) -> Option<Flow> {
+    if !element.is(BPMN, "sequenceFlow")
+        || !element.only(&["id", "sourceRef", "targetRef"])
+        || !element.quiet()
+    {
+        return None;
+    }
+    let (condition, called_start_event_id) = match element.items.as_slice() {
+        [] => (None, None),
+        [condition]
+            if condition.is(BPMN, "conditionExpression")
+                && condition.only(&[])
+                && condition.leaf()
+                && admits_condition(&condition.text) =>
+        {
+            (Some(condition.text.clone()), None)
+        }
+        [extension] => (None, Some(calls::named_entry(extension)?)),
+        _ => return None,
+    };
+    Some(Flow {
+        id: element.id()?.into(),
+        source: element.attr("sourceRef")?.into(),
+        target: element.attr("targetRef")?.into(),
+        condition,
+        called_start_event_id,
+        loop_return: false,
+    })
+}
+
+fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()> {
+    let ids: BTreeMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id.as_str(), index))
+        .collect();
+    let mut outgoing = vec![vec![]; nodes.len()];
+    let mut incoming = vec![0; nodes.len()];
+    let mut conditional = vec![0; nodes.len()];
+    let mut pairs = HashSet::new();
+    for flow in flows {
+        let (&source, &target) = (
+            ids.get(flow.source.as_str())?,
+            ids.get(flow.target.as_str())?,
+        );
+        if source == target || !pairs.insert((source, target)) {
+            return None;
+        }
+        if flow.called_start_event_id.is_some()
+            && (token_semantics != "bpmn"
+                || nodes[target].kind != "call"
+                || nodes[target].config.get("direct_call") == Some(&Value::Bool(true)))
+        {
+            return None;
+        }
+        if flow.condition.is_some() {
+            if nodes[source].kind != "if" {
+                return None;
+            }
+            if nodes[source].config.get("mode").and_then(Value::as_str) == Some("human")
+                && flow.condition.as_deref() != Some("decision")
+            {
+                return None;
+            }
+            conditional[source] += 1;
+        }
+        outgoing[source].push(target);
+        incoming[target] += 1;
+    }
+    let mut start = None;
+    let mut ends = 0;
+    for (index, node) in nodes.iter().enumerate() {
+        match (node.kind, incoming[index], outgoing[index].len()) {
+            ("start", 0, 1..) if start.is_none() => start = Some(index),
+            ("end", 1.., 0) => ends += 1,
+            (
+                "task" | "human_task" | "call" | "tool_call" | "rest" | "program" | "code"
+                | "python" | "subprocess" | "for" | "while" | "timer" | "event_none",
+                1,
+                1,
+            ) => (),
+            // Older models may branch directly from an activity or merge
+            // at one without an explicit gateway. Edges reaching this point
+            // are unconditional, and the same closed DAG checks still apply.
+            (
+                "task" | "human_task" | "call" | "tool_call" | "rest" | "program" | "code"
+                | "python",
+                1..,
+                1..,
+            ) if node.repetition.is_none() => (),
+            ("if", 1, count)
+                if count >= 2
+                    && conditional[index] == count - 1
+                    && (count == 2
+                        || node.config.get("mode").and_then(Value::as_str) != Some("human")) =>
+            {
+                ()
+            }
+            ("parallel", in_count, out_count) if in_count > 0 && out_count > 0 => {
+                let expected = match (in_count > 1, out_count > 1) {
+                    (true, true)
+                        if token_semantics == "bpmn"
+                            || node.config.get("join_mode").and_then(Value::as_str)
+                                == Some("all") =>
+                    {
+                        GatewayDirection::Mixed
+                    }
+                    (true, false) => GatewayDirection::Converging,
+                    (false, true) => GatewayDirection::Diverging,
+                    // This cohort has no no-op gateways.
+                    _ => return None,
+                };
+                if node
+                    .direction
+                    .is_some_and(|direction| direction != expected)
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if ends == 0 {
+        return None;
+    }
+    // Every non-start has an incoming sequence flow. Decrementing every
+    // incoming count from the only start therefore proves reachability and
+    // excludes both reachable and disconnected cycles in one bounded scan.
+    let mut ready = vec![start?];
+    let mut visited = 0;
+    while let Some(node) = ready.pop() {
+        visited += 1;
+        for &target in &outgoing[node] {
+            incoming[target] -= 1;
+            if incoming[target] == 0 {
+                ready.push(target);
+            }
+        }
+    }
+    (visited == nodes.len()).then_some(())
+}
+
+/// Share the closed canonical ScriptTask shape with the frozen runtime
+/// projection, without preparing or evaluating its program.
+pub(super) fn direct_python_config<'a>(
+    mut keys: impl Iterator<Item = &'a str>,
+    field: impl Fn(&str) -> Option<&'a Value>,
+) -> bool {
+    keys.all(|key| matches!(key, "code" | "dataset_code" | "capabilities"))
+        && field("code")
+            .and_then(Value::as_str)
+            .is_some_and(|code| !trim_legacy(code).is_empty() && code.chars().count() <= 100_000)
+        && field("dataset_code").is_none_or(|value| value.as_bool() == Some(false))
+        && direct_read_capability(field("capabilities")).is_some()
+}
+
+/// One declared operation. Shape admission does not resolve an account,
+/// assert read-only semantics, or authorize an effect.
+pub(super) fn direct_read_capability(value: Option<&Value>) -> Option<Option<(&str, &str, &str)>> {
+    let Some(value) = value else {
+        return Some(None);
+    };
+    let values = value.as_object()?;
+    if values.is_empty() {
+        return Some(None);
+    }
+    if values.len() != 1 {
+        return None;
+    }
+    let (alias, spec) = values.iter().next()?;
+    let spec = spec.as_object()?;
+    let kind = spec.get("kind")?.as_str()?;
+    let operation = spec.get("operation")?.as_str()?;
+    let limit = match kind {
+        "rest" => 100,
+        "mcp" => 128,
+        _ => return None,
+    };
+    if !(1..=64).contains(&alias.len())
+        || !alias.as_bytes()[0].is_ascii_alphabetic()
+        || !alias
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        || spec.len() != 2
+        || !(1..=limit).contains(&operation.len())
+        || !operation
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+    {
+        return None;
+    }
+    Some(Some((alias, kind, operation)))
+}
+
+fn number(element: &Element, name: &str) -> Option<f64> {
+    element
+        .attr(name)?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+}
+
+fn find_node<'a>(workflow: &'a mut Workflow, target: &str) -> Option<&'a mut Node> {
+    for node in &mut workflow.nodes {
+        if node.id == target {
+            return Some(node);
+        }
+        if let Some(found) = node.body.as_mut().and_then(|body| find_node(body, target)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn has_flow(workflow: &Workflow, target: &str) -> bool {
+    workflow.flows.iter().any(|flow| flow.id == target)
+        || workflow.nodes.iter().any(|node| {
+            node.body
+                .as_ref()
+                .is_some_and(|body| has_flow(body, target))
+        })
+}
+
+fn layout(diagram: &Element, process: &str, workflow: &mut Workflow) -> Option<()> {
+    if !diagram.is(DIAGRAM, "BPMNDiagram") || !diagram.only(&["id"]) || !diagram.quiet() {
+        return None;
+    }
+    diagram.id()?;
+    let [plane] = diagram.items.as_slice() else {
+        return None;
+    };
+    if !plane.is(DIAGRAM, "BPMNPlane")
+        || !plane.only(&["id", "bpmnElement"])
+        || !plane.quiet()
+        || plane.attr("bpmnElement")? != process
+    {
+        return None;
+    }
+    plane.id()?;
+    let mut drawn = HashSet::new();
+    for item in &plane.items {
+        if !item.quiet() {
+            return None;
+        }
+        item.id()?;
+        let target = item.attr("bpmnElement")?;
+        if !drawn.insert(target) {
+            return None;
+        }
+        if item.is(DIAGRAM, "BPMNShape") {
+            let node = find_node(workflow, target)?;
+            if !item.only(&["id", "bpmnElement", "isExpanded"])
+                || item.attr("isExpanded").is_some_and(|value| {
+                    value != "false"
+                        || node.body.is_none()
+                        || node.kind != "subprocess" && node.repetition.is_none()
+                })
+            {
+                return None;
+            }
+            let [bounds] = item.items.as_slice() else {
+                return None;
+            };
+            if !bounds.is(COORDINATES, "Bounds")
+                || !bounds.only(&["x", "y", "width", "height"])
+                || !bounds.quiet()
+                || !bounds.leaf()
+                || number(bounds, "width")? <= 0.0
+                || number(bounds, "height")? <= 0.0
+            {
+                return None;
+            }
+            node.x = number(bounds, "x")?;
+            node.y = number(bounds, "y")?;
+        } else if item.is(DIAGRAM, "BPMNEdge") {
+            if !item.only(&["id", "bpmnElement"])
+                || !has_flow(workflow, target)
+                || item.items.len() < 2
+            {
+                return None;
+            }
+            for point in &item.items {
+                if !point.is(WAYPOINT, "waypoint")
+                    || !point.only(&["x", "y"])
+                    || !point.leaf()
+                    || !point.quiet()
+                {
+                    return None;
+                }
+                number(point, "x")?;
+                number(point, "y")?;
+            }
+        } else {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn workflow_settings(element: &Element) -> Option<Settings> {
+    if !element.is(GALARIS, "workflow") || !element.only(&[]) || !element.leaf() {
+        return None;
+    }
+    let settings: Settings = serde_json::from_str(&element.text).ok()?;
+    if !matches!(
+        settings.schema_version.as_str(),
+        "galaris.bpmn/v1" | "galaris.bpmn/v2"
+    ) || !matches!(settings.token_semantics.as_str(), "galaris" | "bpmn")
+        || settings.execution_agent_id.is_some_and(|id| id <= 0)
+        || !settings.typed() && !settings.variables.is_empty()
+    {
+        return None;
+    }
+    Some(settings)
+}
+
+fn scope<'xml>(
+    elements: &'xml [Element],
+    settings: Settings,
+    inherited: Option<&Registry>,
+    inherited_actors: Option<&actors::Roles>,
+    scopes: &mut Scopes<'xml>,
+) -> Option<Workflow> {
+    let root_registry;
+    let registry = if let Some(inherited) = inherited {
+        if !settings.variables.is_empty() {
+            return None;
+        }
+        inherited
+    } else {
+        root_registry = Registry::validated(&settings.variables)?;
+        &root_registry
+    };
+    let roles = actors::validated(&settings.actors, inherited_actors)?;
+    scopes.enter(elements)?;
+    let (mut nodes, mut flows) = (vec![], vec![]);
+    for element in elements {
+        if element.is(BPMN, "sequenceFlow") {
+            flows.push(flow(element)?);
+        } else if element.is(BPMN, "laneSet") {
+            if !actors::is_editor_lane_set(element) {
+                return None;
+            }
+        } else if !element.is(BPMN, "dataObject") && !documentation(element) {
+            nodes.push(node(element, &settings, registry, &roles, scopes)?);
+        }
+    }
+    topology(&nodes, &flows, &settings.token_semantics)?;
+    scopes.leave()?;
+    Some(Workflow {
+        schema_version: settings.schema_version,
+        token_semantics: settings.token_semantics,
+        execution_agent_id: settings.execution_agent_id,
+        actors: settings.actors,
+        variables: settings.variables,
+        nodes,
+        flows,
+    })
+}
+
+fn compile_process(process: &Element, require_executable: bool) -> Option<(&str, Workflow)> {
+    let declaration = process.attr("isExecutable").map(trim_legacy);
+    if !process.is(BPMN, "process")
+        || !process.only(&["id", "name", "isExecutable"])
+        || !process.quiet()
+        || !matches!(declaration, None | Some("true" | "1" | "false" | "0"))
+        || require_executable && !matches!(declaration, Some("true" | "1"))
+    {
+        return None;
+    }
+    let process_id = process.id()?;
+    let (settings, elements, bare) = match skip_prefix(&process.items, documentation) {
+        [extensions, elements @ ..] if extensions.is(BPMN, "extensionElements") => {
+            if !extensions.only(&[]) || !extensions.quiet() {
+                return None;
+            }
+            let [settings] = extensions.items.as_slice() else {
+                return None;
+            };
+            (workflow_settings(settings)?, elements, false)
+        }
+        elements => (
+            Settings {
+                token_semantics: "bpmn".into(),
+                ..Settings::default()
+            },
+            elements,
+            true,
+        ),
+    };
+    let mut workflow = scope(elements, settings, None, None, &mut Scopes::default())?;
+    if bare {
+        // The owner adds this execution flag to every standard parallel
+        // gateway when the Galaris workflow declaration is absent.
+        for node in workflow
+            .nodes
+            .iter_mut()
+            .filter(|node| node.kind == "parallel")
+        {
+            node.config
+                .insert("join_mode".into(), Value::String("all".into()));
+        }
+    }
+    Some((process_id, workflow))
+}
+
+pub(super) fn compile_for_execution(xml: &str) -> Option<Workflow> {
+    compile_with_admission(xml, true)
+}
+
+fn admits_condition(expression: &str) -> bool {
+    expression == "decision"
+        || expression
+            .strip_prefix("data.")
+            .and_then(|path| path.strip_suffix(".value"))
+            .is_some_and(|name| {
+                let mut bytes = name.bytes();
+                bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+                    && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+}
+
+fn compile_with_admission(xml: &str, require_executable: bool) -> Option<Workflow> {
+    let mut root = tree(xml)?;
+    if !root.is(BPMN, "definitions")
+        || !root.only(&[
+            "id",
+            "name",
+            "targetNamespace",
+            "expressionLanguage",
+            "exporter",
+            "exporterVersion",
+            "galaris:processRef",
+        ])
+        || !root.quiet()
+        || root
+            .attr("expressionLanguage")
+            .is_some_and(|language| language != XPATH)
+    {
+        return None;
+    }
+    document_ports::restore_standalone(&mut root)?;
+    let namespace = root.attr("targetNamespace").unwrap_or("");
+    if namespace.len() > 2048 || trim_legacy(namespace) != namespace {
+        return None;
+    }
+    let elements = skip_prefix(&root.items, documentation);
+    let selected = root.attr("galaris:processRef");
+    if selected.is_some() || elements.iter().any(calls::is_local_atomic_task) {
+        // A multi-process package must identify its main Process explicitly.
+        // Imports, other declarations and all package diagrams are deferred.
+        if selected.is_some_and(|id| !valid_id(id)) || namespace.is_empty() {
+            return None;
+        }
+        let (mut processes, mut global_tasks) = (Vec::new(), Vec::new());
+        for element in elements {
+            if calls::is_local_atomic_task(element) {
+                global_tasks.push(calls::local_atomic_task(element, namespace)?);
+            } else {
+                processes.push(compile_process(element, true)?);
+            }
+        }
+        if processes.len() < 2 && global_tasks.is_empty() {
+            return None;
+        }
+        let main = match selected {
+            Some(id) => processes
+                .iter()
+                .position(|(candidate, _)| *candidate == id)?,
+            None if processes.len() == 1 => 0,
+            None => return None,
+        };
+        calls::package_targets(namespace, &mut processes, &global_tasks)?;
+        return Some(processes.swap_remove(main).1);
+    }
+    let (process, diagram) = match elements {
+        [process] => (process, None),
+        [process, diagram] => (process, Some(diagram)),
+        _ => return None,
+    };
+    let (process_id, mut workflow) = compile_process(process, require_executable)?;
+    calls::registered_targets(&mut workflow)?;
+    if let Some(diagram) = diagram {
+        layout(diagram, process_id, &mut workflow)?;
+    }
+    Some(workflow)
+}

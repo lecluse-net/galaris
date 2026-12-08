@@ -3,7 +3,8 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
-    agent::contracts::{InferenceRequest, Output},
+    agent::contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output},
+    goal,
     llm::{
         decision_execution::text_request,
         model_admission::{
@@ -11,8 +12,10 @@ use crate::app::{
             decision::{DecisionPermit, DecisionProfileBinding, lock_decision_admission},
         },
     },
+    work,
 };
 
+use super::super::load_operation;
 use super::{
     AIResult, CallAccounting, CallAdmission, InferenceAuthority, InferenceState, InferenceStore,
     Lease, Operation, StoreError, allows_next_call, database_now, finish_call_in,
@@ -23,6 +26,7 @@ use super::{
 mod tests;
 
 const PURPOSE: &str = "profile.decision";
+const WORK_PURPOSE: &str = "agent.dispatch";
 const UNAVAILABLE: &str = "decision_provider_unavailable";
 
 /// A provider-side failure after attempting a model, with no valid decision.
@@ -64,10 +68,55 @@ impl InferenceStore {
         admission: &CallAdmission<'_>,
         predecessor: Option<Uuid>,
     ) -> Result<Uuid, StoreError> {
+        if binding.goal_agent_id().is_none() {
+            permit.lock_signed_registry(transaction).await?;
+        }
+        // Work must be locked before the inference; Work itself reads its
+        // inference only after locking the original phase/attempt.
+        let preview = load_operation(transaction, lease.inference_id).await?;
+        let (original_authority, preview_binding, original_scope) = decision_scope(&preview)?;
+        if preview_binding.goal_agent_id().is_some() {
+            let active = goal::authorize_tracking_call_in(
+                transaction,
+                lease.inference_id,
+                &original_scope.request,
+                &original_authority,
+            )
+            .await
+            .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+            if original_scope.work_id != Some(active.work_id)
+                || original_scope.work_attempt_id != Some(active.attempt_id)
+                || original_scope.agent_id != Some(active.agent_id)
+            {
+                return Err(StoreError::Admission(AdmissionError::Inference(
+                    InferenceError::Forbidden,
+                )));
+            }
+            permit.lock_signed_registry(transaction).await?;
+        } else if original_scope.work_id.is_some() {
+            let active = work::execution::authorize_call(
+                transaction,
+                lease.inference_id,
+                &original_scope.request,
+                &original_authority,
+            )
+            .await
+            .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+            if original_scope.work_id != Some(active.work_id)
+                || original_scope.work_attempt_id != Some(active.work_attempt_id)
+                || original_scope.agent_id != Some(active.agent_id)
+            {
+                return Err(StoreError::Admission(AdmissionError::Inference(
+                    InferenceError::Forbidden,
+                )));
+            }
+        }
         let (operation, _) = verify_lease(transaction, lease).await?;
-        let (authority, frozen) = decision_scope(&operation)?;
+        let (authority, frozen, scope) = decision_scope(&operation)?;
         let following = predecessor.is_some();
-        if binding != &frozen
+        if operation.request != preview.request
+            || authority != original_authority
+            || binding != &frozen
             || admission.llm_id != permit.llm_id()
             || admission.provider_id != permit.provider_id()
             || admission.model != permit.model_name()
@@ -75,12 +124,12 @@ impl InferenceStore {
             || (following && binding.text_fallback_llm_id() != Some(admission.llm_id))
             || (!following && admission.llm_id != binding.primary_llm_id())
             || (!following && admission.provider_code != Some("openrouter"))
-            || admission.run_id != operation.id
-            || admission.purpose != PURPOSE
+            || admission.run_id != scope.request.run_id
+            || admission.purpose != scope.request.purpose
             || admission.codex.is_some()
-            || admission.agent_id.is_some()
-            || admission.task_id.is_some()
-            || admission.task_attempt_id.is_some()
+            || admission.agent_id != scope.agent_id
+            || admission.work_id != scope.work_id
+            || admission.work_attempt_id != scope.work_attempt_id
             || admission.conversation_round_id.is_some()
             || admission.deep_session_id.is_some()
             || admission.deep_submission_id.is_some()
@@ -100,14 +149,19 @@ impl InferenceStore {
             "The decision has no authenticated requester",
         ))?;
         let reason = match predecessor {
-            Some(id) => {
-                Some(eligible_predecessor(transaction, lease, binding, recipient, id).await?)
-            }
+            Some(id) => Some(
+                eligible_predecessor(transaction, lease, binding, &scope, recipient, id).await?,
+            ),
             None => {
                 let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM llm_calls WHERE inference_attempt_id=$1)",
+                    "SELECT EXISTS(SELECT 1 FROM llm_calls WHERE inference_attempt_id=$1 OR
+                        ($2::uuid IS NOT NULL AND work_id=$2 AND work_attempt_id=$3 AND agent_run_id=$4 AND purpose=$5))",
                 )
                 .bind(lease.attempt_id)
+                .bind(scope.work_id)
+                .bind(scope.work_attempt_id)
+                .bind(scope.request.run_id)
+                .bind(&scope.request.purpose)
                 .fetch_one(&mut **transaction)
                 .await?;
                 if exists {
@@ -175,14 +229,22 @@ impl InferenceStore {
         }
         let mut transaction = self.pool.begin().await?;
         let (operation, _) = verify_lease(&mut transaction, lease).await?;
-        let (_, binding) = decision_scope(&operation)?;
+        let (_, binding, scope) = decision_scope(&operation)?;
         if operation.status != InferenceState::Running
             || operation.deadline_expired(database_now(&mut transaction).await?)
             || !binding.has_text_fallback()
             || !allows_next_call(&operation.request, 1)
             || lock_open_call(&mut transaction, Some(lease.attempt_id), call_id).await? != 1
             || !matches!(
-                decision_leg(&mut transaction, lease, &operation, &binding, call_id).await?,
+                decision_leg(
+                    &mut transaction,
+                    lease,
+                    &operation,
+                    &binding,
+                    &scope,
+                    call_id
+                )
+                .await?,
                 DecisionLeg::Native
             )
         {
@@ -229,9 +291,17 @@ impl InferenceStore {
     ) -> Result<InferenceState, StoreError> {
         let mut transaction = self.pool.begin().await?;
         let (operation, attempt) = verify_lease(&mut transaction, lease).await?;
-        let (_, binding) = decision_scope(&operation)?;
+        let (_, binding, scope) = decision_scope(&operation)?;
         lock_open_call(&mut transaction, Some(lease.attempt_id), call_id).await?;
-        let leg = decision_leg(&mut transaction, lease, &operation, &binding, call_id).await?;
+        let leg = decision_leg(
+            &mut transaction,
+            lease,
+            &operation,
+            &binding,
+            &scope,
+            call_id,
+        )
+        .await?;
         if let Some(trace) = trace {
             if !matches!(leg, DecisionLeg::Native) {
                 return Err(StoreError::InvalidRequest(
@@ -262,31 +332,86 @@ impl InferenceStore {
     }
 }
 
+struct DecisionScope {
+    request: InferenceRequest,
+    work_id: Option<Uuid>,
+    work_attempt_id: Option<Uuid>,
+    agent_id: Option<i32>,
+}
+
 fn decision_scope(
     operation: &Operation,
-) -> Result<(InferenceAuthority, DecisionProfileBinding), StoreError> {
+) -> Result<(InferenceAuthority, DecisionProfileBinding, DecisionScope), StoreError> {
     let authority = operation.authority()?;
     let request = &operation.request;
     let binding: DecisionProfileBinding =
         serde_json::from_value(request["decision_profile_binding"].clone())
             .map_err(|_| StoreError::InvalidRequest("Invalid stored decision binding"))?;
-    if !authority.authenticated_direct
-        || authority.requester_user_id.is_none()
-        || authority.origin_claim.is_some()
+    let original: InferenceRequest = serde_json::from_value(request.clone())
+        .map_err(|_| StoreError::InvalidRequest("Invalid frozen decision request"))?;
+    let invalid = || StoreError::Conflict("The inference has no matching decision authority");
+    if authority.requester_user_id.is_none()
         || authority.manual_driver
         || authority.messenger_origin
-        || request.pointer("/origin/kind").and_then(Value::as_str) != Some("standalone")
-        || request["purpose"] != PURPOSE
-        || request["run_id"] != json!(operation.id)
-        || request["llm_id"] != json!(binding.primary_llm_id())
-        || request.pointer("/output/kind").and_then(Value::as_str) != Some("decision")
-        || !request["agent_id"].is_null()
+        || original.llm_id != binding.primary_llm_id()
+        || !matches!(original.output, Output::Decision { .. })
     {
-        return Err(StoreError::Conflict(
-            "The inference has no direct profile decision authority",
-        ));
+        return Err(invalid());
     }
-    Ok((authority, binding))
+    let (work_id, work_attempt_id, agent_id) = match original.origin {
+        InferenceOrigin::Standalone
+            if binding.is_direct_profile()
+                && authority.authenticated_direct
+                && authority.origin_claim.is_none()
+                && original.purpose == PURPOSE
+                && original.run_id == operation.id
+                && request["agent_id"].is_null() =>
+        {
+            (None, None, None)
+        }
+        InferenceOrigin::Standalone if binding.goal_agent_id().is_some() => {
+            let scope =
+                goal::tracking_scope(operation.id, &original, &authority).map_err(|_| invalid())?;
+            if binding.goal_agent_id() != Some(scope.agent_id)
+                || request["agent_id"].as_i64() != Some(i64::from(scope.agent_id))
+            {
+                return Err(invalid());
+            }
+            (
+                Some(scope.work_id),
+                Some(scope.attempt_id),
+                Some(scope.agent_id),
+            )
+        }
+        InferenceOrigin::Work {
+            work_id,
+            attempt_id,
+        } if binding.is_work_dispatch()
+            && !authority.authenticated_direct
+            && authority.origin_claim.is_some()
+            && authority.source_kind.as_deref() == Some("work")
+            && authority.source_id.as_deref() == Some(work_id.to_string().as_str())
+            && original.purpose == WORK_PURPOSE =>
+        {
+            let agent = request["agent_id"]
+                .as_i64()
+                .and_then(|id| i32::try_from(id).ok())
+                .filter(|id| *id > 0)
+                .ok_or_else(invalid)?;
+            (Some(work_id), Some(attempt_id), Some(agent))
+        }
+        _ => return Err(invalid()),
+    };
+    Ok((
+        authority,
+        binding,
+        DecisionScope {
+            request: original,
+            work_id,
+            work_attempt_id,
+            agent_id,
+        },
+    ))
 }
 
 fn decision_request_trace(
@@ -307,7 +432,7 @@ fn decision_request_trace(
         };
         let alternate = text_request(&original, binding, questions)
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
-        let Value::Object(effective) = serde_json::to_value(alternate).map_err(invalid)? else {
+        let Value::Object(effective) = serde_json::to_value(&alternate).map_err(invalid)? else {
             return Err(StoreError::InvalidRequest(
                 "Invalid effective decision request",
             ));
@@ -320,7 +445,12 @@ fn decision_request_trace(
             .extend(effective);
         request["decision_leg"] = json!("text");
         request["decision_predecessor"] = json!(id);
-        request["reasoning_effort"] = json!(binding.reasoning_effort);
+        request["reasoning_effort"] = alternate
+            .parameters
+            .additional
+            .get("reasoning_effort")
+            .cloned()
+            .unwrap_or(Value::Null);
     } else {
         request["decision_leg"] = json!("native");
     }
@@ -331,6 +461,7 @@ async fn eligible_predecessor(
     connection: &mut PgConnection,
     lease: &Lease,
     binding: &DecisionProfileBinding,
+    scope: &DecisionScope,
     requester: i32,
     call_id: Uuid,
 ) -> Result<String, StoreError> {
@@ -342,6 +473,8 @@ async fn eligible_predecessor(
           WHERE c.id=$1 AND c.inference_attempt_id=$2 AND c.status='failed'
             AND c.llm_id=$3 AND c.requester_user_id=$4 AND c.finish_reason=$5 AND c.purpose=$6
             AND c.agent_run_id=$7 AND c.provider_code='openrouter' AND NOT c.stream
+            AND c.work_id IS NOT DISTINCT FROM $8 AND c.work_attempt_id IS NOT DISTINCT FROM $9
+            AND c.agent_id IS NOT DISTINCT FROM $10
             AND request.payload->>'runtime'='rust'
             AND request.payload#>>'{request,decision_leg}'='native' AND terminal.payload->>'kind'='result'
             AND (SELECT count(*) FROM llm_calls WHERE inference_attempt_id=$2)=1",
@@ -351,8 +484,11 @@ async fn eligible_predecessor(
     .bind(binding.primary_llm_id())
     .bind(requester)
     .bind(UNAVAILABLE)
-    .bind(PURPOSE)
-    .bind(lease.inference_id)
+    .bind(&scope.request.purpose)
+    .bind(scope.request.run_id)
+    .bind(scope.work_id)
+    .bind(scope.work_attempt_id)
+    .bind(scope.agent_id)
     .fetch_optional(connection)
     .await?
     .flatten();
@@ -371,6 +507,7 @@ async fn decision_leg(
     lease: &Lease,
     operation: &Operation,
     binding: &DecisionProfileBinding,
+    scope: &DecisionScope,
     call_id: Uuid,
 ) -> Result<DecisionLeg, StoreError> {
     let leg: Option<(String, Value, bool)> = sqlx::query_as(
@@ -378,16 +515,20 @@ async fn decision_leg(
          FROM llm_calls c JOIN llm_call_events request ON request.call_id=c.id AND request.sequence=1
          WHERE c.id=$1 AND c.inference_attempt_id=$2 AND c.agent_run_id=$3
            AND c.requester_user_id=$4 AND c.purpose=$5
-           AND c.agent_id IS NULL AND c.task_id IS NULL AND c.task_attempt_id IS NULL
+           AND c.work_id IS NOT DISTINCT FROM $6 AND c.work_attempt_id IS NOT DISTINCT FROM $7
+           AND c.agent_id IS NOT DISTINCT FROM $8
            AND c.conversation_round_id IS NULL AND c.deep_session_id IS NULL AND c.deep_submission_id IS NULL
            AND request.payload->>'runtime'='rust'
            AND request.payload#>>'{request,decision_leg}' IS NOT NULL",
     )
     .bind(call_id)
     .bind(lease.attempt_id)
-    .bind(operation.id)
+    .bind(scope.request.run_id)
     .bind(operation.requester_user_id)
-    .bind(PURPOSE)
+    .bind(&scope.request.purpose)
+    .bind(scope.work_id)
+    .bind(scope.work_attempt_id)
+    .bind(scope.agent_id)
     .fetch_optional(connection)
     .await?;
     match leg {

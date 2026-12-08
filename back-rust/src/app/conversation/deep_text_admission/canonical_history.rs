@@ -2,6 +2,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::super::deep_checkout::{self, CheckoutBinding};
 use super::{Tx, Uuid, command_argument};
 use crate::app::agent::contracts::{InferenceError, PromptMessage, PromptRole};
 
@@ -10,7 +11,10 @@ pub(in crate::app::conversation) const SOURCE_FIELD: &str = "canonical_history_s
 const FORMAT: &str = "galaris.deep-canonical-history/v1";
 
 pub(in crate::app::conversation) fn successor_target(agent: i32, source: Uuid) -> Value {
-    let mut target = super::native_target(agent, "claude_embedded");
+    with_source(super::native_target(agent, "claude_embedded"), source)
+}
+
+pub(in crate::app::conversation) fn with_source(mut target: Value, source: Uuid) -> Value {
     target["metadata"][SOURCE_FIELD] = serde_json::json!(source);
     target
 }
@@ -25,8 +29,18 @@ pub(in crate::app::conversation) fn source(
     let id = value
         .as_str()
         .and_then(|value| value.parse::<Uuid>().ok())
-        .filter(|&id| *target == successor_target(agent, id))
         .ok_or(InferenceError::Forbidden)?;
+    let expected = match target["metadata"].get(deep_checkout::FIELD) {
+        Some(value) => {
+            let binding: CheckoutBinding =
+                serde_json::from_value(value.clone()).map_err(|_| InferenceError::Forbidden)?;
+            with_source(binding.target(agent), id)
+        }
+        None => successor_target(agent, id),
+    };
+    if *target != expected {
+        return Err(InferenceError::Forbidden);
+    }
     Ok(Some(id))
 }
 
@@ -47,6 +61,9 @@ pub(in crate::app::conversation) struct Scope {
     pub archive: Option<Uuid>,
     pub successor: Uuid,
     pub input: Uuid,
+    // Keep existing workspace-free receipts byte-for-byte compatible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Uuid>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -79,16 +96,17 @@ pub(super) async fn source_target(
     agent: i32,
     requester: i32,
     archived: bool,
+    workspace: Option<Uuid>,
 ) -> Result<Option<Value>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT s.target FROM public.deep_sessions s
          WHERE s.id = $1 AND s.room_id = $2 AND s.agent_id = $3 AND s.requester_user_id = $4
            AND (s.closed_at IS NOT NULL) = $5 AND s.driver_code = 'claude_embedded'
            AND s.native_session IS NULL
-           AND NOT s.workspace_bound AND s.workspace_id IS NULL
+           AND s.workspace_bound=($6::uuid IS NOT NULL) AND s.workspace_id IS NOT DISTINCT FROM $6
            AND NOT s.fork_pending AND s.fork_native_source IS NULL
            AND s.inference_credential IS NULL AND s.control_credential IS NULL
-           AND ($5 OR (s.native_history IS NOT NULL AND EXISTS (
+           AND ($5 OR $6::uuid IS NOT NULL OR (s.native_history IS NOT NULL AND EXISTS (
                SELECT 1 FROM public.deep_submissions d WHERE d.session_id = s.id AND d.state = 'completed'
            )))
            AND NOT EXISTS (
@@ -103,6 +121,7 @@ pub(super) async fn source_target(
     .bind(agent)
     .bind(requester)
     .bind(archived)
+    .bind(workspace)
     .fetch_optional(&mut **db)
     .await
 }
@@ -113,9 +132,17 @@ pub(in crate::app::conversation) async fn snapshot(
     scope: &Scope,
 ) -> Result<Snapshot, InferenceError> {
     if let Some(archive) = scope.archive {
-        let archived = source_target(db, archive, scope.room, scope.agent, scope.requester, true)
-            .await
-            .map_err(|_| InferenceError::Storage)?;
+        let archived = source_target(
+            db,
+            archive,
+            scope.room,
+            scope.agent,
+            scope.requester,
+            true,
+            scope.workspace,
+        )
+        .await
+        .map_err(|_| InferenceError::Storage)?;
         let native = super::native_target(scope.agent, "claude_embedded");
         if archive == scope.successor
             || !archived.is_some_and(|target| super::legacy_embedded_target(&target, &native))
@@ -133,6 +160,7 @@ pub(in crate::app::conversation) async fn snapshot(
          JOIN public.connections c ON c.id = r.connection_id AND c.active AND c.agent_id = $2
          JOIN public.services service ON service.id = c.service_id AND service.code = 'chat'
          JOIN public.deep_sessions s ON s.room_id = r.id AND s.agent_id = c.agent_id AND s.requester_user_id = $3
+               AND s.workspace_bound=($7::uuid IS NOT NULL) AND s.workspace_id IS NOT DISTINCT FROM $7
          JOIN public.deep_submissions d ON d.session_id = s.id AND d.state = 'completed'
                AND d.lease_token IS NULL AND d.lease_until IS NULL
          JOIN public.messenger_messages current_input ON current_input.id = $6
@@ -170,6 +198,7 @@ pub(in crate::app::conversation) async fn snapshot(
     .bind(scope.archive)
     .bind(scope.successor)
     .bind(scope.input)
+    .bind(scope.workspace)
     .fetch_all(&mut **db)
     .await
     .map_err(|_| InferenceError::Storage)?;

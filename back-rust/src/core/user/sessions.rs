@@ -12,10 +12,11 @@ use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, deco
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use super::Actor;
+use super::{Actor, password::random_token};
 use crate::core::{
     http::{ApiError, AppState, localized},
     params,
@@ -23,6 +24,35 @@ use crate::core::{
 
 const COOKIE_NAME: &str = "galaris_refresh";
 const SECONDS_IN_30_DAYS: u64 = 30 * 24 * 60 * 60;
+
+pub(crate) async fn serve_retention(pool: PgPool, shutdown: CancellationToken) {
+    let mut ticks = tokio::time::interval(std::time::Duration::from_secs(3600));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown.cancelled() => return,
+            _ = ticks.tick() => {}
+        }
+        // All unexpired tokens, even revoked ancestors, still carry replay
+        // evidence. Match Python's seven-day safety window after expiry.
+        let prune = sqlx::query("WITH expired AS (
+            SELECT id FROM user_refresh_sessions WHERE expires_at < statement_timestamp()-interval '7 days'
+            ORDER BY expires_at,id LIMIT 500 FOR UPDATE SKIP LOCKED
+        ) DELETE FROM user_refresh_sessions s USING expired e WHERE s.id=e.id").execute(&pool);
+        tokio::select! {
+            biased;
+            () = shutdown.cancelled() => return,
+            result = prune => if let Err(error) = result {
+                // An unsynchronized test instance can expose its health probe
+                // before installing the database tables.
+                if error.as_database_error().and_then(|error| error.code()).as_deref() != Some("42P01") {
+                    tracing::warn!(cause=%crate::core::dbadmin::DbAdminError::from(error), "Could not prune expired browser sessions");
+                }
+            }
+        }
+    }
+}
 
 #[derive(FromRow)]
 struct Session {
@@ -35,12 +65,12 @@ struct Session {
 }
 
 #[derive(FromRow)]
-struct SessionUser {
-    id: i32,
-    email: String,
-    display_name: Option<String>,
-    auth_version: i32,
-    is_active: bool,
+pub(super) struct SessionUser {
+    pub id: i32,
+    pub email: String,
+    pub display_name: Option<String>,
+    pub auth_version: i32,
+    pub is_active: bool,
 }
 
 #[derive(FromRow, Serialize)]
@@ -74,9 +104,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/refresh", post(refresh))
         .route("/api/auth/keep-alive", post(keep_alive))
+        .route("/api/authorize/switch-role", post(switch_role))
 }
 
-fn assert_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
+pub(super) fn assert_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return Ok(());
     };
@@ -138,7 +169,7 @@ fn set_cookie(
     Ok(())
 }
 
-async fn signing_key(state: &AppState) -> Result<String, ApiError> {
+pub(super) async fn signing_key(state: &AppState) -> Result<String, ApiError> {
     let encryption = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
     params::auth_key(&state.pool, encryption)
         .await
@@ -168,7 +199,14 @@ async fn revoke_family(connection: &mut PgConnection, family: &str) -> Result<()
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     assert_same_origin(&headers)?;
-    if let Some(raw) = refresh_cookie(&headers) {
+    revoke_cookie(&state, &headers).await?;
+    let mut response = Json(json!({"message": localized(&headers, ["Logged out successfully", "Déconnexion réussie", "已成功退出登录"])})).into_response();
+    set_cookie(&mut response, &state, None)?;
+    Ok(response)
+}
+
+pub(super) async fn revoke_cookie(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    if let Some(raw) = refresh_cookie(headers) {
         let hash = token_hash(raw);
         let mut transaction = state.pool.begin().await?;
         if locked_user(&mut transaction, &hash).await?.is_some() {
@@ -184,8 +222,66 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Res
         }
         transaction.commit().await?;
     }
-    let mut response = Json(json!({"message": localized(&headers, ["Logged out successfully", "Déconnexion réussie", "已成功退出登录"])})).into_response();
-    set_cookie(&mut response, &state, None)?;
+    Ok(())
+}
+
+pub(super) async fn revoke_other_sessions(
+    database: &mut PgConnection,
+    user_id: i32,
+    preserved_family: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE user_refresh_sessions SET revoked_at = clock_timestamp() WHERE user_id = $1 AND revoked_at IS NULL AND family_id IS DISTINCT FROM $2")
+        .bind(user_id).bind(preserved_family).execute(database).await?;
+    Ok(())
+}
+
+fn user_agent(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(512).collect())
+}
+
+pub(super) async fn start_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    user: &SessionUser,
+    key: &str,
+    mut transaction: Transaction<'_, Postgres>,
+) -> Result<Response, ApiError> {
+    let replaced_owner: Option<i32> = if let Some(raw) = refresh_cookie(headers) {
+        let previous: Option<(i32, String)> = sqlx::query_as(
+            "SELECT user_id, family_id FROM user_refresh_sessions WHERE token_hash = $1",
+        )
+        .bind(token_hash(raw))
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if let Some((owner, family)) = previous {
+            if owner == user.id {
+                revoke_family(&mut transaction, &family).await?;
+            }
+            Some(owner)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let token = random_token::<48>()?;
+    let family = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO user_refresh_sessions (user_id, family_id, token_hash, expires_at, user_agent) VALUES ($1, $2, $3, $4, $5)")
+        .bind(user.id).bind(&family).bind(token_hash(&token)).bind(Utc::now() + Duration::days(30))
+        .bind(user_agent(headers)).execute(&mut *transaction).await?;
+    let access = access_token(&mut *transaction, user, None, Some(&family), key).await?;
+    let mut response = token_response(access);
+    set_cookie(&mut response, state, Some(&token))?;
+    transaction.commit().await?;
+    // Account switches take the previous user's lock only after releasing the
+    // new user's lock, so opposite switches cannot deadlock.
+    if replaced_owner.is_some_and(|owner| owner != user.id) {
+        revoke_cookie(state, headers).await?;
+    }
     Ok(response)
 }
 
@@ -257,14 +353,23 @@ async fn rotate(
 }
 
 async fn access_token(
-    state: &AppState,
+    database: impl sqlx::PgExecutor<'_>,
     user: &SessionUser,
     role: Option<i32>,
     family: Option<&str>,
     key: &str,
 ) -> Result<String, ApiError> {
     let role = sqlx::query_as("SELECT r.id AS role_id, r.code AS role_code, r.display_name AS role_name, a.id AS assignment_id FROM roles r JOIN assignments a ON a.role_id = r.id WHERE a.user_id = $1 AND a.deleted_at IS NULL AND ($2::integer IS NULL OR r.id = $2) ORDER BY a.is_default DESC, a.id LIMIT 1")
-        .bind(user.id).bind(role).fetch_optional(&state.pool).await?;
+        .bind(user.id).bind(role).fetch_optional(database).await?;
+    signed_access(user, role, family, key)
+}
+
+fn signed_access(
+    user: &SessionUser,
+    role: Option<RoleClaim>,
+    family: Option<&str>,
+    key: &str,
+) -> Result<String, ApiError> {
     encode(
         &Header::new(Algorithm::HS256),
         &AccessClaims {
@@ -281,6 +386,14 @@ async fn access_token(
     .map_err(|_| ApiError::internal())
 }
 
+fn token_response(access: String) -> Response {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"access_token":access,"token_type":"bearer"})),
+    )
+        .into_response()
+}
+
 async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     assert_same_origin(&headers)?;
     let invalid = || {
@@ -292,12 +405,7 @@ async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
         return Ok(response);
     };
     let key = signing_key(&state).await?;
-    let agent = headers
-        .get(header::USER_AGENT)
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-        .map(|value| value.chars().take(512).collect());
-    let Some((user, token, family)) = rotate(&state, old, &key, agent).await? else {
+    let Some((user, token, family)) = rotate(&state, old, &key, user_agent(&headers)).await? else {
         let mut response = invalid();
         set_cookie(&mut response, &state, None)?;
         return Ok(response);
@@ -319,8 +427,8 @@ async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
             .ok()
         })
         .and_then(|token| token.claims.role_id);
-    let access = access_token(&state, &user, role, Some(&family), &key).await?;
-    let mut response = Json(json!({"access_token":access,"token_type":"bearer"})).into_response();
+    let access = access_token(&state.pool, &user, role, Some(&family), &key).await?;
+    let mut response = token_response(access);
     set_cookie(&mut response, &state, Some(&token))?;
     Ok(response)
 }
@@ -335,12 +443,44 @@ async fn keep_alive(
         .bind(actor.user.id).bind(actor.auth_version).fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::unauthenticated(&headers))?;
     let key = signing_key(&state).await?;
     let token = access_token(
-        &state,
+        &state.pool,
         &user,
         actor.role_id,
         actor.session_family.as_deref(),
         &key,
     )
     .await?;
-    Ok(Json(json!({"access_token":token,"token_type":"bearer"})).into_response())
+    Ok(token_response(token))
+}
+
+#[derive(Deserialize)]
+struct SwitchRole {
+    role_id: i32,
+}
+
+async fn switch_role(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    body: Result<Json<SwitchRole>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, ApiError> {
+    actor.require_web_session(&headers)?;
+    let SwitchRole { role_id } = super::accounts::input(body)?;
+    let key = signing_key(&state).await?;
+    let mut tx = state.pool.begin().await?;
+    actor.lock_web_session(&mut tx, &headers).await?;
+    let role: RoleClaim = sqlx::query_as("SELECT r.id AS role_id, r.code AS role_code, r.display_name AS role_name, a.id AS assignment_id FROM roles r JOIN assignments a ON a.role_id=r.id WHERE a.user_id=$1 AND a.role_id=$2 AND a.deleted_at IS NULL FOR SHARE OF a")
+        .bind(actor.user.id).bind(role_id).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, localized(&headers,
+            ["You do not have this role", "Ce rôle ne vous est pas attribué", "您未被分配此角色"])))?;
+    let user = SessionUser {
+        id: actor.user.id,
+        email: actor.user.email,
+        display_name: actor.user.display_name,
+        auth_version: actor.auth_version,
+        is_active: true,
+    };
+    let access = signed_access(&user, Some(role), actor.session_family.as_deref(), &key)?;
+    tx.commit().await?;
+    Ok(token_response(access))
 }

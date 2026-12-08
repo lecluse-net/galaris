@@ -5,13 +5,12 @@ use axum::{
     response::IntoResponse,
     routing::{get, put},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 
-use super::Actor;
+use super::{Actor, password::random_token};
 use crate::core::{
     http::{ApiError, AppState, localized},
     params::crypto::Encryption,
@@ -120,7 +119,7 @@ async fn list(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<Vec<TokenResponse>>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     actor.require_web_session(&headers)?;
     let encryption = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
     let tokens: Vec<TokenRow> =
@@ -128,11 +127,14 @@ async fn list(
             .bind(actor.user.id)
             .fetch_all(&state.pool)
             .await?;
-    Ok(Json(
-        tokens
-            .into_iter()
-            .map(|row| row.masked(encryption))
-            .collect(),
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(
+            tokens
+                .into_iter()
+                .map(|row| row.masked(encryption))
+                .collect::<Vec<_>>(),
+        ),
     ))
 }
 
@@ -151,13 +153,14 @@ async fn create(
         }));
     validate_label(body.label.as_deref())?;
     let encryption = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
-    let mut random = [0; 48];
-    getrandom::fill(&mut random).map_err(|_| ApiError::internal())?;
-    let token = format!("ut_{}", URL_SAFE_NO_PAD.encode(random));
+    let token = format!("ut_{}", random_token::<48>()?);
     let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
-    let row: TokenRow = sqlx::query_as("INSERT INTO user_tokens(user_id, label, token_encrypted, token_hash, enabled) SELECT id, $2, $3, $4, $5 FROM users WHERE id = $1 AND is_active AND auth_version = $6 RETURNING *")
-        .bind(actor.user.id).bind(body.label).bind(encryption.encrypt(&token)).bind(token_hash).bind(body.enabled).bind(actor.auth_version)
-        .fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::unauthenticated(&headers))?;
+    let mut tx = state.pool.begin().await?;
+    actor.lock_web_session(&mut tx, &headers).await?;
+    let row: TokenRow = sqlx::query_as("INSERT INTO user_tokens(user_id, label, token_encrypted, token_hash, enabled) VALUES ($1,$2,$3,$4,$5) RETURNING *")
+        .bind(actor.user.id).bind(body.label).bind(encryption.encrypt(&token)).bind(token_hash).bind(body.enabled)
+        .fetch_one(&mut *tx).await?;
+    tx.commit().await?;
     Ok((
         StatusCode::CREATED,
         [(axum::http::header::CACHE_CONTROL, "no-store")],
@@ -177,9 +180,12 @@ async fn update(
         body.map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid user token"))?;
     validate_label(body.label.as_deref())?;
     let encryption = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
+    let mut tx = state.pool.begin().await?;
+    actor.lock_web_session(&mut tx, &headers).await?;
     let row: TokenRow = sqlx::query_as("UPDATE user_tokens SET label = COALESCE($3, label), enabled = COALESCE($4, enabled) WHERE id = $1 AND user_id = $2 RETURNING *")
         .bind(id).bind(actor.user.id).bind(body.label).bind(body.enabled)
-        .fetch_optional(&state.pool).await?.ok_or_else(|| not_found(&headers))?;
+        .fetch_optional(&mut *tx).await?.ok_or_else(|| not_found(&headers))?;
+    tx.commit().await?;
     Ok(Json(row.masked(encryption)))
 }
 
@@ -190,13 +196,16 @@ async fn remove(
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     actor.require_web_session(&headers)?;
+    let mut tx = state.pool.begin().await?;
+    actor.lock_web_session(&mut tx, &headers).await?;
     let result = sqlx::query("DELETE FROM user_tokens WHERE id = $1 AND user_id = $2")
         .bind(id)
         .bind(actor.user.id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
     if result.rows_affected() == 0 {
         return Err(not_found(&headers));
     }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -204,6 +204,7 @@ const callsLoading = ref(true)
 const tasksError = ref(false)
 const callsError = ref(false)
 let refreshInFlight = false
+let callsInvalidated = false
 let activityRevision = 0
 let activityRequest: AbortController | undefined
 let disposed = false
@@ -301,6 +302,7 @@ function compactText(value: string): string {
 async function refreshActivity(): Promise<void> {
   if (disposed || refreshInFlight) return
   refreshInFlight = true
+  callsInvalidated = false
   const revision = activityRevision
   const request = new AbortController()
   activityRequest = request
@@ -329,6 +331,8 @@ async function refreshActivity(): Promise<void> {
   }
   tasksLoading.value = false
   callsLoading.value = false
+  // An invalidation can describe a commit newer than the HTTP snapshot.
+  if (callsInvalidated && canReadCalls.value && !document.hidden) void refreshActivity()
 }
 
 function upsertTask(task: Task): void {
@@ -372,6 +376,11 @@ const onCallDelete = (response: { data?: { id: string } } | { id: string }) => {
   calls.value = calls.value.filter(call => call.id !== id)
 }
 const onCallCleanup = () => { void refreshActivity() }
+const onCallInvalidate = () => {
+  if (!canReadCalls.value || document.hidden) return
+  callsInvalidated = true
+  void refreshActivity()
+}
 
 async function loadAgents(): Promise<void> {
   try { await getAgentSelection('management', avatarController.signal) }
@@ -416,6 +425,7 @@ onMounted(() => {
   websocket.onEvent('llm_call', 'update', onCallUpdate)
   websocket.onEvent('llm_call', 'delete', onCallDelete)
   websocket.onEvent('llm_call', 'cleanup', onCallCleanup)
+  websocket.onEvent('llm_call', 'invalidate', onCallInvalidate)
   stopPolling = startVisiblePolling(refreshActivity, 15_000)
 })
 
@@ -432,6 +442,7 @@ onUnmounted(() => {
   websocket.offEvent('llm_call', 'update', onCallUpdate)
   websocket.offEvent('llm_call', 'delete', onCallDelete)
   websocket.offEvent('llm_call', 'cleanup', onCallCleanup)
+  websocket.offEvent('llm_call', 'invalidate', onCallInvalidate)
   stopPolling?.()
   Object.values(agentAvatarUrls).forEach(url => URL.revokeObjectURL(url))
 })

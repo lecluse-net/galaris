@@ -32,6 +32,10 @@ async fn postgres_decision_admission_checks_frozen_scope_model_binding_and_capac
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
+    crate::app::llm::fixture_catalog::with_catalog_slot(&pool, "openrouter", exercise_decision_admission(pool.clone())).await;
+}
+
+async fn exercise_decision_admission(pool: sqlx::PgPool) {
     let database: String = sqlx::query_scalar("SELECT current_database()")
         .fetch_one(&pool)
         .await

@@ -1,4 +1,4 @@
-import api from '@/core/api'
+import api, { usesNativeWork } from '@/core/api'
 
 export interface HomeConversationMessage {
   text: string
@@ -76,7 +76,7 @@ async function getRecentConversations(): Promise<HomeConversation[]> {
 }
 
 async function getRecentTasks(): Promise<HomeRecentTask[]> {
-  const response = await api.get<HomeTaskPage>('/tasks/recent', {
+  const response = await api.get<HomeTaskPage>(usesNativeWork ? '/work/recent' : '/tasks/recent', {
     params: { skip: 0, limit: 8 },
   })
   return response.data.items

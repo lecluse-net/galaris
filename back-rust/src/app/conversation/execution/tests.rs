@@ -1,6 +1,8 @@
 mod approval_wait;
 mod claude_approval;
+mod claude_checkout;
 mod claude_image;
+mod incident;
 mod legacy_archive;
 mod native_codex;
 mod steering;
@@ -282,8 +284,8 @@ impl Room {
                     provider_name: "Fixture",
                     model: "fixture-model",
                     run_id: request.run_id,
-                    task_id: None,
-                    task_attempt_id: None,
+                    work_id: None,
+                    work_attempt_id: None,
                     conversation_round_id: scope.conversation_round_id,
                     deep_session_id: scope.deep_session_id,
                     deep_submission_id: scope.deep_submission_id,
@@ -413,6 +415,15 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
     assert_eq!(inherited.id, room.model_id);
     defaults.rollback().await.unwrap();
     let round = room.round(&pool).await;
+    let recovered_incident = incident_before_success(
+        &pool, round.round_id, round.agent_id, Some(round.round_id), None, false,
+    ).await;
+    let wrong_scope = incident_before_success(
+        &pool, round.round_id, round.agent_id, None, None, false,
+    ).await;
+    let arrived_late = incident_before_success(
+        &pool, round.round_id, round.agent_id, Some(round.round_id), None, true,
+    ).await;
     let request = room.request(round.origin(), round.round_id, "conversation.text");
     let mut transaction = pool.begin().await.unwrap();
     let id = enqueue_round(&mut transaction, &store, round.clone(), &request)
@@ -456,8 +467,14 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
             true
         )
     );
+    assert!(recovered_at(&pool, recovered_incident).await.is_some());
+    assert!(recovered_at(&pool, wrong_scope).await.is_none());
+    assert!(recovered_at(&pool, arrived_late).await.is_none());
 
     let recoverable = room.round(&pool).await;
+    let locked_incident = incident_before_success(
+        &pool, recoverable.round_id, recoverable.agent_id, Some(recoverable.round_id), None, false,
+    ).await;
     let request = room.request(
         recoverable.origin(),
         recoverable.round_id,
@@ -482,7 +499,12 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
         .await
         .unwrap()
     );
-    recover_terminal(&pool, &store, None).await.unwrap();
+    let mut incident_lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM failure_incidents WHERE id=$1 FOR UPDATE")
+        .bind(locked_incident).execute(&mut *incident_lock).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), recover_terminal(&pool, &store, None))
+        .await.expect("incident observation must not block a committed reply").unwrap();
+    incident_lock.rollback().await.unwrap();
     recover_terminal(&pool, &store, None).await.unwrap();
     let outputs: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM conversation_round_messages WHERE round_id = $1 AND role = 'output'",
@@ -492,8 +514,12 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
     .await
     .unwrap();
     assert_eq!(outputs, 1);
+    assert!(recovered_at(&pool, locked_incident).await.is_none());
 
     let replaced = room.round(&pool).await;
+    let replaced_incident = incident_before_success(
+        &pool, replaced.round_id, replaced.agent_id, Some(replaced.round_id), None, false,
+    ).await;
     let request = room.request(replaced.origin(), replaced.round_id, "conversation.text");
     let mut transaction = pool.begin().await.unwrap();
     let id = enqueue_round(&mut transaction, &store, replaced.clone(), &request)
@@ -519,6 +545,7 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
     .await
     .unwrap();
     assert_eq!(outputs, 0);
+    assert!(recovered_at(&pool, replaced_incident).await.is_none());
 
     let denied_room = Room::create(&pool, &base_url).await;
     let denied = denied_room.round(&pool).await;
@@ -543,6 +570,12 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
 
     let deep_room = Room::create(&pool, &base_url).await;
     let (deep, anchor) = deep_room.deep(&pool, DeepDriver::Internal).await;
+    let recovered_deep = incident_before_success(
+        &pool, deep.submission_id, deep.agent_id, None, Some(deep.submission_id), false,
+    ).await;
+    let unrelated_deep = incident_before_success(
+        &pool, deep.submission_id, deep.agent_id, None, None, false,
+    ).await;
     let request = deep_room.request(deep.origin(), deep.submission_id, "conversation.deep");
     let mut transaction = pool.begin().await.unwrap();
     let id = enqueue_deep(&mut transaction, &store, deep.clone(), &request)
@@ -578,7 +611,67 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
             "Réponse synthétique".into()
         )
     );
+    assert!(recovered_at(&pool, recovered_deep).await.is_some());
+    assert!(recovered_at(&pool, unrelated_deep).await.is_none());
+    let synthetic = [
+        recovered_incident, wrong_scope, arrived_late, locked_incident, replaced_incident,
+        recovered_deep, unrelated_deep,
+    ];
+    let mut cleanup = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM public.llm_calls
+                 WHERE id IN (SELECT llm_call_id FROM public.failure_incidents WHERE id=ANY($1))")
+        .bind(&synthetic[..]).execute(&mut *cleanup).await.unwrap();
+    let patterns: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM public.failure_incidents WHERE id=ANY($1) RETURNING pattern_id",
+    ).bind(&synthetic[..]).fetch_all(&mut *cleanup).await.unwrap();
+    sqlx::query("DELETE FROM public.failure_patterns p WHERE id=ANY($1)
+                 AND NOT EXISTS (SELECT FROM public.failure_incidents i WHERE i.pattern_id=p.id)")
+        .bind(patterns).execute(&mut *cleanup).await.unwrap();
+    cleanup.commit().await.unwrap();
     server.abort();
+}
+
+async fn incident_before_success(
+    pool: &PgPool,
+    run: Uuid,
+    agent: i32,
+    round: Option<Uuid>,
+    deep: Option<Uuid>,
+    arrived_late: bool,
+) -> Uuid {
+    let mut tx = pool.begin().await.unwrap();
+    let call_id = if let Some(submission) = deep {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO public.llm_calls
+              (id,deep_submission_id,agent_run_id,agent_id,provider_name,requested_model,
+               effective_model,status,stream,request_messages,prompt,system_prompt,response_text,
+               reasoning,tool_calls,usage,input_tokens,output_tokens,total_tokens,cache_read_tokens,
+               cache_write_tokens,reasoning_tokens,started_at,duration,created_at,updated_at)
+             VALUES ($1,$2,$3,$4,'Synthetic','synthetic','synthetic','failed',false,
+                     '[]','','','','','[]','{}',0,0,0,0,0,0,now(),0,now(),now())")
+            .bind(id).bind(submission).bind(run).bind(agent).execute(&mut *tx).await.unwrap();
+        Some(id)
+    } else {
+        None
+    };
+    let key = format!("synthetic-conversation-incident:{}", Uuid::new_v4());
+    let id = crate::app::incident::record(&mut tx, crate::app::incident::FailureEvent {
+        idempotency_key: &key,
+        agent_id: Some(agent),
+        conversation_round_id: round,
+        llm_call_id: call_id,
+        run_uuid: Some(run),
+        occurred_at: Utc::now() + chrono::Duration::minutes(if arrived_late {5} else {-5}),
+        error_message: "Synthetic previous conversation failure",
+        ..Default::default()
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+async fn recovered_at(pool: &PgPool, incident: Uuid) -> Option<DateTime<Utc>> {
+    sqlx::query_scalar("SELECT recovered_at FROM public.failure_incidents WHERE id=$1")
+        .bind(incident).fetch_one(pool).await.unwrap()
 }
 
 #[tokio::test]
@@ -688,7 +781,7 @@ async fn anthropic_model(
     );
     assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
     let number = calls.fetch_add(1, Ordering::SeqCst);
-    if number == 1 {
+    if matches!(number, 1 | 2) {
         let messages = request["messages"].as_array().unwrap();
         assert!(messages.iter().any(|message| {
             message["role"] == "user"
@@ -705,13 +798,16 @@ async fn anthropic_model(
         assert!(
             messages.last().unwrap()["content"]
                 .to_string()
-                .contains("Résume la réponse.")
+                .contains(if number == 1 { "Résume la réponse." } else { "Question de la branche." })
         );
         assert!(
             !messages.last().unwrap()["content"]
                 .to_string()
                 .contains("Réponds au message.")
         );
+        if number == 2 {
+            assert!(!request["messages"].to_string().contains("Résume la réponse."));
+        }
     }
     let frames = [
         json!({"type":"message_start","message":{"type":"message","id":format!("msg_deep_fixture_{number}"),"role":"assistant",
@@ -921,7 +1017,8 @@ async fn postgres_agent_official_claude_deep_delivers_one_scoped_reply() {
     queue_deep_fixture(&pool, &store, &encryption, next.clone(), &request).await;
     assert_eq!(
         wait_deep_resolution(&pool, next.submission_id).await,
-        ("completed".into(), None)
+        ("completed".into(), None),
+        "{:?}", store.read(next.lease_token).await.unwrap().attempts,
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let (saved, link): (String, String) = sqlx::query_as(
@@ -951,6 +1048,69 @@ async fn postgres_agent_official_claude_deep_delivers_one_scoped_reply() {
         store.read(next.lease_token).await.unwrap().status,
         InferenceState::Completed
     );
+    sqlx::query("UPDATE agents SET agent_driver='claude_embedded' WHERE id=$1")
+        .bind(room.agent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE deep_sessions SET target=$2 WHERE id=$1")
+        .bind(deep.session_id)
+        .bind(super::super::deep_text_admission::native_target(room.agent_id, "claude_embedded"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut transaction = pool.begin().await.unwrap();
+    let target = crate::app::messenger::native_input::lock_target(&mut transaction, room.id, room.requester)
+        .await.unwrap().unwrap();
+    let branch_room = super::super::deep_control::fork_text(
+        &mut transaction, &target, deep.submission_id, None, Some(&encryption),
+    ).await.unwrap();
+    transaction.commit().await.unwrap();
+    let (branch_id, branch_history): (Uuid, Option<String>) = sqlx::query_as(
+        "SELECT id,native_history FROM deep_sessions WHERE room_id=$1",
+    ).bind(branch_room).fetch_one(&pool).await.unwrap();
+    let branch_history = branch_history.expect("the branch must retain its own SDK session");
+    let branch_tape = claude_history::History::read(
+        &encryption, &branch_history, branch_id, room.agent_id, room.requester,
+    ).unwrap().tape.id;
+    assert_ne!(branch_tape, first_tape);
+    let copied: Vec<(bool, bool, bool)> = sqlx::query_as(
+        "SELECT encrypted_native_history=$2, encrypted_checkpoint IS NULL, inference_admission IS NULL
+         FROM deep_submissions WHERE session_id=$1",
+    ).bind(branch_id).bind(&branch_history).fetch_all(&pool).await.unwrap();
+    assert_eq!(copied, [(true, true, true)]);
+    let branch = Room { id: branch_room, model_code: room.model_code.clone(), ..room };
+    let (followup, _) = branch.deep_in_session(&pool, DeepDriver::ClaudeEmbedded, branch_id).await;
+    let mut request = branch.request(followup.origin(), followup.submission_id, "conversation.deep");
+    request.prompt = "Question de la branche.".into();
+    queue_deep_fixture(&pool, &store, &encryption, followup.clone(), &request).await;
+    assert_eq!(
+        wait_deep_resolution(&pool, followup.submission_id).await,
+        ("completed".into(), None),
+        "{:?}", store.read(followup.lease_token).await.unwrap().attempts,
+    );
+    let continued: String = sqlx::query_scalar("SELECT native_history FROM deep_sessions WHERE id=$1")
+        .bind(branch_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(claude_history::History::read(
+        &encryption, &continued, branch_id, room.agent_id, room.requester,
+    ).unwrap().tape.id, branch_tape);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+    let mut transaction = pool.begin().await.unwrap();
+    let target = crate::app::messenger::native_input::lock_target(&mut transaction, room.id, room.requester)
+        .await.unwrap().unwrap();
+    sqlx::query(
+        "UPDATE messenger_messages m SET text='Réponse corrigée dans le journal'
+         FROM deep_submissions d WHERE d.id=$1 AND m.id=d.response_message_id",
+    ).bind(deep.submission_id).execute(&mut *transaction).await.unwrap();
+    let corrected = super::super::deep_control::fork_text(
+        &mut transaction, &target, deep.submission_id, None, Some(&encryption),
+    ).await.unwrap();
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT native_history IS NULL FROM deep_sessions WHERE room_id=$1",
+    ).bind(corrected).fetch_one(&mut *transaction).await.unwrap());
+    transaction.rollback().await.unwrap();
+
     cancellation.cancel();
     for worker in workers {
         worker.await.unwrap();
@@ -985,7 +1145,7 @@ async fn postgres_agent_official_claude_deep_delivers_one_scoped_reply() {
     );
     stop.cancel();
     worker.await.unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert_eq!(
         store.read(withdrawn.lease_token).await.unwrap().status,
         InferenceState::Interrupted
@@ -1055,7 +1215,7 @@ async fn postgres_agent_official_claude_deep_delivers_one_scoped_reply() {
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     server.abort();
     gateway.abort();
 }

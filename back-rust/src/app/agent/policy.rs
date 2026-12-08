@@ -142,7 +142,7 @@ impl DriverPolicy {
 }
 
 #[derive(Default)]
-pub(crate) struct TaskConstraints<'a> {
+pub(crate) struct WorkConstraints<'a> {
     pub forced_route: Option<&'a str>,
     pub forced_effort: Option<&'a str>,
     /// A planner or delegation child already has an assigned executor effort.
@@ -177,9 +177,9 @@ pub(crate) enum DispatchSelection {
     Deterministic {
         decision: DispatchDecision,
         reason: DispatchReason,
-        /// A human conversation may carry a directive for a future Task, while
+        /// A human conversation may carry a directive for a future Work, while
         /// the conversation itself remains standard direct execution.
-        task_route_directive: Option<Route>,
+        work_route_directive: Option<Route>,
     },
     Infer(DispatchChoices),
 }
@@ -197,9 +197,9 @@ impl std::fmt::Display for DispatchError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.write_str(match self {
             Self::UnknownDriver => "Unknown agent driver",
-            Self::InvalidForcedRoute => "Invalid forced Task route",
-            Self::InvalidForcedEffort => "Invalid forced Task effort",
-            Self::IncompatibleConstraints => "No Task execution choice satisfies the driver policy",
+            Self::InvalidForcedRoute => "Invalid forced Work route",
+            Self::InvalidForcedEffort => "Invalid forced Work effort",
+            Self::IncompatibleConstraints => "No Work execution choice satisfies the driver policy",
             Self::InvalidModelOutput => "Invalid dispatcher model output",
         })
     }
@@ -207,9 +207,9 @@ impl std::fmt::Display for DispatchError {
 
 impl std::error::Error for DispatchError {}
 
-pub(crate) fn task_dispatch(
+pub(crate) fn work_dispatch(
     driver: DriverPolicy,
-    constraints: TaskConstraints<'_>,
+    constraints: WorkConstraints<'_>,
 ) -> Result<DispatchSelection, DispatchError> {
     let mut choices = driver.choices();
     let mut route = parse_forced_route(constraints.forced_route)?;
@@ -245,7 +245,7 @@ pub(crate) fn task_dispatch(
             None,
         )),
         _ => Ok(DispatchSelection::Infer(DispatchChoices {
-            mode: DispatchMode::Task,
+            mode: DispatchMode::Work,
             choices,
             language,
         })),
@@ -305,18 +305,18 @@ fn fixed(
     choice: DispatchChoice,
     language: Language,
     reason: DispatchReason,
-    task_route_directive: Option<Route>,
+    work_route_directive: Option<Route>,
 ) -> DispatchSelection {
     DispatchSelection::Deterministic {
         decision: DispatchDecision::direct(choice, language),
         reason,
-        task_route_directive,
+        work_route_directive,
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 enum DispatchMode {
-    Task,
+    Work,
     PeerConversation,
 }
 
@@ -337,7 +337,7 @@ struct ModelDecision {
 }
 
 #[derive(Deserialize)]
-struct TaskModelDecision {
+struct WorkModelDecision {
     #[serde(flatten)]
     decision: ModelDecision,
     #[serde(default)]
@@ -353,7 +353,7 @@ impl DispatchChoices {
 
     pub fn output(&self) -> Result<Output, InferenceError> {
         let (contract, mode) = match self.mode {
-            DispatchMode::Task => ("galaris.dispatcher.active/v5", StructuredMode::Tool),
+            DispatchMode::Work => ("galaris.dispatcher.active/v5", StructuredMode::Tool),
             DispatchMode::PeerConversation => (
                 "galaris.dispatcher.conversation/v2",
                 StructuredMode::Prompted,
@@ -367,7 +367,7 @@ impl DispatchChoices {
     /// dispatch model is handled explicitly by the caller before inference.
     pub fn fallback(&self) -> DispatchDecision {
         let choice = match self.mode {
-            DispatchMode::Task => self.choices[0],
+            DispatchMode::Work => self.choices[0],
             DispatchMode::PeerConversation => DispatchChoice::END_STANDARD,
         };
         DispatchDecision::direct(choice, self.language)
@@ -386,8 +386,8 @@ impl DispatchChoices {
                 let language = Language::from_hint(model.language.as_str().unwrap_or_default());
                 Ok(DispatchDecision::direct(choice, language))
             }
-            DispatchMode::Task => {
-                let model: TaskModelDecision =
+            DispatchMode::Work => {
+                let model: WorkModelDecision =
                     serde_json::from_value(value).map_err(|_| DispatchError::InvalidModelOutput)?;
                 let ModelDecision {
                     route,

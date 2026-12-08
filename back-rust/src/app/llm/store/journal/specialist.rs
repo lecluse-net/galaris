@@ -1,0 +1,134 @@
+//! Physical media calls remain in the canonical LLM journal, not the domain receipt.
+use serde_json::json;
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use super::{
+    AIResult, CallAccounting, CallAdmission, InferenceAuthority, StoreError, finish_call_in,
+    insert_physical_call, validate_admission, validate_authority,
+};
+use crate::app::llm::model_admission::AdmissionError;
+use crate::app::llm::model_admission::specialist::{self, Model, PRIORITY, Specialty};
+
+pub(crate) mod avatar;
+
+#[derive(Debug)]
+pub(crate) enum SpecialistError {
+    Admission(AdmissionError),
+    Journal(StoreError),
+}
+
+impl From<StoreError> for SpecialistError {
+    fn from(error: StoreError) -> Self {
+        Self::Journal(error)
+    }
+}
+impl From<sqlx::Error> for SpecialistError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Journal(error.into())
+    }
+}
+
+pub(crate) struct MediaLineage {
+    pub generation: Uuid,
+    pub agent: i32,
+    pub work: Option<Uuid>,
+    pub specialty: Specialty,
+}
+
+/// The deferred service permit and submission checkpoint are held by the caller,
+/// and the model was resolved under the provider lock in this transaction.
+pub(crate) async fn reserve_media_in(
+    tx: &mut Transaction<'_, Postgres>,
+    authority: &InferenceAuthority,
+    subject: &MediaLineage,
+    model: &Model,
+) -> Result<Uuid, SpecialistError> {
+    validate_authority(authority)?;
+    let own:Option<Uuid>=sqlx::query_scalar(
+        "SELECT g.id FROM multimedia_generations g WHERE g.id=$1 AND g.agent_id=$2
+         AND g.work_id IS NOT DISTINCT FROM $3 AND g.status IN ('queued','running','waiting')
+         AND (g.work_id IS NULL OR EXISTS (SELECT 1 FROM work w WHERE w.id=g.work_id AND w.agent_id=g.agent_id))
+         AND NOT g.authorization_settled FOR UPDATE OF g",
+    ).bind(subject.generation).bind(subject.agent).bind(subject.work).fetch_optional(&mut **tx).await?;
+    if own.is_none() {
+        return Err(StoreError::Conflict("Invalid media generation authority").into());
+    }
+    let started = specialist::reserve_in(tx, authority.requester_user_id, model)
+        .await
+        .map_err(SpecialistError::Admission)?;
+    let binding = &model.binding;
+    let admission = CallAdmission {
+        llm_id: binding.llm_id,
+        provider_id: binding.provider_id,
+        priority: PRIORITY,
+        provider_name: &model.provider_name,
+        provider_code: Some(&binding.provider_code),
+        model: &binding.model,
+        run_id: subject.generation,
+        work_id: subject.work,
+        work_attempt_id: None,
+        conversation_round_id: None,
+        deep_session_id: None,
+        deep_submission_id: None,
+        agent_id: Some(subject.agent),
+        purpose: subject.specialty.purpose(),
+        codex: None,
+    };
+    validate_admission(&admission)?;
+    let trace = json!({"media_generation_id":subject.generation,"operation":subject.specialty});
+    let id = insert_physical_call(tx, None, authority, &trace, &admission, started, false).await?;
+    sqlx::query("UPDATE llm_calls SET agent_run_id=NULL,media_generation_id=$2 WHERE id=$1")
+        .bind(id)
+        .bind(subject.generation)
+        .execute(&mut **tx)
+        .await?;
+    Ok(id)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MediaOutcome {
+    Completed(Option<f64>),
+    Rejected,
+    Cancelled(Option<f64>),
+    Unknown,
+}
+
+/// Polling a previously admitted provider task is not a second paid submission.
+/// Its result may settle the original running call even after a worker restarts.
+pub(crate) async fn settle_media_in(
+    tx: &mut Transaction<'_, Postgres>,
+    subject: &MediaLineage,
+    call: Uuid,
+    outcome: MediaOutcome,
+) -> Result<(), StoreError> {
+    let state:Option<String>=sqlx::query_scalar(
+        "SELECT status FROM llm_calls WHERE id=$1 AND media_generation_id=$2 AND purpose=$3 AND agent_id=$4
+         AND inference_attempt_id IS NULL AND work_id IS NOT DISTINCT FROM $5 FOR UPDATE",
+    ).bind(call).bind(subject.generation).bind(subject.specialty.purpose()).bind(subject.agent).bind(subject.work)
+        .fetch_optional(&mut **tx).await?;
+    match state.as_deref() {
+        Some("running") => (),
+        Some("completed" | "failed" | "cancelled") => return Ok(()),
+        _ => return Err(StoreError::Conflict("Invalid specialist call permit")),
+    }
+    let (success, cancelled, cost, reason) = match outcome {
+        MediaOutcome::Completed(cost) => (true, false, cost, "success"),
+        MediaOutcome::Rejected => (false, false, None, "provider_rejected"),
+        MediaOutcome::Cancelled(cost) => (false, true, cost, "cancelled"),
+        MediaOutcome::Unknown => (false, false, None, "submission_unknown"),
+    };
+    let cost = cost.filter(|n| n.is_finite() && *n >= 0.0);
+    let result: AIResult =
+        serde_json::from_value(json!({"prompt":"","structured_output":null,"success":success}))
+            .map_err(|_| StoreError::InvalidRequest("Invalid specialist outcome"))?;
+    let accounting = CallAccounting {
+        cost: cost.unwrap_or(0.0),
+        inference_cost: cost.unwrap_or(0.0),
+        cost_estimated: cost.is_none(),
+        is_subscription: false,
+        finish_reason: Some(reason.into()),
+        cost_evidence: Some(json!({"source":if cost.is_some(){"provider"}else{"unknown"}})),
+    };
+    finish_call_in(tx, None, call, &result, accounting, cancelled).await
+}

@@ -1,4 +1,5 @@
 use std::{
+    ffi::CString,
     fs,
     os::unix::{ffi::OsStrExt, fs::symlink},
     path::{Path, PathBuf},

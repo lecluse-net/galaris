@@ -26,7 +26,7 @@ use crate::{
             native_room,
         },
         services::team_directory,
-        task::inference::TaskClaim,
+        work::inference::WorkClaim,
     },
     core::params::crypto::Encryption,
 };
@@ -40,11 +40,11 @@ pub(super) async fn qualify(
     base: &str,
     encryption: &Arc<Encryption>,
     requester: i32,
-    task: &TaskClaim,
+    work: &WorkClaim,
     generation_requests: &AtomicUsize,
     count_requests: &AtomicUsize,
 ) {
-    let fixture = Fixture::create(pool, requester, task).await;
+    let fixture = Fixture::create(pool, requester, work).await;
     let mut claim = fixture.claim.clone();
     let (token, binding) = mint(pool, encryption, &claim).await;
     let arguments = json!({"search":claim.submission_id.to_string(),"limit":1});
@@ -276,7 +276,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn create(pool: &PgPool, requester: i32, task: &TaskClaim) -> Self {
+    async fn create(pool: &PgPool, requester: i32, work: &WorkClaim) -> Self {
         let mut db = pool.begin().await.unwrap();
         let added_services = sqlx::query_scalar(
             "INSERT INTO public.services (code,label,description,connection_schema)
@@ -290,7 +290,7 @@ impl Fixture {
             "INSERT INTO public.connections (service_id,agent_id,active)
              SELECT id,$1,true FROM public.services WHERE code IN ('chat','agent') RETURNING id",
         )
-        .bind(task.agent_id)
+        .bind(work.agent_id)
         .fetch_all(&mut *db)
         .await
         .unwrap();
@@ -307,7 +307,7 @@ impl Fixture {
             "INSERT INTO public.connection_function_state (connection_id,function_name,enabled,state)
              VALUES ($1,'team_list',true,'enabled')",
         ).bind(directory_connection).execute(&mut *db).await.unwrap();
-        let room = native_room::lock_connection(&mut db, task.agent_id)
+        let room = native_room::lock_connection(&mut db, work.agent_id)
             .await
             .unwrap()
             .unwrap()
@@ -336,6 +336,7 @@ impl Fixture {
                 reply: None,
                 language: "en",
                 resource_uris: &[],
+                displayed_repository: None,
             },
             None,
         )
@@ -346,10 +347,10 @@ impl Fixture {
             session_id: Uuid::new_v4(),
             submission_id: Uuid::new_v4(),
             lease_token: Uuid::new_v4(),
-            agent_id: task.agent_id,
-            model_id: task.model_id,
-            model_code: task.model_code.clone(),
-            reasoning_effort: task.reasoning_effort.clone(),
+            agent_id: work.agent_id,
+            model_id: work.model_id,
+            model_code: work.model_code.clone(),
+            reasoning_effort: work.reasoning_effort.clone(),
             request_limit: Some(5),
             driver: DeepDriver::ClaudeEmbedded,
         };

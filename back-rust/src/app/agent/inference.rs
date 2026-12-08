@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::contracts::{
     AIMessage, AIResult, AgentEvent, AgentStream, Completion, DriverEvent, InferenceDriver,
-    InferenceError, InferenceRequest, Output, StreamMode,
+    InferenceError, InferenceOrigin, InferenceRequest, Output, StreamMode,
 };
 use super::decision::{DecisionQuestions, DecisionResult, validate_questions};
 use super::structured_output::{ResolvedOutput, StructuredMode};
@@ -20,6 +20,7 @@ pub(crate) use retry::{PhysicalAgentEvent, PhysicalAgentStream, ValidationRetry}
 
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_DEADLINE_SECONDS: f64 = 31_536_000.0;
+const DRIVER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct InferenceFacade;
 
@@ -70,9 +71,32 @@ impl InferenceFacade {
 
     pub(crate) fn physical_stream_with_output_validator(
         driver: &dyn InferenceDriver,
+        request: InferenceRequest,
+        cancellation: CancellationToken,
+        output_validator: Option<OutputValidator>,
+    ) -> PhysicalAgentStream {
+        Self::physical_stream_in(driver, request, cancellation, output_validator, false)
+    }
+
+    /// An admitted external text request treats a provider-confirmed token cap
+    /// as a wire result, not a finished task or a validated structured answer.
+    /// The caller must attest the server-owned protocol envelope first.
+    pub(crate) fn physical_chat_protocol_stream(
+        driver: &dyn InferenceDriver,
+        request: InferenceRequest,
+        cancellation: CancellationToken,
+    ) -> PhysicalAgentStream {
+        let accepts_length = matches!(&request.origin, InferenceOrigin::Standalone)
+            && matches!(&request.output, Output::Text);
+        Self::physical_stream_in(driver, request, cancellation, None, accepts_length)
+    }
+
+    fn physical_stream_in(
+        driver: &dyn InferenceDriver,
         mut request: InferenceRequest,
         cancellation: CancellationToken,
         output_validator: Option<OutputValidator>,
+        accepts_length: bool,
     ) -> PhysicalAgentStream {
         let mut result = AIResult::new(&request);
         let validation = validate_request(&request);
@@ -118,18 +142,40 @@ impl InferenceFacade {
                         }
                     }
                     Ok(Some(Ok(DriverEvent::Completed(completion)))) => {
-                        break apply_completion(
-                            &mut result, completion, validator.as_ref(), expects_tool_output,
-                            output_validator,
-                        )
+                        // The attempt may already be billable even if its tail is invalid.
+                        result.usage = completion.usage;
+                        if let Some(reason) = &completion.finish_reason {
+                            result.metadata.insert(
+                                "finish_reason".into(), Value::String(reason.clone()),
+                            );
+                        }
+                        let close_deadline = Instant::now() + DRIVER_CLOSE_TIMEOUT;
+                        let tail = tokio::select! {
+                            biased;
+                            _ = cancellation.cancelled() => break Err(InferenceError::Cancelled.into()),
+                            event = timeout_at(deadline.min(close_deadline), driver_events.next()) => event,
+                        };
+                        break match tail {
+                            Ok(None) => apply_completion(
+                                &mut result, completion, validator.as_ref(), expects_tool_output,
+                                output_validator, accepts_length,
+                            ),
+                            Ok(Some(Err(error))) => Err(error.into()),
+                            Ok(Some(Ok(_))) => Err(InferenceError::Protocol(
+                                "The driver emitted an event after its terminal result.",
+                            ).into()),
+                            Err(_) if deadline <= close_deadline => Err(InferenceError::Deadline.into()),
+                            Err(_) => Err(InferenceError::Protocol(
+                                "The driver did not close after its terminal result.",
+                            ).into()),
+                        }
                     }
                     Ok(Some(Err(error))) => break Err(error.into()),
                     Ok(None) => break Err(InferenceError::Protocol("The driver closed without a terminal result.").into()),
                     Err(_) => break Err(InferenceError::Deadline.into()),
                 }
             };
-            // Once the driver reports a final outcome, release the transport. A
-            // provider that leaves the connection open cannot extend the attempt.
+            // Drop the owned adapter before publication, including on failure or cancellation.
             drop(driver_events);
             let retry = match outcome {
                 Ok(()) => None,
@@ -355,8 +401,8 @@ fn apply_completion(
     validator: Option<&StructuredValidation>,
     expects_tool_output: bool,
     output_validator: Option<OutputValidator>,
+    accepts_length: bool,
 ) -> Result<(), CompletionFailure> {
-    result.usage = completion.usage;
     let retry = |violation: OutputViolation| {
         if matches!(validator, Some(StructuredValidation::Decision(_))) {
             return CompletionFailure::from(violation.error);
@@ -367,14 +413,14 @@ fn apply_completion(
             completion.output_retry_assistant.as_deref(),
         )
     };
-    if let Some(reason) = completion.finish_reason {
-        let terminal_tool = matches!(reason.as_str(), "tool_calls" | "function_call" | "tool_use")
+    if let Some(reason) = completion.finish_reason.as_deref() {
+        let terminal_tool = matches!(reason, "tool_calls" | "function_call" | "tool_use")
             && expects_tool_output
             && (completion.structured_output.is_some()
                 || completion.output_retry_assistant.is_some());
         let incomplete = !terminal_tool
             && matches!(
-                reason.as_str(),
+                reason,
                 "length"
                     | "max_tokens"
                     | "max_output_tokens"
@@ -390,10 +436,7 @@ fn apply_completion(
                     | "cancelled"
                     | "incomplete"
             );
-        result
-            .metadata
-            .insert("finish_reason".into(), Value::String(reason));
-        if incomplete {
+        if incomplete && !(accepts_length && reason == "length") {
             return Err(InferenceError::InvalidOutput(
                 "The provider did not return a usable final result.",
             )
@@ -521,8 +564,8 @@ mod tests {
     async fn all_origins_fold_the_same_stream_and_keep_the_final_answer() {
         let id = Uuid::new_v4();
         for origin in [
-            InferenceOrigin::Task {
-                task_id: id,
+            InferenceOrigin::Work {
+                work_id: id,
                 attempt_id: id,
             },
             InferenceOrigin::Conversation { round_id: id },
@@ -600,6 +643,129 @@ mod tests {
         assert!(result.result.is_empty());
     }
 
+    fn terminal_candidate() -> DriverEvent {
+        DriverEvent::Completed(Completion {
+            text: "Final candidate".into(),
+            usage: Usage {
+                input_tokens: 7,
+                output_tokens: 4,
+                requests: 1,
+                ..Usage::default()
+            },
+            finish_reason: Some("stop".into()),
+            ..Completion::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn malformed_tail_keeps_first_completion_usage_but_never_publishes_success() {
+        let protocol =
+            InferenceError::Protocol("The driver emitted an event after its terminal result.");
+        let transport = InferenceError::Unavailable("Synthetic transport failure during cleanup.");
+        for (tail, expected) in [
+            (Ok(terminal_candidate()), protocol),
+            (
+                Ok(DriverEvent::Message(AIMessage::text("Late".into(), "2"))),
+                protocol,
+            ),
+            (Err(transport), transport),
+        ] {
+            let driver = ScriptedDriver(Mutex::new(Some(vec![
+                Ok(DriverEvent::Message(AIMessage::text("Partial".into(), "1"))),
+                Ok(terminal_candidate()),
+                tail,
+            ])));
+            let events = InferenceFacade::physical_stream(
+                &driver,
+                request(InferenceOrigin::Standalone),
+                CancellationToken::new(),
+            )
+            .collect::<Vec<_>>()
+            .await;
+            let [
+                PhysicalAgentEvent::Message { message },
+                PhysicalAgentEvent::Result {
+                    result,
+                    retry: None,
+                },
+            ] = events.as_slice()
+            else {
+                panic!("expected one fragment and one failed result without a retry");
+            };
+            assert_eq!(message.content, "Partial");
+            assert!(!result.success);
+            assert_eq!(result.metadata["error"], expected.to_string());
+            assert_eq!(result.metadata["finish_reason"], "stop");
+            assert_eq!(result.usage.input_tokens, 7);
+            assert_eq!(result.usage.output_tokens, 4);
+            assert_eq!(result.usage.requests, 1);
+            assert!(result.result.is_empty());
+        }
+    }
+
+    struct PendingAfterCompletion;
+
+    impl InferenceDriver for PendingAfterCompletion {
+        fn stream(&self, _: InferenceRequest) -> DriverStream {
+            Box::pin(
+                futures_util::stream::iter([Ok(terminal_candidate())])
+                    .chain(futures_util::stream::pending()),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_and_deadline_still_apply_while_waiting_for_driver_eof() {
+        for cancel in [true, false] {
+            let cancellation = CancellationToken::new();
+            let mut input = request(InferenceOrigin::Standalone);
+            if !cancel {
+                input.deadline_seconds = Some(0.5);
+            }
+            let mut events = InferenceFacade::stream_with_cancellation(
+                &PendingAfterCompletion,
+                input,
+                cancellation.clone(),
+            );
+            if cancel {
+                assert!(futures_util::poll!(events.next()).is_pending());
+                cancellation.cancel();
+            }
+            let Some(AgentEvent::Result { result }) = events.next().await else {
+                panic!("expected failed terminal while the driver never closed");
+            };
+            assert!(!result.success);
+            let expected = if cancel {
+                InferenceError::Cancelled
+            } else {
+                InferenceError::Deadline
+            };
+            assert_eq!(result.metadata["error"], expected.to_string());
+            assert_eq!(result.usage.requests, 1);
+            assert!(events.next().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn driver_close_timeout_is_independent_of_a_long_call_deadline() {
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            InferenceFacade::run(
+                &PendingAfterCompletion,
+                request(InferenceOrigin::Standalone),
+            ),
+        )
+        .await
+        .expect("the tail cannot consume the whole default call deadline");
+        assert!(!result.success);
+        assert_eq!(
+            result.metadata["error"],
+            InferenceError::Protocol("The driver did not close after its terminal result.")
+                .to_string(),
+        );
+        assert_eq!(result.usage.requests, 1);
+    }
+
     #[tokio::test]
     async fn cancellation_keeps_fragments_and_finishes_a_nonresponsive_provider() {
         struct HangingDriver;
@@ -631,6 +797,74 @@ mod tests {
             InferenceError::Cancelled.to_string()
         );
         assert!(events.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn only_external_chat_text_accepts_a_confirmed_token_limit() {
+        for (chat, structured, reason, late, success) in [
+            (false, false, "length", false, false),
+            (true, false, "length", false, true),
+            (true, true, "length", false, false),
+            (true, false, "length", true, false),
+            (true, false, "refusal", false, false),
+        ] {
+            let mut request = request(InferenceOrigin::Standalone);
+            if structured {
+                request.output = Output::Json {
+                    name: "result".into(),
+                    schema: json!({"type":"object"}),
+                };
+            }
+            let mut events = vec![
+                Ok(DriverEvent::Message(AIMessage::text(
+                    "Texte limité".into(),
+                    "text",
+                ))),
+                Ok(DriverEvent::Completed(Completion {
+                    text: "Texte limité".into(),
+                    finish_reason: Some(reason.into()),
+                    usage: Usage {
+                        input_tokens: 12,
+                        output_tokens: 5,
+                        ..Usage::default()
+                    },
+                    ..Completion::default()
+                })),
+            ];
+            if late {
+                events.push(Ok(DriverEvent::Message(AIMessage::text(
+                    "Tardif".into(),
+                    "late",
+                ))));
+            }
+            let driver = ScriptedDriver(Mutex::new(Some(events)));
+            let cancellation = CancellationToken::new();
+            let mut stream = if chat {
+                InferenceFacade::physical_chat_protocol_stream(&driver, request, cancellation)
+            } else {
+                InferenceFacade::physical_stream(&driver, request, cancellation)
+            };
+            loop {
+                let event = stream
+                    .next()
+                    .await
+                    .expect("inference must emit one terminal result");
+                if let PhysicalAgentEvent::Result { result, .. } = event {
+                    assert_eq!(
+                        result.success, success,
+                        "chat={chat}, structured={structured}, late={late}, {reason}"
+                    );
+                    assert_eq!(result.result, if success { "Texte limité" } else { "" });
+                    assert_eq!(
+                        (result.usage.input_tokens, result.usage.output_tokens),
+                        (12, 5)
+                    );
+                    assert_eq!(result.metadata["finish_reason"], reason);
+                    assert!(stream.next().await.is_none());
+                    break;
+                }
+            }
+        }
     }
 
     #[tokio::test]

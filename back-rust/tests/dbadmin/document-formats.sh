@@ -159,9 +159,53 @@ test "$(database -c "SELECT string_agg(checksum, ',' ORDER BY key) FROM public.d
     WHERE key IN ('app.document.format_column','app.process.document_format_constraints')")" = \
     'document-format-from-original-column-v1,rename-only-document-format-constraints-v1'
 
+document_formats_replay_snapshot() {
+    database -c "SELECT jsonb_build_object(
+        'documents',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id)
+            FROM public.documents d JOIN protocol_document_formats.resources q USING(id)),
+        'revisions',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id)
+            FROM public.document_revisions r JOIN protocol_document_formats.resources q ON q.id=r.document_id),
+        'grants',(SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id)
+            FROM public.share_grants g JOIN protocol_document_formats.resources q USING(share_id)),
+        'definition',(SELECT to_jsonb(p) FROM public.process_definitions p WHERE p.code='fixture-formats'),
+        'process_revision',(SELECT to_jsonb(r) FROM public.process_definition_revisions r
+            WHERE r.id=md5('process-format-revision')::uuid),
+        'run',(SELECT to_jsonb(x) FROM public.process_runs x WHERE x.id=md5('process-format-run')::uuid),
+        'journal',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.key) FROM public.dbadmin_actions a
+            WHERE a.key IN ('app.document.format_column','app.process.document_format_constraints'))
+    )"
+}
+document_formats_before_replay=$(document_formats_replay_snapshot)
 document_formats_result=$(dbadmin synchronize --mode test)
-[[ "$document_formats_result" == *'"verdict":"converged"'*'"schema_changed":false'* &&
-   "$document_formats_result" != *'"actions":'* ]]
+# Unrelated modules can report a check as already satisfied without writing.
+[[ "$document_formats_result" == *'"verdict":"converged"'* &&
+   "$document_formats_result" == *'"schema_changed":false'* &&
+   "$document_formats_result" != *'"status":"applied"'* &&
+   "$document_formats_result" != *'"key":"app.document.format_column"'* &&
+   "$document_formats_result" != *'"key":"app.process.document_format_constraints"'* ]]
+test "$(document_formats_replay_snapshot)" = "$document_formats_before_replay"
+
+database <<'SQL' >/dev/null
+BEGIN;
+INSERT INTO public.work (id, label, ai, cost)
+VALUES (md5('fixture-document-provenance')::uuid, 'Fixture document provenance', false, 0);
+UPDATE public.document_revisions SET work_id=md5('fixture-document-provenance')::uuid
+WHERE id=md5('document-format-version:text')::uuid;
+INSERT INTO public.document_sources (id, document_id, work_id, source_kind, source_ref)
+SELECT md5('fixture-document-source')::uuid, id, md5('fixture-document-provenance')::uuid,
+       'work', 'work:' || md5('fixture-document-provenance')::uuid
+FROM protocol_document_formats.resources WHERE format='text';
+
+DELETE FROM public.work WHERE id=md5('fixture-document-provenance')::uuid;
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM public.document_sources WHERE id=md5('fixture-document-source')::uuid)
+       OR NOT EXISTS (SELECT FROM public.document_revisions
+            WHERE id=md5('document-format-version:text')::uuid AND work_id IS NULL) THEN
+        RAISE EXCEPTION 'Work removal must cascade provenance without removing document revisions';
+    END IF;
+END $$;
+ROLLBACK;
+SQL
 
 database <<'SQL' >/dev/null
 DELETE FROM public.process_runs WHERE id=md5('process-format-run')::uuid;
@@ -169,6 +213,8 @@ DELETE FROM public.process_definitions WHERE code='fixture-formats';
 DELETE FROM public.documents WHERE id IN (SELECT id FROM protocol_document_formats.resources);
 DELETE FROM public.share_configs WHERE id IN (SELECT share_id FROM protocol_document_formats.resources)
     OR id=md5('process-format-share')::uuid;
+-- Synchronization also provisions system connections for the fixture owner.
+DELETE FROM public.connections WHERE agent_id=(SELECT id FROM public.agents WHERE code='fixture-document-formats');
 DELETE FROM public.agents WHERE code='fixture-document-formats';
 DELETE FROM public.titles WHERE label='Fixture Document Formats Owner';
 DELETE FROM public.users WHERE email='fixture-document-formats@example.invalid';

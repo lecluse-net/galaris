@@ -1,0 +1,65 @@
+name: galaris-rust-pilot
+services:
+    postgres:
+        image: pgvector/pgvector:pg17
+        pull_policy: never
+        environment:
+            POSTGRES_DB: rust_pilot
+            POSTGRES_USER: rust_pilot
+            POSTGRES_PASSWORD: ${PILOT_DB_PASSWORD:?}
+        volumes:
+            - postgres:/var/lib/postgresql/data
+        healthcheck:
+            test: [CMD, pg_isready, -h, 127.0.0.1, -U, rust_pilot, -d, rust_pilot]
+            interval: 1s
+            timeout: 3s
+            retries: 30
+        networks: [private]
+
+    provider:
+        image: galaris-agent-e2e-203829-runner:latest
+        pull_policy: never
+        entrypoint: [node, /pilot/provider.mjs]
+        read_only: true
+        volumes:
+            - ./provider.mjs:/pilot/provider.mjs:ro
+        networks: [private]
+
+    backend:
+        image: ${PILOT_BACK_IMAGE:?}
+        pull_policy: never
+        read_only: true
+        environment:
+            APP_NAME: galaris-rust-pilot
+            APP_ENV: pilot
+            APP_HOST: http://localhost:${PILOT_PORT:?}
+            POSTGRES_HOST: postgres
+            POSTGRES_DB: rust_pilot
+            POSTGRES_USER: rust_pilot
+            POSTGRES_PASSWORD: ${PILOT_DB_PASSWORD:?}
+            ENCRYPTION_MASTER_KEY: ${PILOT_MASTER_KEY:?}
+        healthcheck:
+            test: [CMD, curl, --fail, --silent, --max-time, '4', 'http://127.0.0.1:8000/api/health/ready']
+            interval: 2s
+            timeout: 5s
+            retries: 30
+        networks:
+            private:
+                aliases: [galaris-rust-pilot-back]
+
+    frontend:
+        image: ${PILOT_FRONT_IMAGE:?}
+        pull_policy: never
+        environment:
+            APP_NAME: galaris-rust-pilot
+        ports:
+            - '127.0.0.1:${PILOT_PORT:?}:8484'
+        networks: [private, loopback_edge]
+
+volumes:
+    postgres:
+
+networks:
+    private:
+        internal: true
+    loopback_edge:

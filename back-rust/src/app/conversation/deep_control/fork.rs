@@ -7,9 +7,20 @@ use serde_json::Value;
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::app::messenger::{native_fork, native_input::Target};
+use crate::{
+    app::{
+        code::checkout::{self, CheckoutError},
+        messenger::{native_fork, native_input::Target},
+    },
+    core::params::crypto::Encryption,
+};
+use native_fork::NON_TEXT_CONTENT;
 
-use crate::app::conversation::deep_text_admission::{native_target, set_enabled};
+use crate::app::conversation::{
+    deep_checkout::CheckoutBinding,
+    deep_text_admission::{native_target, set_enabled},
+    execution::claude_history::{TextFork, seed_text_fork},
+};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -44,6 +55,8 @@ pub(crate) enum ForkError {
     NotFound,
     Forbidden,
     Unsupported,
+    CheckoutUnavailable,
+    HistoryStorage,
     Storage(sqlx::Error),
 }
 
@@ -70,15 +83,28 @@ struct Source {
     current_driver: String,
     target: Value,
     position: i64,
-    workspace: bool,
+    workspace_bound: bool,
+    workspace_id: Option<Uuid>,
     incompatible: bool,
 }
 
 impl Source {
-    fn is_native_text(&self) -> bool {
-        !self.workspace
-            && !self.incompatible
-            && self.target == native_target(self.agent_id, "claude_embedded")
+    fn text_checkout(&self) -> Result<Option<CheckoutBinding>, ForkError> {
+        let binding = CheckoutBinding::read(
+            &self.target,
+            self.agent_id,
+            self.workspace_bound,
+            self.workspace_id,
+        )
+        .map_err(|_| ForkError::Forbidden)?;
+        let native = match &binding {
+            Some(checkout) => checkout.target(self.agent_id),
+            None => native_target(self.agent_id, "claude_embedded"),
+        };
+        if self.incompatible || self.target != native {
+            return Err(ForkError::Unsupported);
+        }
+        Ok(binding)
     }
 }
 
@@ -95,7 +121,7 @@ struct Prior {
 
 const SOURCE_FIELDS: &str = "d.id, s.id AS session_id, s.agent_id,
     a.agent_driver AS current_driver, s.target, reply.journal_position AS position,
-    s.workspace_bound OR s.workspace_id IS NOT NULL AS workspace,
+    s.workspace_bound, s.workspace_id,
     s.native_session IS NOT NULL OR s.fork_pending OR s.fork_native_source IS NOT NULL
       OR s.inference_credential IS NOT NULL OR s.control_credential IS NOT NULL AS incompatible";
 
@@ -115,7 +141,11 @@ pub(crate) async fn forkable_replies(
          AND a.agent_driver = 'claude_embedded'
          AND NOT EXISTS (
              SELECT FROM (
-                 SELECT {EFFECTS} AS has_effects
+                 SELECT {EFFECTS} OR EXISTS (
+                     SELECT FROM public.messenger_messages message
+                     WHERE message.id IN (prior.message_id, prior.response_message_id)
+                       AND ({NON_TEXT_CONTENT})
+                 ) AS unsupported
                  FROM public.deep_submissions prior
                  JOIN public.messenger_messages input ON input.id = prior.message_id
                  LEFT JOIN public.messenger_messages answer ON answer.id = prior.response_message_id
@@ -123,7 +153,7 @@ pub(crate) async fn forkable_replies(
                    AND prior.state IN ('completed','failed','interrupted','cancelled','steered')
                    AND coalesce(answer.journal_position,input.journal_position) <= reply.journal_position
                  ORDER BY coalesce(answer.journal_position,input.journal_position) DESC, prior.id DESC LIMIT $4
-             ) prefix WHERE has_effects
+             ) prefix WHERE unsupported
          )",
     ))
     .bind(room_id)
@@ -134,17 +164,19 @@ pub(crate) async fn forkable_replies(
     .await?;
     Ok(rows
         .into_iter()
-        .filter(Source::is_native_text)
+        .filter(|source| source.text_checkout().is_ok())
         .map(|source| source.id)
         .collect())
 }
 
-/// Fork the transcript through the selected reply, leaving encrypted provider
-/// sessions, inferences and tool receipts under the original execution.
+/// Fork through the selected reply. A witnessed tool-free transcript may seed a
+/// distinct SDK session. Inferences and effect receipts are never copied.
 pub(crate) async fn fork_text(
     db: &mut Tx<'_>,
     target: &Target,
     submission_id: Uuid,
+    role: Option<i32>,
+    encryption: Option<&Encryption>,
 ) -> Result<Uuid, ForkError> {
     let selected = sqlx::query_as::<_, Source>(&format!(
         "SELECT {SOURCE_FIELDS} {SOURCES} FOR SHARE OF d,s,a,reply",
@@ -155,12 +187,27 @@ pub(crate) async fn fork_text(
     .fetch_optional(&mut **db)
     .await?
     .ok_or(ForkError::NotFound)?;
-    if selected.current_driver != "claude_embedded" || selected.workspace {
+    if selected.current_driver != "claude_embedded" {
         return Err(ForkError::Forbidden);
     }
-    if !selected.is_native_text() {
-        return Err(ForkError::Unsupported);
-    }
+    let checkout = if let Some(binding) = selected.text_checkout()? {
+        if binding.role != role {
+            return Err(ForkError::Forbidden);
+        }
+        let scope = binding.scope(target.room_id, target.agent_id, target.requester);
+        let encryption = encryption.ok_or(ForkError::CheckoutUnavailable)?;
+        Some(
+            checkout::authorize_fork(db, scope, &binding.fence, encryption)
+                .await
+                .map_err(|error| match error {
+                    CheckoutError::Forbidden | CheckoutError::Changed => ForkError::Forbidden,
+                    CheckoutError::Unavailable => ForkError::CheckoutUnavailable,
+                    CheckoutError::Storage => ForkError::HistoryStorage,
+                })?,
+        )
+    } else {
+        None
+    };
     let prior = sqlx::query_as::<_, Prior>(&format!(
         "SELECT prior.id, prior.message_id, prior.response_message_id, prior.redirects_submission_id,
                 prior.state, prior.created_at,
@@ -188,16 +235,22 @@ pub(crate) async fn fork_text(
         .into_iter()
         .collect();
     let room = native_fork::fork_text(db, target, &messages).await?;
+    if let Some(checkout) = checkout {
+        checkout.link(db, room.room_id).await?;
+    }
     let session_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO public.deep_sessions (id, room_id, agent_id, requester_user_id, driver_code, target)
-         VALUES ($1,$2,$3,$4,'claude_embedded',$5)",
+        "INSERT INTO public.deep_sessions
+             (id, room_id, agent_id, requester_user_id, driver_code, target, workspace_bound, workspace_id)
+         VALUES ($1,$2,$3,$4,'claude_embedded',$5,$6,$7)",
     )
     .bind(session_id)
     .bind(room.room_id)
     .bind(target.agent_id)
     .bind(target.requester)
     .bind(selected.target)
+    .bind(selected.workspace_bound)
+    .bind(selected.workspace_id)
     .execute(&mut **db)
     .await?;
     set_enabled(db, room.room_id, true).await?;
@@ -239,6 +292,18 @@ pub(crate) async fn fork_text(
             .execute(&mut **db)
             .await?;
         }
+    }
+    if let Some(encryption) = encryption {
+        seed_text_fork(db, encryption, TextFork {
+            source_session: selected.session_id,
+            source_submission: submission_id,
+            cutoff: selected.position,
+            completed_copies: prior.iter().filter(|turn| turn.state == "completed").count() as i64,
+            branch_session: session_id,
+            branch_submission: submissions[&submission_id],
+            agent_id: target.agent_id,
+            requester_id: target.requester,
+        }).await.map_err(|_| ForkError::HistoryStorage)?;
     }
     Ok(room.room_id)
 }

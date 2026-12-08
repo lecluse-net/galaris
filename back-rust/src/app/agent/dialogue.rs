@@ -19,6 +19,23 @@ pub(crate) async fn human_dialogue_allowed(
     agent_id: i32,
     user_id: i32,
 ) -> Result<bool, sqlx::Error> {
+    // Permission review must not wait on directory tables when the viewer's
+    // dialogue is authorized by ownership. PostgreSQL takes relation locks
+    // even on branches of an OR expression it does not ultimately evaluate.
+    let manager = sqlx::query_scalar::<_, i32>(
+        "SELECT agent.user_id
+         FROM public.agents agent JOIN public.users human ON human.id = $2 AND human.is_active
+         WHERE agent.id = $1 AND agent.deleted_at IS NULL",
+    )
+    .bind(agent_id)
+    .bind(user_id)
+    .fetch_optional(&mut **db)
+    .await?;
+    match manager {
+        Some(manager) if manager == user_id => return Ok(true),
+        None => return Ok(false),
+        Some(_) => {}
+    }
     sqlx::query_scalar(&format!(
         "SELECT EXISTS (SELECT 1
          FROM public.agents agent JOIN public.users human ON human.id = $1 AND human.is_active

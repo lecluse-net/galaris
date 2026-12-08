@@ -119,7 +119,7 @@ async fn embeddings(
     let id = call.id();
     let cancelled = CancellationToken::new();
     let _stop_on_disconnect = cancelled.clone().drop_guard();
-    // Own the transaction and permit in the same task so a disconnect during
+    // Own the transaction and permit in the same work so a disconnect during
     // COMMIT still releases the committed permit and closes the physical call.
     let response = tokio::spawn(async move {
         transaction.commit().await?;

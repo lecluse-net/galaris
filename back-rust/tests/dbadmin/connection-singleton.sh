@@ -87,8 +87,11 @@ SQL
         "$upgraded" == *"\"key\":\"$action\",\"phase\":\"before_expand\",\"status\":\"applied\""* &&
         "$upgraded" == *'"key":"app.services.rename_domain"'* ]]
     test "$(connection_singleton_identity service_id)" = "$identity"
+    # Agenda provisions its own singleton for the same agent. Assert the
+    # migration and cardinality of the specific legacy connection here.
     test "$(database -c "SELECT c.singleton_key FROM public.connections c JOIN public.agents a ON a.id=c.agent_id
-        WHERE a.code='connection_singleton_fixture'")" = 0
+        JOIN public.services s ON s.id=c.service_id
+        WHERE a.code='connection_singleton_fixture' AND s.code='connection_singleton_fixture'")" = 0
     test "$(database -c "SELECT pg_get_constraintdef(oid) FROM pg_constraint
         WHERE conrelid='public.connections'::regclass AND conname='uq_connection_agent_service'")" = 'UNIQUE (service_id, agent_id, singleton_key)'
 
@@ -98,7 +101,9 @@ SELECT s.id,a.id,false,NULL FROM public.services s CROSS JOIN public.agents a CR
 WHERE a.code='connection_singleton_fixture' AND s.code='connection_singleton_fixture';
 SQL
     test "$(database -c "SELECT count(*) FILTER (WHERE c.singleton_key IS NULL), count(*) FILTER (WHERE c.singleton_key=0)
-        FROM public.connections c JOIN public.agents a ON a.id=c.agent_id WHERE a.code='connection_singleton_fixture'")" = '2|1'
+        FROM public.connections c JOIN public.agents a ON a.id=c.agent_id
+        JOIN public.services s ON s.id=c.service_id
+        WHERE a.code='connection_singleton_fixture' AND s.code='connection_singleton_fixture'")" = '2|1'
     if duplicate=$(database -c "INSERT INTO public.connections(service_id,agent_id,active)
         SELECT s.id,a.id,false FROM public.services s CROSS JOIN public.agents a
         WHERE a.code='connection_singleton_fixture' AND s.code='connection_singleton_fixture'" 2>&1); then

@@ -19,6 +19,10 @@ async fn postgres_bound_decision_admits_only_one_text_successor_and_records_nati
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");
     let pool = database::pool(&settings.database);
+    crate::app::llm::fixture_catalog::with_catalog_slot(&pool, "openrouter", exercise_bound_decision(pool.clone())).await;
+}
+
+async fn exercise_bound_decision(pool: sqlx::PgPool) {
     let store = InferenceStore::new(pool.clone());
     let id = Uuid::new_v4();
     let suffix = id.simple();
@@ -108,8 +112,8 @@ async fn postgres_bound_decision_admits_only_one_text_successor_and_records_nati
         provider_code: Some("openrouter"),
         model: &primary.model_name,
         run_id: id,
-        task_id: None,
-        task_attempt_id: None,
+        work_id: None,
+        work_attempt_id: None,
         conversation_round_id: None,
         deep_session_id: None,
         deep_submission_id: None,

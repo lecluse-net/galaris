@@ -1,0 +1,346 @@
+//! Only the canonical Topic owner may publish an ownerless Topic projection.
+
+use serde_json::{Value, json};
+use sqlx::{PgConnection, types::Json};
+use uuid::Uuid;
+
+use super::projection::{digest, fingerprint, snapshot_revision, stage_index, strip};
+
+pub(crate) enum ProjectionError {
+    Conflict,
+    Storage(sqlx::Error),
+}
+
+impl From<sqlx::Error> for ProjectionError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+pub(crate) struct TopicProjection<'a> {
+    pub(crate) topic: Uuid,
+    pub(crate) current: Option<Uuid>,
+    pub(crate) title: &'a str,
+    pub(crate) html: &'a str,
+    pub(crate) search_text: &'a str,
+    pub(crate) keywords: &'a [String],
+    pub(crate) language: &'a str,
+}
+
+#[derive(sqlx::FromRow)]
+struct ExistingProjection {
+    id: Uuid,
+    is_ours: bool,
+    is_live: bool,
+    provider_code: String,
+    content_hash: String,
+    title: String,
+    keywords: Json<Vec<String>>,
+    metadata: Value,
+    content_type: String,
+    media_type: String,
+    content_profile_version: Option<i32>,
+    semantic_fingerprint: String,
+}
+
+/// Stage the body, exact source, revision and indexing intent in the Topic
+/// command's transaction. No arbitrary memory identifier may be overwritten.
+pub(crate) async fn sync_topic_projection(
+    db: &mut PgConnection,
+    projection: TopicProjection<'_>,
+) -> Result<Uuid, ProjectionError> {
+    let TopicProjection {
+        topic,
+        current,
+        title,
+        html,
+        search_text,
+        keywords,
+        language,
+    } = projection;
+    let reference = format!("topic:{topic}");
+    let existing: Vec<ExistingProjection> = sqlx::query_as(
+        "SELECT id, coalesce(source_managed AND read_only AND node_kind = 'memory'
+                    AND managed_source_kind = 'topic' AND managed_source_ref = $1 AND topic_id = $2
+                    AND owner_agent_id IS NULL AND owner_user_id IS NULL, false) AS is_ours,
+                deleted_at IS NULL AS is_live, provider_code, content_hash, title, keywords,
+                metadata, content_type, media_type, content_profile_version, semantic_fingerprint
+         FROM public.memory_items
+         WHERE (managed_source_kind = 'topic' AND managed_source_ref = $1) OR id = $3
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(&reference)
+    .bind(topic)
+    .bind(current)
+    .fetch_all(&mut *db)
+    .await?;
+    if existing.len() > 1
+        || existing
+            .iter()
+            .any(|row| !row.is_ours || !row.is_live || row.provider_code != "native")
+    {
+        return Err(ProjectionError::Conflict);
+    }
+
+    let filename = format!("topic-{topic}.md");
+    let metadata = json!({
+        "memory_role": "topic", "topic_id": topic,
+        "language": language, "memory_filename": filename,
+    });
+    let source_metadata = json!({
+        "memory_role": "topic", "topic_id": topic, "language": language, "managed_projection": true,
+    });
+    let keywords = normalized_memory_keywords(keywords);
+    let content_hash = digest(html);
+    let semantic = fingerprint(&content_hash, title, &keywords.0, "text", "text/html", "");
+    let size = i64::try_from(html.len()).map_err(|_| ProjectionError::Conflict)?;
+    let (id, changed) = if let Some(row) = existing.into_iter().next() {
+        let body_changed = row.content_hash != content_hash;
+        let keywords_changed = row.keywords.0 != keywords.0;
+        let changed = body_changed
+            || keywords_changed
+            || row.title != title
+            || row.metadata != metadata
+            || row.content_type != "text"
+            || row.media_type != "text/html"
+            || row.content_profile_version != Some(1);
+        if changed || row.semantic_fingerprint != semantic {
+            sqlx::query(
+                "UPDATE public.memory_items SET
+                   resource_id = coalesce($2, resource_id), content = $3, title = $4, keywords = $5,
+                   metadata = $6, content_hash = $7, size_bytes = $8, search_text = $9,
+                   semantic_fingerprint = $10, content_type = 'text', media_type = 'text/html',
+                   content_profile_version = 1,
+                   updated_at = CASE WHEN $11 THEN now() ELSE updated_at END,
+                   revision = revision + (CASE WHEN $12 THEN 1 ELSE 0 END)
+                 WHERE id = $1",
+            )
+            .bind(row.id)
+            .bind(body_changed.then(|| Uuid::new_v4().to_string()))
+            .bind(html)
+            .bind(title)
+            .bind(&keywords)
+            .bind(&metadata)
+            .bind(&content_hash)
+            .bind(size)
+            .bind(search_text)
+            .bind(&semantic)
+            .bind(body_changed || keywords_changed)
+            .bind(changed)
+            .execute(&mut *db)
+            .await?;
+        }
+        (row.id, changed)
+    } else {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO public.memory_items
+               (id, topic_id, resource_id, content, title, content_type, media_type,
+                content_profile_version, keywords, metadata, read_only, source_managed,
+                managed_source_kind, managed_source_ref, content_hash, size_bytes, search_text,
+                semantic_fingerprint)
+             VALUES ($1,$2,$3,$4,$5,'text','text/html',1,$6,$7,true,true,'topic',$8,$9,$10,$11,$12)",
+        )
+        .bind(id).bind(topic).bind(Uuid::new_v4().to_string()).bind(html).bind(title)
+        .bind(&keywords).bind(&metadata).bind(&reference).bind(&content_hash).bind(size)
+        .bind(search_text).bind(&semantic)
+        .execute(&mut *db).await?;
+        (id, true)
+    };
+    sqlx::query(
+        "INSERT INTO public.memory_sources(id,item_id,source_kind,source_ref,excerpt,content_hash,metadata)
+         VALUES ($1,$2,'topic',$3,left($4,8000),$5,$6)
+         ON CONFLICT (item_id,source_kind,source_ref) DO UPDATE
+         SET excerpt=excluded.excerpt, content_hash=excluded.content_hash, metadata=excluded.metadata
+         WHERE (memory_sources.excerpt,memory_sources.content_hash,memory_sources.metadata)
+           IS DISTINCT FROM (excluded.excerpt,excluded.content_hash,excluded.metadata)",
+    )
+    .bind(Uuid::new_v4()).bind(id).bind(&reference).bind(search_text)
+    .bind(&content_hash).bind(&source_metadata)
+    .execute(&mut *db).await?;
+    if changed {
+        snapshot_revision(db, id, None).await?;
+        stage_index(db, id, &semantic).await?;
+    }
+    Ok(id)
+}
+
+fn normalized_memory_keywords(keywords: &[String]) -> Json<Vec<String>> {
+    let mut seen = std::collections::HashSet::new();
+    Json(
+        keywords
+            .iter()
+            .map(|value| strip(value))
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(100).collect::<String>())
+            .filter(|value| seen.insert(value.to_lowercase()))
+            .take(50)
+            .collect(),
+    )
+}
+
+/// Move only the links owned by the two exact Topic projections. Both Topics
+/// are transaction-locked by the caller before entering this operation.
+pub(crate) async fn move_topic_links(
+    db: &mut PgConnection,
+    source: (Uuid, Uuid),
+    target: (Uuid, Uuid),
+    selected: Option<&[Uuid]>,
+) -> Result<u64, ProjectionError> {
+    let (source_topic, source) = source;
+    let (target_topic, target) = target;
+    if source == target {
+        return Err(ProjectionError::Conflict);
+    }
+    let projections: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM public.memory_items WHERE ((topic_id=$1 AND id=$2) OR (topic_id=$3 AND id=$4))
+         AND deleted_at IS NULL AND node_kind='memory'
+         AND source_managed AND read_only AND owner_user_id IS NULL AND owner_agent_id IS NULL
+         AND managed_source_kind='topic' AND managed_source_ref='topic:'||topic_id::text
+         ORDER BY id FOR UPDATE",
+    ).bind(source_topic).bind(source).bind(target_topic).bind(target).fetch_all(&mut *db).await?;
+    if projections.len() != 2 {
+        return Err(ProjectionError::Conflict);
+    }
+    let matches: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT link.target_item_id FROM public.memory_links link
+         JOIN public.memory_items item ON item.id=link.target_item_id
+         WHERE link.source_item_id=$1 AND link.relation_type='topic_contains' AND link.deleted_at IS NULL
+           AND ($2::uuid[] IS NULL OR (item.deleted_at IS NULL AND link.target_item_id=ANY($2)))
+         ORDER BY link.target_item_id FOR UPDATE OF link",
+    ).bind(source).bind(selected).fetch_all(&mut *db).await?;
+    if selected.is_some_and(|ids| ids.len() != matches.len()) {
+        return Err(ProjectionError::Conflict);
+    }
+
+    // The target cannot contain itself after a merge.
+    sqlx::query(
+        "DELETE FROM public.memory_links WHERE source_item_id=$1 AND target_item_id=$2
+         AND relation_type='topic_contains' AND target_item_id=ANY($3)",
+    )
+    .bind(source)
+    .bind(target)
+    .bind(&matches)
+    .execute(&mut *db)
+    .await?;
+
+    // A previous tombstone at the destination is revived instead of creating
+    // a duplicate edge. Its metadata belongs to the source if being revived.
+    sqlx::query(
+        "UPDATE public.memory_links t SET deleted_at=NULL, deleted_by=NULL, metadata=s.metadata,
+           confidence=s.confidence,suggested=s.suggested,updated_at=now()
+         FROM public.memory_links s
+         WHERE s.source_item_id=$1 AND t.source_item_id=$2 AND s.target_item_id=ANY($3)
+           AND t.target_item_id=s.target_item_id AND s.relation_type='topic_contains'
+           AND t.relation_type=s.relation_type AND t.deleted_at IS NOT NULL",
+    )
+    .bind(source)
+    .bind(target)
+    .bind(&matches)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "DELETE FROM public.memory_links s USING public.memory_links t
+         WHERE s.source_item_id=$1 AND t.source_item_id=$2 AND s.target_item_id=ANY($3)
+           AND t.target_item_id=s.target_item_id AND s.relation_type='topic_contains'
+           AND t.relation_type=s.relation_type",
+    )
+    .bind(source)
+    .bind(target)
+    .bind(&matches)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE public.memory_links SET source_item_id=$2 WHERE source_item_id=$1
+         AND target_item_id=ANY($3) AND relation_type='topic_contains' AND deleted_at IS NULL",
+    )
+    .bind(source)
+    .bind(target)
+    .bind(&matches)
+    .execute(&mut *db)
+    .await?;
+
+    // The contact-aware graph stores exact provenance separate from legacy
+    // links. Carry only the requested memberships, never the contacts or items.
+    sqlx::query(
+        "INSERT INTO public.memory_topic_contact_scopes(id,owner_agent_id,topic_item_id,contact_item_id)
+         SELECT gen_random_uuid(), s.owner_agent_id, $2, s.contact_item_id
+         FROM public.memory_topic_contact_scopes s WHERE s.topic_item_id=$1 AND EXISTS (
+           SELECT FROM public.memory_topic_contact_items m WHERE m.scope_id=s.id
+           AND ($3::uuid[] IS NULL OR m.item_id=ANY($3))
+         )
+         ON CONFLICT(owner_agent_id,topic_item_id,contact_item_id) DO NOTHING",
+    ).bind(source).bind(target).bind(selected).execute(&mut *db).await?;
+    sqlx::query(
+        "DELETE FROM public.memory_topic_contact_items m USING public.memory_topic_contact_scopes s,
+            public.memory_topic_contact_scopes target_scope, public.memory_topic_contact_items duplicate
+         WHERE m.scope_id=s.id AND s.topic_item_id=$1 AND target_scope.topic_item_id=$2
+           AND target_scope.owner_agent_id=s.owner_agent_id AND target_scope.contact_item_id=s.contact_item_id
+           AND duplicate.scope_id=target_scope.id AND duplicate.item_id=m.item_id
+           AND ($3::uuid[] IS NULL OR m.item_id=ANY($3))",
+    ).bind(source).bind(target).bind(selected).execute(&mut *db).await?;
+    sqlx::query(
+        "UPDATE public.memory_topic_contact_items m SET scope_id=t.id
+         FROM public.memory_topic_contact_scopes s JOIN public.memory_topic_contact_scopes t
+           ON t.owner_agent_id=s.owner_agent_id AND t.contact_item_id=s.contact_item_id
+         WHERE m.scope_id=s.id AND s.topic_item_id=$1 AND t.topic_item_id=$2
+           AND ($3::uuid[] IS NULL OR m.item_id=ANY($3))",
+    )
+    .bind(source)
+    .bind(target)
+    .bind(selected)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "DELETE FROM public.memory_topic_contact_scopes s WHERE s.topic_item_id=$1
+         AND NOT EXISTS (SELECT FROM public.memory_topic_contact_items m WHERE m.scope_id=s.id)",
+    )
+    .bind(source)
+    .execute(db)
+    .await?;
+    Ok(matches.len() as u64)
+}
+
+/// A retired Topic cannot leave a projection readable outside its source.
+/// The caller owns the locked Topic and this function locks exactly its Memory.
+pub(crate) async fn purge_topic_projection(
+    db: &mut PgConnection,
+    topic: Uuid,
+    current: Option<Uuid>,
+) -> Result<(), ProjectionError> {
+    let reference = format!("topic:{topic}");
+    let records: Vec<(Uuid, bool, bool, String)> = sqlx::query_as(
+        "SELECT id, coalesce(source_managed AND read_only AND node_kind='memory'
+                   AND managed_source_kind='topic' AND managed_source_ref=$1 AND topic_id=$2
+                   AND owner_agent_id IS NULL AND owner_user_id IS NULL,false),
+                provider_code='native' AND content IS NOT NULL AND file_sha256 IS NULL
+                   AND NOT (metadata ?| ARRAY['document_attachments','retained_document_attachments','content_images'])
+                   AND NOT EXISTS (SELECT FROM public.memory_revisions rev WHERE rev.item_id=item.id
+                                   AND (rev.provider_code<>'native' OR rev.content IS NULL)),
+                content_hash
+         FROM public.memory_items item
+         WHERE (managed_source_kind='topic' AND managed_source_ref=$1) OR id=$3
+         ORDER BY id FOR UPDATE",
+    ).bind(&reference).bind(topic).bind(current).fetch_all(&mut *db).await?;
+    let [(item, true, true, hash)] = records.as_slice() else {
+        return if records.is_empty() && current.is_none() {
+            Ok(())
+        } else {
+            // Never irreversibly lose a legacy external payload or a foreign projection.
+            Err(ProjectionError::Conflict)
+        };
+    };
+    sqlx::query(
+        "UPDATE public.memory_candidates SET title='Forgotten memory',content='[forgotten]',
+           keywords='[]'::jsonb,status='rejected',metadata=$2 WHERE target_item_id=$1",
+    )
+    .bind(item)
+    .bind(json!({"forget_kind":"explicit","forgotten_content_hash":hash}))
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("DELETE FROM public.memory_items WHERE id=$1")
+        .bind(item)
+        .execute(db)
+        .await?;
+    Ok(())
+}

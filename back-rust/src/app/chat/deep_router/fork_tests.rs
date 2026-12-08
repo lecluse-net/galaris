@@ -191,9 +191,10 @@ async fn postgres_chat_deep_fork_copies_only_its_cutoff_and_continues_from_canon
     assert_eq!(cloned["sequence"], 0);
     assert_eq!(cloned["can_fork"], true);
     assert_ne!(cloned["session_id"], json!(session_id));
+    let branch_session: Uuid = serde_json::from_value(cloned["session_id"].clone()).unwrap();
     assert_ne!(cloned["message_id"], json!(input));
     assert_ne!(cloned["response_message_id"], json!(reply));
-    let copy_id = cloned["id"].as_str().unwrap();
+    let copy_id: Uuid = serde_json::from_value(cloned["id"].clone()).unwrap();
     let messages = client
         .get(format!("{base}/{branch_id}/messages"))
         .bearer_auth(&reader)
@@ -209,14 +210,14 @@ async fn postgres_chat_deep_fork_copies_only_its_cutoff_and_continues_from_canon
     assert_eq!(input["text"], "First question");
     assert_eq!(reply["text"], "First answer");
     assert_eq!(reply["reply_to"], input["external_id"]);
-    assert_eq!(reply["deep_submission_id"], copy_id);
+    assert_eq!(reply["deep_submission_id"], json!(copy_id));
     assert_eq!(reply["deep_can_fork"], true);
     assert_eq!(reply["resource_uris"], json!([]));
     let (native, checkpoint, admission): (Option<String>, Option<String>, Option<Value>) = sqlx::query_as(
         "SELECT session.native_history, d.encrypted_checkpoint, d.inference_admission
          FROM public.deep_submissions d JOIN public.deep_sessions session ON session.id = d.session_id
          WHERE d.id = $1",
-    ).bind(Uuid::parse_str(copy_id).unwrap()).fetch_one(&pool).await.unwrap();
+    ).bind(copy_id).fetch_one(&pool).await.unwrap();
     assert!(native.is_none() && checkpoint.is_none() && admission.is_none());
     assert_eq!(
         client
@@ -238,15 +239,29 @@ async fn postgres_chat_deep_fork_copies_only_its_cutoff_and_continues_from_canon
             .status(),
         StatusCode::CREATED
     );
+    let unreadable = "synthetic-history-no-longer-decryptable";
+    sqlx::query("UPDATE public.deep_sessions SET native_history=$2 WHERE id=$1")
+        .bind(branch_session)
+        .bind(unreadable)
+        .execute(&pool)
+        .await
+        .unwrap();
     let followup_id = Uuid::new_v4();
-    let followup = client.post(format!("{base}/{branch_id}/messages")).bearer_auth(&manager)
-        .json(&json!({"client_message_id": followup_id, "text": "Branch question", "expected_deep":true}))
-        .send().await.unwrap();
+    let followup = || client.post(format!("{base}/{branch_id}/messages")).bearer_auth(&manager)
+        .json(&json!({"client_message_id": followup_id, "text": "Branch question", "expected_deep":true}));
+    assert_eq!(followup().send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE public.deep_submissions SET encrypted_native_history=$2 WHERE id=$1")
+        .bind(copy_id)
+        .bind(unreadable)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let followup = followup().send().await.unwrap();
     let status = followup.status();
     let body = followup.text().await.unwrap();
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let request: Value = sqlx::query_scalar(
-        "SELECT i.request FROM public.llm_inferences i
+    let (request, digest): (Value, String) = sqlx::query_as(
+        "SELECT i.request, d.inference_admission->>'canonical_history_digest' FROM public.llm_inferences i
          JOIN public.deep_submissions d ON d.lease_token = i.id
          JOIN public.messenger_messages m ON m.id = d.message_id
          WHERE m.messenger_room_id = $1 AND m.remote_message_id = $2",
@@ -256,6 +271,7 @@ async fn postgres_chat_deep_fork_copies_only_its_cutoff_and_continues_from_canon
     .fetch_one(&pool)
     .await
     .unwrap();
+    assert_eq!(digest.len(), 64);
     assert_eq!(request["prompt"], "Branch question");
     assert_eq!(
         request["history"],
@@ -271,6 +287,12 @@ async fn postgres_chat_deep_fork_copies_only_its_cutoff_and_continues_from_canon
             .await
             .unwrap();
     assert_eq!(original, "synthetic-source-only-history");
+    let (live, saved): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT s.native_history, d.encrypted_native_history
+         FROM public.deep_sessions s JOIN public.deep_submissions d ON d.session_id=s.id
+         WHERE s.id=$1 AND d.id=$2",
+    ).bind(branch_session).bind(copy_id).fetch_one(&pool).await.unwrap();
+    assert_eq!((live, saved.as_deref()), (None, Some(unreadable)));
     sqlx::query("UPDATE public.llm_providers SET catalog_code = NULL WHERE id = $1")
         .bind(provider)
         .execute(&pool)
@@ -298,19 +320,20 @@ impl Fixture<'_> {
         sqlx::query(
             "INSERT INTO public.messenger_messages
                 (id, connection_id, service_id, platform, remote_message_id, direction, messenger_room_id,
-                 sender_messenger_user_id, requester_user_id, status, text)
-             VALUES ($1,$2,$3,'internal',$4,'inbound',$5,$6,$7,'admitted',$8)",
+                 messenger_user_id, sender_messenger_user_id, requester_user_id, user_id, room_id, status, text)
+             VALUES ($1,$2,$3,'internal',$4,'inbound',$5,$6,$6,$7,'user:'||$7::int::text,$5::uuid::text,'admitted',$8)",
         ).bind(input).bind(self.connection).bind(self.service).bind(input.to_string())
          .bind(self.room_id).bind(self.sender).bind(self.owner).bind(prompt)
          .execute(self.pool).await.unwrap();
         sqlx::query(
             "INSERT INTO public.messenger_messages
                 (id, connection_id, service_id, platform, remote_message_id, direction, messenger_room_id,
-                 sender_messenger_user_id, status, text, reply_to, metadata)
-             VALUES ($1,$2,$3,'internal',$4,'outbound',$5,$6,'accepted',$7,$8,$9)",
+                 sender_messenger_user_id, status, text, reply_to, metadata, messenger_user_id, user_id, room_id)
+             VALUES ($1,$2,$3,'internal',$4,'outbound',$5,$6,'accepted',$7,$8,$9,$10,'user:'||$11::int::text,$5::uuid::text)",
         ).bind(reply).bind(self.connection).bind(self.service).bind(reply.to_string()).bind(self.room_id)
          .bind(self.assistant).bind(result).bind(input.to_string())
          .bind(json!({"deep_session":self.session_id,"deep_submission":id,"internal_fixture":"source only"}))
+         .bind(self.sender).bind(self.owner)
          .execute(self.pool).await.unwrap();
         sqlx::query(
             "INSERT INTO public.deep_submissions

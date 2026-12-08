@@ -1,6 +1,14 @@
+mod accounts;
+mod avatars;
+mod invitations;
+mod lifecycle;
+mod login;
+mod mfa;
 pub mod models;
+mod password;
 pub mod privileges;
 mod sessions;
+mod smtp;
 mod tokens;
 
 use axum::{
@@ -16,6 +24,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use uuid::Uuid;
+
+pub(crate) use accounts::lock_sharing as lock_account_sharing;
+pub(crate) use accounts::profile;
+pub(crate) use accounts::{AccountHooks, routes as account_routes};
+pub(crate) use lifecycle::{UserAccessObserver, notify_access_changed};
+pub(crate) use login::normalized_email;
+pub(crate) use sessions::serve_retention as serve_session_retention;
 
 use crate::core::{
     http::{ApiError, AppState, localized},
@@ -36,7 +51,19 @@ impl Actor {
         if self.web_session {
             return Ok(());
         }
-        Err(ApiError::new(
+        Err(Self::web_session_required(headers))
+    }
+
+    pub(crate) fn require_active_web_session(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        self.require_web_session(headers)?;
+        if self.session_family.is_none() {
+            return Err(Self::web_session_required(headers));
+        }
+        Ok(())
+    }
+
+    fn web_session_required(headers: &HeaderMap) -> ApiError {
+        ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
                 headers,
@@ -46,11 +73,35 @@ impl Actor {
                     "请登录 Web 应用后执行此操作。此操作不接受 API 令牌。",
                 ],
             ),
-        ))
+        )
+    }
+
+    /// Revalidate a browser principal under the same owner lock as refresh,
+    /// logout and credential changes before making an account mutation.
+    pub(crate) async fn lock_web_session(
+        &self,
+        database: &mut sqlx::PgConnection,
+        headers: &HeaderMap,
+    ) -> Result<(), ApiError> {
+        self.require_web_session(headers)?;
+        let current: Option<i32> = sqlx::query_scalar("SELECT id FROM users WHERE id = $1 AND email = $2 AND auth_version = $3 AND is_active AND NOT invitation_pending FOR UPDATE")
+            .bind(self.user.id).bind(&self.user.email).bind(self.auth_version)
+            .fetch_optional(&mut *database).await?;
+        if current.is_none() {
+            return Err(ApiError::unauthenticated(headers));
+        }
+        if let Some(family) = &self.session_family {
+            let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM user_refresh_sessions WHERE user_id = $1 AND family_id = $2 AND revoked_at IS NULL AND expires_at > clock_timestamp())")
+                .bind(self.user.id).bind(family).fetch_one(database).await?;
+            if !active {
+                return Err(ApiError::unauthenticated(headers));
+            }
+        }
+        Ok(())
     }
 }
 
-#[derive(Serialize, FromRow)]
+#[derive(Deserialize, Serialize, FromRow)]
 pub struct Profile {
     pub id: i32,
     pub email: String,
@@ -64,7 +115,7 @@ pub struct Profile {
     pub created_at: DateTime<Utc>,
 }
 
-const PROFILE_COLUMNS: &str = "users.id, users.email, users.display_name, users.language, users.document_open_mode, users.document_library_mode, users.is_active, users.invitation_pending, CASE WHEN users.avatar_key IS NOT NULL AND users.avatar_mime_type IS NOT NULL THEN '/api/auth/avatars/' || users.avatar_key::text END AS avatar_url, users.created_at";
+pub(crate) const PROFILE_COLUMNS: &str = "users.id, users.email, users.display_name, users.language, users.document_open_mode, users.document_library_mode, users.is_active, users.invitation_pending, CASE WHEN users.avatar_key IS NOT NULL AND users.avatar_mime_type IS NOT NULL THEN '/api/auth/avatars/' || users.avatar_key::text END AS avatar_url, users.created_at";
 
 #[derive(FromRow)]
 struct ApiTokenPrincipal {
@@ -97,6 +148,18 @@ impl FromRequestParts<AppState> for Actor {
             .and_then(|value| value.strip_prefix("Bearer "))
             .filter(|value| !value.is_empty())
             .ok_or_else(|| ApiError::unauthenticated(headers))?;
+        Self::authenticate(state, headers, token).await
+    }
+}
+
+impl Actor {
+    /// Resolve a bearer credential using the same account, API-token and
+    /// browser-family rules for REST and Socket.IO.
+    pub(crate) async fn authenticate(
+        state: &AppState,
+        headers: &HeaderMap,
+        token: &str,
+    ) -> Result<Self, ApiError> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.leeway = 0;
         validation.validate_nbf = true;
@@ -121,7 +184,7 @@ impl FromRequestParts<AppState> for Actor {
 
         if let Some(claims) = claims {
             let query = format!(
-                "SELECT {PROFILE_COLUMNS} FROM users WHERE id = $1 AND email = $2 AND auth_version = $3 AND is_active AND ($4::text IS NULL OR EXISTS (SELECT FROM user_refresh_sessions WHERE user_id = users.id AND family_id = $4 AND revoked_at IS NULL AND expires_at > now()))"
+                "SELECT {PROFILE_COLUMNS} FROM users WHERE id = $1 AND email = $2 AND auth_version = $3 AND is_active AND NOT invitation_pending AND ($4::text IS NULL OR EXISTS (SELECT FROM user_refresh_sessions WHERE user_id = users.id AND family_id = $4 AND revoked_at IS NULL AND expires_at > now()))"
             );
             let profile: Option<Profile> = sqlx::query_as(&query)
                 .bind(claims.user_id)
@@ -144,7 +207,7 @@ impl FromRequestParts<AppState> for Actor {
         let query = format!(
             "SELECT {PROFILE_COLUMNS}, COALESCE(user_tokens.label, '') AS api_token_label
              FROM users JOIN user_tokens ON user_tokens.user_id = users.id
-             WHERE users.is_active AND user_tokens.enabled AND user_tokens.token_hash = $1"
+             WHERE users.is_active AND NOT users.invitation_pending AND user_tokens.enabled AND user_tokens.token_hash = $1"
         );
         let principal: ApiTokenPrincipal = sqlx::query_as(&query)
             .bind(hash)
@@ -174,6 +237,9 @@ pub fn routes() -> Router<AppState> {
         .route("/api/auth/registration-status", get(registration_status))
         .route("/api/auth/avatars/{key}", get(avatar))
         .route("/api/auth/me/help-dismissals", get(help_dismissals))
+        .merge(avatars::routes())
+        .merge(login::routes())
+        .merge(mfa::routes())
         .merge(sessions::routes())
         .merge(tokens::routes())
 }
@@ -187,14 +253,7 @@ async fn registration_status(State(state): State<AppState>) -> Result<impl IntoR
         !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT FROM users)")
             .fetch_one(&state.pool)
             .await?;
-    let setting = params::stored_value(&state.pool, params::ALLOW_USER_REGISTRATION).await?;
-    let registration_open = initial_admin_required
-        || setting.is_some_and(|value| {
-            matches!(
-                value.to_ascii_lowercase().as_str(),
-                "true" | "1" | "yes" | "on" | "y" | "t"
-            )
-        });
+    let registration_open = initial_admin_required || accounts::public_signup(&state.pool).await?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(RegistrationStatus {

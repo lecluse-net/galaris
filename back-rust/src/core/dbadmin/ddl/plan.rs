@@ -24,6 +24,7 @@ pub(super) mod clear;
 const DEFAULT_AFTER_OBJECTS_ORDER: u8 = 60;
 const DROP_GENERATION_ORDER: u8 = 39;
 const DROP_INHERITED_GENERATION_ORDER: u8 = 40;
+const VALIDATE_CONSTRAINT_ORDER: u8 = 92;
 
 fn ordinary_trigger_definition(definition: &str) -> Option<&str> {
     let definition = definition.trim_start();
@@ -217,6 +218,12 @@ impl Step {
             && (self.sql.ends_with(" SET LOGGED") || self.sql.ends_with(" SET UNLOGGED"))
     }
 
+    fn validates_constraint(&self) -> bool {
+        matches!(self.event.sender, Sender::Object(Kind::CheckConstraint | Kind::RefConstraint))
+            && self.event.action == Action::Alter
+            && self.order == VALIDATE_CONSTRAINT_ORDER
+    }
+
     fn recursive_alter_table(&self) -> Option<&str> {
         if self.sql.starts_with("ALTER TABLE ONLY ")
             || self.sql.starts_with("ALTER FOREIGN TABLE ONLY ")
@@ -234,6 +241,9 @@ impl Step {
                 self.event.parent.as_deref()
             }
             (Sender::Object(Kind::CheckConstraint), _) => self.event.parent.as_deref(),
+            (Sender::Object(Kind::RefConstraint), Action::Alter) if self.validates_constraint() => {
+                self.event.parent.as_deref()
+            }
             _ => None,
         }
     }
@@ -1178,16 +1188,8 @@ impl Plan {
                 continue;
             }
             let candidate = before.objects.get_key_value(key).or_else(|| {
-                // SQLAlchemy and PostgreSQL can assign different names to an
-                // otherwise identical constraint. Keep the existing identity.
-                if policy.module_scope && desired.is_constraint() {
-                    return before.objects.iter().find(|(other_key, actual)| {
-                        !matched.contains(*other_key)
-                            && !after.objects.contains_key(*other_key)
-                            && desired.kind == actual.kind
-                            && desired.parent == actual.parent
-                            && desired.same_definition(actual)
-                    });
+                if policy.module_scope {
+                    return before.model_constraint_alias(after, desired, &matched);
                 }
                 None
             });
@@ -1928,6 +1930,22 @@ impl Plan {
                     }
                     self.create_object(schema, &replacement, policy);
                 }
+            }
+            Kind::CheckConstraint | Kind::RefConstraint
+                if old.definition.strip_suffix(" NOT VALID") == Some(new.definition.as_str()) =>
+            {
+                let Some(table) = new.parent.as_deref() else {
+                    self.blockers.push(format!("Missing constraint table: {schema}.{}", new.name));
+                    return;
+                };
+                // Validate the existing constraint after any declared data backfill.
+                // Replacement can discard its identity, comments and inherited links.
+                self.push(
+                    VALIDATE_CONSTRAINT_ORDER,
+                    Subject::object(schema, new),
+                    Action::Alter,
+                    format!("ALTER TABLE {} VALIDATE CONSTRAINT {}", qualified(schema, table), ident(&new.name)),
+                );
             }
             Kind::CheckConstraint
                 if policy.prune || !new.definition.to_ascii_uppercase().ends_with("NOT VALID") =>
@@ -2909,13 +2927,15 @@ impl Plan {
                     )
                     .await?;
                 } else if let Some(table) = step.recursive_alter_table() {
-                    inheritance::protect(
-                        &mut transaction,
-                        &step.event.schema,
-                        table,
-                        &self.table_scope,
-                    )
-                    .await?;
+                    if step.validates_constraint() {
+                        inheritance::protect_constraint_validation(
+                            &mut transaction, &step.event.schema, table, &self.table_scope,
+                        ).await?;
+                    } else {
+                        inheritance::protect(
+                            &mut transaction, &step.event.schema, table, &self.table_scope,
+                        ).await?;
+                    }
                 }
                 let trigger = if let Some(options) = &step.trigger_replacement {
                     use super::super::driver::postgresql::triggers;

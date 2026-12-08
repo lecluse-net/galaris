@@ -96,7 +96,7 @@ async fn run_queue(
             _ = shutdown.cancelled() => break,
             joined = active.join_next_with_id(), if !active.is_empty() => {
                 match joined {
-                    Some(Ok((task, ()))) => { scheduled.remove(&task); }
+                    Some(Ok((work, ()))) => { scheduled.remove(&work); }
                     Some(Err(error)) => {
                         scheduled.remove(&error.id());
                         tracing::error!("A Deep Claude worker stopped unexpectedly");
@@ -130,12 +130,12 @@ async fn run_queue(
                         let encryption = encryption.clone();
                         let executor = executor.clone();
                         let shutdown = shutdown.clone();
-                        let task = active.spawn(async move {
+                        let work = active.spawn(async move {
                             if let Err(error) = run_queued(id, worker == RESUME_WORKER, &store, &pool, &encryption, &executor, shutdown).await {
                                 tracing::warn!(inference_id = %id, %error, "Deep Claude inference awaits recovery");
                             }
                         });
-                        scheduled.insert(task.id(), id);
+                        scheduled.insert(work.id(), id);
                     },
                     Err(error) => tracing::warn!(%error, "Could not read the Deep Claude inference queue"),
                 }

@@ -31,6 +31,7 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/chat/rooms/{room_id}", get(read_room))
         .route("/api/chat/rooms/{room_id}/messages", get(read_messages))
+        .merge(super::preference_router::routes())
 }
 
 #[derive(Default, Deserialize)]

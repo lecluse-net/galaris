@@ -5,6 +5,7 @@ pub(super) const MODELS: &[&Model] = &[
     &GOAL_CATEGORIES,
     &GOAL_CYCLE_TRIGGERS,
     &GOAL_CYCLES,
+    &GOAL_MANUAL_RUNS,
     &GOAL_OCCURRENCES,
     &GOALS,
 ];
@@ -124,7 +125,7 @@ const GOAL_CYCLES: Model = Model {
         C::required("sequence", "integer"),
         C::required("trigger_kind", "goalcycletriggerkind").default("'TEMPORAL'"),
         C::optional("source_cycle_id", "uuid"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::optional("process_run_reference", "uuid"),
         C::optional("process_run_engine", "varchar(50)"),
         C::optional("process_finished_at", "timestamptz"),
@@ -135,8 +136,8 @@ const GOAL_CYCLES: Model = Model {
         C::optional("progress_summary", "text"),
         C::required("evidence", "jsonb").default("'[]'::jsonb"),
         C::optional("continuation_context", "text"),
-        C::optional("task_finished_at", "timestamptz"),
-        C::required("task_cost", "float").default("'0'"),
+        C::optional("work_finished_at", "timestamptz"),
+        C::required("work_cost", "float").default("'0'"),
         C::required("judge_cost", "float").default("'0'"),
         C::optional("judge_llm_id", "integer"),
         C::required("judge_attempt_count", "integer").default("'0'"),
@@ -150,7 +151,7 @@ const GOAL_CYCLES: Model = Model {
         C::required("updated_at", "timestamptz").default("now()"),
     ],
     constraints: &[
-        "CONSTRAINT ck_goal_cycle_single_work CHECK (task_id IS NULL OR process_run_reference IS NULL)",
+        "CONSTRAINT ck_goal_cycle_single_work CHECK (work_id IS NULL OR process_run_reference IS NULL)",
         "CONSTRAINT uq_goal_cycle_relational_source UNIQUE (goal_id, source_cycle_id)",
         "CONSTRAINT uq_goal_cycle_sequence UNIQUE (goal_id, sequence)",
         "PRIMARY KEY (id)",
@@ -161,7 +162,7 @@ const GOAL_CYCLES: Model = Model {
         "FOREIGN KEY (goal_id) REFERENCES goals (id) ON DELETE CASCADE",
         "FOREIGN KEY (judge_llm_id) REFERENCES llms (id) ON DELETE SET NULL",
         "FOREIGN KEY (source_cycle_id) REFERENCES goal_cycles (id) ON DELETE SET NULL",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
     ],
     indexes: &[
         I::new("ix_goal_cycles_goal_id", &["goal_id"]),
@@ -171,11 +172,38 @@ const GOAL_CYCLES: Model = Model {
         I::unique("ix_goal_cycles_memory_item_id", &["memory_item_id"]),
         I::new("ix_goal_cycles_source_cycle_id", &["source_cycle_id"]),
         I::new("ix_goal_cycles_status", &["status"]),
-        I::new("ix_goal_cycles_task_finished_at", &["task_finished_at"]),
-        I::unique("ix_goal_cycles_task_id", &["task_id"]),
+        I::new("ix_goal_cycles_work_finished_at", &["work_finished_at"]),
+        I::unique("ix_goal_cycles_work_id", &["work_id"]),
         I::new("ix_goal_cycles_trigger_kind", &["trigger_kind"]),
         I::new("ix_goal_cycles_verdict", &["verdict"]),
     ],
+};
+
+const GOAL_MANUAL_RUNS: Model = Model {
+    table: "goal_manual_runs",
+    columns: &[
+        C::required("id", "uuid"),
+        C::required("goal_id", "uuid"),
+        C::required("goal_revision", "integer"),
+        C::required("requested_at", "timestamptz"),
+        C::required("operator_user_id", "integer"),
+        C::optional("operator_role_id", "integer"),
+        C::optional("operator_auth_version", "integer"),
+        C::required("manager_user_id", "integer"),
+        C::required("global_scope", "boolean"),
+        C::required("next_attempt_at", "timestamptz").default("now()"),
+    ],
+    constraints: &["PRIMARY KEY (id)", "UNIQUE (goal_id)"],
+    foreign_keys: &[
+        "FOREIGN KEY (goal_id) REFERENCES goals (id) ON DELETE CASCADE",
+        "FOREIGN KEY (manager_user_id) REFERENCES users (id) ON DELETE CASCADE",
+        "FOREIGN KEY (operator_user_id) REFERENCES users (id) ON DELETE CASCADE",
+        "FOREIGN KEY (operator_role_id) REFERENCES roles (id) ON DELETE CASCADE",
+    ],
+    indexes: &[I::new(
+        "ix_goal_manual_runs_next_attempt",
+        &["next_attempt_at", "id"],
+    )],
 };
 
 const GOAL_OCCURRENCES: Model = Model {

@@ -3,7 +3,7 @@ use crate::{
     core::{self, authorize, dbadmin, params, user},
 };
 use dbadmin::{
-    Dataset,
+    Dataset, ModuleDataset,
     model::{Enum, Model, Object, TableRowSecurity},
     module_actions::{ModuleAction, ModuleReconciler},
     schema_projection::SchemaProjection,
@@ -17,6 +17,7 @@ pub struct Module {
     pub row_security: &'static [TableRowSecurity],
     pub privileges: &'static [&'static str],
     pub dataset: Option<Dataset>,
+    pub datasets: &'static [ModuleDataset],
     pub actions: &'static [&'static ModuleAction],
     pub schema_projections: &'static [(&'static str, SchemaProjection)],
     pub reconcilers: &'static [&'static ModuleReconciler],
@@ -32,6 +33,7 @@ impl Module {
             row_security: &[],
             privileges: &[],
             dataset: None,
+            datasets: &[],
             actions: &[],
             schema_projections: &[],
             reconcilers: &[],
@@ -104,7 +106,10 @@ pub const ACTIVE: &[Module] = &[
     app::services::MODULE,
     app::plugin::MODULE,
     app::documentation::MODULE,
-    app::agent::MODULE,
+    Module {
+        reconcilers: &[&crate::installation_assistant::RECONCILER],
+        ..app::agent::MODULE
+    },
     app::share::MODULE,
     app::harness::MODULE,
     app::harnesses::MODULE,
@@ -118,7 +123,7 @@ pub const ACTIVE: &[Module] = &[
     app::memory::MODULE,
     app::contact::MODULE,
     app::dream::MODULE,
-    app::task::MODULE,
+    app::work::MODULE,
     app::goal::MODULE,
     app::dashboard::MODULE,
     app::lab::MODULE,

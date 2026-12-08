@@ -128,14 +128,43 @@ frontend must remain separate so that a proxy failure does not falsify backend h
 
 `make tests-rust` builds `back-rust/` and verifies its HTTP probes against a disposable
 PostgreSQL database. This Docker stack runs independently of the Python development instance.
+`make tests-rust-auth` covers accounts, authorization and SMTP. The suite also
+stops the Python backend after creating a session and API token over HTTP,
+then verifies that Rust can resume and revoke both on the same database.
+The Socket.IO test covers both browser transports, room grants, revocation and
+the delivery of a notification for a committed Chat message.
 `make tests-rust-agent` exercises Chat, Tasks and the pinned Claude CLI in an isolated
 stack. `make tests-inference-parity` compares provider requests, responses and accounting
 between Rust and Pydantic AI using synthetic data.
 
-To inspect the core through a development instance's proxy, set `BACK_MODE=rust` in
-its `.env` and run `make start`. Set `BACK_MODE=python` and run `make start` to return to
-the default Python backend. Switching recreates the backend and frontend. The Rust readiness
-probe checks PostgreSQL.
+`make tests-rust-work` targets Work on disposable PostgreSQL. The read journey
+covers the filtered list, children and the latest attempt, including records
+previously executed by Python. Reads and per-call costs use the current role's
+agent scope. Edits to native drafts check the Work revision. The browser selects
+`/api/work` in Rust mode and keeps `/api/tasks` for this branch's Python backend.
+This does not yet qualify resuming a Python attempt in the Rust scheduler.
+
+To inspect the core through an isolated development instance's proxy, set
+`BACK_MODE=rust` in its `.env` and run `make start`. A mode change triggers the update.
+Rust DbAdmin converges before the backend and frontend start. The readiness probe
+then checks PostgreSQL connectivity. To return to Python, first restore the
+pre-cutover backup and matching settings. See the [Rust update path](dbadmin.md#dbadmin-rust).
+
+`make tests-rust-console-admin` exercises the Console routes through the Rust
+backend, PostgreSQL, the manager socket and a disposable OpenSSH executor.
+Console administration reuses the saved Connection and its encrypted SSH key.
+Native external releases keep a staged signing key until the helper confirms
+activation. The bundled compatibility adapter removes legacy installations
+only when no peer connection still uses them. The file browser resolves
+`console://` against the agent's active connection and supports metadata, paging,
+name search, downloads, renames, and deletion. Specialized previews and other
+File Share providers are outside this port. The Code API registers the Git
+checkout and reopens its saved workspace without restoring revoked grants.
+Starting an interactive session still requires the browser proxy.
+
+`make tests-rust-console` also exercises Git discovery and SFTP recovery of
+terminal v2/v3 receipts without replaying commands. Work recovery integration,
+governed Console MCP dispatch, and the Code browser proxy still need migration.
 
 To use an image already published in a private Chat room, set
 `GALARIS_RUST_FILE_STORE` to the existing file store directory. Make mounts it

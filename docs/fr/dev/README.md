@@ -130,14 +130,48 @@ frontend doit rester séparé afin qu’une panne du proxy ne falsifie pas la sa
 
 `make tests-rust` construit `back-rust/` et vérifie ses sondes HTTP sur un PostgreSQL
 jetable. Cette pile Docker est indépendante de l’instance de développement Python.
+`make tests-rust-auth` couvre les comptes, les autorisations et SMTP. La suite
+arrête aussi le backend Python après avoir créé une session et un jeton API par
+HTTP, puis vérifie leur reprise et leur révocation avec Rust sur la même base.
+Le test Socket.IO couvre les deux transports du navigateur, les droits des salons,
+la révocation et la notification d’un message Chat réellement enregistré.
 `make tests-rust-agent` exerce le Chat, les tâches et le CLI Claude épinglé sur
 une pile isolée. `make tests-inference-parity` compare les requêtes fournisseur,
 les réponses et la comptabilité de Rust et de Pydantic AI sur des données synthétiques.
 
-Pour examiner le socle derrière le proxy d’une instance de développement, définissez
-`BACK_MODE=rust` dans son `.env`, puis lancez `make start`. `BACK_MODE=python` suivi de
-`make start` réactive le backend Python, qui est le défaut. La bascule recrée le
-backend et le frontend. La readiness du socle Rust vérifie PostgreSQL.
+`make tests-rust-work` cible les Travaux sur PostgreSQL jetable. Le parcours de
+lecture couvre la liste filtrée, les enfants et la dernière tentative, y compris
+pour les travaux précédemment exécutés par Python. La lecture et les coûts par
+appel respectent le périmètre d’agents du rôle courant. L’édition d’un brouillon
+natif vérifie sa révision. Le client sélectionne `/api/work` en mode Rust et
+conserve `/api/tasks` pour le backend Python de cette branche. Cela ne qualifie
+pas encore la reprise d’une tentative Python dans le scheduler Rust.
+
+Pour examiner le socle derrière le proxy d’une instance de développement isolée, définissez
+`BACK_MODE=rust` dans son `.env`, puis lancez `make start`. Si le mode change, cette
+commande déclenche la mise à jour et DbAdmin Rust converge avant le démarrage du
+backend et du frontend. La readiness vérifie ensuite la connectivité PostgreSQL.
+Pour revenir à Python, restaurez d’abord la sauvegarde d’avant la bascule avec les
+réglages correspondants. Voir le [parcours de mise à jour Rust](dbadmin.md#dbadmin-rust).
+
+`make tests-rust-console-admin` exerce les routes Console dans le backend Rust
+avec PostgreSQL, le socket du gestionnaire et un exécuteur OpenSSH jetable.
+L’administration Console réutilise la Connexion enregistrée et sa clé SSH chiffrée.
+Les versions natives externes gardent leur clé de signature en préparation tant
+que le helper n’a pas confirmé l’activation. Les anciennes installations sont
+retirées avec l’adaptateur de compatibilité fourni, sauf si une autre connexion
+les utilise encore. Le navigateur de fichiers résout `console://` sur la
+connexion active de l’agent. Il prend en charge les métadonnées, la pagination,
+la recherche par nom, le téléchargement, le renommage et la suppression. Les
+aperçus spécialisés et les autres fournisseurs File Share ne sont pas inclus
+dans ce port. L’API Code enregistre le checkout Git et retrouve le même
+espace sans rétablir les droits révoqués. L’ouverture d’une session
+interactive dépend encore du proxy navigateur.
+
+`make tests-rust-console` exerce aussi la découverte Git et la récupération
+SFTP des reçus terminaux v2/v3 sans relancer de commande. Le branchement de ces
+reçus à la reprise des Travaux, le dispatch gouverné des outils MCP Console et
+le proxy Code pour le navigateur restent à migrer.
 
 Pour utiliser une image déjà publiée dans un salon privé, indiquez le répertoire
 du stockage de fichiers existant dans `GALARIS_RUST_FILE_STORE`. Make le monte

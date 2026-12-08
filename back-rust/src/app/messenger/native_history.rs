@@ -20,7 +20,7 @@ pub(crate) struct Membership {
     pub(super) room_id: Uuid,
     external_id: String,
     label: String,
-    kind: String,
+    pub(super) kind: String,
     topic_id: Option<Uuid>,
     pub(super) connection_id: i32,
     pub(super) connection_active: bool,
@@ -65,9 +65,8 @@ pub(crate) async fn membership(
     lock_membership(db, room, user, "FOR SHARE OF r, c, s, a, m, i").await
 }
 
-/// A read marker serializes directly on the member row. Taking a read lock
-/// first would require concurrent markers to upgrade their locks together.
-pub(super) async fn membership_for_read_marker(
+/// A personal change serializes on the member row without a lock upgrade.
+pub(super) async fn membership_for_update(
     db: &mut Tx<'_>,
     room: Uuid,
     user: i32,
@@ -289,7 +288,7 @@ async fn load_messages(
     }
     sqlx::query_as(&format!(
         r"SELECT scope.room_id, message.id, message.remote_message_id AS external_id, message.direction,
-               regexp_replace(message.text, '(?<!\w)@(task|eff(ort)?)\y[ \t]*', '', 'gi') AS text,
+               regexp_replace(message.text, '(?<!\w)@(work|eff(ort)?)\y[ \t]*', '', 'gi') AS text,
                message.metadata->'resource_uris' AS resource_uris,
                CASE WHEN message.direction = 'outbound'
                     THEN (message.metadata->'galaris.mcp-presentations/v1')::text END AS stored_presentations,
@@ -497,6 +496,7 @@ impl Room {
     ) -> Self {
         let agent_active =
             membership.role == "owner" && activity.transport_active && activity.expected_agent;
+        let writable = membership.kind == "direct" && agent_active && activity.dialogue_allowed;
         Self {
             id: membership.room_id,
             external_id: membership.external_id,
@@ -511,7 +511,7 @@ impl Room {
             source: None,
             messenger_label: membership.messenger_label,
             messenger_active: activity.messenger_active,
-            writable: agent_active && activity.dialogue_allowed,
+            writable,
             role: membership.role,
             muted: membership.muted,
             unread_count: activity.unread_count,

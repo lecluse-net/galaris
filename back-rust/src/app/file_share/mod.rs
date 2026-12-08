@@ -1,5 +1,31 @@
 use crate::modules::Module;
 
+mod console_browser;
+pub(crate) mod console_proof;
+pub(crate) mod documentation_navigation;
+pub(crate) mod documentation_read;
+mod documentation_uri;
+#[cfg(target_os = "linux")]
+mod downloads;
+#[cfg(target_os = "linux")]
+pub(crate) mod managed;
+#[cfg(target_os = "linux")]
+mod operation_memos;
+#[cfg(target_os = "linux")]
+pub(crate) use managed::{ManagedDownload, open_owned as open_owned_managed_file};
+#[cfg(target_os = "linux")]
+pub(crate) use operation_memos::{
+    lock_operation_memos, read_operation_memo, store_conversion_memo,
+};
+pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
+    let routes = console_browser::routes();
+    #[cfg(target_os = "linux")]
+    let routes = routes.merge(downloads::routes());
+    routes
+}
+pub(crate) fn console_path(uri: &str) -> Option<String> {
+    console_browser::uri::path(uri)
+}
 mod models;
 mod privileges;
 

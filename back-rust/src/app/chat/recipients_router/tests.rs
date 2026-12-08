@@ -166,7 +166,7 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
         encryption: Some(encryption),
         shutdown: CancellationToken::new(),
     };
-    let task = tokio::spawn(async move {
+    let worker_handle = tokio::spawn(async move {
         axum::serve(listener, routes().with_state(state))
             .await
             .unwrap()
@@ -368,7 +368,7 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
     assert_eq!(stopped.1["chat_enabled"], false);
     assert_eq!(stopped.1["max_attachment_bytes"], 9_000_000);
     assert_eq!(closed.0, StatusCode::SERVICE_UNAVAILABLE);
-    task.abort();
+    worker_handle.abort();
 }
 
 async fn role(pool: &PgPool, code: &str, privileges: &[&str]) -> i32 {
@@ -555,7 +555,7 @@ async fn assert_commands(
         .unwrap();
     assert_eq!(
         get(client, endpoint, owner).await,
-        (StatusCode::OK, json!({"commands": ["task", "deep"]}))
+        (StatusCode::OK, json!({"commands": ["work", "deep"]}))
     );
     sqlx::query("INSERT INTO deep_room_modes(room_id,enabled) VALUES($1,true)")
         .bind(room)

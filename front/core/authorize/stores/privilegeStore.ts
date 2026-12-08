@@ -3,6 +3,11 @@ import { ref, computed, watch } from 'vue'
 import { privilegeService } from '@/core/authorize/services/privilege.service'
 import { useAuthStore } from '@/core/user/facade'
 import { useAuthorizeStore } from '@/core/authorize/stores/authorizeStore'
+import { usesNativeWork } from '@/core/api'
+
+const renamedWorkGrants = new Set([
+    'TASK_ACCESS', 'TASK_EDIT', 'TASK_CONFIG_ACCESS', 'TASK_CONFIG_EDIT', 'TASK_PURGE',
+])
 
 /**
  * Store for managing current user's privileges.
@@ -39,7 +44,10 @@ export const usePrivilegeStore = defineStore('privilege', () => {
                 // Trigger async load (don't await, let it happen in background)
                 void loadPrivileges()
             }
-            return allPrivileges.value.includes(privilegeCode)
+            // Shared Task and preference consumers use the grant name of the selected backend.
+            const effectiveCode = usesNativeWork && renamedWorkGrants.has(privilegeCode)
+                ? privilegeCode.replace('TASK_', 'WORK_') : privilegeCode
+            return allPrivileges.value.includes(effectiveCode)
         }
     })
 

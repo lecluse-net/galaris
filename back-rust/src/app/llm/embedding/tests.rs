@@ -163,6 +163,41 @@ async fn embed(
 }
 
 #[tokio::test]
+async fn mistral_embedding_keeps_the_compatible_request_and_sorted_vectors() {
+    async fn embed_fixture(headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
+        assert_eq!(headers["authorization"], "Bearer fixture-mistral-embedding");
+        assert_eq!(body, json!({"model":"mistral-embed","input":["first","second"]}));
+        Json(json!({
+            "id":"embedding-mistral-fixture", "model":"mistral-embed",
+            "data":[{"index":1,"embedding":[0.0,1.0]},{"index":0,"embedding":[1.0,0.0]}],
+            "usage":{"prompt_tokens":8,"total_tokens":8},
+        }))
+    }
+
+    let router = Router::new().route("/v1/embeddings", post(embed_fixture));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let driver = EmbeddingDriver::new(
+        &base_url,
+        "mistral-embed".into(),
+        "fixture-mistral-embedding".into(),
+        false,
+        None,
+    )
+    .unwrap();
+    let output = driver
+        .run(EmbeddingBatch::new(vec![" first ".into(), "second".into()], None).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(output.vectors, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+    assert_eq!(output.receipt.model, "mistral-embed");
+    assert_eq!(output.receipt.total_tokens, Some(8));
+    assert_eq!(output.usage.input_tokens, 8);
+    server.abort();
+}
+
+#[tokio::test]
 async fn huggingface_embedding_routes_keep_native_priority_and_deepinfra_receipts() {
     let (probe, origin, task) = launch().await;
     let native = embed(&origin, "fixture/live", " first ", None)

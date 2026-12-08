@@ -65,6 +65,10 @@ endif
 ifeq ($(BACK_MODE),rust)
 COMPOSE_FILES += -f compose.rust.yaml
 COMPOSE_STOP_FILES += -f compose.rust.yaml
+ifeq ($(APP_ENV),dev)
+COMPOSE_FILES += -f compose.rust-dev.yaml
+COMPOSE_STOP_FILES += -f compose.rust-dev.yaml
+endif
 ifneq ($(strip $(GALARIS_RUST_FILE_STORE)),)
 COMPOSE_FILES += -f compose.rust-media.yaml
 COMPOSE_STOP_FILES += -f compose.rust-media.yaml
@@ -259,7 +263,7 @@ build: ## Build current images with cache without changing containers
 .PHONY: build
 
 
-# Python startup runs DbAdmin before serving. Both modes wait for their own readiness.
+# Both update paths run DbAdmin before serving and wait for application readiness.
 update: ## Build current sources; VERSION selects any tag/branch, RELEASE_DIR deploys qualified images
 ifneq ($(filter VERSIONS,$(MAKECMDGOALS)),)
 ifneq ($(strip $(VERSION)$(RELEASE_DIR)),)
@@ -456,16 +460,57 @@ tests-rust: ## Test the Rust backend with an independent, disposable PostgreSQL 
 .PHONY: tests-rust
 
 tests-rust-dbadmin: ## Test Rust DbAdmin and its integration with the backend on disposable PostgreSQL
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --dbadmin
+	@bash -o pipefail -c 'source "$$0" --dbadmin 2>&1 | awk -f bin/bound-rust-test-output.awk' bin/test-back-rust.sh
 .PHONY: tests-rust-dbadmin
+
+tests-rust-upgrade: ## Rehearse a populated Python-to-Rust upgrade using RUST_DBADMIN_LEGACY_IMAGE
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --upgrade
+.PHONY: tests-rust-upgrade
+
+tests-rust-deployment: ## Qualify make update from Python data using local legacy and Rust runtime images
+	@bash bin/test-rust-deployment.sh
+.PHONY: tests-rust-deployment
+
+tests-rust-document: ## Qualify the Rust Document HTTP journeys against disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --document
+.PHONY: tests-rust-document
 
 tests-rust-agent: ## Test Rust agent inference, Chat, and Claude Agent with synthetic providers
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --agentic
 .PHONY: tests-rust-agent
 
+tests-rust-work: ## Test the Rust Work domain against disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --work
+.PHONY: tests-rust-work
+
+tests-rust-calendar: ## Test the Rust Calendar, its connections and its synchronization against disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --calendar
+.PHONY: tests-rust-calendar
+
+tests-rust-console: ## Qualify the Rust Console transport against an isolated OpenSSH server
+	docker build --target console-tests \
+		--build-context skills_source=./back/app/skill/system_skills \
+		--build-context galaris_exec_source=./galaris-exec -f back-rust/Dockerfile back-rust
+.PHONY: tests-rust-console
+tests-rust-console-admin: ## Qualify Rust Console administration with isolated PostgreSQL and the SSH executor
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --console-admin
+.PHONY: tests-rust-console-admin
+
+tests-rust-checkout: ## Qualify Chat Deep with PostgreSQL, OpenSSH and the pinned Claude Agent CLI
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --checkout
+.PHONY: tests-rust-checkout
+
+tests-rust-auth: ## Test the Rust account and session HTTP journeys on disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --auth
+.PHONY: tests-rust-auth
+
 tests-inference-parity: ## Compare Python and Rust inference against synthetic providers
 	@bash bin/test-agent-inference-parity.sh
 .PHONY: tests-inference-parity
+
+rust-migration-status: ## Report the Rust/Python footprint and functional progress by module
+	@bash bin/rust-migration-status.sh
+.PHONY: rust-migration-status
 
 PROCESS_TEST_PATHS := app/process/tests app/lab/tests bridge/n8n/tests \
 	app/chat/tests/test_attachment_http.py \

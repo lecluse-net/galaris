@@ -61,10 +61,6 @@ impl Content {
         }
         Ok(())
     }
-
-    fn has_assets(&self) -> bool {
-        !self.files.is_empty() || !self.resources.is_empty()
-    }
 }
 
 #[derive(Deserialize, PartialEq, Serialize)]
@@ -78,7 +74,7 @@ struct File {
     uploaded: bool,
 }
 
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Resource {
     uri: String,
@@ -105,6 +101,7 @@ struct Draft {
     id: i32,
     revision: i32,
     mutation_key: Option<Uuid>,
+    last_sent_key: Option<Uuid>,
     payload: String,
 }
 
@@ -245,18 +242,20 @@ async fn save(db: &mut Tx<'_>, scope: Scope<'_>, input: Update) -> Result<Snapsh
     if current.revision != input.expected_revision || current.revision == i32::MAX {
         return Err(Rejection::DraftConflict(CONFLICT));
     }
+    if input.content.as_ref().is_some_and(|content| {
+        row.as_ref().and_then(|row| row.last_sent_key) == Some(content.client_message_id)
+    }) {
+        return Err(Rejection::DraftConflict(
+            "This draft has already been published.",
+        ));
+    }
     let old = current.content.as_ref();
     let new = input.content.as_ref();
-    // Existing file and resource descriptors can be reopened and retained.
-    // Attaching or retiring their references requires the Storage lifecycle.
+    // Files still need the Storage lifecycle to add or retire private references.
+    // Resource selections here are only draft metadata, not grants; the send
+    // path resolves and authorizes the URI again before publishing it.
     if old.map(|item| item.files.as_slice()).unwrap_or_default()
         != new.map(|item| item.files.as_slice()).unwrap_or_default()
-        || old
-            .map(|item| item.resources.as_slice())
-            .unwrap_or_default()
-            != new
-                .map(|item| item.resources.as_slice())
-                .unwrap_or_default()
     {
         return Err(Rejection::Unsupported);
     }
@@ -287,7 +286,7 @@ async fn save(db: &mut Tx<'_>, scope: Scope<'_>, input: Update) -> Result<Snapsh
 
 async fn scoped(db: &mut Tx<'_>, scope: Scope<'_>) -> Result<Option<Draft>, sqlx::Error> {
     sqlx::query_as::<_, Draft>(
-        "SELECT id, revision, mutation_key, payload FROM public.chat_drafts
+        "SELECT id, revision, mutation_key, last_sent_key, payload FROM public.chat_drafts
          WHERE user_id = $1 AND room_id = $2 AND session_key = $3 FOR UPDATE",
     )
     .bind(scope.user)
@@ -352,26 +351,28 @@ pub(super) async fn verify(
             Err(Rejection::DraftConflict("Draft changed before sending."))
         };
     };
-    if saved.revision != revision as i32 {
-        // The browser sends the text and explicit file list even when optional
-        // autosave has advanced the server's revision in the background.
+    let content = saved.content()?;
+    let same_snapshot = content
+        .as_ref()
+        .is_some_and(|item| item.client_message_id == body.client_message_id);
+    if saved.revision != revision as i32 && (!explicit || !same_snapshot) {
+        // An explicit payload is not tied to the autosave cursor. Preserve a
+        // different snapshot, but clear an unacknowledged save of this message.
         return if explicit {
             Ok(Completion::Preserve)
         } else {
             Err(Rejection::DraftConflict("Draft changed before sending."))
         };
     }
-    let content = saved.content()?;
-    if !explicit
-        && content
-            .as_ref()
-            .is_none_or(|item| item.client_message_id != body.client_message_id)
-    {
+    if !explicit && !same_snapshot {
         return Err(Rejection::DraftConflict(
             "Draft identity changed before sending.",
         ));
     }
-    if content.as_ref().is_some_and(Content::has_assets) {
+    if saved.revision == i32::MAX {
+        return Err(Rejection::DraftConflict(CONFLICT));
+    }
+    if content.as_ref().is_some_and(|item| !item.files.is_empty()) {
         return if explicit {
             Ok(Completion::Preserve)
         } else {

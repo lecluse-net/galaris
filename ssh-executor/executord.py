@@ -25,7 +25,7 @@ from uuid import UUID
 DATA_ROOT = Path("/data/ssh-executor")
 STATE_ROOT = DATA_ROOT / "state"
 REGISTRY_PATH = STATE_ROOT / "users.json"
-AUTHORIZED_KEYS = STATE_ROOT / "authorized_keys"
+AUTHORIZED_KEYS = DATA_ROOT / "authorized_keys"
 HOST_KEY = STATE_ROOT / "host_keys" / "ssh_host_ed25519_key"
 CONTROL_SOCKET = DATA_ROOT / "run" / "control.sock"
 HOME_ROOT = DATA_ROOT / "home"

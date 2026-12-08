@@ -1,7 +1,38 @@
+use crate::app::llm::provider_catalog::ProviderProfile;
 use crate::modules::Module;
 
+pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    code: "huggingface",
+    display_name: "Hugging Face",
+    provider_type: "openai_compatible",
+    auth_type: "api_key",
+    base_url: "https://router.huggingface.co/v1",
+    token_url: Some("https://huggingface.co/settings/tokens"),
+    documentation_url: "https://huggingface.co/docs/inference-providers/index",
+    icon: "sentiment_satisfied",
+    color: "amber",
+    models_dev_id: Some("huggingface"),
+    supports_transcription: true,
+    aliases: &[],
+    capabilities: &[
+        "chat",
+        "vision",
+        "embedding",
+        "transcription",
+        "speech",
+        "image_generation",
+    ],
+    configuration_fields: &[],
+    management_key_url: None,
+};
+
+mod audio;
 mod embeddings;
+
+pub(crate) use audio::audio_route;
 
 pub(crate) use embeddings::{EmbeddingError, EmbeddingProtocol, HuggingFaceEmbeddings};
 
 pub(crate) const MODULE: Module = Module::new("bridge.huggingface");
+
+pub(crate) mod native_image;

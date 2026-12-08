@@ -1,4 +1,5 @@
 mod app;
+mod installation_assistant;
 mod bridge;
 mod core;
 mod modules;
@@ -14,12 +15,21 @@ use crate::core::{
     http::AppState,
     params::{self, crypto::Encryption},
     settings::Settings,
-    user,
+    user, websocket,
 };
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let arguments: Vec<String> = env::args().skip(1).collect();
+    if arguments.first().map(String::as_str) == Some("documentation")
+        && arguments.get(1).map(String::as_str) != Some("refresh")
+    {
+        let output = app::documentation::command(&arguments[1..], None)
+            .await
+            .map_err(|error| error.to_string())?;
+        println!("{output}");
+        return Ok(ExitCode::SUCCESS);
+    }
     if let [command, group, operation, filename, options @ ..] = arguments.as_slice()
         && command == "dbadmin"
         && group == "ddl"
@@ -85,7 +95,39 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         .filter(|key| !key.is_empty())
         .map(|key| Encryption::from_master_key(Some(key), settings.is_dev()).map(Arc::new))
         .transpose()?;
+    let chat_push = if let Some(key) = encryption.clone() {
+        let worker = app::chat::PushWorker::new(pool.clone(), key);
+        app::chat::install_native_commit_observer()?;
+        Some(worker)
+    } else {
+        None
+    };
     let shutdown = CancellationToken::new();
+    let (runtime, runtime_monitor) = health::Runtime::start(shutdown.clone());
+    let maintenance_pool = pool.clone();
+    let session_retention = runtime.supervise("session_retention", false, move |shutdown| {
+        user::serve_session_retention(maintenance_pool.clone(), shutdown)
+    });
+    let incident_retention = tokio::spawn(app::incident::serve_retention(
+        pool.clone(),
+        shutdown.clone(),
+    ));
+    let data_revisions = tokio::spawn(app::document::data_lifecycle::serve(
+        pool.clone(),
+        shutdown.clone(),
+    ));
+    let index_pool = pool.clone();
+    let index_encryption = encryption.clone();
+    let documentation_snapshots = app::documentation::Snapshots::new(settings.is_dev());
+    let index_snapshots = documentation_snapshots.clone();
+    let documentation_index = runtime.supervise("documentation_index", false, move |shutdown| {
+        app::documentation::serve_indexing(
+            index_pool.clone(),
+            index_encryption.clone(),
+            index_snapshots.clone(),
+            shutdown,
+        )
+    });
     let worker = tokio::spawn(app::llm::worker::serve(
         pool.clone(), encryption.clone(), shutdown.clone(),
     ));
@@ -96,12 +138,18 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             shutdown.clone(),
         ))
     });
-    let task_worker = tokio::spawn(app::task::native_text::serve(
+    let work_worker = tokio::spawn(app::work::native_text::serve(
         pool.clone(),
         encryption.clone(),
         shutdown.clone(),
     ));
-    let task_notifications = tokio::spawn(app::conversation::task_notifications::serve(
+    let goal_manual_worker = encryption.clone().map(|encryption| {
+        let goal_pool = pool.clone();
+        runtime.supervise("goal_manual_runs", true, move |shutdown| {
+            app::goal::serve_manual_runs(goal_pool.clone(), encryption.clone(), shutdown)
+        })
+    });
+    let work_notifications = tokio::spawn(app::conversation::work_notifications::serve(
         pool.clone(),
         shutdown.clone(),
     ));
@@ -114,10 +162,82 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .starts_with("https://"),
         shutdown: shutdown.clone(),
     };
-    let app = health::routes(pool.clone()).merge(
+    let pricing_worker = tokio::spawn(app::llm::provider_pricing::serve(state.clone()));
+    let calendar_dispatch = state.encryption.clone().map(|key| tokio::spawn(
+        app::calendar::serve_dispatch(pool.clone(),key,shutdown.clone())
+    ));
+    let calendar_sync = state.encryption.clone().map(|key| tokio::spawn(
+        app::calendar::serve_sync(pool.clone(),key,shutdown.clone())
+    ));
+    let process_worker = tokio::spawn(app::process::scheduled_worker::serve(
+        pool.clone(),
+        shutdown.clone(),
+    ));
+    runtime.watch("llm_inference_worker", true, &worker);
+    runtime.watch("work_scheduler", true, &work_worker);
+    runtime.watch("process_worker", true, &process_worker);
+    runtime.watch("work_notifications", true, &work_notifications);
+    runtime.watch("incident_retention", false, &incident_retention);
+    runtime.watch("data_revision_checkpoints", false, &data_revisions);
+    runtime.watch("provider_pricing", false, &pricing_worker);
+    if let Some(task) = &claude_worker {
+        runtime.watch("claude_deep_worker", true, task);
+    }
+    if let Some(task) = &calendar_dispatch {
+        runtime.watch("calendar_dispatch", false, task);
+    }
+    if let Some(task) = &calendar_sync {
+        runtime.watch("calendar_sync", false, task);
+    }
+    let app = health::routes(pool.clone(), runtime.clone()).merge(
         user::routes()
+            .merge(user::account_routes(user::AccountHooks {
+                project_access: app::document::project_account_access,
+                settings: &[("models", app::llm::personal_preferences::write_account_settings)],
+            }))
             .merge(authorize::routes())
+            .merge(core::team::user_routes(app::document::project_team_access))
             .merge(params::routes())
+            .merge(app::agent::management_read::routes())
+            .merge(app::agent::avatar::routes())
+            .merge(app::agent::preparation::routes(
+                app::harnesses::driver_catalogue,
+            ))
+            .merge(app::agent::creation::routes(
+                app::agent::creation::Initializers {
+                    skills: |db, id| {
+                        Box::pin(async move {
+                            app::skill::initialize_agent_assignments(db, id)
+                                .await
+                                .map_err(Into::into)
+                        })
+                    },
+                    retrospective: |tx, actor, id, headers| {
+                        Box::pin(app::goal::ensure_weekly_retrospective(tx, actor, id, headers))
+                    },
+                    document: app::document::initialize_agent_document_access,
+                    services: |db, id| Box::pin(app::services::ensure_mandatory_connections(db, id)),
+                    agent_team: app::document::project_agent_team_access,
+                },
+            ))
+            .merge(app::agent::edit::routes(app::agent::edit::Projections {
+                lock_skills: |db| Box::pin(app::skill::lock_agent_assignment_catalogue(db)),
+                refresh_skills: |db, id| Box::pin(app::skill::initialize_agent_assignments(db, id)),
+                manager_transfer: app::document::project_agent_manager_transfer,
+                agent_team: app::document::project_agent_team_access,
+            }))
+            .merge(app::agent::archive::routes(app::agent::archive::Projections {
+                lock_skills: |db| Box::pin(app::skill::lock_agent_assignment_catalogue(db)),
+                deactivate_owned_skills: |db, id| {
+                    Box::pin(app::skill::deactivate_owned_assignments(db, id))
+                },
+                document: app::document::project_agent_archive,
+            }))
+            .merge(app::agent::team_membership::routes(
+                app::document::project_agent_team_access,
+            ))
+            .merge(app::chat::inbox_routes())
+            .merge(app::chat::push_routes())
             .merge(app::chat::activity_router::routes())
             .merge(app::chat::message_router::routes())
             .merge(app::chat::history_router::routes())
@@ -126,14 +246,60 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::chat::room_list_router::routes())
             .merge(app::chat::room_router::routes())
             .merge(app::chat::deep_router::routes())
-            .merge(app::services::authorization_read_router::routes())
-            .merge(app::task::native_router::routes())
+            .merge(app::services::routes())
+            .merge(app::connection::routes())
+            .merge(app::contact::routes())
+            .merge(app::console::routes())
+            .merge(app::file_share::routes())
+            .merge(app::code::routes())
+            .merge(app::calendar::routes())
+            .merge(app::dashboard::routes())
+            .merge(app::process::routes())
+            .merge(app::process::external_discovery::routes(
+                vec![app::process::external_discovery::DefinitionDiscovery {
+                    service_code: bridge::n8n::SERVICE_CODE,
+                    discover: bridge::n8n::discover_definitions,
+                }],
+                settings.app_host.clone(),
+            ))
+            .merge(app::dataset::routes())
+            .merge(app::document::routes())
+            .merge(app::goal::routes())
+            .merge(app::harnesses::routes())
+            .merge(app::incident::routes())
+            .merge(app::lab::routes())
+            .merge(app::mcp::routes(&settings.app_host, documentation_snapshots))
+            .merge(app::memory::routes())
+            .merge(app::onboarding::routes())
+            .merge(app::plugin::routes())
+            .merge(app::skill::routes())
+            .merge(app::topic::routes())
+            .merge(app::voice::history_routes())
+            .merge(app::work::native_router::routes())
+            .merge(app::llm::call_router::routes())
             .merge(app::llm::inference_router::routes())
             .merge(app::llm::decision_router::routes())
             .merge(app::llm::embedding_router::routes())
+            .merge(app::llm::provider_router::routes())
+            .merge(app::llm::profile_admin::routes())
+            .merge(app::llm::personal_preferences::routes())
+            .merge(app::llm::personal_audio::routes())
+            .merge(app::multimedia::router::routes())
             .merge(app::llm::embedded_anthropic::routes())
-            .with_state(state),
+            .merge(bridge::mail::routes())
+            .merge(bridge::n8n::routes(settings.app_host.clone()))
+            .layer(installation_assistant::OBSERVER)
+            .with_state(state.clone()),
     );
+    let (app, realtime) = websocket::attach(app, state, &settings.app_host, &app::realtime::POLICIES);
+    let chat_push_dispatch = if let Some(worker) = chat_push {
+        app::chat::set_native_push_sockets(realtime.clone())?;
+        let handle = tokio::spawn(worker.serve(realtime.clone(), shutdown.clone()));
+        runtime.watch("chat_web_push", false, &handle);
+        Some(handle)
+    } else {
+        None
+    };
 
     let signal_shutdown = shutdown.clone();
     let outcome = axum::serve(
@@ -146,12 +312,28 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
                 _ = stop.recv() => {},
             }
             signal_shutdown.cancel();
+            realtime.close().await;
         })
         .await;
     shutdown.cancel();
+    runtime_monitor.await?;
+    session_retention.await?;
+    incident_retention.await?;
+    data_revisions.await?;
+    documentation_index.await?;
     worker.await?;
-    task_worker.await?;
-    task_notifications.await?;
+    pricing_worker.await?;
+    if let Some(worker)=calendar_dispatch { worker.await?; }
+    if let Some(worker)=calendar_sync { worker.await?; }
+    process_worker.await?;
+    work_worker.await?;
+    if let Some(worker) = goal_manual_worker {
+        worker.await?;
+    }
+    work_notifications.await?;
+    if let Some(worker) = chat_push_dispatch {
+        worker.await?;
+    }
     if let Some(worker) = claude_worker {
         worker.await?;
     }
@@ -166,6 +348,13 @@ async fn command(
     arguments: &[String],
 ) -> Result<ExitCode, String> {
     match arguments.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["documentation", ..] => {
+            let output = app::documentation::command(&arguments[1..], Some(pool))
+                .await
+                .map_err(|error| error.to_string())?;
+            println!("{output}");
+            Ok(ExitCode::SUCCESS)
+        }
         ["dbadmin", "roles", "export", names @ ..] if !names.is_empty() => {
             let names = names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
             let mut connection = pool.acquire().await.map_err(|error| dbadmin::DbAdminError::from(error).to_string())?;
@@ -663,6 +852,10 @@ async fn command(
         ["dbadmin", "status"] | ["dbadmin", "status", "--latest"] => {
             let latest = dbadmin::latest_summary(pool).await.map_err(|error| error.to_string())?;
             println!("{}", latest.as_deref().unwrap_or("null"));
+            if latest.is_none() {
+                eprintln!("No DbAdmin run has been persisted yet");
+                return Ok(ExitCode::FAILURE);
+            }
             Ok(ExitCode::SUCCESS)
         }
         ["dbadmin", "synchronize", args @ ..] => {

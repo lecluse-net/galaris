@@ -248,6 +248,7 @@ import {
   shouldAnimateTaskStatus,
   TaskDetail,
   TaskActivitySummary,
+  taskResourceUri,
   useTaskActivity,
   useTaskStore,
   type Task,
@@ -804,7 +805,7 @@ function taskContextActions(task: Task): ContextAction[] {
   const actions: ContextAction[] = [
     { key: 'details', icon: 'info_outline', label: t('chat.details'), run: () => openTask(task.id) },
     { key: 'expansion', icon: isTaskExpanded(task) ? 'unfold_less' : 'unfold_more', label: t(isTaskExpanded(task) ? 'chat.collapseTask' : 'chat.expandTask'), run: () => toggleTask(task) },
-    copyReferenceAction(`galaris://task/${task.id}`),
+    copyReferenceAction(taskResourceUri(task.id)),
   ]
   if (!canEdit.value) return actions
   const disabled = taskAction(task.id) !== null

@@ -3,8 +3,16 @@ use uuid::Uuid;
 
 use crate::modules::Module;
 
+mod catalogue;
+mod content;
+mod edit;
 mod models;
 mod privileges;
+mod read;
+mod router;
+pub(crate) mod tools;
+
+pub(crate) use router::routes;
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

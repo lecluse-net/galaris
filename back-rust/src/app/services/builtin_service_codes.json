@@ -1,0 +1,58 @@
+{
+  "services": [
+    {
+      "code": "calendar"
+    },
+    {
+      "code": "service"
+    },
+    {
+      "code": "lab"
+    },
+    {
+      "code": "multimedia"
+    },
+    {
+      "code": "chat"
+    },
+    {
+      "code": "browser"
+    },
+    {
+      "code": "galaris"
+    },
+    {
+      "code": "memory"
+    },
+    {
+      "code": "document"
+    },
+    {
+      "code": "contact"
+    },
+    {
+      "code": "work"
+    },
+    {
+      "code": "file_sharing"
+    },
+    {
+      "code": "process"
+    },
+    {
+      "code": "agent"
+    },
+    {
+      "code": "topic"
+    },
+    {
+      "code": "goal"
+    },
+    {
+      "code": "skills"
+    },
+    {
+      "code": "console"
+    }
+  ]
+}

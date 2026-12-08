@@ -56,8 +56,8 @@ const LLM_CALLS: Model = Model {
         C::optional("inference_attempt_id", "uuid"),
         C::optional("deep_session_id", "uuid"),
         C::optional("deep_submission_id", "uuid"),
-        C::optional("task_id", "uuid"),
-        C::optional("task_attempt_id", "uuid"),
+        C::optional("work_id", "uuid"),
+        C::optional("work_attempt_id", "uuid"),
         C::optional("agent_run_id", "uuid"),
         C::optional("conversation_round_id", "uuid"),
         C::optional("process_run_id", "uuid"),
@@ -127,8 +127,8 @@ const LLM_CALLS: Model = Model {
         "FOREIGN KEY (media_generation_id) REFERENCES multimedia_generations (id) ON DELETE SET NULL",
         "FOREIGN KEY (process_run_id) REFERENCES process_runs (id) ON DELETE SET NULL",
         "FOREIGN KEY (requester_user_id) REFERENCES users (id) ON DELETE SET NULL",
-        "FOREIGN KEY (task_attempt_id) REFERENCES task_attempts (id) ON DELETE SET NULL",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_attempt_id) REFERENCES work_attempts (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
         "FOREIGN KEY (updated_by) REFERENCES users (id) ON DELETE SET NULL",
         "FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL",
     ],
@@ -154,8 +154,8 @@ const LLM_CALLS: Model = Model {
         I::new("ix_llm_calls_requester_user_id", &["requester_user_id"]),
         I::new("ix_llm_calls_started_at", &["started_at"]),
         I::new("ix_llm_calls_status", &["status"]),
-        I::new("ix_llm_calls_task_attempt_id", &["task_attempt_id"]),
-        I::new("ix_llm_calls_task_id", &["task_id"]),
+        I::new("ix_llm_calls_work_attempt_id", &["work_attempt_id"]),
+        I::new("ix_llm_calls_work_id", &["work_id"]),
         I::new("ix_llm_calls_user_id", &["user_id"]),
         I::sql(
             "ix_llm_calls_user_running",
@@ -236,7 +236,7 @@ const LLM_DOCUMENT_ANALYSES: Model = Model {
     columns: &[
         C::required("id", "uuid"),
         C::required("agent_id", "integer"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::optional("idempotency_key", "varchar(255)"),
         C::required("input", "jsonb"),
         C::required("checkpoint", "jsonb").default("'{}'::jsonb"),
@@ -254,7 +254,7 @@ const LLM_DOCUMENT_ANALYSES: Model = Model {
     constraints: &["PRIMARY KEY (id)", "UNIQUE (agent_id, idempotency_key)"],
     foreign_keys: &[
         "FOREIGN KEY (agent_id) REFERENCES agents (id)",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
     ],
     indexes: &[
         I::new("ix_llm_document_analyses_agent_id", &["agent_id"]),
@@ -263,7 +263,7 @@ const LLM_DOCUMENT_ANALYSES: Model = Model {
             &["lease_expires_at"],
         ),
         I::new("ix_llm_document_analyses_status", &["status"]),
-        I::new("ix_llm_document_analyses_task_id", &["task_id"]),
+        I::new("ix_llm_document_analyses_work_id", &["work_id"]),
     ],
 };
 

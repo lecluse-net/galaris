@@ -170,3 +170,47 @@ La réalisation dépend de la corrélation des appels par session, de la qualifi
 du flux repris et de la liaison sécurisée entre le runtime et le checkout. Le
 schéma SQL final et le mécanisme d’exposition du checkout seront confirmés sur
 les premiers parcours du harnais interne et de Codex.
+
+### Raccordement Console sur Rust
+
+`make tests-rust-console` exerce la lecture texte SFTP sur un serveur OpenSSH
+jetable. Le transport vérifie la clé d’hôte configurée avant l’authentification,
+ne lit qu’un fichier canonique relatif au répertoire SSH et refuse le contenu
+hors limite. Les observations de chemin et de métadonnées détectent un changement
+visible pendant la lecture. SFTP ne rend pas ces vérifications atomiques avec
+l’ouverture du fichier.
+
+Le service Code prépare la lecture de `CLAUDE.md` en vérifiant le lien au salon,
+le privilège Code et les deux droits d’édition, puis les revérifie au retour SSH.
+Console compare la connexion active et les identités Git en reprenant les
+empreintes des workspaces déjà inscrits par Python. Une configuration changée
+ou un checkout remplacé au même chemin invalide la lecture.
+
+Le Chat lie `displayed_repository_id` au reçu idempotent et à la session Claude
+Deep. Rejouer le même envoi retrouve le reçu. Changer de checkout ouvre une
+session sans la bande native précédente. Le worker utilise le salon, le
+demandeur, le rôle et l’empreinte de l’admission pour charger `CLAUDE.md` comme
+consigne, sans élargir les droits d’outils. `make tests-rust-checkout` exerce le
+parcours HTTP avec PostgreSQL, OpenSSH et le véritable CLI Claude, sur un modèle
+synthétique. Il vérifie aussi le refus d’un appel après révocation.
+Les messages texte du même checkout attendent en file puis revérifient leur
+périmètre au démarrage.
+
+Une image publiée dans le salon peut accompagner le checkout. Le harnais
+recontrôle les deux droits sous le même rôle avant l’appel modèle, y compris
+après passage en file. Les octets de l’image ne rejoignent pas la bande native.
+Pour une ancienne session Python terminée liée au même checkout, Rust ouvre
+une nouvelle session et reconstruit uniquement les échanges visibles. Les
+reçus Python d’origine restent intacts et ne sont pas rejoués.
+Le premier tour natif peut aussi inclure une image publiée dans le salon.
+Le journal reconstitué et l’image gardent chacun leur justificatif et leurs
+vérifications, sans transmettre les octets de l’image aux tours suivants.
+
+Une branche issue d’une réponse texte Claude native copie le journal jusqu’à
+la réponse choisie, dans un nouveau salon relié au même checkout. Sa création
+revérifie les droits et l’empreinte sous le rôle d’origine. La branche ne reçoit
+aucun droit supplémentaire, reçu d’outil ou contenu d’image de la source.
+
+Les outils gouvernés, la réorientation, les branches avec pièces jointes et
+les notes persistantes chiffrées restent à porter ou à qualifier dans les
+sessions avec checkout.

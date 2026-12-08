@@ -1,0 +1,141 @@
+use super::*;
+use crate::{
+    app::messenger::{
+        native_reply::{Reply, ReplySource, publish_reply},
+        native_room,
+    },
+    core::settings::Settings,
+};
+
+#[test]
+fn work_controls_preserve_visible_text_and_require_the_same_effort_on_retry() {
+    assert_eq!(
+        visible_message_text("  @WORK\t @Effort Préparer la liste pour ami@work.example \n"),
+        "Préparer la liste pour ami@work.example"
+    );
+    assert_eq!(
+        visible_message_text("@workbench reste visible"),
+        "@workbench reste visible"
+    );
+    let selected = WorkInput {
+        requested: false,
+        reasoning_effort_override: Some("xhigh"),
+    };
+    let mut metadata = json!({"language":"fr"});
+    selected.write_to(&mut metadata);
+    assert_eq!(
+        metadata,
+        json!({"language":"fr","work_requested":true,"work_reasoning_effort":"xhigh"})
+    );
+    assert!(selected.matches(&metadata));
+    let other_effort = WorkInput {
+        reasoning_effort_override: Some("high"),
+        ..selected
+    };
+    assert!(!other_effort.matches(&metadata));
+    assert!(!WorkInput::default().matches(&metadata));
+
+    let requested = WorkInput {
+        requested: true,
+        reasoning_effort_override: None,
+    };
+    assert!(requested.matches(&json!({"task_requested":true})));
+    assert!(!requested.matches(&json!({"work_requested":false,"task_requested":true})));
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_work_message_controls_and_receipt_replay_survive_the_rename()
+-> Result<(), Box<dyn std::error::Error>> {
+    let settings = Settings::from_env()?;
+    assert_eq!(settings.app_env, "test");
+    assert_eq!(settings.database.name, "rust_test");
+    let pool = crate::core::database::pool(&settings.database);
+    let mut db = pool.begin().await?;
+    let unique = Uuid::new_v4().simple().to_string();
+    let (agent, requester): (i32, i32) = sqlx::query_as(
+        "WITH owner AS (
+           INSERT INTO public.users (email, hashed_password, is_active)
+           VALUES ($1,'synthetic',true) RETURNING id
+         ), title AS (INSERT INTO public.titles (label, gender) VALUES ('Fixture','N') RETURNING id)
+         INSERT INTO public.agents (code,user_id,title_id,first_name,last_name)
+         SELECT $2,owner.id,title.id,'Fixture','Work' FROM owner CROSS JOIN title
+         RETURNING id,user_id",
+    ).bind(format!("work-receipt-{unique}@example.invalid")).bind(format!("work-receipt-{unique}"))
+     .fetch_one(&mut *db).await?;
+    sqlx::query(
+        "INSERT INTO public.services (code,label,description,connection_schema) VALUES ('chat','Chat','','{}')
+         ON CONFLICT (code) DO NOTHING",
+    ).execute(&mut *db).await?;
+    sqlx::query(
+        "INSERT INTO public.connections (service_id,agent_id,active)
+         SELECT id,$1,true FROM public.services WHERE code='chat'",
+    ).bind(agent).execute(&mut *db).await?;
+    let direct = native_room::lock_connection(&mut db, agent).await?.unwrap();
+    let room = direct.create(&mut db, requester, None, None, true).await?.unwrap();
+    let target = lock_target(&mut db, room, requester).await?.unwrap();
+    let input = TextInput {
+        client_id: Uuid::new_v4(),
+        text: "@work Write a synthetic summary.",
+        format: None,
+        expected_deep: None,
+        reply: None,
+        language: "en",
+        resource_uris: &[],
+        displayed_repository: None,
+    };
+    let controls = WorkInput {
+        requested: true,
+        reasoning_effort_override: Some("medium"),
+    };
+    let message = insert_with_work(&mut db, &target, &input, None, controls).await?.unwrap();
+    let stored = existing(&mut db, &target, input.client_id).await?.unwrap();
+    assert_eq!(stored.id, message);
+    assert!(stored.matches(&target, &input, controls));
+    let different_controls = WorkInput {
+        reasoning_effort_override: Some("high"),
+        ..controls
+    };
+    assert!(!stored.matches(&target, &input, different_controls));
+    assert_eq!(stored.receipt(&target).text, "Write a synthetic summary.");
+    assert!(insert_with_work(&mut db, &target, &input, None, controls).await?.is_none());
+
+    let (round_id, link_id, work_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let reply = || Reply {
+        room_id: room,
+        agent_id: agent,
+        anchor_id: message,
+        text: "Synthetic summary ready.",
+        source: ReplySource::Work {
+            link_id,
+            round_id,
+            work_id,
+            attempt_count: 2,
+        },
+    };
+    let delivery = publish_reply(&mut db, reply()).await?;
+    let metadata: Value = sqlx::query_scalar("SELECT metadata FROM public.messenger_messages WHERE id=$1")
+        .bind(delivery).fetch_one(&mut *db).await?;
+    assert_eq!(metadata["work_id"], json!(work_id));
+    assert_eq!(metadata["conversation_work_link_id"], json!(link_id));
+    assert_eq!(metadata["work_attempt_count"], json!(2));
+    assert!(metadata.get("task_id").is_none());
+
+    // Keep an already-issued receipt through the legacy → partially migrated change.
+    sqlx::query(
+        "UPDATE public.messenger_messages
+         SET metadata=metadata-'conversation_work_link_id'-'work_attempt_count' || $2 WHERE id=$1",
+    ).bind(delivery).bind(json!({"conversation_task_link_id":link_id,"task_attempt_count":2}))
+     .execute(&mut *db).await?;
+    assert_eq!(publish_reply(&mut db, reply()).await?, delivery);
+    let mut conflicting = reply();
+    conflicting.source = ReplySource::Work {
+        link_id,
+        round_id,
+        work_id: Uuid::new_v4(),
+        attempt_count: 2,
+    };
+    assert!(matches!(publish_reply(&mut db, conflicting).await, Err(InferenceError::Forbidden)));
+    db.rollback().await?;
+    Ok(())
+}

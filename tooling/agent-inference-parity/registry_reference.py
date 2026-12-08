@@ -7,6 +7,7 @@ from pathlib import Path
 from app.agent.dispatcher import register_dispatcher_output_contracts
 from app.contact.discovery_contracts import ContactOwnerEvidence
 from app.conversation import process_inputs as _process_inputs
+from app.document.summary_service import GeneratedSummary
 from app.llm import output_registry
 from app.llm.decision_contracts import DecisionSelection
 from app.llm.decision_service import _validator
@@ -21,6 +22,7 @@ def main() -> None:
     register_dispatcher_output_contracts()
     output_registry.register("galaris.contact.owner/v1", ContactOwnerEvidence)
     output_registry.register("galaris.decision.selection/v1", DecisionSelection, validator_factory=_validator)
+    output_registry.register("galaris.document.generated-summary/v1", GeneratedSummary)
 
     schemas = {
         key: output_registry.specification(key).json_schema

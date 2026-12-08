@@ -50,7 +50,7 @@ pub(super) async fn retry_predecessor(
          WHERE c.id=$1 AND c.inference_attempt_id=$2 AND c.status='failed'
            AND c.finish_reason=$3 AND c.llm_id=$4 AND c.requested_model=$5
            AND c.agent_run_id=$6 AND c.purpose=$7 AND c.agent_id IS NOT DISTINCT FROM $8
-           AND c.task_id IS NOT DISTINCT FROM $9 AND c.task_attempt_id IS NOT DISTINCT FROM $10
+           AND c.work_id IS NOT DISTINCT FROM $9 AND c.work_attempt_id IS NOT DISTINCT FROM $10
            AND c.conversation_round_id IS NOT DISTINCT FROM $11
            AND c.deep_session_id IS NOT DISTINCT FROM $12
            AND c.deep_submission_id IS NOT DISTINCT FROM $13
@@ -75,8 +75,8 @@ pub(super) async fn retry_predecessor(
     .bind(admission.run_id)
     .bind(admission.purpose)
     .bind(admission.agent_id)
-    .bind(admission.task_id)
-    .bind(admission.task_attempt_id)
+    .bind(admission.work_id)
+    .bind(admission.work_attempt_id)
     .bind(admission.conversation_round_id)
     .bind(admission.deep_session_id)
     .bind(admission.deep_submission_id)

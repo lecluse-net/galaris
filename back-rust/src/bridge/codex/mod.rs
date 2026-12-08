@@ -1,5 +1,6 @@
 use crate::modules::Module;
 
+pub(crate) mod catalog;
 mod oauth;
 
 pub(crate) use oauth::{

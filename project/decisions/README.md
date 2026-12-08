@@ -1,5 +1,6 @@
 # Décisions d'architecture
 
+- [0336 — Work is the durable unit assigned to an agent](0336-work-domain.md)
 - [0335 — Unified agent inference in Rust](0335-unified-rust-agent-inference.md)
 - [0334 — Standalone Rust backend](0334-standalone-rust-backend.md)
 - [0331 — Shared actors in native Processes](0331-process-actor-assignments.md)

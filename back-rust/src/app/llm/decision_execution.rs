@@ -27,6 +27,8 @@ use crate::{
     core::params::crypto::Encryption,
 };
 
+use crate::app::{goal, work};
+
 use super::{
     model_admission::{
         AdmissionError,
@@ -63,12 +65,47 @@ pub(super) async fn execute(
     else {
         return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
     };
-    if !claim.authority.authenticated_direct
-        || request.origin != InferenceOrigin::Standalone
-        || request.run_id != claim.lease.inference_id
-        || request.purpose != PURPOSE
-        || request.llm_id != binding.primary_llm_id()
-    {
+    let subject = match request.origin {
+        InferenceOrigin::Standalone
+            if binding.is_direct_profile()
+                && claim.authority.authenticated_direct
+                && request.run_id == claim.lease.inference_id
+                && request.purpose == PURPOSE =>
+        {
+            None
+        }
+        InferenceOrigin::Standalone if binding.goal_agent_id().is_some() => {
+            let Ok(scope) =
+                goal::tracking_scope(claim.lease.inference_id, request, &claim.authority)
+            else {
+                return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+            };
+            if binding.goal_agent_id() != Some(scope.agent_id)
+                || claim.request["agent_id"].as_i64() != Some(i64::from(scope.agent_id))
+            {
+                return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+            }
+            Some((scope.work_id, scope.attempt_id, scope.agent_id))
+        }
+        InferenceOrigin::Work {
+            work_id,
+            attempt_id,
+        } if binding.is_work_dispatch()
+            && !claim.authority.authenticated_direct
+            && request.purpose == "agent.dispatch" =>
+        {
+            let Some(agent_id) = claim.request["agent_id"]
+                .as_i64()
+                .and_then(|id| i32::try_from(id).ok())
+                .filter(|id| *id > 0)
+            else {
+                return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+            };
+            Some((work_id, attempt_id, agent_id))
+        }
+        _ => return finish_error(store, claim, request, InferenceError::Forbidden, false).await,
+    };
+    if request.llm_id != binding.primary_llm_id() {
         return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
     }
     DecisionExecution {
@@ -78,6 +115,7 @@ pub(super) async fn execute(
         claim,
         original: request,
         binding,
+        subject,
         requester,
         timeout_minutes,
         shutdown,
@@ -93,6 +131,7 @@ struct DecisionExecution<'a> {
     claim: &'a Claim,
     original: &'a InferenceRequest,
     binding: DecisionProfileBinding,
+    subject: Option<(Uuid, Uuid, i32)>,
     requester: i32,
     timeout_minutes: u16,
     shutdown: &'a CancellationToken,
@@ -133,6 +172,17 @@ impl DecisionExecution<'_> {
             && !interrupted
             && let Some(error) = &evidence.error
         {
+            if self.binding.goal_agent_id().is_some()
+                && result
+                    .metadata
+                    .get("goal_decision_source_invalid")
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            {
+                result
+                    .metadata
+                    .insert("goal_decision_provider_failed".into(), json!(true));
+            }
             match error {
                 DecisionError::AccessDenied(status) => {
                     result
@@ -154,7 +204,8 @@ impl DecisionExecution<'_> {
                     upstream_request_id: evidence.upstream_request_id.as_deref(),
                 }
             });
-        if let Some(reason) = fallback
+        if self.binding.has_text_fallback()
+            && let Some(reason) = fallback
             && let Some(summary) = reason.summary()
             && self
                 .store
@@ -274,13 +325,13 @@ impl DecisionExecution<'_> {
             provider_code,
             model: permit.model_name(),
             run_id: self.original.run_id,
-            task_id: None,
-            task_attempt_id: None,
+            work_id: self.subject.map(|scope| scope.0),
+            work_attempt_id: self.subject.map(|scope| scope.1),
             conversation_round_id: None,
             deep_session_id: None,
             deep_submission_id: None,
-            agent_id: None,
-            purpose: PURPOSE,
+            agent_id: self.subject.map(|scope| scope.2),
+            purpose: &self.original.purpose,
             codex: None,
         };
         loop {
@@ -382,6 +433,9 @@ impl DecisionExecution<'_> {
                 }
                 _ = timer.tick(), if !cancellation.is_cancelled() => {
                     failure = stopped(self.store.heartbeat(&self.claim.lease).await?, false);
+                    if failure.is_none() {
+                        failure = self.source_error().await;
+                    }
                     if failure.is_some() { cancellation.cancel(); }
                 }
                 event = events.next() => match event {
@@ -389,13 +443,43 @@ impl DecisionExecution<'_> {
                         self.store.append_message(&self.claim.lease, call_id, &message).await?;
                     }
                     Some(PhysicalAgentEvent::Result { mut result, .. }) => {
-                        if let Some(error) = failure { result.fail(error); }
+                        if failure.is_none() && !interrupted {
+                            failure = self.source_error().await;
+                        }
+                        if let Some(error) = failure {
+                            result.fail(error);
+                            if self.binding.goal_agent_id().is_some() {
+                                result.metadata.insert("goal_decision_source_invalid".into(), json!(true));
+                            }
+                        }
                         return Ok((*result, interrupted));
                     }
                     None => return Err(StoreError::Conflict("The decision executor did not provide a terminal result")),
                 }
             }
         }
+    }
+
+    async fn source_error(&self) -> Option<InferenceError> {
+        if self.binding.goal_agent_id().is_some() {
+            return goal::authorize_tracking_call(
+                self.pool,
+                self.claim.lease.inference_id,
+                self.original,
+                &self.claim.authority,
+            )
+            .await
+            .err();
+        }
+        self.subject?;
+        work::execution::check_in_flight(
+            self.pool,
+            self.claim.lease.inference_id,
+            self.original,
+            &self.claim.authority,
+        )
+        .await
+        .err()
     }
 }
 
@@ -420,9 +504,22 @@ pub(super) fn text_request(
     )?;
     let mut parameters = ModelParameters {
         temperature: Some(0.0),
+        max_output_tokens: binding
+            .is_work_dispatch()
+            .then_some(original.parameters.max_output_tokens)
+            .flatten(),
         ..Default::default()
     };
-    if let Some(effort) = &binding.reasoning_effort {
+    let reasoning_effort = if binding.is_work_dispatch() {
+        original
+            .parameters
+            .additional
+            .get("reasoning_effort")
+            .and_then(Value::as_str)
+    } else {
+        binding.reasoning_effort.as_deref()
+    };
+    if let Some(effort) = reasoning_effort {
         parameters
             .additional
             .insert("reasoning_effort".into(), json!(effort));

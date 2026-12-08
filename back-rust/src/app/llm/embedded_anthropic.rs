@@ -1,5 +1,5 @@
 //! The embedded Claude client sends Anthropic requests under a server-issued
-//! credential. The current task or Deep attempt supplies its authority.
+//! credential. The current work or Deep attempt supplies its authority.
 
 use std::net::SocketAddr;
 
@@ -24,13 +24,13 @@ use crate::{
         harness::claude::ToolContinuation,
         messenger::native_input::ConversationImage,
         services::team_directory::{self, DirectoryRead, DirectoryReads},
-        task::inference::{TaskClaim, TaskDriver, authorize_task},
+        work::inference::{WorkClaim, WorkDriver, authorize_work},
     },
     core::params::crypto::Encryption,
 };
 
-const TASK_TOKEN: &str = "galaris-task-v1.";
-const TASK_PAYLOAD: &str = "galaris:embedded-task:v1:";
+const WORK_TOKEN: &str = "galaris-work-v1.";
+const WORK_PAYLOAD: &str = "galaris:embedded-work:v1:";
 const DEEP_TOKEN: &str = "galaris-deep-v1.";
 const DEEP_PAYLOAD: &str = "galaris:embedded-deep:v1:";
 const MAX_CREDENTIAL_BYTES: usize = 8192;
@@ -46,14 +46,14 @@ use wire::{DirectoryAccess, Tools};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
-    Task(Uuid),
+    Work(Uuid),
     Deep(Uuid),
 }
 
 impl Scope {
     fn prefixes(self) -> (&'static str, &'static str) {
         match self {
-            Self::Task(_) => (TASK_TOKEN, TASK_PAYLOAD),
+            Self::Work(_) => (WORK_TOKEN, WORK_PAYLOAD),
             Self::Deep(_) => (DEEP_TOKEN, DEEP_PAYLOAD),
         }
     }
@@ -71,9 +71,9 @@ struct CredentialClaims {
     reasoning_effort: Option<String>,
     request_limit: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    task_id: Option<Uuid>,
+    work_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    task_lease_token: Option<Uuid>,
+    work_lease_token: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     executor_profile_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,13 +152,13 @@ impl EmbeddedAuthority {
 }
 
 impl EmbeddedOrigin {
-    pub(crate) fn from_task_lease(
-        claim: &TaskClaim,
+    pub(crate) fn from_work_lease(
+        claim: &WorkClaim,
         wire_model: Option<String>,
         lease_token: Uuid,
     ) -> Self {
         Self {
-            scope: Scope::Task(claim.task_id),
+            scope: Scope::Work(claim.work_id),
             claims: CredentialClaims {
                 agent_id: claim.agent_id,
                 attempt_id: claim.attempt_id,
@@ -168,8 +168,8 @@ impl EmbeddedOrigin {
                 wire_model,
                 reasoning_effort: claim.reasoning_effort.clone(),
                 request_limit: claim.request_limit,
-                task_id: Some(claim.task_id),
-                task_lease_token: Some(lease_token),
+                work_id: Some(claim.work_id),
+                work_lease_token: Some(lease_token),
                 executor_profile_effort: claim.executor_profile_effort.clone(),
                 session_id: None,
                 team_directory: None,
@@ -196,8 +196,8 @@ impl EmbeddedOrigin {
                 wire_model,
                 reasoning_effort: claim.reasoning_effort.clone(),
                 request_limit: claim.request_limit,
-                task_id: None,
-                task_lease_token: None,
+                work_id: None,
+                work_lease_token: None,
                 executor_profile_effort: None,
                 session_id: Some(claim.session_id),
                 team_directory: None,
@@ -496,8 +496,8 @@ impl EmbeddedOrigin {
         if credential.len() > MAX_CREDENTIAL_BYTES {
             return Err(InferenceError::Forbidden);
         }
-        let (token, payload_prefix) = if let Some(token) = credential.strip_prefix(TASK_TOKEN) {
-            (token, TASK_PAYLOAD)
+        let (token, payload_prefix) = if let Some(token) = credential.strip_prefix(WORK_TOKEN) {
+            (token, WORK_PAYLOAD)
         } else if let Some(token) = credential.strip_prefix(DEEP_TOKEN) {
             (token, DEEP_PAYLOAD)
         } else {
@@ -519,7 +519,7 @@ impl EmbeddedOrigin {
             claims.reasoning_effort = Some("low".into());
         }
         let scope = match payload_prefix {
-            TASK_PAYLOAD
+            WORK_PAYLOAD
                 if !fields.contains_key("session_id")
                     && !fields.contains_key("team_directory")
                     && !fields.contains_key("team_members")
@@ -529,11 +529,11 @@ impl EmbeddedOrigin {
                     && !fields.contains_key("team_members_resume")
                     && !fields.contains_key("chat_image") =>
             {
-                Scope::Task(claims.task_id.ok_or(InferenceError::Forbidden)?)
+                Scope::Work(claims.work_id.ok_or(InferenceError::Forbidden)?)
             }
             DEEP_PAYLOAD
-                if !fields.contains_key("task_id")
-                    && !fields.contains_key("task_lease_token")
+                if !fields.contains_key("work_id")
+                    && !fields.contains_key("work_lease_token")
                     && !fields.contains_key("executor_profile_effort") =>
             {
                 Scope::Deep(claims.session_id.ok_or(InferenceError::Forbidden)?)
@@ -623,8 +623,8 @@ impl EmbeddedOrigin {
 
     pub(crate) fn scope(&self) -> InferenceOrigin {
         match self.scope {
-            Scope::Task(task_id) => InferenceOrigin::Task {
-                task_id,
+            Scope::Work(work_id) => InferenceOrigin::Work {
+                work_id,
                 attempt_id: self.claims.attempt_id,
             },
             Scope::Deep(session_id) => InferenceOrigin::Deep {
@@ -643,11 +643,11 @@ impl EmbeddedOrigin {
         let claims = &self.claims;
         let (requester_user_id, purpose, correlation_ref, request_limit, lease_until) =
             match self.scope {
-                Scope::Task(task_id) => {
-                    let authority = authorize_task(
+                Scope::Work(work_id) => {
+                    let authority = authorize_work(
                         transaction,
-                        &TaskClaim {
-                            task_id,
+                        &WorkClaim {
+                            work_id,
                             attempt_id: claims.attempt_id,
                             run_id: claims.run_id,
                             agent_id: claims.agent_id,
@@ -656,12 +656,12 @@ impl EmbeddedOrigin {
                             reasoning_effort: claims.reasoning_effort.clone(),
                             request_limit: claims.request_limit,
                             executor_profile_effort: claims.executor_profile_effort.clone(),
-                            driver: TaskDriver::ClaudeEmbedded,
+                            driver: WorkDriver::ClaudeEmbedded,
                         },
                     )
                     .await?;
                     if claims
-                        .task_lease_token
+                        .work_lease_token
                         .is_some_and(|lease| lease != authority.lease_token)
                     {
                         return Err(InferenceError::Forbidden);
@@ -688,6 +688,10 @@ impl EmbeddedOrigin {
                     } else {
                         authorize_deep(transaction, &claim, Some(encryption)).await?
                     };
+                    if authority.has_checkout() && self.directory_access() != DirectoryAccess::None
+                    {
+                        return Err(InferenceError::Forbidden);
+                    }
                     (
                         authority.requester_user_id,
                         "conversation.deep",

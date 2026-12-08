@@ -2,13 +2,15 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
     pin::Pin,
+    sync::OnceLock,
 };
 
 use serde::Serialize;
 use sqlx::{Connection, PgConnection};
 
 pub use super::contraction::Contraction;
-use super::{DbAdminError, ResultSummary, contraction::Contractions, ddl::Schema, model::StagedColumns};
+pub use super::ddl::definition_changes::{DefinitionChange, DefinitionKind};
+use super::{DbAdminError, DiagnosticPolicy, ResultSummary, contraction::Contractions, ddl::Schema, model::StagedColumns};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +37,7 @@ pub struct TransitionSet<'a> {
     before: &'a Schema,
     target: &'a Schema,
     required: &'a StagedColumns,
+    definitions: OnceLock<Vec<DefinitionChange<'a>>>,
 }
 
 impl<'a> TransitionSet<'a> {
@@ -43,6 +46,7 @@ impl<'a> TransitionSet<'a> {
             before,
             target,
             required,
+            definitions: OnceLock::new(),
         }
     }
 
@@ -76,6 +80,14 @@ impl<'a> TransitionSet<'a> {
 
     pub fn enum_changed(&self, name: &str) -> bool {
         self.before.enum_labels(name) != self.target.enum_labels(name)
+    }
+
+    /// Definition changes on tables present in both snapshots. Evidence does
+    /// not authorize a removal. Existing predicates need not compute it.
+    pub fn definitions(&self) -> &[DefinitionChange<'a>] {
+        self.definitions.get_or_init(|| {
+            super::ddl::definition_changes::between(self.before, self.target)
+        })
     }
 }
 
@@ -129,10 +141,31 @@ pub(super) struct ActionReport {
 #[derive(sqlx::FromRow)]
 struct JournalEntry {
     key: String,
+    phase: String,
     checksum: String,
     status: String,
+    attempts: i32,
+    last_error: Option<String>,
     finished: bool,
     required: Option<bool>,
+}
+
+impl JournalEntry {
+    fn unfinished(&self) -> bool {
+        matches!(self.status.as_str(), "running" | "deferred" | "failed")
+    }
+
+    fn report_previous_error(&self, diagnostics: DiagnosticPolicy<'_>) {
+        let key = diagnostics.sanitize(&self.key);
+        let phase = diagnostics.sanitize(&self.phase);
+        let status = diagnostics.sanitize(&self.status);
+        let checksum = diagnostics.sanitize(&self.checksum);
+        let previous_error = self.last_error.as_deref()
+            .map(|message| diagnostics.historical_receipt(message))
+            .unwrap_or_else(|| "none recorded".to_owned());
+        tracing::warn!(%key, %phase, %status, %checksum, attempts = self.attempts,
+            %previous_error, "DbAdmin unfinished action");
+    }
 }
 
 pub(super) struct Schedule<'a> {
@@ -146,6 +179,8 @@ impl<'a> Schedule<'a> {
         registered: &'a [&'static ModuleAction],
         delta: &TransitionSet<'_>,
         summary: &mut ResultSummary,
+        diagnostics: DiagnosticPolicy<'_>,
+        report_previous_errors: bool,
     ) -> Result<Self, DbAdminError> {
         Contractions::validate_declarations(
             registered
@@ -171,7 +206,8 @@ impl<'a> Schedule<'a> {
                 "NULL::boolean"
             };
             sqlx::query_as(&format!(
-                "SELECT a.key, a.checksum, a.status, a.finished_at IS NOT NULL AS finished,
+                "SELECT a.key, a.phase, a.checksum, a.status, a.attempts, a.last_error,
+                        a.finished_at IS NOT NULL AS finished,
                         {required} AS required FROM public.dbadmin_actions a
                  WHERE a.status IN ('running','deferred','failed') OR a.key = ANY($1)
                  ORDER BY a.key"
@@ -182,6 +218,14 @@ impl<'a> Schedule<'a> {
         } else {
             Vec::new()
         };
+        if report_previous_errors {
+            // A retry can clear last_error, and the first incompatible
+            // obligation can stop validation. Keep every original cause in
+            // the operator's update log before either can happen.
+            for entry in journal.iter().filter(|entry| entry.unfinished()) {
+                entry.report_previous_error(diagnostics);
+            }
+        }
         let known = registered
             .iter()
             .map(|action| (action.key, *action))
@@ -197,10 +241,7 @@ impl<'a> Schedule<'a> {
                         .compatible_checksums
                         .contains(&obligation.checksum.as_str())
             });
-            let unfinished = matches!(
-                obligation.status.as_str(),
-                "running" | "deferred" | "failed"
-            );
+            let unfinished = obligation.unfinished();
             if compatible {
                 if unfinished {
                     resume.insert(obligation.key.as_str());
@@ -233,7 +274,8 @@ impl<'a> Schedule<'a> {
                 "action_validation",
                 Some(obligation.key.clone()),
                 false,
-                message,
+                &message,
+                diagnostics,
             );
             blocked.insert(obligation.key.as_str());
         }
@@ -332,6 +374,7 @@ impl<'a> Schedule<'a> {
         phase: Phase,
         delta: &TransitionSet<'_>,
         summary: &mut ResultSummary,
+        diagnostics: DiagnosticPolicy<'_>,
     ) -> Result<bool, DbAdminError> {
         let mut all_satisfied = true;
         for action in self.selected.iter().filter(|action| action.phase == phase) {
@@ -360,7 +403,7 @@ impl<'a> Schedule<'a> {
                     isolated.rollback().await?;
                     all_satisfied = false;
                     let message = "Postcondition for a required contraction remains unsatisfied".to_owned();
-                    summary.issue(phase.name(), Some(action.key.into()), true, message.clone());
+                    summary.issue(phase.name(), Some(action.key.into()), true, &message, diagnostics);
                     ("failed", Some(message))
                 }
                 Ok(satisfied) => {
@@ -381,7 +424,8 @@ impl<'a> Schedule<'a> {
                             phase.name(),
                             Some(action.key.into()),
                             false,
-                            message.clone(),
+                            &message,
+                            diagnostics,
                         );
                         ("deferred", Some(message))
                     }
@@ -395,12 +439,13 @@ impl<'a> Schedule<'a> {
                         ))
                     })?;
                     all_satisfied = false;
-                    let message = error.to_string();
+                    let message = diagnostics.sanitize(&error.to_string());
                     summary.issue(
                         phase.name(),
                         Some(action.key.into()),
                         action.required,
-                        message.clone(),
+                        &message,
+                        diagnostics,
                     );
                     ("failed", Some(message))
                 }
@@ -485,18 +530,17 @@ pub(super) fn ordered_reconcilers(
 pub(super) async fn run_reconcilers(
     connection: &mut PgConnection,
     reconcilers: &[&ModuleReconciler],
+    mut failed: BTreeSet<&str>,
     summary: &mut ResultSummary,
+    diagnostics: DiagnosticPolicy<'_>,
 ) -> Result<(), DbAdminError> {
-    let mut failed = BTreeSet::new();
     for reconciler in reconcilers {
-        let outcome = if reconciler
+        let outcome = if let Some(dependency) = reconciler
             .depends_on
             .iter()
-            .any(|dependency| failed.contains(dependency))
+            .find(|dependency| failed.contains(**dependency))
         {
-            Err(DbAdminError::Message(
-                "A required reconciler dependency did not complete",
-            ))
+            Err(DbAdminError::Plan(format!("Dependency {dependency} did not complete")))
         } else {
             let mut isolated = connection.begin().await?;
             match (reconciler.apply)(&mut isolated).await {
@@ -519,7 +563,8 @@ pub(super) async fn run_reconcilers(
                 "reconciler",
                 Some(reconciler.key.into()),
                 reconciler.required,
-                error.to_string(),
+                &error.to_string(),
+                diagnostics,
             );
         }
     }

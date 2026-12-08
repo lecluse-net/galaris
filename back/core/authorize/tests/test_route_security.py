@@ -71,6 +71,8 @@ def test_public_route_allowlist_is_exact() -> None:
         ("core.user.router", "login"),
         ("core.user.router", "login_json"),
         ("core.user.router", "read_user_avatar"),
+        # Account activation requires a valid single-use invitation, covered in test_invitations.
+        ("core.user.router", "accept_user_invitation"),
         # Static ticket bootstrap exposes no repository data; POST requires a live scoped ticket.
         ("app.code.gateway", "launch_page"),
         # The active signed plugin serves static browser code. Document access is checked separately.
@@ -160,8 +162,17 @@ def test_broad_user_route_allowlist_is_exact() -> None:
         ("app.llm.personal_router", "get_preferences"),
         ("app.llm.personal_router", "put_preferences"),
         ("app.llm.personal_router", "get_options"),
+        ("app.llm.personal_router", "get_native_voices"),
         ("app.llm.personal_router", "transcribe"),
         ("app.llm.personal_router", "speech"),
+        # An active browser session is required. Ownership, privileges and live team
+        # management scope are separately enforced and exercised in test_inference_budget.
+        ("app.llm.budget_router", "my_budget"),
+        ("app.llm.budget_router", "managed_budgets"),
+        ("app.llm.budget_router", "set_policy"),
+        ("app.llm.budget_router", "request_credit"),
+        ("app.llm.budget_router", "grant_credit"),
+        ("app.llm.budget_router", "review_request"),
         ("core.user.router", "keep_alive"),
         ("core.user.router", "read_users_me"),
         # Personal acknowledgements, scoped by the authenticated user (HTTP isolation tests).
@@ -174,13 +185,13 @@ def test_broad_user_route_allowlist_is_exact() -> None:
         ("core.user.router", "list_my_tokens"),
         ("core.user.router", "create_my_token"),
         ("core.user.router", "update_my_token"),
-            ("core.user.router", "delete_my_token"),
-            ("core.user.router", "read_mfa_status"),
-            ("core.user.router", "setup_mfa"),
-            ("core.user.router", "confirm_mfa"),
-            ("core.user.router", "disable_mfa"),
-            ("core.user.router", "regenerate_mfa_recovery_codes"),
-            ("core.authorize.router", "get_my_privileges"),
+        ("core.user.router", "delete_my_token"),
+        ("core.user.router", "read_mfa_status"),
+        ("core.user.router", "setup_mfa"),
+        ("core.user.router", "confirm_mfa"),
+        ("core.user.router", "disable_mfa"),
+        ("core.user.router", "regenerate_mfa_recovery_codes"),
+        ("core.authorize.router", "get_my_privileges"),
         ("core.authorize.router", "switch_role"),
         ("core.authorize.router", "set_default_assignment"),
         ("app.onboarding.router", "get_onboarding_overview"),

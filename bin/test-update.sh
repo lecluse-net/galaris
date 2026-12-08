@@ -65,6 +65,12 @@ case " $* " in
         [[ "${UPDATE_TEST_FAILURE:-}" != documentation_revision ]] || exit 1
         printf '%064d\n' 1 ;;
     *" app.documentation refresh "*) [[ "${UPDATE_TEST_FAILURE:-}" != documentation ]] ;;
+    *" galaris-backend documentation refresh "*)
+        if [[ "${UPDATE_TEST_FAILURE:-}" == rust_documentation ]]; then
+            echo 'The running documentation differs from the prepared sources.' >&2
+            exit 27
+        fi
+        ;;
     *" app.documentation check "*) [[ "${UPDATE_TEST_FAILURE:-}" != documentation_sources ]] ;;
     *" code_editor_update "*) [[ "${UPDATE_TEST_FAILURE:-}" != editors ]] ;;
     *" config --services "*)
@@ -126,6 +132,13 @@ case " $* " in
     *" down "*) [[ "${UPDATE_TEST_FAILURE:-}" != down ]] ;;
     *"chown app:app /data"*) [[ "${UPDATE_TEST_FAILURE:-}" != data_permissions ]] ;;
     *" rm --stop --force backend frontend "*) [[ "${UPDATE_TEST_FAILURE:-}" != reset ]] ;;
+    *" backend dbadmin synchronize "*)
+        if [[ "${UPDATE_TEST_FAILURE:-}" == rust_schema ]]; then
+            echo 'Synthetic Rust DbAdmin stderr: PostgreSQL conversion refused (SQLSTATE XX000)' >&2
+            echo '  at core/dbadmin/mod.rs:345 token=synthetic-rust-secret' >&2
+            exit 19
+        fi
+        ;;
     *" up -d --no-build "*) [[ "${UPDATE_TEST_FAILURE:-}" != readiness && "${UPDATE_TEST_FAILURE:-}" != start ]] ;;
     *" --wait "*)
         if [[ "${UPDATE_TEST_FAILURE:-}" == readiness ]]; then
@@ -252,6 +265,61 @@ for app_mode in dev prod; do
     done
 done
 unset UPDATE_TEST_FAILURE
+
+# The Rust update migrates once using the built candidate, while both application
+# containers are stopped. DbAdmin's stderr and exit code survive one-off cleanup.
+for app_mode in dev prod; do
+    run_update APP_ENV="$app_mode" BACK_MODE=rust
+    if [[ $app_mode == dev ]]; then
+        grep -q -- '-f compose.dev.yaml -f compose.rust.yaml -f compose.rust-dev.yaml .*up -d' "$UPDATE_TEST_LOG"
+    elif grep -q 'compose.rust-dev.yaml' "$UPDATE_TEST_LOG"; then
+        echo 'FAIL: production Rust used the development documentation binds' >&2
+        exit 1
+    fi
+    awk '
+        / build( --pull)?$/ { build = NR }
+        / rm --stop --force backend frontend$/ { reset = NR }
+        / run .* backend dbadmin synchronize$/ { schema = NR; count++ }
+        / up -d .*--wait / { ready = NR }
+        /exec -T backend galaris-backend documentation refresh --expected-revision/ { refresh = NR }
+        END { exit !(build && reset > build && schema > reset && ready > schema && count == 1 && refresh > ready) }
+    ' "$UPDATE_TEST_LOG"
+    expected=$(printf '%064d\n' 1)
+    grep -q "exec -T backend galaris-backend documentation refresh --expected-revision $expected$" "$UPDATE_TEST_LOG"
+    if grep -Eq 'exec -T backend python -m (app.documentation|code_editor_update)' "$UPDATE_TEST_LOG"; then
+        echo 'FAIL: Rust update fell back to Python for runtime documentation or editor maintenance' >&2
+        exit 1
+    fi
+    if UPDATE_TEST_FAILURE=rust_schema run_update APP_ENV="$app_mode" BACK_MODE=rust; then
+        echo 'FAIL: Rust update proceeded without schema convergence' >&2
+        exit 1
+    fi
+    journal=$(sed -n 's/^Update journal: //p' "$case_dir/output.log")
+    grep -q 'stage=rust-schema status=command-completed exit_code=19 command=rust-dbadmin-synchronize$' "$case_dir/$journal"
+    grep -q 'stage=rust-schema status=failed exit_code=19$' "$case_dir/$journal"
+    grep -q 'PostgreSQL conversion refused (SQLSTATE XX000)' "$case_dir/$journal"
+    grep -q 'at core/dbadmin/mod.rs:345 token=\*\*\*' "$case_dir/$journal"
+    if grep -Eq ' up -d .*--wait|documentation refresh' "$UPDATE_TEST_LOG" ||
+        grep -Eq 'Update complete|synthetic-rust-secret' "$case_dir/output.log" "$case_dir/$journal"; then
+        echo 'FAIL: Rust readiness ran before schema convergence, or diagnostics leaked a secret' >&2
+        exit 1
+    fi
+    if UPDATE_TEST_FAILURE=rust_documentation run_update APP_ENV="$app_mode" BACK_MODE=rust; then
+        echo 'FAIL: Rust update ignored a mismatched documentation revision' >&2
+        exit 1
+    fi
+    journal=$(sed -n 's/^Update journal: //p' "$case_dir/output.log")
+    grep -q 'stage=documentation status=command-completed exit_code=27 command=documentation-refresh$' "$case_dir/$journal"
+    grep -q 'stage=documentation status=failed exit_code=27$' "$case_dir/$journal"
+    grep -q 'The running documentation differs from the prepared sources.' "$case_dir/$journal"
+    ! grep -q 'Update complete' "$case_dir/output.log"
+    if UPDATE_TEST_FAILURE=documentation_revision run_update APP_ENV="$app_mode" BACK_MODE=rust; then
+        echo 'FAIL: Rust update ignored a failed prepared revision check' >&2
+        exit 1
+    fi
+    ! grep -q 'galaris-backend documentation refresh' "$UPDATE_TEST_LOG"
+done
+echo 'PASS: Rust update orders schema, readiness and exact documentation refresh and retains failures'
 
 # Preserve the first error, every later error and stderr, even beyond the old
 # 200-line tail. A secondary collection failure must retain the readiness exit.
@@ -398,14 +466,20 @@ done
 echo 'PASS: prepared releases maintain external editors after readiness and propagate failure'
 
 # The documentation-only workflow never recreates services or grants new capabilities.
-: > "$UPDATE_TEST_LOG"
-env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" docs-update APP_ENV=dev \
-    WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
-grep -q 'app.documentation refresh --expected-revision' "$UPDATE_TEST_LOG"
-if grep -Eq ' (up|stop|rm|restart)( |$)' "$UPDATE_TEST_LOG"; then
-    echo 'FAIL: documentation refresh disrupted application services' >&2
-    exit 1
-fi
+for backend_mode in python rust; do
+    : > "$UPDATE_TEST_LOG"
+    env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" docs-update APP_ENV=dev \
+        BACK_MODE="$backend_mode" WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
+    if [[ "$backend_mode" == python ]]; then
+        grep -q 'exec -T backend python -m app.documentation refresh --expected-revision' "$UPDATE_TEST_LOG"
+    else
+        grep -q 'exec -T backend galaris-backend documentation refresh --expected-revision' "$UPDATE_TEST_LOG"
+    fi
+    if grep -Eq ' (up|stop|rm|restart)( |$)' "$UPDATE_TEST_LOG"; then
+        echo 'FAIL: documentation refresh disrupted application services' >&2
+        exit 1
+    fi
+done
 for app_mode in prod test ''; do
     : > "$UPDATE_TEST_LOG"
     if env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" docs-update APP_ENV="$app_mode" \
@@ -556,13 +630,13 @@ for transition in ':rust' 'rust:python' 'rust:rust'; do
         grep -q ' rm --stop --force backend frontend$' "$UPDATE_TEST_LOG"
     fi
     if [[ "$requested" == rust ]]; then
-        grep -q -- '-f compose.dev.yaml -f compose.rust.yaml .*up -d' "$UPDATE_TEST_LOG"
+        grep -q -- '-f compose.dev.yaml -f compose.rust.yaml -f compose.rust-dev.yaml .*up -d' "$UPDATE_TEST_LOG"
         if grep -Eq 'chown app:app /data|app.documentation refresh|code_editor_update' "$UPDATE_TEST_LOG"; then
             echo 'FAIL: the Rust update ran Python maintenance hooks' >&2
             exit 1
         fi
     else
-        if grep -q 'compose.rust.yaml' "$UPDATE_TEST_LOG"; then
+        if grep -Eq 'compose\.rust(-dev)?\.yaml' "$UPDATE_TEST_LOG"; then
             echo 'FAIL: the Python update selected the Rust override' >&2
             exit 1
         fi

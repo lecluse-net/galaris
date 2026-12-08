@@ -13,6 +13,7 @@ pub use archive::{ArchiveLegacy, LegacyShape};
 #[derive(Clone, Copy)]
 pub enum SchemaProjection {
     RenameAliases(Aliases),
+    RenameOwned(RenameOwned),
     RetireUnique(RetireUnique),
     ArchiveLegacy(ArchiveLegacy),
 }
@@ -21,9 +22,103 @@ impl SchemaProjection {
     pub(super) async fn apply(self, connection: &mut PgConnection) -> Result<bool, DbAdminError> {
         match self {
             Self::RenameAliases(aliases) => aliases.apply(connection).await,
+            Self::RenameOwned(rename) => rename.apply(connection).await,
             Self::RetireUnique(unique) => unique.apply(connection).await,
             Self::ArchiveLegacy(archive) => archive.apply(connection).await,
         }
+    }
+}
+
+/// A domain rename scoped to explicitly owned tables and columns. PostgreSQL
+/// preserves object identities and dependent foreign keys during the rename.
+#[derive(Clone, Copy)]
+pub struct RenameOwned {
+    pub tables: &'static [(&'static str, &'static str)],
+    pub columns: &'static [(&'static str, &'static str, &'static str)],
+    pub indexes: &'static [(&'static str, &'static str, &'static str)],
+    pub enum_name: (&'static str, &'static str),
+}
+
+impl RenameOwned {
+    pub async fn complete(self, connection: &mut PgConnection) -> Result<bool, DbAdminError> {
+        for &(from, _) in self.tables {
+            if relation_kind(connection, from).await?.is_some() {
+                return Ok(false);
+            }
+        }
+        let columns = Self::columns(connection).await?;
+        let indexes = Self::indexes(connection).await?;
+        Ok(!self.columns.iter().any(|&(table, from, _)| {
+            columns.contains(&(table.to_owned(), from.to_owned()))
+        }) && !self.indexes.iter().any(|&(table, from, _)| {
+            indexes.contains(&(table.to_owned(), from.to_owned()))
+        }) && Self::enum_labels(connection, self.enum_name.0).await?.is_none())
+    }
+
+    async fn columns(connection: &mut PgConnection) -> Result<std::collections::BTreeSet<(String, String)>, DbAdminError> {
+        let rows: Vec<_> = sqlx::query_as(
+            "SELECT table_name::text, column_name::text FROM information_schema.columns WHERE table_schema='public'",
+        ).fetch_all(connection).await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    async fn indexes(connection: &mut PgConnection) -> Result<std::collections::BTreeSet<(String, String)>, DbAdminError> {
+        let rows: Vec<_> = sqlx::query_as(
+            "SELECT tablename::text, indexname::text FROM pg_indexes WHERE schemaname='public'",
+        ).fetch_all(connection).await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    async fn enum_labels(connection: &mut PgConnection, name: &str) -> Result<Option<Vec<String>>, DbAdminError> {
+        Ok(sqlx::query_scalar(
+            "SELECT ARRAY(SELECT enumlabel::text FROM pg_enum WHERE enumtypid=t.oid ORDER BY enumsortorder)
+             FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+             WHERE n.nspname='public' AND t.typname=$1 AND t.typtype='e'",
+        ).bind(name).fetch_optional(connection).await?)
+    }
+
+    pub async fn apply(self, connection: &mut PgConnection) -> Result<bool, DbAdminError> {
+        let mut changed = false;
+        for &(from, to) in self.tables {
+            if relation_kind(connection, from).await?.is_none() {
+                continue;
+            }
+            sqlx::query(&format!("ALTER TABLE {} RENAME TO {}", qualified("public", from), ident(to)))
+                .execute(&mut *connection).await?;
+            changed = true;
+        }
+        let columns = Self::columns(connection).await?;
+        for &(table, from, to) in self.columns {
+            if columns.contains(&(table.to_owned(), from.to_owned())) {
+                sqlx::query(&format!("ALTER TABLE {} RENAME COLUMN {} TO {}",
+                    qualified("public", table), ident(from), ident(to)))
+                    .execute(&mut *connection).await?;
+                changed = true;
+            }
+        }
+        let indexes = Self::indexes(connection).await?;
+        for &(table, from, to) in self.indexes {
+            if indexes.contains(&(table.to_owned(), from.to_owned())) {
+                sqlx::query(&format!("ALTER INDEX {} RENAME TO {}", qualified("public", from), ident(to)))
+                    .execute(&mut *connection).await?;
+                changed = true;
+            }
+        }
+        let (from, to) = self.enum_name;
+        if let Some(labels) = Self::enum_labels(connection, from).await? {
+            if let Some(existing) = Self::enum_labels(connection, to).await? {
+                if labels != existing {
+                    return Err(DbAdminError::Plan(format!("Existing {from} and {to} have different enum labels")));
+                }
+                // A previous attempt can leave an unused destination type.
+                sqlx::query(&format!("DROP TYPE {} RESTRICT", qualified("public", to)))
+                    .execute(&mut *connection).await?;
+            }
+            sqlx::query(&format!("ALTER TYPE {} RENAME TO {}", qualified("public", from), ident(to)))
+                .execute(connection).await?;
+            changed = true;
+        }
+        Ok(changed)
     }
 }
 

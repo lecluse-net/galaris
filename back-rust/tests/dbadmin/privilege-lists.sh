@@ -8,7 +8,7 @@ test_default_privilege_lists() {
         FROM public.privilege_list_defaults d JOIN public.privilege_lists l
           ON l.display_name=l.translation_key
           AND l.translation_key='authorize.privilegeLists.defaults.' || d.code
-        WHERE d.initialized_at IS NOT NULL")" = 'administration,agentsTeams,discussion,documentsDatasets,filesDream,functionalSettings,goals,lab,mailCalendars,memoryTopics,plugins,processes,servicesSkills,tasksExecution,usersAccess'
+        WHERE d.initialized_at IS NOT NULL")" = 'administration,agentsTeams,discussion,documentsDatasets,filesDream,functionalSettings,goals,lab,mailCalendars,memoryTopics,plugins,processes,servicesSkills,usersAccess,workItemsExecution'
     test "$(database -c "
         SELECT string_agg(p.code || ':' || d.code, ',' ORDER BY p.code)
         FROM public.privileges p JOIN public.privilege_lists l ON l.id=p.privilege_list_id

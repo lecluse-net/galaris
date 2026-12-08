@@ -23606,6 +23606,7 @@
           "front/app/chat/components/DocumentConversationPanel.vue",
           "front/app/chat/components/MessageResourcePreviews.vue",
           "front/app/chat/components/MessageTimeline.vue",
+          "front/app/chat/messageDirectives.ts",
           "front/app/chat/pages/index.vue",
           "front/app/chat/services/chatService.ts",
           "front/app/chat/stores/chat.ts",
@@ -25204,7 +25205,7 @@
           "front/app/task/components/TaskBudget.vue",
           "front/app/task/components/TaskCosts.vue",
           "front/app/task/components/TaskDetail.vue",
-          "front/app/task/richContent.ts",
+          "front/app/task/resourceUri.ts",
           "front/app/task/services/taskService.ts"
         ],
         "source": "app/task",
@@ -25536,7 +25537,8 @@
           "front/core/authorize/services/authorize.service.ts",
           "front/core/authorize/services/privilege.service.ts",
           "front/core/authorize/stores/authorizeCatalogueStore.ts",
-          "front/core/authorize/stores/authorizeStore.ts"
+          "front/core/authorize/stores/authorizeStore.ts",
+          "front/core/authorize/stores/privilegeStore.ts"
         ],
         "source": "core/authorize",
         "target": "core/api"

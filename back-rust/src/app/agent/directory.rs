@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
 use super::contracts::InferenceError;
 
@@ -256,6 +256,27 @@ fn valid_cursor(page: &AgentPage) -> bool {
     } else {
         page.next_offset.is_none()
     }
+}
+
+/// The caller plus non-deleted agents sharing an active team. Resolve this on
+/// each delegated operation, never from a previous list or a cached identity.
+pub(crate) async fn active_team_agent_ids(
+    db: &mut PgConnection,
+    caller: i32,
+) -> Result<Vec<i32>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT agent.id FROM public.agents agent WHERE agent.deleted_at IS NULL AND (
+            agent.id=$1 OR EXISTS (
+                SELECT FROM public.agent_teams mine
+                JOIN public.agent_groups team ON team.id=mine.team_id AND team.deleted_at IS NULL
+                JOIN public.agent_teams peer ON peer.team_id=mine.team_id AND peer.agent_id=agent.id
+                WHERE mine.agent_id=$1
+            )
+         ) ORDER BY agent.id",
+    )
+    .bind(caller)
+    .fetch_all(db)
+    .await
 }
 
 #[cfg(test)]

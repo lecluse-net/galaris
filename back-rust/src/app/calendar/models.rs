@@ -355,7 +355,7 @@ const CALENDAR_TRIGGERS: Model = Model {
         C::required("event_uid", "varchar(255)"),
         C::required("occurrence_at", "timestamptz"),
         C::required("max_lateness_minutes", "integer").default("'60'"),
-        C::optional("task_id", "uuid"),
+        C::optional("work_id", "uuid"),
         C::optional("process_run_id", "uuid"),
         C::required("status", "varchar(16)").default("'scheduled'"),
         C::optional("error_message", "varchar(500)"),
@@ -375,7 +375,7 @@ const CALENDAR_TRIGGERS: Model = Model {
         "FOREIGN KEY (calendar_id) REFERENCES calendar_feeds (id)",
         "FOREIGN KEY (event_id) REFERENCES calendar_events (id)",
         "FOREIGN KEY (process_run_id) REFERENCES process_runs (id) ON DELETE SET NULL",
-        "FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
     ],
     indexes: &[
         I::new(

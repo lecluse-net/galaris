@@ -1,7 +1,31 @@
 use crate::modules::Module;
 
+mod agenda;
+mod cadence;
+mod calendar;
+mod categories;
+mod commands;
+mod cycles;
+mod forced_work;
+mod judgement;
+mod manual_run;
 mod models;
 mod privileges;
+mod read;
+mod referrers;
+mod retrospective;
+mod router;
+mod terminal;
+mod windows;
+
+pub(crate) use forced_work::close_cycle_after_forced_work;
+pub(crate) use judgement::{
+    SOURCE_KIND as TRACKING_SOURCE_KIND, authorize_tracking_call, authorize_tracking_call_in,
+    tracking_scope,
+};
+pub(crate) use manual_run::serve_manual_runs;
+pub(crate) use retrospective::ensure_weekly_retrospective;
+pub(crate) use router::routes;
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

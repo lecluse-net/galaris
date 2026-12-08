@@ -1,4 +1,7 @@
-const TASK_RESOURCE_PREFIX = 'galaris://task/'
+import { usesNativeWork } from '@/core/api'
+
+export const taskResourceKind = usesNativeWork ? 'work' : 'task'
+const TASK_RESOURCE_PREFIX = `galaris://${taskResourceKind}/`
 
 /** Return the canonical, copyable resource reference for a Task. */
 export function taskResourceUri(taskId: string): string {

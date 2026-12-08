@@ -190,6 +190,29 @@ impl EffectJournal {
         self.effects.iter().map(|record| record.call.operation_id)
     }
 
+    pub(crate) fn calls(&self) -> impl ExactSizeIterator<Item = &EffectCall> {
+        self.effects.iter().map(|record| &record.call)
+    }
+
+    pub(super) fn run_id(&self) -> Uuid {
+        self.run_id
+    }
+
+    pub(super) fn awaiting_authorization(&self) -> bool {
+        self.effects
+            .iter()
+            .any(|record| matches!(record.state, EffectStatus::WaitingForAuthorization { .. }))
+    }
+
+    pub(super) fn settled(&self) -> bool {
+        self.effects.iter().all(|record| {
+            matches!(
+                record.state,
+                EffectStatus::Completed { .. } | EffectStatus::Rejected { .. }
+            )
+        })
+    }
+
     pub(crate) fn recovery(&self, call: &EffectCall) -> Result<Recovery<'_>, EffectError> {
         let Some(index) = self.position(call)? else {
             return Ok(Recovery::Prepare);

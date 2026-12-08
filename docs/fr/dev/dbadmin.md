@@ -548,9 +548,29 @@ les modèles Rust des modules activés. Le moteur compare les catalogues Postgre
 préserve les tables hors catalogue. Les commandes ci-dessous s’exécutent dans le
 conteneur Rust sous la forme `galaris-backend dbadmin COMMANDE`.
 
+Avec `BACK_MODE=rust`, `make update` applique ce même DbAdmin, sans Atlas, après
+l’arrêt de l’ancien backend et de son frontend. Le nouveau frontend et le serveur
+Rust ne démarrent que si la synchronisation du candidat réussit. La sonde de santé
+vérifie ensuite la connectivité PostgreSQL. Une fois le serveur disponible, le CLI
+Rust vérifie que les guides embarqués correspondent à la révision préparée et
+actualise leur index. Une divergence laisse l’index précédent intact et la mise à
+jour échoue. Un échec de synchronisation laisse les services applicatifs arrêtés
+et conserve les diagnostics assainis dans `artifacts/updates/`. Une synchronisation
+réussie ne valide pas à elle seule la parité du catalogue ni des API.
+
+Avant une bascule expérimentale depuis Python, conservez une sauvegarde validée, les
+réglages de chiffrement correspondants et le stockage de fichiers d’origine.
+En cas de retour, restaurez la sauvegarde et le montage correspondant avant de
+relancer Python. Ne pointez pas un ancien binaire sur le schéma déjà migré,
+notamment après le renommage Task → Work. Pour exercer la recette de
+mise à jour et de récupération sur un PostgreSQL jetable, utilisez
+`make tests-rust-deployment RUST_DBADMIN_LEGACY_IMAGE=<image-python-locale> RUST_DEPLOYMENT_TEST_IMAGE=<image-rust-locale>`.
+Cette recette réutilise deux images locales exactes et un frontend de test. Elle ne
+qualifie pas le proxy ni les données de fichiers.
+
 `synchronize --dry-run` calcule le plan sur le catalogue projeté par les
 modules. Pour la montée depuis Python 0.3.1, il simule les préparations des
-Services, des connexions et des agendas dans une transaction annulée. La
+Services, des connexions, des agendas et du domaine Work dans une transaction annulée. La
 sortie `schema_projections` indique les préparations simulées. Les actions
 métier, la fusion des données et la mise à jour du journal appartiennent à
 l’application réelle. Un agenda dont les données bloquent la migration peut
@@ -558,6 +578,11 @@ donc passer la prévisualisation de structure. Si le rôle PostgreSQL peut modif
 `event_triggers`, DbAdmin désactive les triggers d’événements pour la simulation.
 Sinon, un trigger DDL actif entraîne un refus.
 Les verrous pris pour la simulation sont libérés à l’annulation de la transaction.
+
+Le renommage Work conserve les identifiants PostgreSQL des tables, des index renommés
+et de l’énumération d’état. La synchronisation réelle adapte les références structurées et
+les privilèges installés. Si le nom cible est déjà occupé, DbAdmin arrête la mise à niveau
+sans fusionner les tables. Voir la [décision Work](../../../project/decisions/0336-work-domain.md).
 
 Le registre `back-rust/src/modules.rs` reprend les modules déclarés côté Python.
 Chaque module déclare ses tables, ses ENUM et ses codes de privilèges lorsqu’il
@@ -1471,4 +1496,11 @@ d’intégration sur le backend Rust et un PostgreSQL jetable, sans frontend. Av
 `RUST_DBADMIN_LEGACY_IMAGE` défini sur une image Python locale, la suite crée aussi
 une base avec cette image, prévisualise la montée si elle retrouve le catalogue
 historique des Services, puis synchronise deux fois avec Rust. Elle contrôle le
-catalogue après prévisualisation ainsi que les réglages et la clé de signature.
+catalogue après prévisualisation et après le rejeu, la contention sur le verrou
+partagé avec Python, les réglages, la clé de signature et la conservation d’un
+Travail avec sa tentative et son bail.
+Pour rejouer uniquement cette montée, lancer
+`make tests-rust-upgrade RUST_DBADMIN_LEGACY_IMAGE=<image-python-locale>`.
+Cette cible exige une image Python existante, la sélectionne par son identité
+immuable et exécute les deux binaires sur un réseau Docker interne. Elle qualifie
+la convergence de DbAdmin, sans remplacer le parcours `make update`.

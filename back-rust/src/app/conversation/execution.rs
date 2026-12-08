@@ -12,6 +12,7 @@ use crate::{
             contracts::{AIResult, InferenceError, InferenceOrigin, InferenceRequest, Output},
             inference::InferenceFacade,
         },
+        incident::{ConversationRecovery, mark_conversation_recovered},
         llm::{
             embedded_limit::{self, LimitError},
             profile_selection::{FallbackModel, resolve_chat_fallback_in},
@@ -27,12 +28,13 @@ use super::inference::{
     authorize_deep, authorize_deep_terminal, authorize_native_round_subscription, authorize_round,
     authorize_round_terminal,
 };
-use super::{image_input, task_command::worker as task_preparation};
+use super::{image_input, work_command::worker as work_preparation};
 
 mod claude;
 pub(super) mod claude_history;
 mod claude_queue;
 mod deep_stream;
+mod incident;
 mod recovery;
 pub(crate) use claude_queue::{enqueue_claude_deep, serve_claude_deep};
 
@@ -576,9 +578,9 @@ pub(crate) async fn project_terminal(
     };
     if request["purpose"]
         .as_str()
-        .is_some_and(task_preparation::is_preparation_purpose)
+        .is_some_and(work_preparation::is_preparation_purpose)
     {
-        task_preparation::project_terminal_in(
+        work_preparation::project_terminal_in(
             &mut transaction,
             store,
             inference_id,
@@ -635,6 +637,7 @@ pub(crate) async fn project_terminal(
                 state,
                 &result,
                 encryption,
+                attempt_id,
                 completed_at,
             )
             .await?
@@ -667,7 +670,7 @@ pub(crate) async fn recover_terminal(
                AND NOT r.effect_started AND r.delivery_state = 'PENDING'
                AND (r.control_action IS NULL AND t.completed_at < r.lease_expires_at
                     OR r.control_action IN ('stop','pause') AND a.worker_id = $1
-                    OR a.worker_id = $2 AND i.request->>'purpose'='conversation.task_objective')
+                    OR a.worker_id = $2 AND i.request->>'purpose'='conversation.work_objective')
              UNION ALL
              SELECT i.id, d.lease_until AS expires
              FROM public.llm_inferences i
@@ -680,7 +683,7 @@ pub(crate) async fn recover_terminal(
          ) candidates ORDER BY expires, id",
     )
     .bind(NATIVE_TEXT_WORKER)
-    .bind(task_preparation::WORKER)
+    .bind(work_preparation::WORKER)
     .fetch_all(pool)
     .await
     .map_err(|_| InferenceError::Storage)?;
@@ -1014,6 +1017,13 @@ async fn project_round(
             .execute(&mut **transaction)
             .await
             .map_err(|_| InferenceError::Storage)?;
+            mark_conversation_recovered(
+                transaction,
+                ConversationRecovery::Round(round.round_id),
+                round.agent_id,
+                completed_at,
+            )
+            .await;
             reply.map_or(Projection::Recorded, Projection::Delivered)
         }
         InferenceState::Stopped | InferenceState::Interrupted => {
@@ -1161,19 +1171,19 @@ async fn finish_round(
     error: Option<&str>,
     finished: bool,
 ) -> Result<(), InferenceError> {
-    let updated = sqlx::query(
+    let updated = sqlx::query_scalar::<_, Uuid>(
         "UPDATE public.conversation_rounds SET status = $3, delivery_state = $4, execution_result = $5,
              last_error = $6, finished_at = CASE WHEN $7 THEN clock_timestamp() END,
              effect_started = effect_started OR $4 = 'DELIVERED',
              effect_started_at = CASE WHEN $4 = 'DELIVERED' THEN coalesce(effect_started_at, clock_timestamp())
                                       ELSE effect_started_at END,
              lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL
-         WHERE id = $1 AND lease_token = $2",
+         WHERE id = $1 AND lease_token = $2 RETURNING room_id",
     ).bind(round.round_id).bind(round.lease_token).bind(status).bind(delivery).bind(outcome).bind(error)
-     .bind(finished).execute(&mut **transaction).await.map_err(|_| InferenceError::Storage)?;
-    if updated.rows_affected() != 1 {
+     .bind(finished).fetch_optional(&mut **transaction).await.map_err(|_| InferenceError::Storage)?;
+    let Some(room) = updated else {
         return Err(InferenceError::Forbidden);
-    }
+    };
     let updated = sqlx::query(
         "UPDATE public.conversation_round_attempts SET status = $3, error = $4, finished_at = clock_timestamp()
          WHERE id = $1 AND lease_token = $2 AND status = 'CLAIMED'",
@@ -1182,6 +1192,9 @@ async fn finish_round(
     if updated.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
+    super::activity::notify(transaction, room, round.round_id)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
     Ok(())
 }
 
@@ -1193,6 +1206,7 @@ async fn project_deep(
     state: InferenceState,
     result: &AIResult,
     encryption: Option<&Encryption>,
+    attempt_id: Uuid,
     completed_at: DateTime<Utc>,
 ) -> Result<Projection, InferenceError> {
     let Some(room_id): Option<Uuid> = sqlx::query_scalar(
@@ -1392,6 +1406,17 @@ async fn project_deep(
             outcome == "completed",
         )
         .await?;
+    }
+    if outcome == "completed" {
+        mark_conversation_recovered(
+            transaction,
+            ConversationRecovery::Deep(deep.submission_id),
+            deep.agent_id,
+            completed_at,
+        )
+        .await;
+    } else if outcome == "failed" {
+        incident::capture_deep_failure(transaction, deep, result, attempt_id, completed_at).await;
     }
     Ok(reply.map_or(Projection::Recorded, Projection::Delivered))
 }

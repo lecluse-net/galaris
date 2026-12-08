@@ -114,6 +114,84 @@ impl History {
     }
 }
 
+pub(in crate::app::conversation) struct TextFork {
+    pub source_session: Uuid,
+    pub source_submission: Uuid,
+    pub cutoff: i64,
+    pub completed_copies: i64,
+    pub branch_session: Uuid,
+    pub branch_submission: Uuid,
+    pub agent_id: i32,
+    pub requester_id: i32,
+}
+
+/// A saved SDK transcript is optional. Only the exact selected completed turn
+/// can seed the fork, and only when its whole witnessed prefix was copied.
+pub(in crate::app::conversation) async fn seed_text_fork(
+    transaction: &mut Transaction<'_, Postgres>,
+    encryption: &Encryption,
+    fork: TextFork,
+) -> Result<(), InferenceError> {
+    let sealed: Option<String> = sqlx::query_scalar(
+        "SELECT d.encrypted_native_history FROM public.deep_submissions d
+         WHERE d.id=$1 AND d.session_id=$2 AND d.state='completed'
+           AND octet_length(d.encrypted_native_history) <= $3",
+    )
+    .bind(fork.source_submission)
+    .bind(fork.source_session)
+    .bind(MAX_SEALED_HISTORY as i64)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    let Some(sealed) = sealed else {
+        return Ok(());
+    };
+    let Ok(mut saved) = History::read(
+        encryption, &sealed, fork.source_session, fork.agent_id, fork.requester_id,
+    ) else {
+        return Ok(());
+    };
+    if saved.input.is_some() || saved.lease_token.is_some() || !saved.tool_turns.is_empty() {
+        return Ok(());
+    }
+    let Some((source_witness, source_count)) =
+        witness_at(transaction, fork.source_session, Some(fork.cutoff)).await?
+    else {
+        return Ok(());
+    };
+    if saved.witness != source_witness || source_count != fork.completed_copies {
+        return Ok(());
+    }
+    let Ok(Some(tape)) = saved.tape.fork_text_only() else {
+        return Ok(());
+    };
+    let Some((branch_witness, branch_count)) = witness_at(transaction, fork.branch_session, None).await?
+    else {
+        return Ok(());
+    };
+    if branch_count != source_count {
+        return Ok(());
+    }
+    saved.session_id = fork.branch_session;
+    saved.witness = branch_witness;
+    saved.tape = tape;
+    let sealed = saved.seal(encryption)?;
+    sqlx::query("UPDATE public.deep_sessions SET native_history=$2 WHERE id=$1")
+        .bind(fork.branch_session)
+        .bind(&sealed)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    sqlx::query("UPDATE public.deep_submissions SET encrypted_native_history=$2 WHERE id=$1 AND session_id=$3")
+        .bind(fork.branch_submission)
+        .bind(&sealed)
+        .bind(fork.branch_session)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(())
+}
+
 pub(super) struct CaptureContext {
     pub previous: Option<TextSession>,
     promotion: Option<PromotionContext>,
@@ -343,9 +421,20 @@ async fn witness(
     transaction: &mut Transaction<'_, Postgres>,
     session_id: Uuid,
 ) -> Result<Option<String>, InferenceError> {
+    Ok(witness_at(transaction, session_id, None).await?.map(|(hash, _)| hash))
+}
+
+async fn witness_at(
+    transaction: &mut Transaction<'_, Postgres>,
+    session_id: Uuid,
+    cutoff: Option<i64>,
+) -> Result<Option<(String, i64)>, InferenceError> {
     let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.deep_submissions WHERE session_id = $1 AND state = 'completed'",
-    ).bind(session_id).fetch_one(&mut **transaction).await.map_err(|_| InferenceError::Storage)?;
+        "SELECT count(*) FROM public.deep_submissions d
+         LEFT JOIN public.messenger_messages reply ON reply.id=d.response_message_id
+         WHERE d.session_id=$1 AND d.state='completed'
+           AND ($2::bigint IS NULL OR reply.journal_position <= $2)",
+    ).bind(session_id).bind(cutoff).fetch_one(&mut **transaction).await.map_err(|_| InferenceError::Storage)?;
     if count > MAX_TURNS as i64 {
         return Ok(None);
     }
@@ -361,13 +450,14 @@ async fn witness(
               AND reply.direction = 'outbound' AND reply.status = 'accepted' AND reply.deleted_at IS NULL
               AND reply.reply_to = input.remote_message_id AND octet_length(reply.text) <= 100000
          WHERE d.session_id = $1 AND d.state = 'completed'
-         ORDER BY input.journal_position LIMIT $2 FOR SHARE OF input, reply",
-    ).bind(session_id).bind(MAX_TURNS as i64).fetch_all(&mut **transaction)
+           AND ($2::bigint IS NULL OR reply.journal_position <= $2)
+         ORDER BY input.journal_position LIMIT $3 FOR SHARE OF input, reply",
+    ).bind(session_id).bind(cutoff).bind(MAX_TURNS as i64).fetch_all(&mut **transaction)
      .await.map_err(|_| InferenceError::Storage)?;
     if pairs.len() as i64 != count {
         return Ok(None);
     }
-    digest(&pairs).map(Some)
+    Ok(Some((digest(&pairs)?, count)))
 }
 
 fn digest(value: &impl Serialize) -> Result<String, InferenceError> {

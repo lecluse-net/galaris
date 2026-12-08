@@ -19,6 +19,7 @@ use crate::{
     core::params::crypto::Encryption,
 };
 
+use super::super::profile_selection::effective_goal_profile_id;
 use super::{
     AdmissionError, AdmittedModel, ConfiguredModel, ModelAccess, TokenPricing, budget,
     check_provider_capacity, provider_credential, storage_error,
@@ -39,9 +40,44 @@ pub(crate) struct DecisionProfileBinding {
     profile_fingerprint: String,
     primary: ModelBinding,
     text_fallback: Option<ModelBinding>,
+    #[serde(default, skip_serializing_if = "DecisionUsage::is_profile")]
+    usage: DecisionUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    goal_agent_id: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DecisionUsage {
+    #[default]
+    Profile,
+    WorkDispatch,
+    GoalTracking,
+}
+
+impl DecisionUsage {
+    fn is_profile(&self) -> bool {
+        *self == Self::Profile
+    }
 }
 
 impl DecisionProfileBinding {
+    pub(crate) fn is_direct_profile(&self) -> bool {
+        self.usage == DecisionUsage::Profile && self.goal_agent_id.is_none()
+    }
+
+    pub(crate) fn goal_agent_id(&self) -> Option<i32> {
+        if self.usage == DecisionUsage::GoalTracking && self.text_fallback.is_none() {
+            self.goal_agent_id.filter(|agent| *agent > 0)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn is_work_dispatch(&self) -> bool {
+        self.usage == DecisionUsage::WorkDispatch
+    }
+
     pub(crate) fn primary_llm_id(&self) -> i32 {
         self.primary.llm_id
     }
@@ -70,11 +106,21 @@ impl DecisionProfileBinding {
         if self.requester != requester || requester < 1 {
             return Err(InferenceError::Forbidden);
         }
-        let code = selector_profile(&self.selector)?;
-        let profile = read_profile(connection, code, lock)
-            .await
-            .map_err(storage_error)?
-            .ok_or(CHANGED_PROFILE)?;
+        let profile = if let Some(agent) = self.goal_agent_id() {
+            let selected = effective_goal_profile_id(connection, agent, lock)
+                .await
+                .map_err(storage_error)?
+                .ok_or(CHANGED_PROFILE)?;
+            read_goal_tracking_profile(connection, selected, lock).await
+        } else if self.is_work_dispatch() && self.goal_agent_id.is_none() {
+            read_work_dispatch_profile(connection, self.profile_id, lock).await
+        } else if self.is_direct_profile() {
+            read_profile(connection, selector_profile(&self.selector)?, lock).await
+        } else {
+            return Err(InferenceError::Forbidden);
+        }
+        .map_err(storage_error)?
+        .ok_or(CHANGED_PROFILE)?;
         if profile.id != self.profile_id
             || profile.fingerprint() != self.profile_fingerprint
             || profile.effort() != self.reasoning_effort
@@ -114,9 +160,20 @@ pub(crate) struct DecisionPermit {
     provider_type: String,
     model_name: String,
     credential_revision: Option<[u8; 32]>,
+    signed: Option<super::super::provider_signed::ProviderDeclaration>,
 }
 
 impl DecisionPermit {
+    pub(crate) async fn lock_signed_registry(
+        &self,
+        db: &mut PgConnection,
+    ) -> Result<(), sqlx::Error> {
+        if let Some(declaration) = &self.signed {
+            super::super::provider_signed::fence(db, &declaration.code).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn llm_id(&self) -> i32 {
         self.binding.llm_id
     }
@@ -217,7 +274,99 @@ pub(crate) async fn resolve_decision_profile(
         profile_fingerprint: profile.fingerprint(),
         primary: primary.binding(),
         text_fallback,
+        usage: DecisionUsage::Profile,
+        goal_agent_id: None,
     })
+}
+
+/// Freeze Work's dispatch profile inside the already-authorized admission. The
+/// ordinary text slot is a fallback only and never substitutes for admission
+/// of a configured, inaccessible Decision selection.
+pub(crate) async fn resolve_work_dispatch_decision_in(
+    connection: &mut PgConnection,
+    encryption: Option<&Encryption>,
+    profile_id: i32,
+    requester: i32,
+) -> Result<Option<(DecisionProfileBinding, String)>, InferenceError> {
+    let profile = read_work_dispatch_profile(connection, profile_id, true)
+        .await
+        .map_err(storage_error)?
+        .ok_or(InferenceError::ModelNotFound)?;
+    let Some(primary_id) = profile.decision_llm_id else {
+        return Ok(None);
+    };
+    check_requester(connection, requester, false).await?;
+    let primary = read_model(connection, primary_id, true)
+        .await
+        .map_err(storage_error)?
+        .ok_or(InferenceError::ModelNotFound)?;
+    primary.authorize(Leg::Primary, requester)?;
+    primary.decision_credential(encryption)?;
+    let text_fallback = if let Some(id) = profile.text_id() {
+        read_model(connection, id, true)
+            .await
+            .map_err(storage_error)?
+            .filter(|model| model.authorize(Leg::Text, requester).is_ok())
+            .map(|model| model.binding())
+    } else {
+        None
+    };
+    let model_code = primary.model.model_code.clone();
+    Ok(Some((
+        DecisionProfileBinding {
+            selector: format!("{}/decision/default", profile.code),
+            profile_id,
+            reasoning_effort: profile.effort(),
+            requester,
+            profile_fingerprint: profile.fingerprint(),
+            primary: primary.binding(),
+            text_fallback,
+            usage: DecisionUsage::WorkDispatch,
+            goal_agent_id: None,
+        },
+        model_code,
+    )))
+}
+
+/// Goal's source-owned route. Freeze only the specialized Decision slot of
+/// the effective profile, never a text fallback or its reasoning options.
+pub(crate) async fn resolve_goal_tracking_decision_in(
+    connection: &mut PgConnection,
+    encryption: Option<&Encryption>,
+    agent: i32,
+    requester: i32,
+) -> Result<Option<DecisionProfileBinding>, InferenceError> {
+    let Some(profile_id) = effective_goal_profile_id(connection, agent, true)
+        .await
+        .map_err(storage_error)?
+    else {
+        return Ok(None);
+    };
+    let profile = read_goal_tracking_profile(connection, profile_id, true)
+        .await
+        .map_err(storage_error)?
+        .ok_or(InferenceError::ModelNotFound)?;
+    let Some(primary_id) = profile.decision_llm_id else {
+        return Ok(None);
+    };
+    check_requester(connection, requester, false).await?;
+    let primary = read_model(connection, primary_id, true)
+        .await
+        .map_err(storage_error)?
+        .ok_or(InferenceError::ModelNotFound)?;
+    primary.authorize(Leg::Primary, requester)?;
+    primary.decision_credential(encryption)?;
+    Ok(Some(DecisionProfileBinding {
+        selector: format!("{}/decision/default", profile.code),
+        profile_id,
+        reasoning_effort: None,
+        requester,
+        profile_fingerprint: profile.fingerprint(),
+        primary: primary.binding(),
+        text_fallback: None,
+        usage: DecisionUsage::GoalTracking,
+        goal_agent_id: Some(agent),
+    }))
 }
 
 pub(crate) async fn admit_decision_primary(
@@ -250,9 +399,26 @@ pub(crate) async fn admit_decision_text(
     binding: &DecisionProfileBinding,
     requester: i32,
 ) -> Result<(AdmittedModel, DecisionPermit), InferenceError> {
+    if binding.usage == DecisionUsage::GoalTracking {
+        return Err(InferenceError::Forbidden);
+    }
     let selected = read_bound_model(pool, binding, requester, Leg::Text).await?;
-    let proof = selected.permit(binding, Leg::Text);
-    Ok((selected.model.build(encryption, None)?, proof))
+    let mut proof = selected.permit(binding, Leg::Text);
+    let signed = if selected.model.signed_code().is_some() {
+        selected
+            .model
+            .signed_declaration(&mut *pool.acquire().await.map_err(storage_error)?)
+            .await?
+    } else {
+        None
+    };
+    proof.signed.clone_from(&signed);
+    let model = if let Some(declaration) = signed {
+        selected.model.build_signed(encryption, declaration)?
+    } else {
+        selected.model.build(encryption, None)?
+    };
+    Ok((model, proof))
 }
 
 /// Recheck the frozen route and selected provider under the current journal
@@ -289,6 +455,12 @@ pub(crate) async fn lock_decision_admission(
         || selected.model.provider_type != proof.provider_type
         || selected.binding() != *expected
         || selected.credential_revision() != proof.credential_revision
+        || selected
+            .model
+            .signed_declaration(connection)
+            .await
+            .map_err(AdmissionError::Inference)?
+            != proof.signed
     {
         return Err(AdmissionError::Inference(CHANGED_MODEL));
     }
@@ -405,6 +577,42 @@ async fn read_profile(
         .await
 }
 
+async fn read_work_dispatch_profile(
+    connection: &mut PgConnection,
+    id: i32,
+    lock: bool,
+) -> Result<Option<ProfileRow>, sqlx::Error> {
+    let suffix = if lock { " FOR SHARE" } else { "" };
+    // Work's Python Decision wrapper falls back to DISPATCHER (low), never
+    // to the standalone Decision API's standard text slot.
+    let query = format!(
+        "SELECT id,code,decision_llm_id,text_low_llm_id AS text_standard_llm_id,
+        text_low_reasoning_effort AS text_standard_reasoning_effort,decision_fallback_policy
+        FROM llm_profiles WHERE id=$1{suffix}"
+    );
+    sqlx::query_as(&query)
+        .bind(id)
+        .fetch_optional(connection)
+        .await
+}
+
+async fn read_goal_tracking_profile(
+    connection: &mut PgConnection,
+    id: i32,
+    lock: bool,
+) -> Result<Option<ProfileRow>, sqlx::Error> {
+    let suffix = if lock { " FOR SHARE" } else { "" };
+    let query = format!(
+        "SELECT id,code,decision_llm_id,NULL::integer AS text_standard_llm_id,
+        NULL::text AS text_standard_reasoning_effort,'disabled'::text AS decision_fallback_policy
+        FROM public.llm_profiles WHERE id=$1{suffix}"
+    );
+    sqlx::query_as(&query)
+        .bind(id)
+        .fetch_optional(connection)
+        .await
+}
+
 #[derive(sqlx::FromRow)]
 struct DecisionModelRow {
     #[sqlx(flatten)]
@@ -492,6 +700,7 @@ impl DecisionModelRow {
             provider_type: self.model.provider_type.clone(),
             model_name: self.model.model_name.clone(),
             credential_revision: self.credential_revision(),
+            signed: None,
         }
     }
 }

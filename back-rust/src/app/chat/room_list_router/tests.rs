@@ -21,7 +21,7 @@ pub(in crate::app::chat) async fn assert_listing(
     let legacy = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type,updated_at)
-         SELECT $1,connection_id,$1::uuid::text,'Canonical historical label','direct','text',
+         SELECT $1,connection_id,$1::uuid::text,'Canonical historical label','group','text',
                 clock_timestamp()-interval '10 years' FROM messenger_rooms WHERE id=$2",
     )
     .bind(legacy)
@@ -91,6 +91,89 @@ pub(in crate::app::chat) async fn assert_listing(
     assert_eq!(entries[0]["last_message"], selected["last_message"]);
     assert_eq!(entries[1]["id"], json!(legacy));
     assert_eq!(entries[1]["label"], "Private legacy label");
+    assert_eq!(entries[1]["writable"], false);
+
+    let participant_user: i32 = sqlx::query_scalar(
+        "INSERT INTO users (email, hashed_password, is_active)
+         VALUES ($1,'synthetic',true) RETURNING id",
+    )
+    .bind(format!("chat-participant-{legacy}@example.invalid"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let participant = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO messenger_users (id,service_id,external_id,display_name,galaris_user_id)
+         SELECT $1,service_id,'user:'||$2::integer::text,'Morgan 100% Example',$2
+         FROM messenger_users WHERE id=$3",
+    )
+    .bind(participant)
+    .bind(participant_user)
+    .bind(member)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO messenger_room_users (room_id,user_id) VALUES ($1,$2)")
+        .bind(legacy)
+        .bind(participant)
+        .execute(pool)
+        .await
+        .unwrap();
+    let suggestions = format!("{rooms}/participants");
+    assert_eq!(
+        get(client, &suggestions, denied_role).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(client, &suggestions, outsider).await,
+        (StatusCode::OK, json!([]))
+    );
+    let (status, choices) = get(client, &suggestions, owner).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(choices.as_array().unwrap().len(), 2);
+    let agent_filter = format!("agent:{agent}");
+    assert!(
+        choices
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["value"].as_str() == Some(agent_filter.as_str()))
+    );
+    let user_filter = format!("user:{participant_user}");
+    assert_eq!(
+        get(client, &format!("{suggestions}?search=%25"), owner).await,
+        (StatusCode::OK, json!([{"value":&user_filter,"label":"Morgan 100% Example"}]))
+    );
+    let (status, filtered) = get(
+        client,
+        &format!("{rooms}?participant={agent_filter}&page=2&page_size=1"),
+        owner,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(filtered["total"], 2);
+    assert_eq!(filtered["items"][0]["id"], json!(legacy));
+    let (status, filtered) = get(
+        client,
+        &format!("{rooms}?participant={user_filter}&page_size=1"),
+        owner,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["items"][0]["id"], json!(legacy));
+    let (status, filtered) = get(
+        client,
+        &format!("{rooms}?participant=user:{outsider_user_id}"),
+        owner,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(filtered["total"], 0);
+    assert_eq!(
+        get(client, &format!("{rooms}?participant=agent:0"), owner).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
 
     let (status, paged) = get(client, &format!("{rooms}?page=2&page_size=1"), owner).await;
     assert_eq!(status, StatusCode::OK);

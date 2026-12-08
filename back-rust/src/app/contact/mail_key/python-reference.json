@@ -1,0 +1,297 @@
+{
+  "email_validator": "2.3.0",
+  "idna": "3.20",
+  "pydantic": "2.14.1",
+  "cases": [
+    {
+      "raw": "fiction@xn--strae-oqa.de",
+      "coordinate": "fiction@strasse.de",
+      "form": "fiction@strasse.de"
+    },
+    {
+      "raw": "fiction@straße.de",
+      "coordinate": "fiction@strasse.de",
+      "form": "fiction@strasse.de"
+    },
+    {
+      "raw": "fiction@strasse.de",
+      "coordinate": "fiction@strasse.de",
+      "form": "fiction@strasse.de"
+    },
+    {
+      "raw": "  Équipe@EXAMPLE.ORG  ",
+      "coordinate": "équipe@example.org",
+      "form": "équipe@example.org"
+    },
+    {
+      "raw": "é@example.org",
+      "coordinate": "é@example.org",
+      "form": "é@example.org"
+    },
+    {
+      "raw": "U+Rail@example.org",
+      "coordinate": "u+rail@example.org",
+      "form": "u+rail@example.org"
+    },
+    {
+      "raw": "Fixture <hello@example.org>",
+      "coordinate": null,
+      "form": "hello@example.org"
+    },
+    {
+      "raw": "Fixture Fiction < hello@EXAMPLE.ORG >",
+      "coordinate": null,
+      "form": "hello@example.org"
+    },
+    {
+      "raw": "\"Fixture, Fiction\" <hello@example.org>",
+      "coordinate": null,
+      "form": "hello@example.org"
+    },
+    {
+      "raw": "\"Fixture\\\" Review\" <hello@example.org>",
+      "coordinate": null,
+      "form": "hello@example.org"
+    },
+    {
+      "raw": "<hello@example.org>",
+      "coordinate": null,
+      "form": "hello@example.org"
+    },
+    {
+      "raw": "Fixture <hello@example.org>\r\n",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@a.1a",
+      "coordinate": "a@a.1a",
+      "form": "a@a.1a"
+    },
+    {
+      "raw": "a@a.a1",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@a.test",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "synthetic@example.invalid",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "synthetic@local",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@team.onion",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@a.example.org.",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@a..example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@-example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@ab--cd.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@XN--BROKEN-.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@a_example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@１２３．example.org",
+      "coordinate": "a@123.example.org",
+      "form": "a@123.example.org"
+    },
+    {
+      "raw": "a@xn--e28h.de",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@😀.de",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@l·l.cat",
+      "coordinate": "a@l·l.cat",
+      "form": "a@l·l.cat"
+    },
+    {
+      "raw": "a@l·m.cat",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@カ・タ.jp",
+      "coordinate": "a@カ・タ.jp",
+      "form": "a@カ・タ.jp"
+    },
+    {
+      "raw": "a@ab・cd.jp",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@٠۱.example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@a­.example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@a․example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@a｡example.org",
+      "coordinate": "a@a.example.org",
+      "form": "a@a.example.org"
+    },
+    {
+      "raw": "\"abc\"@example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a..b@example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@b@example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a‍@example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "́a@example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a͏@example.org",
+      "coordinate": "a͏@example.org",
+      "form": "a͏@example.org"
+    },
+    {
+      "raw": "a';@example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a b@example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a😀@example.org",
+      "coordinate": "a😀@example.org",
+      "form": "a😀@example.org"
+    },
+    {
+      "raw": "POSTMASTER@example.org",
+      "coordinate": "postmaster@example.org",
+      "form": "postmaster@example.org"
+    },
+    {
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.org",
+      "coordinate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.org",
+      "form": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.org"
+    },
+    {
+      "raw": "a@ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.org",
+      "coordinate": "a@ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.org",
+      "form": "a@ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.org"
+    },
+    {
+      "raw": "a@cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.org",
+      "coordinate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.org",
+      "form": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.org"
+    },
+    {
+      "raw": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@äääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääää.äääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääää.äääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääää.äääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääää.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@[192.0.2.1]",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@192.0.2.1",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a＠example.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@example.com\u0000",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "\u001f a@example.org \u001e",
+      "coordinate": "a@example.org",
+      "form": "a@example.org"
+    },
+    {
+      "raw": "a@ａｂ－－ｃｄ.org",
+      "coordinate": null,
+      "form": null
+    },
+    {
+      "raw": "a@ab。example.org",
+      "coordinate": "a@ab.example.org",
+      "form": "a@ab.example.org"
+    }
+  ]
+}

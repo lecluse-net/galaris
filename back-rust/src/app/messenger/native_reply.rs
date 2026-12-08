@@ -16,10 +16,10 @@ pub(crate) enum ReplySource {
         session_id: Uuid,
         submission_id: Uuid,
     },
-    Task {
+    Work {
         link_id: Uuid,
         round_id: Uuid,
-        task_id: Uuid,
+        work_id: Uuid,
         attempt_count: i32,
     },
 }
@@ -32,7 +32,8 @@ pub(crate) struct Reply<'a> {
     pub source: ReplySource,
 }
 
-pub(crate) fn task_reply_remote_id(link_id: Uuid, attempt_count: i32) -> String {
+// Keep the storage namespace so an upgrade cannot redeliver old outcomes.
+pub(crate) fn work_reply_remote_id(link_id: Uuid, attempt_count: i32) -> String {
     format!("standalone-task:{link_id}:{attempt_count}")
 }
 
@@ -187,17 +188,17 @@ pub(crate) async fn publish_reply(
                 None,
             )
         }
-        ReplySource::Task {
+        ReplySource::Work {
             link_id,
             round_id,
-            task_id,
+            work_id,
             attempt_count,
         } => {
             metadata["conversation_round_id"] = json!(round_id);
-            metadata["conversation_task_link_id"] = json!(link_id);
-            metadata["task_id"] = json!(task_id);
-            metadata["task_attempt_count"] = json!(attempt_count);
-            (task_reply_remote_id(link_id, attempt_count), None, None)
+            metadata["conversation_work_link_id"] = json!(link_id);
+            metadata["work_id"] = json!(work_id);
+            metadata["work_attempt_count"] = json!(attempt_count);
+            (work_reply_remote_id(link_id, attempt_count), None, None)
         }
     };
     let message: Option<Uuid> = sqlx::query_scalar(
@@ -235,17 +236,27 @@ pub(crate) async fn publish_reply(
         .execute(&mut **transaction)
         .await
         .map_err(|_| InferenceError::Storage)?;
+        super::notify_message(transaction, reply.room_id, message, true)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
         return Ok(message);
     }
 
     // On identity collision, only an exact accepted reply is a valid receipt.
     // A conflicting message or a withdrawn reply can never authorize delivery.
+    // Old Work receipts used Task keys. Normalize only this receipt identity,
+    // including partially migrated rows, with current keys taking precedence.
     sqlx::query_scalar(
         "SELECT id FROM public.messenger_messages
          WHERE connection_id = $1 AND remote_message_id = $2 AND direction = 'outbound'
            AND platform = 'internal' AND service_id = $3 AND messenger_room_id = $4
            AND messenger_user_id = $5 AND sender_messenger_user_id = $6
-           AND text = $7 AND reply_to IS NOT DISTINCT FROM $8 AND metadata @> $9
+           AND text = $7 AND reply_to IS NOT DISTINCT FROM $8
+           AND (CASE WHEN $10 THEN metadata || jsonb_build_object(
+               'conversation_work_link_id', coalesce(metadata->'conversation_work_link_id', metadata->'conversation_task_link_id'),
+               'work_id', coalesce(metadata->'work_id', metadata->'task_id'),
+               'work_attempt_count', coalesce(metadata->'work_attempt_count', metadata->'task_attempt_count')
+             ) ELSE metadata END) @> $9
            AND status = 'accepted' AND deleted_at IS NULL
          FOR SHARE",
     )
@@ -258,6 +269,7 @@ pub(crate) async fn publish_reply(
     .bind(reply.text)
     .bind(reply_to)
     .bind(metadata)
+    .bind(matches!(reply.source, ReplySource::Work { .. }))
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?

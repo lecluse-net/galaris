@@ -1,0 +1,81 @@
+use serde_json::{Value, json};
+use url::Url;
+
+use crate::app::image::{
+    dimensions::{self, Selection},
+    native::{Body, Error, Input, path},
+};
+
+pub(crate) fn prepare(mut base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
+    if let Some(native) = base
+        .path()
+        .trim_end_matches('/')
+        .strip_suffix("/openai")
+        .map(str::to_owned)
+    {
+        // `pop` removes one URL segment without re-encoding an existing prefix.
+        debug_assert!(native.len() < base.path().len());
+        base.path_segments_mut()
+            .map_err(|_| Error::InvalidInput)?
+            .pop_if_empty()
+            .pop();
+    }
+    let name = input.model.strip_prefix("models/").unwrap_or(&input.model);
+    if !name
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+        || matches!(name, "" | "." | "..")
+    {
+        return Err(Error::InvalidInput);
+    }
+    let selected = input
+        .preferred
+        .and_then(|size| dimensions::gemini(name, size));
+    let mut parts = vec![json!({"text":input.prompt})];
+    parts.extend(input.sources.iter().map(|source| {
+        json!({"inlineData":{
+            "mimeType":source.media_type(),"data":source.base64(),
+        }})
+    }));
+    let image_config = selected
+        .as_ref()
+        .map_or_else(|| json!({}), |size| size.options.clone());
+    let endpoint = path(base, &["models", &format!("{name}:generateContent")])?;
+    Ok((
+        Body::Json(
+            endpoint,
+            json!({
+                "contents":[{"role":"user","parts":parts}],
+                "generationConfig":{"responseModalities":["IMAGE"],"imageConfig":image_config},
+            }),
+        ),
+        selected,
+    ))
+}
+
+pub(crate) fn image_from_reply(reply: &Value) -> Result<(&str, Value), Error> {
+    let usage = &reply["usageMetadata"];
+    let result = reply["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|candidate| {
+            candidate["content"]["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .filter(|part| part["thought"] != true)
+        .find_map(|part| {
+            [&part["inlineData"], &part["inline_data"]]
+                .iter()
+                .find_map(|inline| inline["data"].as_str().filter(|v| !v.is_empty()))
+        })
+        .ok_or(Error::InvalidOutput)?;
+    Ok((
+        result,
+        json!({"prompt_tokens":usage["promptTokenCount"].as_u64().unwrap_or(0),
+        "completion_tokens":usage["candidatesTokenCount"].as_u64().unwrap_or(0),
+        "total_tokens":usage["totalTokenCount"].as_u64().unwrap_or(0)}),
+    ))
+}

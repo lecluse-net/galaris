@@ -1,0 +1,65 @@
+{
+  "mail": {
+    "parameters": [
+      {"name":"email_address","type":"string","required":true,"default":""},
+      {"name":"password","type":"password","required":true,"default":""},
+      {"name":"imap_host","type":"string","required":true,"default":""},
+      {"name":"imap_port","type":"integer","required":true,"default":"993"},
+      {"name":"imap_security","type":"string","required":true,"default":"tls","options":["tls","starttls"]},
+      {"name":"allowed_mailboxes","type":"string","required":false,"default":"","widget":"mail_folder_tree"},
+      {"name":"smtp_host","type":"string","required":true,"default":""},
+      {"name":"smtp_port","type":"integer","required":true,"default":"465"},
+      {"name":"smtp_security","type":"string","required":true,"default":"tls","options":["tls","starttls"]},
+      {"name":"connect_timeout_s","type":"integer","required":false,"default":"10"},
+      {"name":"operation_timeout_s","type":"integer","required":false,"default":"30"},
+      {"name":"poll_interval_s","type":"integer","required":false,"default":"600"},
+      {"name":"poll_interval_minutes","type":"integer","required":false,"default":""},
+      {"name":"max_attachment_mb","type":"integer","required":false,"default":"10"},
+      {"name":"max_total_attachment_mb","type":"integer","required":false,"default":"20"},
+      {"name":"approver_user_id","type":"user","required":false,"default":""}
+    ],
+    "bindings": [
+      {"role":"email_address","legacy_parameter":"email_address","parameter":"email","section":"smtp"},
+      {"role":"imap_username","legacy_parameter":"email_address","parameter":"login","section":"imap","login_label":true},
+      {"role":"imap_password","legacy_parameter":"password","parameter":"password","section":"imap"},
+      {"role":"smtp_username","legacy_parameter":"email_address","parameter":"login","section":"smtp","login_label":true},
+      {"role":"smtp_password","legacy_parameter":"password","parameter":"password","section":"smtp"},
+      {"role":"allowed_mailboxes","legacy_parameter":"allowed_mailboxes","parameter":"folders","section":"imap"},
+      {"role":"poll_interval_minutes","legacy_parameter":"poll_interval_minutes","parameter":"poll_interval_minutes","section":"imap"},
+      {"role":"approver_user_id","legacy_parameter":"approver_user_id","parameter":"user_id","section":"smtp"}
+    ]
+  },
+  "calendar": {
+    "parameters": [
+      {"name":"url","type":"password","required":false,"default":""},
+      {"name":"username","type":"string","required":false,"default":""},
+      {"name":"password","type":"password","required":false,"default":""},
+      {"name":"client_id","type":"string","required":false,"default":""},
+      {"name":"client_secret","type":"password","required":false,"default":""},
+      {"name":"label","type":"string","required":false,"default":""},
+      {"name":"owner_label","type":"string","required":false,"default":""},
+      {"name":"sync_interval_hours","type":"integer","required":false,"default":"2"},
+      {"name":"source_kind","type":"string","required":false,"default":"caldav","options":["caldav","ical","google","microsoft","icloud"]},
+      {"name":"auth_type","type":"string","required":false,"default":"basic","options":["basic","oauth"]},
+      {"name":"tenant","type":"string","required":false,"default":"common"},
+      {"name":"issuer","type":"string","required":false,"default":""},
+      {"name":"authorization_endpoint","type":"string","required":false,"default":""},
+      {"name":"token_endpoint","type":"string","required":false,"default":""},
+      {"name":"scope","type":"string","required":false,"default":""},
+      {"name":"timezone","type":"string","required":false,"default":"Europe/Paris"},
+      {"name":"workday_start","type":"string","required":false,"default":"09:00"},
+      {"name":"workday_end","type":"string","required":false,"default":"18:00"},
+      {"name":"slot_step_minutes","type":"integer","required":false,"default":"15"}
+    ],
+    "bindings": [
+      {"role":"url","legacy_parameter":"url","parameter":"url"},
+      {"role":"username","legacy_parameter":"username","parameter":"login"},
+      {"role":"password","legacy_parameter":"password","parameter":"password"},
+      {"role":"client_id","legacy_parameter":"client_id","parameter":"client_id"},
+      {"role":"client_secret","legacy_parameter":"client_secret","parameter":"client_secret"},
+      {"role":"label","legacy_parameter":"label","parameter":"label"},
+      {"role":"owner_label","legacy_parameter":"owner_label","parameter":"owner_label"},
+      {"role":"sync_interval_hours","legacy_parameter":"sync_interval_hours","parameter":"sync_interval_hours"}
+    ]
+  }
+}

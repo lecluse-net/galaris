@@ -20,6 +20,26 @@ fn contract(contract: &str) -> ResolvedOutput {
 }
 
 #[test]
+fn document_summary_preserves_the_description_and_rejects_invalid_shapes() {
+    let summary = contract(DOCUMENT_SUMMARY);
+    let description = "é".repeat(1200);
+    assert_eq!(
+        summary
+            .validate(json!({"description": description, "unrequested": "ignored"}))
+            .unwrap(),
+        json!({"description": description})
+    );
+    for candidate in [
+        json!({}),
+        json!({"description": ""}),
+        json!({"description": 17}),
+        json!({"description": "é".repeat(1201)}),
+    ] {
+        assert_eq!(summary.validate(candidate), Err(SHAPE_ERROR));
+    }
+}
+
+#[test]
 fn current_and_frozen_dispatcher_contracts_normalize_defaults() {
     for (name, value, expected) in [
         (
@@ -72,14 +92,14 @@ fn current_and_frozen_dispatcher_contracts_normalize_defaults() {
 
 #[test]
 fn process_answers_preserve_open_json_and_enforce_strict_binary_output() {
-    let task = contract("galaris.process.task-answer/v1");
+    let work = contract("galaris.process.work-answer/v1");
     let output = json!({"output":{"a":[null,false,{"français":true}],"b":42}});
-    assert_eq!(task.validate(output.clone()).unwrap(), output);
+    assert_eq!(work.validate(output.clone()).unwrap(), output);
     for invalid in [
         json!({"output": []}),
         json!({"output": {}, "unexpected": 0}),
     ] {
-        assert_eq!(task.validate(invalid), Err(SHAPE_ERROR));
+        assert_eq!(work.validate(invalid), Err(SHAPE_ERROR));
     }
     let binary = contract("galaris.process.binary-answer/v1");
     assert_eq!(
@@ -362,7 +382,7 @@ impl InferenceDriver for ProcessDecision {
 #[tokio::test]
 async fn registered_process_tool_validates_arguments_and_requires_a_real_tool_result() {
     for uses_output_tool in [true, false] {
-        let request = request(spec("galaris.process.task-answer/v1", StructuredMode::Tool));
+        let request = request(spec("galaris.process.work-answer/v1", StructuredMode::Tool));
         let result = InferenceFacade::run(&ProcessDecision { uses_output_tool }, request).await;
         assert_eq!(result.success, uses_output_tool);
         assert_eq!(

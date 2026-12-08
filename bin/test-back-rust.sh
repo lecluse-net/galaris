@@ -6,22 +6,65 @@ set -Eeuo pipefail
 
 cd "$(dirname "$0")/.."
 scope="${1:-}"
-if (($# > 1)) || [[ "$scope" != "" && "$scope" != "--agentic" && "$scope" != "--dbadmin" ]]; then
-    printf 'Usage: %s [--agentic|--dbadmin]\n' "$0" >&2
+if (($# > 1)) || [[ "$scope" != "" && "$scope" != "--agentic" && "$scope" != "--work" && "$scope" != "--calendar" && "$scope" != "--dbadmin" && "$scope" != "--auth" && "$scope" != "--checkout" && "$scope" != "--document" && "$scope" != "--console-admin" && "$scope" != "--upgrade" ]]; then
+    printf 'Usage: %s [--agentic|--work|--calendar|--dbadmin|--auth|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
     exit 2
+fi
+if [[ "$scope" == "--upgrade" ]]; then
+    if [[ -z "${RUST_DBADMIN_LEGACY_IMAGE:-}" ]]; then
+        echo 'Set RUST_DBADMIN_LEGACY_IMAGE to the local image of the Python release to qualify.' >&2
+        exit 2
+    fi
+    reference=$(docker image inspect --format '{{.Id}}' -- "$RUST_DBADMIN_LEGACY_IMAGE")
+    # A tag can move during the Rust build. Select its immutable ID and reject
+    # a non-Python candidate before creating the disposable test environment.
+    if ! docker run --pull=never --rm --network none --read-only --entrypoint python "$reference" \
+        -c 'from pathlib import Path; assert Path("/app/core/dbadmin/__main__.py").is_file()'; then
+        echo 'RUST_DBADMIN_LEGACY_IMAGE must contain the Python DbAdmin executable.' >&2
+        exit 2
+    fi
+    RUST_DBADMIN_LEGACY_IMAGE=$reference
 fi
 project="galaris-rust-tests-$$"
 export GALARIS_RUST_TEST_NETWORK="${project}-network"
 network_created=false
 compose=(docker compose --env-file /dev/null -p "$project" -f compose.rust-tests.yaml)
+if [[ "$scope" == "--checkout" ]]; then compose+=(--profile checkout); fi
+if [[ "$scope" == "--console-admin" ]]; then compose+=(-f compose.rust-console-tests.yaml); fi
+
+remove_project_images() {
+    local images image users failed=0
+    images=$(docker image ls --filter "reference=${project}-*:*" --format '{{.Repository}}:{{.Tag}}') || return 1
+    while IFS= read -r image; do
+        [[ "$image" == "$project-"*:* ]] || continue
+        if ! docker image rm --no-prune "$image"; then
+            users=$(docker ps -aq --filter "ancestor=$image") || return 1
+            if [[ -n "$users" ]]; then
+                printf 'Retained test image in use by another container: %s\n' "$image" >&2
+            else
+                failed=1
+            fi
+        fi
+    done <<< "$images"
+    return "$failed"
+}
 
 cleanup() {
     local status=$?
     if ((status != 0)); then
-        "${compose[@]}" logs --no-color --tail 120 backend postgres >&2 || true
+        local diagnostic_services=(backend postgres)
+        if [[ "$scope" == "--console-admin" ]]; then diagnostic_services+=(ssh-executor); fi
+        if [[ "$scope" == "--auth" ]]; then diagnostic_services+=(smtp python-reference rust-cutover); fi
+        "${compose[@]}" logs --no-color --tail 120 "${diagnostic_services[@]}" >&2 || true
     fi
-    if ! "${compose[@]}" down --volumes --rmi local; then
+    if ! "${compose[@]}" down --volumes; then
         echo 'Failed to remove the isolated Rust test stack.' >&2
+        if ((status == 0)); then status=1; fi
+    fi
+    # Compose's local image cleanup may include unrelated tags on the same
+    # cached image ID. Remove just this isolated project's generated tags.
+    if ! remove_project_images; then
+        echo 'Failed to remove the isolated Rust test images.' >&2
         if ((status == 0)); then status=1; fi
     fi
     if [[ "$network_created" == true ]] && ! docker network rm "$GALARIS_RUST_TEST_NETWORK" >/dev/null; then
@@ -31,17 +74,19 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
-trap 'printf "Rust test failed at %s:%s\n" "${BASH_SOURCE[0]}" "$LINENO" >&2' ERR
+trap 'printf "Rust test failed at %s:%s (status %s)\n" "${BASH_SOURCE[0]:-bin/test-back-rust.sh}" "$LINENO" "$?" >&2' ERR
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if network_error=$(docker network create "$GALARIS_RUST_TEST_NETWORK" 2>&1); then
+network_options=()
+if [[ "$scope" == "--auth" || "$scope" == "--checkout" || "$scope" == "--console-admin" || "$scope" == "--upgrade" ]]; then network_options+=(--internal); fi
+if network_error=$(docker network create "${network_options[@]}" "$GALARIS_RUST_TEST_NETWORK" 2>&1); then
     network_created=true
 elif [[ "$network_error" == *'address pools have been fully subnetted'* ]]; then
     for ((attempt=0; attempt<128; attempt++)); do
         subnet_slot=$((($$ + attempt) % 128))
         subnet="10.253.$((240 + subnet_slot / 16)).$((16 * (subnet_slot % 16)))/28"
-        if network_error=$(docker network create --subnet "$subnet" "$GALARIS_RUST_TEST_NETWORK" 2>&1); then
+        if network_error=$(docker network create "${network_options[@]}" --subnet "$subnet" "$GALARIS_RUST_TEST_NETWORK" 2>&1); then
             network_created=true
             break
         elif [[ "$network_error" != *'Pool overlaps'* && "$network_error" != *'overlaps with other one'* ]]; then
@@ -54,35 +99,161 @@ if [[ "$network_created" != true ]]; then
     exit 1
 fi
 
+database() {
+    "${compose[@]}" exec -T postgres psql -XAt -v ON_ERROR_STOP=1 -U rust_test -d rust_test "$@"
+}
+dbadmin() {
+    "${compose[@]}" exec -T backend galaris-backend dbadmin "$@"
+}
+
+if [[ "$scope" == "--upgrade" ]]; then
+    "${compose[@]}" build backend
+    "${compose[@]}" up --detach --wait --wait-timeout 60 backend
+    source back-rust/tests/dbadmin/legacy-python.sh
+    exit 0
+fi
+
 agent_database_tests() {
     "${compose[@]}" run --rm --no-deps \
         -e APP_ENV=test -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_test -e POSTGRES_USER=rust_test \
         -e 'POSTGRES_PASSWORD=synthetic@rust:test/only' \
         -e 'GALARIS_INFERENCE_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_test' \
         unit sh -ec '
+            required_test() {
+                result=$(cargo test --release --locked --offline --bin galaris-backend \
+                    "$1" -- --exact --ignored) || {
+                    status=$?
+                    printf "%s\n" "$result"
+                    return "$status"
+                }
+                printf "%s\n" "$result"
+                if ! printf "%s\n" "$result" | grep -q "^test result: ok\. 1 passed; 0 failed; 0 ignored;"; then
+                    printf "Expected one executed PostgreSQL test for %s\n" "$1" >&2
+                    return 1
+                fi
+            }
+            if [ "$1" = "--work" ]; then
+                cargo test --release --locked --offline app::work::
+                exec cargo test --release --locked --offline app::work:: -- --ignored --test-threads=1
+            fi
+            if [ "$1" = "--calendar" ]; then
+                cargo test --release --locked --offline app::calendar::
+                cargo test --release --locked --offline bridge::calendar::
+                cargo test --release --locked --offline app::connection::calendar_oauth::
+                cargo test --release --locked --offline app::process::execution_plan::
+                cargo test --release --locked --offline postgres_services_calendar_ -- --ignored --test-threads=1
+                cargo test --release --locked --offline postgres_calendar_sync_preserves -- --ignored --test-threads=1
+                exec cargo test --release --locked --offline postgres_services_and_connections_http_ -- --ignored --test-threads=1
+            fi
             if [ "$1" = "--agentic" ]; then
                 cargo test --release --locked --offline
                 cargo test --release --locked --offline \
                     official_cli_ -- --ignored --test-threads=1
             fi
             if [ "$1" != "--dbadmin" ]; then
+                # Only this disposable test container trusts the signed provider fixture.
+                printf "%s\n" "0.2.0" > /opt/galaris-version
+                export PLUGIN_TRUSTED_PUBLISHERS="$2" PLUGIN_EXECUTABLE_PUBLISHERS="$3"
                 cargo test --release --locked --offline postgres_ -- --ignored --test-threads=1
             fi
             if [ "$1" != "--agentic" ]; then
                 POSTGRES_DB=dbadmin_model_objects_test ENCRYPTION_MASTER_KEY="synthetic legacy master passphrase 01" \
-                    cargo test --release --locked --offline \
-                        core::dbadmin::model_objects_tests::declared_objects_converge_on_postgresql \
-                        -- --exact --ignored
+                    required_test core::dbadmin::model_objects_tests::declared_objects_converge_on_postgresql
                 POSTGRES_DB=dbadmin_contraction_test ENCRYPTION_MASTER_KEY="synthetic legacy master passphrase 01" \
-                    cargo test --release --locked --offline \
-                        core::dbadmin::contraction_tests::requires_backfill_and_exact_contraction_scope \
-                        -- --exact --ignored
+                    required_test core::dbadmin::contraction_tests::requires_backfill_and_exact_contraction_scope
+                POSTGRES_DB=dbadmin_definition_test \
+                    required_test core::dbadmin::ddl::definition_changes::tests::named_definitions_schedule_before_expand
+                POSTGRES_DB=dbadmin_dataset_order_test ENCRYPTION_MASTER_KEY="synthetic legacy master passphrase 01" \
+                    required_test core::dbadmin::dataset_schedule::tests::named_datasets_order_and_isolate_failures
+                POSTGRES_DB=dbadmin_dataset_recovery_test ENCRYPTION_MASTER_KEY="synthetic legacy master passphrase 01" \
+                    required_test core::dbadmin::dataset_schedule::recovery_tests::degraded_dataset_resumes_without_rewriting_independent_rows
             fi
-        ' _ "$scope"
+        ' _ "$scope" '{"synthetic":"ee45ecb9aca01a0abd83ef56dd985c8c874e6e7f4aebcedf20bd8d88c2a0add7"}' '["synthetic"]'
 }
 
+checkout_database_test() {
+    "${compose[@]}" build checkout
+    "${compose[@]}" run --rm --no-deps \
+        -e APP_ENV=test -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_test -e POSTGRES_USER=rust_test \
+        -e 'POSTGRES_PASSWORD=synthetic@rust:test/only' \
+        -e 'GALARIS_INFERENCE_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_test' \
+        -e GALARIS_TEST_SFTP_FILTER=claude_checkout_with_ssh \
+        checkout sh /build/console-sftp-fixture.sh --disposable-docker-build --release --locked --offline
+}
+
+if [[ "$scope" == "--checkout" ]]; then
+    "${compose[@]}" build backend
+    "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
+    "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test
+    checkout_database_test
+    exit 0
+fi
+
+if [[ "$scope" == "--console-admin" ]]; then
+    "${compose[@]}" build backend ssh-executor
+    "${compose[@]}" up --detach --wait --wait-timeout 60 postgres ssh-executor
+    "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
+    "${compose[@]}" up --detach --wait --wait-timeout 60 backend
+    source back-rust/tests/console-admin.sh
+    exit 0
+fi
+
+if [[ "$scope" == "--document" ]]; then
+    compose+=(-f compose.rust-document-tests.yaml)
+    "${compose[@]}" build backend
+    "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
+    "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
+    "${compose[@]}" up --detach --wait --wait-timeout 60 backend
+    source back-rust/tests/document-source.sh
+    source back-rust/tests/document-create.sh
+    source back-rust/tests/document-classification.sh
+    source back-rust/tests/document-attachment-metadata.sh
+    source back-rust/tests/document-summary-edit.sh
+    source back-rust/tests/document-logical-folder.sh
+    source back-rust/tests/document-library-keywords.sh
+    source back-rust/tests/document-order-batch.sh
+    source back-rust/tests/document-order.sh
+    source back-rust/tests/document-order-sort.sh
+    source back-rust/tests/document-sharing-level.sh
+    source back-rust/tests/document-single-grant.sh
+    source back-rust/tests/document-folder-sharing.sh
+    source back-rust/tests/document-ownership.sh
+    source back-rust/tests/document-owner-batch.sh
+    source back-rust/tests/document-global-access.sh
+    source back-rust/tests/document-collaborator-put.sh
+    source back-rust/tests/document-collaborator-delete.sh
+    exit 0
+fi
+
+if [[ "$scope" == "--auth" ]]; then
+    compose+=(-f compose.rust-auth-tests.yaml)
+    "${compose[@]}" build backend unit smtp python-reference
+    "${compose[@]}" up --detach --wait --wait-timeout 60 backend smtp
+    # First signup must run without other accounts, independent of the two HTTP fixtures below.
+    database -c 'CREATE DATABASE rust_account_observer' >/dev/null
+    "${compose[@]}" run --rm --no-deps -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_account_observer \
+        backend dbadmin synchronize --mode test >/dev/null
+    "${compose[@]}" run --rm --no-deps -e APP_ENV=test \
+        -e 'GALARIS_ACCOUNT_OBSERVER_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_account_observer' \
+        unit sh -ec '
+            result=$(cargo test --release --locked --offline "$1" -- --exact --ignored --test-threads=1) || {
+                printf "%s\n" "$result"
+                exit 1
+            }
+            printf "%s\n" "$result"
+            printf "%s\n" "$result" | grep -q "^test result: ok\. 1 passed; 0 failed;"
+        ' sh core::user::accounts::tests::account_lifecycle_observer_sees_only_committed_changes
+    "${compose[@]}" exec -T postgres psql -X -v ON_ERROR_STOP=1 -U rust_test -d rust_test -c 'CREATE DATABASE rust_cutover' >/dev/null
+    "${compose[@]}" up --no-build --detach python-reference
+    "${compose[@]}" exec -T backend galaris-backend dbadmin synchronize --mode test >/dev/null
+    source back-rust/tests/auth.sh
+    "${compose[@]}" exec -T python-reference python - < back-rust/tests/realtime.py
+    source back-rust/tests/auth_cutover.sh
+    exit 0
+fi
+
 "${compose[@]}" build unit backend
-if [[ "$scope" == "--agentic" ]]; then
+if [[ "$scope" == "--agentic" || "$scope" == "--work" || "$scope" == "--calendar" ]]; then
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test
     agent_database_tests
@@ -99,29 +270,35 @@ request() {
     "${compose[@]}" exec -T backend curl --silent --show-error --max-time 5 "$@"
 }
 
+assert_readiness() {
+    local response
+    response=$(request --write-out $'\n%{http_code}' "$base/ready")
+    test "${response##*$'\n'}" = "$1"
+    jq -e --arg status "$2" --arg database "$3" '
+        .status == $status
+        and .checks.database == {status: $database, critical: true, restarts: 0}
+        and .checks.runtime_supervisor == {status: "ok", critical: true, restarts: 0}
+        and (.loop_lag_seconds | type == "number" and . >= 0)
+        and (.monitor_age_seconds | type == "number" and . >= 0)
+    ' <<< "${response%$'\n'*}" >/dev/null
+}
+
 base=http://127.0.0.1:8000/api/health
 test "$(request --fail "$base")" = '{"status":"ok"}'
-test "$(request --fail "$base/ready")" = '{"status":"ready"}'
+assert_readiness 200 ready ok
 backend=$("${compose[@]}" ps -q backend)
 "${compose[@]}" exec -T backend sh -ec '! command -v atlas'
 test "$("${compose[@]}" exec -T postgres psql -XAt -U rust_test -d rust_test \
     -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" = 0
 
 "${compose[@]}" stop postgres
-test "$(request --write-out '%{http_code}' "$base/ready")" = '{"status":"not_ready"}503'
+assert_readiness 503 not_ready error
 test "$(request --fail "$base/live")" = '{"status":"ok"}'
 
 "${compose[@]}" up --detach --wait --wait-timeout 60 postgres backend
-test "$(request --fail "$base/ready")" = '{"status":"ready"}'
+assert_readiness 200 ready ok
 test "$("${compose[@]}" ps -q backend)" = "$backend"
 echo 'Rust HTTP probes passed with PostgreSQL available, unavailable, and restored.'
-
-database() {
-    "${compose[@]}" exec -T postgres psql -XAt -v ON_ERROR_STOP=1 -U rust_test -d rust_test "$@"
-}
-dbadmin() {
-    "${compose[@]}" exec -T backend galaris-backend dbadmin "$@"
-}
 
 role_manifest=$(cat <<'JSON'
 {
@@ -3713,6 +3890,8 @@ test "$(database -c "SELECT to_regclass('public.users') IS NULL")" = t
 test "$(database -c "SELECT count(*) FROM information_schema.columns WHERE table_name = 'params' AND column_name = 'default_digest'")" = 0
 first=$(dbadmin synchronize --mode test)
 [[ "$first" == *'"verdict":"converged"'* && "$first" == *'"schema_changed":true'* ]]
+source back-rust/tests/webhook-retired.sh
+assert_legacy_webhook_retired http://127.0.0.1:8000
 test "$(database -c "
     SELECT to_regclass('public.agent_groups') IS NOT NULL
        AND to_regclass('public.files') IS NOT NULL
@@ -3741,6 +3920,7 @@ test "$(database -c "
 [[ "$(dbadmin ddl diff - <<<"$model_ddl")" == *'"steps": []'* ]]
 test "$(database -c 'SELECT id FROM unported_resource')" = 17
 test "$(database -c "SELECT value FROM params WHERE name = 'PLATFORM_SMTP_USERNAME'")" = synthetic-existing-user
+source back-rust/tests/dbadmin/final-convergence.sh
 source back-rust/tests/dbadmin/privilege-lists.sh
 source back-rust/tests/dbadmin/module-actions.sh
 source back-rust/tests/dbadmin/document-capabilities.sh
@@ -3748,7 +3928,12 @@ source back-rust/tests/dbadmin/mail-module-actions.sh
 source back-rust/tests/dbadmin/service-naming.sh
 source back-rust/tests/dbadmin/connection-singleton.sh
 source back-rust/tests/dbadmin/calendar-module-actions.sh
+source back-rust/tests/dbadmin/work-domain.sh
 source back-rust/tests/dbadmin/document-formats.sh
+if [[ "$scope" == "--dbadmin" ]]; then
+    source back-rust/tests/dbadmin/interruption.sh
+    dbadmin_interruption_test "$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q backend)")"
+fi
 previous_key=$(database -c "SELECT value FROM params WHERE name = 'AUTH_SECRET_KEY'")
 [[ "$previous_key" == gAAAA* ]]
 database -c 'ALTER TABLE public.users REPLICA IDENTITY FULL' >/dev/null
@@ -3846,6 +4031,9 @@ fi
 
 database -c 'CREATE DATABASE dbadmin_model_objects_test' >/dev/null
 database -c 'CREATE DATABASE dbadmin_contraction_test' >/dev/null
+database -c 'CREATE DATABASE dbadmin_definition_test' >/dev/null
+database -c 'CREATE DATABASE dbadmin_dataset_order_test' >/dev/null
+database -c 'CREATE DATABASE dbadmin_dataset_recovery_test' >/dev/null
 # These tests drive the queue explicitly against the same disposable database.
 "${compose[@]}" stop backend
 agent_database_tests

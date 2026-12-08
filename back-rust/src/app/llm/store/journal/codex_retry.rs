@@ -48,7 +48,7 @@ impl InferenceStore {
         let eligible: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM llm_calls WHERE id=$1 AND provider_code='openai-codex'
              AND requester_user_id=$2 AND conversation_round_id IS NOT DISTINCT FROM $3
-             AND task_id IS NULL AND task_attempt_id IS NULL AND deep_session_id IS NULL
+             AND work_id IS NULL AND work_attempt_id IS NULL AND deep_session_id IS NULL
              AND deep_submission_id IS NULL)",
         )
         .bind(call_id)
@@ -156,8 +156,8 @@ impl InferenceStore {
             || admission.llm_id != request.llm_id
             || admission.purpose != request.purpose
             || admission.priority != 1
-            || admission.task_id.is_some()
-            || admission.task_attempt_id.is_some()
+            || admission.work_id.is_some()
+            || admission.work_attempt_id.is_some()
             || admission.deep_session_id.is_some()
             || admission.deep_submission_id.is_some()
             || !matches_frozen_request(&operation.request, request)?

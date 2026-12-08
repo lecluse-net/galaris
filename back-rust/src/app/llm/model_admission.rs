@@ -22,6 +22,8 @@ use super::rig::{RigDriver, RigProtocol, RigProviderSettings};
 mod budget;
 pub(crate) mod decision;
 pub(super) mod embedding;
+pub(super) mod personal_audio;
+pub(crate) mod specialist;
 
 pub(crate) struct AdmittedModel {
     pub driver: RigDriver,
@@ -33,7 +35,16 @@ pub(crate) struct AdmittedModel {
     pub pricing: TokenPricing,
     pub is_subscription: bool,
     pub codex: Option<CodexAdmission>,
+    signed: Option<SignedChatAdmission>,
     anthropic: Option<AnthropicTransport>,
+}
+
+/// A signed driver can outlive a registry selection while waiting for a lease.
+/// Recheck the exact declaration and stored connection before dispatch.
+struct SignedChatAdmission {
+    declaration: super::provider_signed::ProviderDeclaration,
+    llm_id: i32,
+    credential_revision: [u8; 32],
 }
 
 /// A checked personal model's owner and stored credential revision. This
@@ -139,6 +150,52 @@ struct AnthropicTransport {
 }
 
 impl AdmittedModel {
+    pub(super) async fn lock_signed_registry(
+        &self,
+        db: &mut PgConnection,
+    ) -> Result<(), sqlx::Error> {
+        if let Some(proof) = &self.signed {
+            super::provider_signed::fence(db, &proof.declaration.code).await?;
+        }
+        Ok(())
+    }
+
+    /// Called within the physical-admission transaction after its registry fence.
+    pub(super) async fn recheck_signed(&self, db: &mut PgConnection) -> Result<(), InferenceError> {
+        use super::provider_signed;
+
+        let Some(proof) = &self.signed else {
+            return Ok(());
+        };
+        let current = provider_signed::resolve(db, &proof.declaration.code)
+            .await
+            .map_err(storage_error)?;
+        if current.as_ref() != Some(&proof.declaration) {
+            return Err(signed_unavailable());
+        }
+        let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT p.provider_type, p.base_url, p.api_key
+             FROM public.llm_providers p JOIN public.llms m ON m.llm_provider_id=p.id
+             WHERE p.id=$1 AND p.catalog_code=$2 AND p.deleted_at IS NULL AND p.is_active
+               AND m.id=$3 AND m.deleted_at IS NULL AND m.llm_name=$4
+             FOR NO KEY UPDATE OF p, m",
+        )
+        .bind(self.provider_id)
+        .bind(&proof.declaration.code)
+        .bind(proof.llm_id)
+        .bind(&self.model_name)
+        .fetch_optional(db)
+        .await
+        .map_err(storage_error)?;
+        if !row.is_some_and(|(provider_type, base_url, credential)| {
+            provider_signed::matches_connection(&proof.declaration, &provider_type, &base_url)
+                && signed_credential_revision(credential.as_deref()) == proof.credential_revision
+        }) {
+            return Err(signed_unavailable());
+        }
+        Ok(())
+    }
+
     /// Preserve Anthropic's opaque signed blocks for the SDK's native protocol.
     /// Credentials only leave this module attached to this admitted endpoint.
     pub(crate) fn anthropic_request(
@@ -167,6 +224,8 @@ struct ConfiguredModel {
     llm_id: i32,
     model_name: String,
     model_code: String,
+    #[sqlx(default)]
+    input_image: bool,
     provider_id: i32,
     provider_name: String,
     catalog_code: Option<String>,
@@ -255,6 +314,67 @@ pub(crate) async fn admit_direct_model(
             refresh_oauth: true,
         },
         ModelOperation::Generate,
+    )
+    .await
+}
+
+/// Select the saved connection for the external Chat protocol. API keys use
+/// Chat Completions even when the native model prefers Responses. Managed
+/// subscriptions keep their own transport and account binding.
+pub(super) async fn openai_chat_model(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    llm_id: i32,
+    requester_user_id: i32,
+    refresh_oauth: bool,
+) -> Result<AdmittedModel, InferenceError> {
+    admit_openai_wire(
+        pool,
+        encryption,
+        llm_id,
+        requester_user_id,
+        refresh_oauth,
+        TextWire::OpenAiChat,
+    )
+    .await
+}
+
+pub(super) async fn openai_responses_model(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    llm_id: i32,
+    requester_user_id: i32,
+    refresh_oauth: bool,
+) -> Result<AdmittedModel, InferenceError> {
+    admit_openai_wire(
+        pool,
+        encryption,
+        llm_id,
+        requester_user_id,
+        refresh_oauth,
+        TextWire::OpenAiResponses,
+    )
+    .await
+}
+
+async fn admit_openai_wire(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    llm_id: i32,
+    requester_user_id: i32,
+    refresh_oauth: bool,
+    wire: TextWire,
+) -> Result<AdmittedModel, InferenceError> {
+    resolve_model_for_wire(
+        pool,
+        encryption,
+        llm_id,
+        ModelAccess::AuthenticatedDirect {
+            user_id: requester_user_id,
+            refresh_oauth,
+        },
+        ModelOperation::Generate,
+        wire,
     )
     .await
 }
@@ -380,6 +500,13 @@ impl ModelAccess<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TextWire {
+    Native,
+    OpenAiChat,
+    OpenAiResponses,
+}
+
 async fn resolve_model(
     pool: &PgPool,
     encryption: Option<&Encryption>,
@@ -387,13 +514,32 @@ async fn resolve_model(
     access: ModelAccess<'_>,
     operation: ModelOperation<'_>,
 ) -> Result<AdmittedModel, InferenceError> {
+    resolve_model_for_wire(
+        pool,
+        encryption,
+        llm_id,
+        access,
+        operation,
+        TextWire::Native,
+    )
+    .await
+}
+
+async fn resolve_model_for_wire(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    llm_id: i32,
+    access: ModelAccess<'_>,
+    operation: ModelOperation<'_>,
+    wire: TextWire,
+) -> Result<AdmittedModel, InferenceError> {
     if llm_id <= 0 {
         return Err(InferenceError::InvalidRequest("Invalid LLM identifier"));
     }
 
     let mut connection = pool.acquire().await.map_err(storage_error)?;
     let model: ConfiguredModel = sqlx::query_as(
-        "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code,
+        "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code, m.input_image,
                 p.id AS provider_id, p.name AS provider_name,
                 p.catalog_code, p.provider_type, p.base_url, p.api_key,
                 NULLIF(p.oauth_credentials, '') IS NOT NULL AS has_oauth,
@@ -413,6 +559,7 @@ async fn resolve_model(
     .ok_or(InferenceError::ModelNotFound)?;
 
     let subscription_access = model.subscription_access(access)?;
+    let signed = model.signed_declaration(&mut connection).await?;
     let rejected_binding = match operation {
         ModelOperation::RetryCodex(rejected) => {
             Some(rejected.retry_binding(&model, subscription_access, access)?)
@@ -472,7 +619,16 @@ async fn resolve_model(
     } else {
         None
     };
-    let admitted = model.build(encryption, managed_session)?;
+    let admitted = if let Some(declaration) = signed {
+        if matches!(wire, TextWire::OpenAiResponses) {
+            return Err(InferenceError::InvalidRequest(
+                "This signed connection declares Chat Completions only",
+            ));
+        }
+        model.build_signed(encryption, declaration)?
+    } else {
+        model.build_for_wire(encryption, managed_session, wire)?
+    };
     if matches!(operation, ModelOperation::CountTokens) && admitted.anthropic.is_none() {
         return Err(InferenceError::Unavailable(
             "The admitted model does not use native Anthropic transport",
@@ -482,6 +638,74 @@ async fn resolve_model(
 }
 
 impl ConfiguredModel {
+    fn signed_code(&self) -> Option<&str> {
+        self.catalog_code
+            .as_deref()
+            .filter(|code| super::provider_signed::is_signed_code(code))
+    }
+
+    async fn signed_declaration(
+        &self,
+        db: &mut PgConnection,
+    ) -> Result<Option<super::provider_signed::ProviderDeclaration>, InferenceError> {
+        let Some(code) = self.signed_code() else {
+            return Ok(None);
+        };
+        let declaration = super::provider_signed::resolve(db, code)
+            .await
+            .map_err(storage_error)?
+            .filter(|declaration| {
+                super::provider_signed::matches_connection(
+                    declaration,
+                    &self.provider_type,
+                    &self.base_url,
+                )
+            })
+            .ok_or_else(signed_unavailable)?;
+        Ok(Some(declaration))
+    }
+
+    fn build_signed(
+        self,
+        encryption: Option<&Encryption>,
+        declaration: super::provider_signed::ProviderDeclaration,
+    ) -> Result<AdmittedModel, InferenceError> {
+        let api_key = provider_credential(self.api_key.as_deref(), encryption)?;
+        if declaration.requires_api_key() && api_key.trim().is_empty() {
+            return Err(InferenceError::Unavailable(
+                "The provider credential is missing",
+            ));
+        }
+        let driver = RigDriver::new(RigProviderSettings {
+            protocol: RigProtocol::for_provider(super::provider_signed::PROVIDER_TYPE, None)?,
+            base_url: declaration.base_url.clone(),
+            api_key,
+            model: self.model_name.clone(),
+        })?;
+        let proof = SignedChatAdmission {
+            declaration,
+            llm_id: self.llm_id,
+            credential_revision: signed_credential_revision(self.api_key.as_deref()),
+        };
+        Ok(AdmittedModel {
+            driver,
+            provider_id: self.provider_id,
+            provider_name: self.provider_name,
+            provider_code: self.catalog_code,
+            model_name: self.model_name,
+            model_code: self.model_code,
+            pricing: TokenPricing {
+                input: self.input_rate,
+                cached_input: self.cached_input_rate,
+                output: self.output_rate,
+            },
+            is_subscription: false,
+            codex: None,
+            signed: Some(proof),
+            anthropic: None,
+        })
+    }
+
     fn subscription_access(
         &self,
         access: ModelAccess<'_>,
@@ -539,6 +763,15 @@ impl ConfiguredModel {
         encryption: Option<&Encryption>,
         managed_session: Option<ManagedCodexSession>,
     ) -> Result<AdmittedModel, InferenceError> {
+        self.build_for_wire(encryption, managed_session, TextWire::Native)
+    }
+
+    fn build_for_wire(
+        self,
+        encryption: Option<&Encryption>,
+        managed_session: Option<ManagedCodexSession>,
+        wire: TextWire,
+    ) -> Result<AdmittedModel, InferenceError> {
         let (driver, anthropic, codex) = if let Some(ManagedCodexSession {
             access,
             origin,
@@ -560,7 +793,7 @@ impl ConfiguredModel {
             let driver = RigDriver::new_codex(&self.base_url, self.model_name.clone(), session)?;
             (driver, None, Some(admission))
         } else {
-            let (driver, anthropic) = self.build_api_key_transport(encryption)?;
+            let (driver, anthropic) = self.build_api_key_transport(encryption, wire)?;
             (driver, anthropic, None)
         };
         let provider_code = self
@@ -580,6 +813,7 @@ impl ConfiguredModel {
             },
             is_subscription: self.subscription,
             codex,
+            signed: None,
             anthropic,
         })
     }
@@ -587,8 +821,35 @@ impl ConfiguredModel {
     fn build_api_key_transport(
         &self,
         encryption: Option<&Encryption>,
+        wire: TextWire,
     ) -> Result<(RigDriver, Option<AnthropicTransport>), InferenceError> {
         let (protocol, inferred) = self.text_protocol()?;
+        let protocol = match (wire, protocol) {
+            (TextWire::OpenAiChat, RigProtocol::OpenAiResponses | RigProtocol::Anthropic) => {
+                RigProtocol::OpenAiChat
+            }
+            (TextWire::OpenAiChat, RigProtocol::Compatible { dialect, .. }) => {
+                RigProtocol::Compatible {
+                    dialect,
+                    responses: false,
+                }
+            }
+            (TextWire::OpenAiResponses, RigProtocol::OpenAiChat | RigProtocol::Anthropic) => {
+                RigProtocol::OpenAiResponses
+            }
+            (TextWire::OpenAiResponses, RigProtocol::Compatible { dialect, .. }) => {
+                RigProtocol::Compatible {
+                    dialect,
+                    responses: true,
+                }
+            }
+            (TextWire::OpenAiResponses, RigProtocol::Ollama) => {
+                return Err(InferenceError::InvalidRequest(
+                    "This connection does not support native Responses",
+                ));
+            }
+            (_, protocol) => protocol,
+        };
         let api_key = provider_credential(self.api_key.as_deref(), encryption)?;
         let anthropic = if protocol == RigProtocol::Anthropic {
             let mut messages = Url::parse(self.base_url.trim_end_matches('/'))
@@ -614,7 +875,12 @@ impl ConfiguredModel {
             api_key,
             model: self.model_name.clone(),
         };
-        let driver = if inferred {
+        let driver = if self.input_image
+            && matches!(protocol, RigProtocol::Compatible { dialect, responses: true }
+                if dialect == &crate::bridge::fireworks::DIALECT)
+        {
+            RigDriver::with_admitted_fireworks_vision(settings, !inferred)?
+        } else if inferred {
             RigDriver::with_saved_endpoint(settings)?
         } else {
             RigDriver::new(settings)?
@@ -624,6 +890,9 @@ impl ConfiguredModel {
 
     fn text_protocol(&self) -> Result<(RigProtocol, bool), InferenceError> {
         let saved = self.catalog_code.as_deref();
+        if self.signed_code().is_some() {
+            return Err(signed_unavailable());
+        }
         let configured = RigProtocol::for_provider(&self.provider_type, saved);
         if self.provider_type != "openai_compatible"
             || saved.is_some_and(|code| {
@@ -665,38 +934,21 @@ impl ConfiguredModel {
     }
 }
 
-/// Mirror the built-in text profiles and aliases in Python's provider catalog.
+fn signed_unavailable() -> InferenceError {
+    InferenceError::Unavailable("The signed provider configuration is no longer available")
+}
+
+fn signed_credential_revision(credential: Option<&str>) -> [u8; 32] {
+    Sha256::digest(credential.unwrap_or_default().as_bytes()).into()
+}
+
+/// Text admission shares the bridge catalog with model administration.
 /// Endpoint identity follows its exact, case-insensitive comparison without
 /// URL parsing, which would otherwise collapse distinct saved endpoints.
 fn saved_provider_profile(base_url: &str) -> Option<&'static str> {
-    const ENDPOINTS: &[(&str, &str)] = &[
-        ("https://api.anthropic.com/v1", "anthropic-api"),
-        ("https://api.openai.com/v1", "openai-api"),
-        ("https://chatgpt.com/backend-api/codex", "openai-codex"),
-        ("https://openrouter.ai/api/v1", "openrouter"),
-        ("https://api.mammouth.ai/v1", "mammouth"),
-        ("https://api.mammouth.ai", "mammouth"),
-        ("https://api.deepseek.com/v1", "deepseek"),
-        ("https://api.fireworks.ai/inference/v1", "fireworks"),
-        ("https://api.groq.com/openai/v1", "groq"),
-        ("https://api.mistral.ai/v1", "mistral"),
-        ("https://api.together.xyz/v1", "together"),
-        ("https://api.cerebras.ai/v1", "cerebras"),
-        (
-            "https://generativelanguage.googleapis.com/v1beta/openai",
-            "gemini",
-        ),
-        ("https://api.x.ai/v1", "xai"),
-        ("https://integrate.api.nvidia.com/v1", "nvidia"),
-        ("https://router.huggingface.co/v1", "huggingface"),
-        ("https://api.cohere.com/compatibility/v1", "cohere"),
-        ("https://api.perplexity.ai/v1", "perplexity"),
-        ("https://api.perplexity.ai", "perplexity"),
-    ];
-    let base_url = base_url.trim().trim_end_matches('/');
-    ENDPOINTS
-        .iter()
-        .find_map(|&(endpoint, code)| base_url.eq_ignore_ascii_case(endpoint).then_some(code))
+    super::provider_catalog::by_endpoint(base_url)
+        .filter(|profile| profile.capabilities.contains(&"chat"))
+        .map(|profile| profile.code)
 }
 
 fn provider_client() -> Result<reqwest::Client, InferenceError> {
@@ -708,7 +960,7 @@ fn provider_client() -> Result<reqwest::Client, InferenceError> {
         ))
 }
 
-fn provider_credential(
+pub(super) fn provider_credential(
     stored: Option<&str>,
     encryption: Option<&Encryption>,
 ) -> Result<String, InferenceError> {
@@ -1101,6 +1353,7 @@ mod tests {
             llm_id: 1,
             model_name: "synthetic-model".into(),
             model_code: "synthetic".into(),
+            input_image: false,
             provider_id: 1,
             provider_name: "Synthetic fixture".into(),
             catalog_code: Some("anthropic-api".into()),
@@ -1131,7 +1384,7 @@ mod tests {
         );
         assert!(
             model
-                .build_api_key_transport(None)
+                .build_api_key_transport(None, TextWire::Native)
                 .unwrap()
                 .0
                 .supports_image_input()
@@ -1172,7 +1425,11 @@ mod tests {
         model.catalog_code = Some("retired-code".into());
         model.base_url = "https://synthetic-gateway.example.invalid/v1".into();
         assert_eq!(model.text_protocol().unwrap(), (custom, false));
-        assert!(model.build_api_key_transport(None).is_ok());
+        assert!(
+            model
+                .build_api_key_transport(None, TextWire::Native)
+                .is_ok()
+        );
 
         model.catalog_code = None;
         model.base_url = "https://api.perplexity.ai".into();
@@ -1194,7 +1451,11 @@ mod tests {
         model.base_url = "http://127.0.0.1:11434".into();
         model.api_key = None;
         assert_eq!(model.text_protocol().unwrap(), (RigProtocol::Ollama, false));
-        assert!(model.build_api_key_transport(None).is_ok());
+        assert!(
+            model
+                .build_api_key_transport(None, TextWire::Native)
+                .is_ok()
+        );
     }
 
     #[test]

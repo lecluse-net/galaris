@@ -1,0 +1,467 @@
+[
+  {
+    "id": "rich-blocks",
+    "parsed": {
+      "ok": "Salut &amp; tout <strong>fort</strong><p class=\"galaris-callout-info\" style=\"color: Red; text-align: center\">Été</p><table>\n<tr><td colspan=\"2\">Essai</td></tr>\n</table>"
+    },
+    "normalized": {
+      "ok": "<p>Salut &amp; tout <strong>fort</strong></p><p class=\"galaris-callout-info\" style=\"color:Red;text-align:center\">Été</p><table><tbody><tr><td colspan=\"2\">Essai</td></tr></tbody></table>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "strict-goal-blocks",
+    "parsed": {
+      "ok": "<p style=\"color: red; text-align: right\"><em>Été</em></p><table><tr><td>A</td></tr></table>"
+    },
+    "normalized": {
+      "ok": "<p style=\"color: red; text-align: right\"><em>Été</em></p><table><tbody><tr><td>A</td></tr></tbody></table>"
+    }
+  },
+  {
+    "id": "empty-inert",
+    "parsed": {
+      "ok": " <p> </p> "
+    },
+    "normalized": {
+      "ok": ""
+    },
+    "image_references": []
+  },
+  {
+    "id": "editor-checklist-and-code",
+    "parsed": {
+      "ok": "<ul class=\"galaris-checklist\"><li data-checked=\"false\"><p>Action</p></li></ul><pre><code class=\"language-rust\" data-code-lines=\"true\" data-code-nowrap=\"true\">  &lt;synthetic&gt;\n</code></pre>"
+    },
+    "normalized": {
+      "ok": "<ul class=\"galaris-checklist\"><li data-checked=\"false\"><p>Action</p></li></ul><pre><code class=\"language-rust\" data-code-lines=\"true\" data-code-nowrap=\"true\">  &lt;synthetic&gt;\n</code></pre>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "equation-unicode",
+    "parsed": {
+      "ok": "<p data-math=\"block\">\\sqrt{ü} &lt; x</p><p><span data-math=\"inline\">y</span></p>"
+    },
+    "normalized": {
+      "ok": "<p data-math=\"block\">\\sqrt{ü} &lt; x</p><p><span data-math=\"inline\">y</span></p>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "equation-nested-element",
+    "parsed": {
+      "error": "An equation must contain only LaTeX text."
+    },
+    "normalized": {
+      "error": "An equation must contain only LaTeX text."
+    }
+  },
+  {
+    "id": "equation-wrong-mode",
+    "parsed": {
+      "error": "Unsupported equation format."
+    },
+    "normalized": {
+      "error": "Unsupported equation format."
+    }
+  },
+  {
+    "id": "micro-app-with-cdn",
+    "parsed": {
+      "ok": "<section id=\"synthetic\"><style>section > p { color: red }</style><form data-dataset=\"synthetic\"><label for=\"choice\">Choix</label><input id=\"choice\" required=\"\"><button onclick=\"return false\">Go</button></form><script src=\"https://cdn.jsdelivr.net:443/npm/synthetic.js\" type=\"module\"></script><script>const text = '<p>&amp;';</script></section>"
+    },
+    "normalized": {
+      "ok": "<section id=\"synthetic\"><style>section > p { color: red }</style><form data-dataset=\"synthetic\"><label for=\"choice\">Choix</label><input id=\"choice\" required=\"\"><button onclick=\"return false\">Go</button></form><script src=\"https://cdn.jsdelivr.net:443/npm/synthetic.js\" type=\"module\"></script><script>const text = '<p>&amp;';</script></section>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "micro-app-goal-forbidden",
+    "parsed": {
+      "error": "Element 'section' is not allowed in this content profile."
+    },
+    "normalized": {
+      "error": "Element 'section' is not allowed in this content profile."
+    }
+  },
+  {
+    "id": "svg-rich-element-case",
+    "parsed": {
+      "ok": "<svg viewbox=\"0 0 20 20\"><lineargradient id=\"g\"><stop offset=\"0%\"></stop></lineargradient><path d=\"M1,1L3,3\"></path><desc>Schéma</desc></svg>"
+    },
+    "normalized": {
+      "ok": "<svg viewbox=\"0 0 20 20\"><lineargradient id=\"g\"><stop offset=\"0%\"></stop></lineargradient><path d=\"M1,1L3,3\"></path><desc>Schéma</desc></svg>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "svg-disallowed-tag",
+    "parsed": {
+      "error": "Element 'foreignobject' is not allowed in this content profile."
+    },
+    "normalized": {
+      "error": "Element 'foreignobject' is not allowed in this content profile."
+    }
+  },
+  {
+    "id": "blocked-cdn",
+    "parsed": {
+      "error": "Scripts must use an approved HTTPS library CDN."
+    },
+    "normalized": {
+      "error": "Scripts must use an approved HTTPS library CDN."
+    }
+  },
+  {
+    "id": "blocked-cdn-credentials",
+    "parsed": {
+      "error": "Scripts must use an approved HTTPS library CDN."
+    },
+    "normalized": {
+      "error": "Scripts must use an approved HTTPS library CDN."
+    }
+  },
+  {
+    "id": "blocked-cdn-port",
+    "parsed": {
+      "error": "Scripts must use an approved HTTPS library CDN."
+    },
+    "normalized": {
+      "error": "Scripts must use an approved HTTPS library CDN."
+    }
+  },
+  {
+    "id": "script-goal-forbidden",
+    "parsed": {
+      "error": "Element 'script' is not allowed in this content profile."
+    },
+    "normalized": {
+      "error": "Element 'script' is not allowed in this content profile."
+    }
+  },
+  {
+    "id": "unsafe-goal-style",
+    "parsed": {
+      "error": "Unsupported editorial style."
+    },
+    "normalized": {
+      "error": "Unsupported editorial style."
+    }
+  },
+  {
+    "id": "document-custom-style",
+    "parsed": {
+      "ok": "<p style=\"width: calc(3px)\">Été</p>"
+    },
+    "normalized": {
+      "ok": "<p style=\"width: calc(3px)\">Été</p>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "invalid-attribute-duplicate",
+    "parsed": {
+      "error": "Invalid or duplicate HTML attribute."
+    },
+    "normalized": {
+      "error": "Invalid or duplicate HTML attribute."
+    }
+  },
+  {
+    "id": "void-attachment-and-reference",
+    "parsed": {
+      "ok": "<figure class=\"image\" data-resource-mode=\"embed\"><img alt=\"image\" src=\"document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186\" width=\"50\"><figcaption>Test</figcaption></figure>"
+    },
+    "normalized": {
+      "ok": "<figure class=\"image\" data-resource-mode=\"embed\"><img alt=\"image\" src=\"document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186\" width=\"50\"><figcaption>Test</figcaption></figure>"
+    },
+    "image_references": [
+      "document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186"
+    ]
+  },
+  {
+    "id": "attachment-required",
+    "parsed": {
+      "error": "An image requires an attachment reference."
+    },
+    "normalized": {
+      "error": "An image requires an attachment reference."
+    }
+  },
+  {
+    "id": "attachment-required-not-external",
+    "parsed": {
+      "error": "An image must reference a document attachment."
+    },
+    "normalized": {
+      "error": "An image must reference a document attachment."
+    }
+  },
+  {
+    "id": "attachment-required-no-query",
+    "parsed": {
+      "error": "An image must reference a document attachment."
+    },
+    "normalized": {
+      "error": "An image must reference a document attachment."
+    }
+  },
+  {
+    "id": "attachment-dimensions",
+    "parsed": {
+      "error": "Invalid width."
+    },
+    "normalized": {
+      "error": "Invalid width."
+    }
+  },
+  {
+    "id": "attachment-goal-forbidden",
+    "parsed": {
+      "error": "Element 'img' is not allowed in this content profile."
+    },
+    "normalized": {
+      "error": "Element 'img' is not allowed in this content profile."
+    }
+  },
+  {
+    "id": "embedded-inert-image",
+    "parsed": {
+      "ok": "<p><a data-resource-image=\"&lt;img alt=&quot;résumé&quot; src=&quot;document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186&quot;&gt;\" data-resource-mode=\"link\" href=\"data://4e98431c-c16c-4a6e-936e-15a595723340\">Image</a></p>"
+    },
+    "normalized": {
+      "ok": "<p><a data-resource-image=\"&lt;img alt=&quot;résumé&quot; src=&quot;document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186&quot;&gt;\" data-resource-mode=\"link\" href=\"data://4e98431c-c16c-4a6e-936e-15a595723340\">Image</a></p>"
+    },
+    "image_references": [
+      "document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186"
+    ]
+  },
+  {
+    "id": "embedded-active-image",
+    "parsed": {
+      "error": "Invalid document reference presentation."
+    },
+    "normalized": {
+      "error": "Invalid document reference presentation."
+    }
+  },
+  {
+    "id": "embedded-nested-reference",
+    "parsed": {
+      "error": "Invalid document reference presentation."
+    },
+    "normalized": {
+      "error": "Invalid document reference presentation."
+    }
+  },
+  {
+    "id": "link-resource-canonical",
+    "parsed": {
+      "ok": "<blockquote class=\"galaris-link-card\" data-resource-mode=\"card\" data-resource-size=\"400x300\"><p><a href=\"galaris://processes/synthetic\" rel=\"noopener noreferrer\" target=\"_blank\">Processus</a><a href=\"nextcloud://Shared/%C3%89t%C3%A9.pdf\">Cloud</a></p></blockquote>"
+    },
+    "normalized": {
+      "ok": "<blockquote class=\"galaris-link-card\" data-resource-mode=\"card\" data-resource-size=\"400x300\"><p><a href=\"galaris://processes/synthetic\" rel=\"noopener noreferrer\" target=\"_blank\">Processus</a><a href=\"nextcloud://Shared/%C3%89t%C3%A9.pdf\">Cloud</a></p></blockquote>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "link-opaque-locator",
+    "parsed": {
+      "ok": "<p><a href=\"chat://direct:synthetic/71\">Objet</a></p>"
+    },
+    "normalized": {
+      "ok": "<p><a href=\"chat://direct:synthetic/71\">Objet</a></p>"
+    }
+  },
+  {
+    "id": "link-encoded-parent",
+    "parsed": {
+      "error": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+    },
+    "normalized": {
+      "error": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+    }
+  },
+  {
+    "id": "link-dangerous-protocol",
+    "parsed": {
+      "error": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+    },
+    "normalized": {
+      "error": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+    }
+  },
+  {
+    "id": "link-document-anchor",
+    "parsed": {
+      "ok": "<p><a href=\"#details\">Details</a></p>"
+    },
+    "normalized": {
+      "ok": "<p><a href=\"#details\">Details</a></p>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "link-goal-anchor-forbidden",
+    "parsed": {
+      "error": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+    },
+    "normalized": {
+      "error": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+    }
+  },
+  {
+    "id": "unknown-element",
+    "parsed": {
+      "error": "Element 'iframe' is not allowed in this content profile."
+    },
+    "normalized": {
+      "error": "Element 'iframe' is not allowed in this content profile."
+    }
+  },
+  {
+    "id": "misnested-element",
+    "parsed": {
+      "error": "HTML must contain complete, correctly nested blocks."
+    },
+    "normalized": {
+      "error": "HTML must contain complete, correctly nested blocks."
+    }
+  },
+  {
+    "id": "unclosed-element",
+    "parsed": {
+      "error": "HTML contains an unclosed element."
+    },
+    "normalized": {
+      "error": "HTML contains an unclosed element."
+    }
+  },
+  {
+    "id": "early-close",
+    "parsed": {
+      "error": "HTML must contain complete, correctly nested blocks."
+    },
+    "normalized": {
+      "error": "HTML must contain complete, correctly nested blocks."
+    }
+  },
+  {
+    "id": "full-document",
+    "parsed": {
+      "error": "Full HTML documents are not editorial fragments."
+    },
+    "normalized": {
+      "error": "Full HTML documents are not editorial fragments."
+    }
+  },
+  {
+    "id": "comment",
+    "parsed": {
+      "error": "Comments are not editorial content."
+    },
+    "normalized": {
+      "error": "Comments are not editorial content."
+    }
+  },
+  {
+    "id": "retired-html-marker",
+    "parsed": {
+      "error": "Archived page markers cannot be written."
+    },
+    "normalized": {
+      "error": "Archived page markers cannot be written."
+    }
+  },
+  {
+    "id": "bad-checklist-option",
+    "parsed": {
+      "error": "Unsupported checklist state."
+    },
+    "normalized": {
+      "error": "Unsupported checklist state."
+    }
+  },
+  {
+    "id": "bad-code-option",
+    "parsed": {
+      "error": "Unsupported code display option."
+    },
+    "normalized": {
+      "error": "Unsupported code display option."
+    }
+  },
+  {
+    "id": "entity-lexical-decoding",
+    "parsed": {
+      "ok": "<p title=\"A &amp; B &quot;q&quot; &#x27;s&#x27;\"> é ≂̸ &amp;unknown; � &amp;</p>"
+    },
+    "normalized": {
+      "ok": "<p> é ≂̸ &amp;unknown; � &amp;</p>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "truncated-start-tag",
+    "parsed": {
+      "ok": "<p>Commit unchanged</p>"
+    },
+    "normalized": {
+      "ok": "<p>Commit unchanged</p>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "truncated-end-tag",
+    "parsed": {
+      "ok": "<p>Commit unchanged</p>"
+    },
+    "normalized": {
+      "ok": "<p>Commit unchanged</p>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "literal-truncated-empty-end",
+    "parsed": {
+      "ok": "p&lt;/"
+    },
+    "normalized": {
+      "ok": "<p>p&lt;/</p>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "textarea-retains-visible-angle",
+    "parsed": {
+      "ok": "<form><textarea>Été &lt;b&gt; &amp; ligne</textarea><button disabled=\"\">OK</button></form>"
+    },
+    "normalized": {
+      "ok": "<form><textarea>Été &lt;b&gt; &amp; ligne</textarea><button disabled=\"\">OK</button></form>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "text-and-attribute-reference-decoding",
+    "parsed": {
+      "ok": "<p title=\"&amp;copycat &amp;amp= €\"> ©cat € </p>"
+    },
+    "normalized": {
+      "ok": "<p> ©cat € </p>"
+    },
+    "image_references": []
+  },
+  {
+    "id": "non-latin-image-dimensions",
+    "parsed": {
+      "ok": "<img src=\"document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186\" width=\"٠١\">"
+    },
+    "normalized": {
+      "ok": "<img src=\"document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186\" width=\"٠١\">"
+    },
+    "image_references": [
+      "document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186"
+    ]
+  }
+]

@@ -194,7 +194,7 @@
     "type": "object"
   },
   "galaris.dispatcher.active/v1": {
-    "description": "Structured decision emitted by the current Task dispatcher.",
+    "description": "Structured decision emitted by the current Work dispatcher.",
     "properties": {
       "effort": {
         "default": "standard",
@@ -212,7 +212,7 @@
         "type": "string"
       },
       "route": {
-        "description": "Active Task routing path. EXEC high is preferred for one cohesive outcome; PLAN requires several independently executable units needing durable coordination.",
+        "description": "Active Work routing path. EXEC high is preferred for one cohesive outcome; PLAN requires several independently executable units needing durable coordination.",
         "enum": [
           "EXEC",
           "PLAN"
@@ -233,7 +233,7 @@
     "type": "object"
   },
   "galaris.dispatcher.active/v2": {
-    "description": "Structured decision emitted by the current Task dispatcher.",
+    "description": "Structured decision emitted by the current Work dispatcher.",
     "properties": {
       "effort": {
         "default": "standard",
@@ -251,7 +251,7 @@
         "type": "string"
       },
       "route": {
-        "description": "Active Task routing path. EXEC high is preferred for one cohesive outcome; PLAN requires several independently executable units needing durable coordination.",
+        "description": "Active Work routing path. EXEC high is preferred for one cohesive outcome; PLAN requires several independently executable units needing durable coordination.",
         "enum": [
           "EXEC",
           "PLAN"
@@ -267,7 +267,7 @@
     "type": "object"
   },
   "galaris.dispatcher.active/v4": {
-    "description": "Task routing constrained by the selected harness's available choices.",
+    "description": "Work routing constrained by the selected harness's available choices.",
     "properties": {
       "effort": {
         "default": "standard",
@@ -285,7 +285,7 @@
         "type": "string"
       },
       "route": {
-        "description": "Select one available Task execution path.",
+        "description": "Select one available Work execution path.",
         "enum": [
           "EXEC",
           "PLAN"
@@ -297,11 +297,11 @@
     "required": [
       "route"
     ],
-    "title": "TaskDispatchDecision",
+    "title": "WorkDispatchDecision",
     "type": "object"
   },
   "galaris.dispatcher.active/v5": {
-    "description": "Task routing constrained by the selected harness's available choices.",
+    "description": "Work routing constrained by the selected harness's available choices.",
     "properties": {
       "effort": {
         "default": "standard",
@@ -319,7 +319,7 @@
         "type": "string"
       },
       "route": {
-        "description": "Select one available Task execution path.",
+        "description": "Select one available Work execution path.",
         "enum": [
           "EXEC",
           "PLAN"
@@ -351,7 +351,7 @@
     "required": [
       "route"
     ],
-    "title": "TaskDispatchDecision",
+    "title": "WorkDispatchDecision",
     "type": "object"
   },
   "galaris.dispatcher.conversation/v1": {
@@ -419,6 +419,21 @@
     "title": "ConversationDispatchDecision",
     "type": "object"
   },
+  "galaris.document.generated-summary/v1": {
+    "properties": {
+      "description": {
+        "maxLength": 1200,
+        "minLength": 1,
+        "title": "Description",
+        "type": "string"
+      }
+    },
+    "required": [
+      "description"
+    ],
+    "title": "GeneratedSummary",
+    "type": "object"
+  },
   "galaris.process.binary-answer/v1": {
     "additionalProperties": false,
     "properties": {
@@ -433,7 +448,7 @@
     "title": "BinaryAnswer",
     "type": "object"
   },
-  "galaris.process.task-answer/v1": {
+  "galaris.process.work-answer/v1": {
     "$defs": {
       "JsonValue": {}
     },
@@ -450,7 +465,7 @@
     "required": [
       "output"
     ],
-    "title": "TaskAnswer",
+    "title": "WorkAnswer",
     "type": "object"
   }
 }

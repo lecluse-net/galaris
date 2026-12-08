@@ -17,6 +17,36 @@ upgrade and rollback paths are qualified. Rig Core is the target LLM integration
 backend on a change of mode. Tests use an independent Compose project and a disposable
 PostgreSQL database, so qualification runs concurrently with the live development stack.
 
-The initial Rust image serves HTTP health probes and checks PostgreSQL connectivity.
-Its readiness describes this scope. Schema convergence, application APIs and the upgrade
-and rollback path require separate qualification before a production cutover.
+Rust readiness checks PostgreSQL connectivity. Account cutover has its own HTTP
+qualification with `make tests-rust-auth`. Both runtimes use the same persistent
+signing key, account records, refresh-session families, and hashed API tokens.
+The test populates these through Python before running Rust DbAdmin and switching
+the client to Rust. It exercises continuation and revocation without reissuing
+credentials. This journey does not qualify the whole application or a full schema rollback.
+
+The Rust Socket.IO layer uses the same bearer authentication as REST. Subscriptions
+and room membership only narrow the audience. The resource owners supply the policies
+for selecting rooms and recipients from current PostgreSQL state. Native Messenger
+publishes Chat message invalidations on transaction commit. It never publishes message
+content through the notification channel. The Socket.IO test covers polling and
+WebSocket, revoked sessions and API tokens, room grants and real message delivery.
+Other real-time event producers require their own migration and qualification.
+
+Console administration uses the same Connection records and encrypted SSH
+credentials in both backends. The Rust backend verifies the configured SSH
+host key before authentication. Embedded account management uses the existing
+`ssh-executor` control socket and its reserved group. External native helpers
+reuse the signed `galaris-exec` release protocol and the same credential
+table, with a staged signing key committed before transfer. Code owns the
+shared runtime lock and browser lease invalidation. The protected MCP dispatch
+and Code browser proxy still require their own migration and qualification.
+
+The executor reconciles its traversable public-key directory from the persistent
+registry. SSH users never gain access to the private registry or host key.
+
+File Share owns the HTTP projection of `console://`. It selects the agent's
+active connection and keeps file privileges separate from Console
+administration. Console owns SFTP, Git discovery, and the persistent operator
+log. Its terminal-receipt reader uses SFTP only. It never uses the helper's poll
+entry point, which may dispatch a prepared operation. The separately packaged
+legacy cleanup adapter is used only for the old, per-SSH-account installation.

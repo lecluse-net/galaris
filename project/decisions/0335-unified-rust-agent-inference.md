@@ -63,62 +63,62 @@ terminal result as text generation. A recoverable failure can use the registered
 decision-selection contract once on the frozen text model. The journal preserves
 validated usage on rejected provider answers.
 
-`app.task` owns Task execution, and `app.conversation` owns conversation rounds and
+`app.work` owns Work execution, and `app.conversation` owns conversation rounds and
 Deep submissions. They supply the authenticated origin, apply the result to their
 own state and retain control of their leases and continuation. The execution owner
 revalidates the live attempt after acquiring provider capacity and before dispatch.
 The standalone inference API admits its own authenticated requests. Runtime lineage
 comes from the owning domain and is recorded with each physical call.
 
-Rust can create and run eligible manual text tasks. Creation reserves the
-scheduler before the task is visible. Task owns the durable attempt, lease and
+Rust can create and run eligible manual text work items. Creation reserves the
+scheduler before the work is visible. Work owns the durable attempt, lease and
 terminal projection. The native worker recovers its own leases, and the Python
 scheduler excludes those owners from automatic lease recovery and preemption.
 
 A V5 `PLAN / high / direct` decision can start a native plan for an eligible
-root text Task. The plan supports flat standard text leaves with no tools or
+root text Work. The plan supports flat standard text leaves with no tools or
 resource grants and uses the leaf count limit frozen at admission. The planner,
 each leaf and the synthesis use their own admitted inference through the facade.
-Task advances the cursor only after recording the current leaf's receipt. The
-next leaf reads the ordered results that precede it. If a leaf fails, Task
-closes the remaining leaves before scheduling them. If synthesis fails, Task
+Work advances the cursor only after recording the current leaf's receipt. The
+next leaf reads the ordered results that precede it. If a leaf fails, Work
+closes the remaining leaves before scheduling them. If synthesis fails, Work
 can finish with the aggregate result. Separate receipts let recovery apply
 each outcome once.
 
 A forced `PLAN` route with high effort can start the same workflow directly.
-Task records the deterministic `CREATE` phase at zero cost and reserves `PLAN`
+Work records the deterministic `CREATE` phase at zero cost and reserves `PLAN`
 with a new lease. The planner makes the first provider call. The worker verifies
-the forced route against the original Task attempt before it admits that call.
+the forced route against the original Work attempt before it admits that call.
 Forced `EXEC` uses the same deterministic `CREATE` phase followed by its own
-execution lease. Task freezes the chosen profile slot and records when an
+execution lease. Work freezes the chosen profile slot and records when an
 unconfigured high-effort slot falls back to the same profile's standard model.
 
-An explicit text-only Chat request for an internal agent with `@task @exec @standard`
-or `@task @exec @high` uses the standard profile model to prepare the Task
+An explicit text-only Chat request for an internal agent with `@work @exec @standard`
+or `@work @exec @high` uses the standard profile model to prepare the Work
 objective. Preparation belongs to the conversation and journals one structured
 result. The original message stays in the objective alongside the generated
 context. Only an authorized receipt for that input and round may create the
-Task. Admission and the Messenger acknowledgement commit together. The Task
+Work. Admission and the Messenger acknowledgement commit together. The Work
 then uses its own execution lease and the requested effort. A separate
-notification worker applies the terminal Task receipt to the original Chat room
+notification worker applies the terminal Work receipt to the original Chat room
 and records the delivery in the same transaction. Both workers can recover the
 receipts after restart without submitting work or publishing a message again.
-With a configured dispatcher, a bare `@task` uses that same preparation and
+With a configured dispatcher, a bare `@work` uses that same preparation and
 lets the dispatcher choose standard execution, high execution, or a flat plan.
-The parent Task retains its Chat proof across planning and synthesis. Each
+The parent Work retains its Chat proof across planning and synthesis. Each
 leaf has its own execution receipt and the parent publishes the single Chat
 notification.
-When Task capacity is full, the conversation can commit an acknowledged Task
+When Work capacity is full, the conversation can commit an acknowledged Work
 in `CREATE` with its original receipt and no execution attempt. Conversation
-revalidates that receipt before asking Task for the first execution lease.
-Task checks capacity atomically and an authorized cancellation can close a
-queued Task before it makes a call.
+revalidates that receipt before asking Work for the first execution lease.
+Work checks capacity atomically and an authorized cancellation can close a
+queued Work before it makes a call.
 
 ## Claude Agent and effects
 
 The embedded Claude Agent harness uses the same event and result contract.
 Its native Anthropic traffic passes through the local gateway with a signed,
-lease-scoped credential for a Task attempt or Deep submission. The gateway derives
+lease-scoped credential for a Work attempt or Deep submission. The gateway derives
 the authorized agent, model, attribution and request budget from the stored origin.
 Ordinary Chat rounds follow the internal inference path. The lifecycle follows
 [embedded inference authority](0327-embedded-conversation-inference-origin.md) and
@@ -165,7 +165,11 @@ Chat reply.
 
 A Deep message received during an active turn or an approval wait stays queued
 in the canonical journal. Promotion waits for the previous submission and
-inference to settle, then takes the oldest eligible entry. In a workspace-free
+inference to settle, then takes the oldest eligible entry. For a supported
+Claude image turn, the queued entry binds the published file and the sending
+role without storing the image bytes. Promotion checks the same attachment and
+current rights before creating an inference. Revocation closes that entry
+without contacting the provider. In a workspace-free
 native Claude text session, admitted `@steer` requests have priority over
 ordinary queued inputs. The worker requests a cooperative CLI interrupt and
 binds its acknowledgement to the existing lease and exact replacement. Only
@@ -194,7 +198,12 @@ canonical reply. The next turn checks the journal inputs, owner and model before
 restoring the transcript and starting the SDK with the saved session identity.
 It rechecks the rights and encrypted receipts of historical directory calls
 without executing them again. Forks of eligible text replies copy the initial
-canonical message segment into an independent room.
+canonical message segment into an independent room. A tool-free SDK transcript
+from the selected reply seeds the branch only when its journal witness matches
+the entire copied prefix. The branch gets distinct SDK session and message
+identities and its own encrypted checkpoint. No inference, approval or effect
+receipt is copied. If the checkpoint is absent, invalid or no longer matches
+the journal, the branch starts from the visible messages alone.
 
 Model attempts keep the durable lifecycle defined in
 [ADR 0097](0097-durable-inference-lifecycle.md). Each explicit replay has its own
@@ -233,6 +242,12 @@ at the next admission, the worker starts a fresh SDK session with the visible
 Chat history. It verifies the history before dispatch and preserves the earlier
 encrypted transcript and receipt with their original submission.
 
+A new turn also falls back to the verified Chat journal if the published SDK
+history cannot be read. Admission retires only a pointer backed by a completed
+submission in the same session and keeps that submission's encrypted evidence.
+An unanchored pointer is refused. This recovery does not apply to a waiting
+approval or to a lease that already admitted a particular runtime history.
+
 A manager can remember a decision for an exact directory tool and connection.
 The authorization and the connection rule commit together. The waiting turn
 still presents its sealed decision before using the tool. A later turn applies
@@ -242,6 +257,8 @@ Permissions can cancel a pending or approved directory decision before it is
 consumed. The selected role needs the revoke privilege and authority over the
 agent. The cancellation invalidates the signed operation and wakes the waiting
 submission. The saved rule on the connection remains independent of that decision.
+An owner reviewing the decision does not have to wait for the team directory
+when ownership already proves their dialogue authority.
 
 ## Qualification
 

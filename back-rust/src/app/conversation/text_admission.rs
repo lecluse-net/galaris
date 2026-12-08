@@ -214,7 +214,7 @@ pub(super) async fn model_context(
 
 pub(super) async fn request_limit(db: &mut Tx<'_>) -> Result<u32, sqlx::Error> {
     let configured = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name = 'TASK_AGENT_MAX_REQUESTS' FOR SHARE",
+        "SELECT value FROM public.params WHERE name = 'WORK_AGENT_MAX_REQUESTS' FOR SHARE",
     )
     .fetch_optional(&mut **db)
     .await?
@@ -385,6 +385,7 @@ pub(crate) async fn admit(
     .bind(draining)
     .execute(&mut **db)
     .await?;
+    super::activity::notify(db, target.room_id, round_id).await?;
     if draining {
         return Ok(round_id);
     }

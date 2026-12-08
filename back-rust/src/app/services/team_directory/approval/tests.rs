@@ -325,25 +325,31 @@ async fn postgres_team_list_approval_reuses_the_exact_receipt_and_fences_cancell
     );
     sqlx::query(
         "INSERT INTO public.harness_execution_configurations (id,provider_code,revision,policy)
-         VALUES ($1,'internal',1,$2) ON CONFLICT (provider_code)
+         VALUES ($1,'internal',1,'{}') ON CONFLICT (provider_code)
          DO UPDATE SET policy=EXCLUDED.policy, deleted_at=NULL",
     )
     .bind(Uuid::new_v4())
-    .bind(json!({"disabled_capabilities":["execute"]}))
     .execute(&mut *db)
     .await?;
-    assert!(matches!(
-        complete(&mut db, &encryption, &members, member_request.id).await,
-        Err(InferenceError::Forbidden)
-    ));
-    let unchanged: bool = sqlx::query_scalar(
-        "SELECT status='approved' AND claimed_at IS NULL AND encrypted_receipt IS NULL
-         FROM public.service_action_authorizations WHERE id=$1",
-    )
-    .bind(member_request.id)
-    .fetch_one(&mut *db)
-    .await?;
-    assert!(unchanged);
+    for policy in [
+        json!({"disabled_capabilities":["execute"]}),
+        json!({"max_parallel_work_items":0}),
+    ] {
+        sqlx::query("UPDATE public.harness_execution_configurations SET policy=$1 WHERE provider_code='internal'")
+            .bind(policy).execute(&mut *db).await?;
+        assert!(matches!(
+            complete(&mut db, &encryption, &members, member_request.id).await,
+            Err(InferenceError::Forbidden)
+        ));
+        let unchanged: bool = sqlx::query_scalar(
+            "SELECT status='approved' AND claimed_at IS NULL AND encrypted_receipt IS NULL
+             FROM public.service_action_authorizations WHERE id=$1",
+        )
+        .bind(member_request.id)
+        .fetch_one(&mut *db)
+        .await?;
+        assert!(unchanged);
+    }
     sqlx::query("UPDATE public.harness_execution_configurations SET policy='{}' WHERE provider_code='internal'")
         .execute(&mut *db).await?;
     let ApprovalOutcome::Completed(members_page) =

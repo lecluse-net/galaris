@@ -1,4 +1,4 @@
-//! Durable checkpoint formats for runs owned by Task and Conversation.
+//! Durable checkpoint formats for runs owned by Work and Conversation.
 
 use std::{error::Error, fmt};
 
@@ -8,6 +8,9 @@ use sha2::{Digest, Sha256};
 use crate::core::params::crypto::Encryption;
 
 pub(crate) mod effects;
+mod rig;
+
+pub(crate) use rig::{RigCheckpoint, RigProgress, RigRecovery};
 
 const CLAUDE_FORMAT: &str = "galaris.claude-effects/v1";
 const MAX_RECORDS: usize = 32;
@@ -16,6 +19,7 @@ const MAX_RECORDS: usize = 32;
 pub(crate) enum CheckpointFormat {
     Pydantic(u64),
     Claude,
+    Rig,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +66,10 @@ impl Checkpoint {
         validate_envelope(&payload, expected_driver, expected_run)?;
         let data = &payload["data"];
         let format = checkpoint_format(data, expected_driver)?;
+        if format == CheckpointFormat::Rig {
+            RigCheckpoint::read_payload(&payload)?;
+            return Ok(Self { format, payload });
+        }
         if let Some(history) = data.get("message_history") {
             validate_history(history, format)?;
         }
@@ -120,30 +128,19 @@ impl Checkpoint {
         Ok(checkpoint)
     }
 
-    /// Authenticate and scope the latest status used by model admission.
-    /// Reading history or deciding on restart requires the full chain.
+    /// Model admission trusts the same snapshot as recovery. A broken or
+    /// truncated prefix must not authorize work via an otherwise valid tail.
     pub(crate) fn status_from_encrypted(
         stored: &str,
         encryption: &Encryption,
         expected_driver: &str,
         expected_run: &str,
     ) -> Result<String, CheckpointError> {
-        let mut records = stored.rsplitn(3, '\n');
-        let latest = records.next().ok_or(CheckpointError::InvalidChain)?;
-        let mut payload = decrypt(encryption, latest)?;
-        if let Some(previous) = records.next() {
-            let parent = format!("{:x}", Sha256::digest(previous.as_bytes()));
-            if payload["parent"].as_str() != Some(&parent) || !payload["prefixes"].is_object() {
-                return Err(CheckpointError::InvalidChain);
-            }
-            payload = payload
-                .get_mut("checkpoint")
-                .map(Value::take)
-                .ok_or(CheckpointError::InvalidChain)?;
-        }
-        Ok(Self::read(payload, expected_driver, expected_run)?
-            .status()
-            .into())
+        Ok(
+            Self::read_encrypted(stored, encryption, expected_driver, expected_run)?
+                .status()
+                .into(),
+        )
     }
 
     pub(crate) fn format(&self) -> CheckpointFormat {
@@ -165,9 +162,20 @@ impl Checkpoint {
         self.payload
     }
 
+    pub(crate) fn into_rig(self) -> Result<RigCheckpoint, CheckpointError> {
+        if self.format != CheckpointFormat::Rig {
+            return Err(CheckpointError::UnsupportedVersion);
+        }
+        RigCheckpoint::read_payload(&self.payload)
+    }
+
     /// Eligibility for a text-only restart. A runtime that cannot reattach to
     /// the original tool call must ask the effect owner to inspect other states.
     pub(crate) fn permits_text_restart(&self) -> bool {
+        if self.format == CheckpointFormat::Rig {
+            return RigCheckpoint::read_payload(&self.payload)
+                .is_ok_and(|checkpoint| matches!(checkpoint.recovery(), RigRecovery::Text(_)));
+        }
         if !matches!(self.status(), "running" | "interrupted") {
             return false;
         }
@@ -205,6 +213,7 @@ impl Checkpoint {
                             )
                 }
                 CheckpointFormat::Claude => effect["status"] == "rejected",
+                CheckpointFormat::Rig => false,
             })
         })
     }
@@ -255,6 +264,14 @@ fn validate_envelope(
 
 fn checkpoint_format(data: &Value, driver: &str) -> Result<CheckpointFormat, CheckpointError> {
     match driver {
+        "internal" if data["format"] == rig::FORMAT => Ok(CheckpointFormat::Rig),
+        "internal"
+            if data["format"]
+                .as_str()
+                .is_some_and(|format| format.starts_with(rig::PREFIX)) =>
+        {
+            Err(CheckpointError::UnsupportedVersion)
+        }
         "internal" => data["version"]
             .as_u64()
             .filter(|version| (1..=5).contains(version))
