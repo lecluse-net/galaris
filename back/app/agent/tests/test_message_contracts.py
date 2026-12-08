@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.agent.contracts import AIMessage, AIResult, ExecutionResult, TaskMessage
+from app.agent.contracts import AIMessage, AIResult, ExecutionResult, WorkMessage
 
 
 @pytest.mark.parametrize(("name", "expected"), [
@@ -113,7 +113,7 @@ def test_terminal_text_reconciliation_preserves_exact_terminal_whitespace() -> N
 
 
 def test_historical_provider_attachment_without_local_id_is_ignored() -> None:
-    message = TaskMessage.model_validate(
+    message = WorkMessage.model_validate(
         {
             "id": "provider-message-1",
             "room": {"local_id": str(uuid4()), "id": "provider-room-1"},
@@ -135,7 +135,7 @@ def test_historical_provider_attachment_uses_parallel_local_file_id() -> None:
     room_id = uuid4()
     file_id = uuid4()
 
-    message = TaskMessage.model_validate(
+    message = WorkMessage.model_validate(
         {
             "external_message_id": "provider-message-1",
             "room_id": str(room_id),
@@ -168,7 +168,7 @@ def test_historical_local_id_replaces_provider_attachment_id() -> None:
     room_id = uuid4()
     file_id = uuid4()
 
-    message = TaskMessage.model_validate(
+    message = WorkMessage.model_validate(
         {
             "id": "provider-message-1",
             "service_code": "nextcloud",

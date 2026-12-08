@@ -69,7 +69,7 @@ in the order of the original collection.
 A Call Activity can also reuse a Global Script Task defined in the XML
 or in an imported file. Execution continues in the same process.
 A Global User Task appears in the assigned person's work list. The reply
-uses the task's port names, and the BPMN associations pass the result back
+uses the work's port names, and the BPMN associations pass the result back
 to the calling process.
 A Global Business Rule Task can delegate its calculation to a Service
 operation. The call uses that Service's permissions.
@@ -91,25 +91,25 @@ correlation key that address the same pool join one active run.
 [Collaboration API](../dev/native-processes.md#bpmn-model-projection)
 
 
-The diagram handle menu groups actions under **Tasks**, **Choices**, **Start and end**,
+The diagram handle menu groups actions under **Work**, **Choices**, **Start and end**,
 **Waits**, **Loops**, and **Calls**. It shows the groups available at the insertion point. A new
-diagram already contains its **Start** node. Insert a **Task** and choose its mode
+diagram already contains its **Start** node. Insert a **Work** and choose its mode
 under **Processing**. For an **MCP call**, enter the operation and its arguments.
 For an **API call**, enter the Service code and the REST request. For a **Python**
-task, give it a title, select its input and output variables, and enter the program
+work, give it a title, select its input and output variables, and enter the program
 in the code editor. Use **Processing** in the dialog header to change modes.
 [See the Python reference](../dev/native-processes.md#python-capabilities)
 
-In a new process, every link that reaches a task directly starts it. To set how
-many branches must arrive before the task starts, choose **Choices → Synchronization**
+In a new process, every link that reaches a work item directly starts it. To set how
+many branches must arrive before the work item starts, choose **Choices → Synchronization**
 on its input handle. Connect the preceding nodes to the synchronization node and its output
-to the task. Each predecessor counts once even if two of its outputs reach the node.
+to the work item. Each predecessor counts once even if two of its outputs reach the node.
 Use **Wait for** to choose the rule.
 
 - **First arrival** starts the next step as soon as any incoming branch reaches the node.
 - **At least…** continues as soon as the required number of distinct inputs
   arrives. With a threshold of **2 out of 3**, the second distinct input starts
-  the task. The third arrival in the same pass does not start it again.
+  the work item. The third arrival in the same pass does not start it again.
 - **All predecessors** waits for an arrival from every preceding node.
 
 Nodes already saved with **Active branches** retain that rule when reopened.
@@ -180,7 +180,7 @@ For an activity whose BPMN already defines a conditional loop, edit the
 Otherwise, the first iteration runs before the test. **Maximum iterations**
 is optional.
 
-For a multi-instance task, choose the **Instance source** in its settings.
+For a multi-instance work, choose the **Instance source** in its settings.
 
 With **Integer variable**, select the variable that holds the instance count,
 such as `instance_count`. The engine reads it when the activity starts. A value
@@ -226,16 +226,16 @@ matching boundary on the multi-instance activity opens its handler path. Turn
 on **Interrupt the attached activity** to stop the remaining instances before
 handling the Escalation.
 
-For an existing multi-instance task that uses an array, select the current item
-variable as a task input. The variable is read-only during the instance.
+For an existing multi-instance work that uses an array, select the current item
+variable as a work item input. The variable is read-only during the instance.
 
-To collect one result per instance, select a scalar among the task's **Output
+To collect one result per instance, select a scalar among the work's **Output
 variables**. Choose a **Result array** and assign that **Output per instance**.
 The next step receives the array of completed instances in the order in which
 they were started.
 
 For a subprocess, choose its **Result array** and **Output per instance**.
-Inside the subprocess, select that variable as an output on a task that sets it.
+Inside the subprocess, select that variable as an output on a work item that sets it.
 Steps in the same instance can then read and update it. The array receives its
 value when the instance finishes.
 
@@ -248,7 +248,7 @@ The node sets the current item on each pass, in list order. It waits for every s
 of the branch to finish before assigning the next item. An empty list takes
 **List complete** immediately. The current item variable is read-only in the item branch.
 
-If the REST configuration or request is rejected before sending, the **API call** task ends
+If the REST configuration or request is rejected before sending, the **API call** work ends
 with an error. In **Python**, `call_service` reports the rejection to the program.
 
 In **Python**, `input_files` contains the run's file references. Add
@@ -305,7 +305,7 @@ Saving applies these choices to the new process; sharing changes to an existing 
 are saved directly. If sharing fails after creation, retry preserves the process and
 selected permissions without creating a duplicate. The first lane's agent
 selector defaults to **Agent launching the process**, without imposing a specific agent.
-Choosing an execution agent there assigns tasks without a specific actor assignment to
+Choosing an execution agent there assigns work items without a specific actor assignment to
 that agent; selecting **Agent launching the process** restores the default. Its code
 is unique and immutable. The diagram begins with a connected **Start** and **End**.
 Click an input or output
@@ -322,9 +322,9 @@ scrolling to explore larger diagrams.
 The navigation capsule's **Full screen** button expands the diagram and preserves its
 editing menus. The exit button or Escape returns to the page.
 
-Blocks snap to an invisible 10-pixel grid. Select a task and drag the handle in its
+Blocks snap to an invisible 10-pixel grid. Select a work item and drag the handle in its
 lower-right corner to resize its width in 10-pixel steps. The left and right arrow keys
-also resize the task when that handle has focus. Drag a line segment to adjust its route in 5-pixel steps.
+also resize the work item when that handle has focus. Drag a line segment to adjust its route in 5-pixel steps.
 Use **Restore automatic routing** in the flow settings to clear a manual route.
 Save the diagram to keep the layout when you reopen it.
 
@@ -335,12 +335,12 @@ specific person or agent, or select **Assign at launch**. Unassigned roles defau
 launching agent or the identified human participant according to the role type.
 New human activities select **Human in conversation with the agent**. The role uses the
 identified participant in the launching conversation. In a Goal, it uses the Goal’s
-human supervisor. For a stand-alone Task, it uses the identified requester of the
-original Task. The run keeps that assignment throughout. Choose another role in
+human supervisor. For a stand-alone Work, it uses the identified requester of the
+original Work. The run keeps that assignment throughout. Choose another role in
 **Responsible actor** to change the assignment.
 
-Select **Responsible actor** in the node settings. An agentic task requires an agent role
-and a human task requires a human role. The node displays the role’s color and shows the
+Select **Responsible actor** in the node settings. An agentic work requires an agent role
+and a human work requires a human role. The node displays the role’s color and shows the
 name on hover. API calls, MCP calls, code activities and code decisions run automatically
 and require no actor selection.
 
@@ -363,7 +363,7 @@ during execution.
 synthetic responses as activities request them. If a saved version exists, the same
 case shows the paths and outputs of both versions. The first difference identifies the
 activity and shows evaluated conditions and their values when available. Simulation
-preserves the draft without starting tasks, calling Services or sending messages.
+preserves the draft without starting work items, calling Services or sending messages.
 
 After an initial run, **Simulate an unexpected event** offers events on the steps reached.
 Choose a refusal before dispatch, an HTTP 403 response, a missing human reply before an
@@ -394,7 +394,7 @@ Launch and agents use only Start inputs; a run returns outputs from End nodes ac
 
 Open a step's settings to select its **Input variables** and **Output variables** where
 permitted. **Start** and **Decision** only accept input variables;
-**End** only accepts output variables; tasks may have both. The registry's **Used by** column exposes the same links in reverse:
+**End** only accepts output variables; work items may have both. The registry's **Used by** column exposes the same links in reverse:
 adding or removing an element under **Input of** or **Output of** immediately updates that
 step. Nested loop steps are included. A variable may have both roles. Renaming or deleting
 a variable updates these bindings; reordering preserves them. Empty selections transmit no variables.
@@ -403,7 +403,7 @@ a variable updates these bindings; reordering preserves them. Empty selections t
 and an optional default. All activities, including loops, use this registry. Names must be
 unique and defaults are checked when saving. Types use localized labels: **Integer**, **Decimal number**,
 **Text string**, **Boolean**, **List**, **Object**, and references to agents, users, teams,
-documents, files, tasks, goals, processes, contacts, skills, conversations, topics, code workspaces,
+documents, files, work items, goals, processes, contacts, skills, conversations, topics, code workspaces,
 tools, connections and AI models. Containers may be nested; every type can be nullable.
 **Date** suits a birth date: enter a JSON string such as `"2000-02-29"`, without a time or
 time zone. **Date and time** uses a value such as `"2026-11-08T14:30:00+01:00"`:
@@ -413,12 +413,12 @@ outputs and human replies; invalid calendar dates are rejected.
 for expected formats such as PDF or Images; a custom MIME type can also be entered.
 Leave the field empty to accept any format. Resource metadata and permissions are checked
 before integrating a constrained value.
-If you supply a PDF for a field requiring an image, an authorized Task can use
+If you supply a PDF for a field requiring an image, an authorized Work can use
 `image_from_pdf` on the **Multimedia** Service to render the relevant page as a PNG. The agent uses the
 new image URI for launch or a human reply; the original PDF remains intact. Conversion needs
 neither a generation model nor a console. The Service must be active and permitted in the current
 context; an ambiguous page selection requires clarification.
-Conversely, `file_to_pdf` lets a Task supply a PDF from an image, Word/Excel/PowerPoint or
+Conversely, `file_to_pdf` lets a work item supply a PDF from an image, Word/Excel/PowerPoint or
 OpenDocument file, RTF, HTML/SVG/Markdown or text content. **File sharing** provides this conversion
 without an AI model or console. The original is retained and the PDF receives its own URI.
 Conversion follows printable layout; HTML is static, without scripts or external resources.
@@ -426,11 +426,11 @@ Unsupported formats and corrupt files produce explicit errors.
 Defaults apply at each run's launch. A variable without a value remains **Not set** until
 its first write. Activities may update a subset; omitted variables retain their current
 values. Explicit null requires nullable and never uses the default. False and zero remain values.
-Contract errors identify the task and variable. Saved **Loop over a list** and
+Contract errors identify the work item and variable. Saved **Loop over a list** and
 **Repeat while true** activities open with breadcrumbs.
 Old definitions retain their shared pool; **Configure process variables** starts
 an explicit conversion to complete before saving. Existing runs retain their original profile.
-After inserting a **Task**, choose its mode under **Processing**. **Agentic AI** creates a Task for an agent and **Human**
+After inserting a **Work**, choose its mode under **Processing**. **Agentic AI** creates a work item for an agent and **Human**
 waits for the assignee's reply in messaging. **Python** runs a Python program. For **AI LLM call**,
 choose a text tier, a primary profile and a fallback profile. The inherited options use the
 current and default fallback profiles, as on an agent's settings. LLM outputs are checked
@@ -439,20 +439,20 @@ against the selected variables before integration.
 Choose **Decision** in the handle menu, then select **Python**, **Decision AI** or **Human**
 under **Processing**. **Python** returns a boolean. **Decision AI** uses the Decision column
 of the primary and fallback profiles. **Human** sends the assignee a question with Yes and No options.
-Enter a fixed question or choose a text input produced by an earlier step, such as a Python or LLM task. The diagram
+Enter a fixed question or choose a text input produced by an earlier step, such as a Python or LLM work. The diagram
 outputs are **Yes** and **No**. The editor can convert saved direct-model activities
 to profiles.
 Code receives run data variables directly. Use `return variable_2 != "pas mon projet"` for
-a decision, or `return {"variable_1": variable_1 + 1}` to update a declared task output. The editor
+a decision, or `return {"variable_1": variable_1 + 1}` to update a declared work output. The editor
 starts with a commented example; only valid outputs are integrated.
-Connecting a task's output to several tasks launches them in parallel. From its output handle,
-**Add a branch** keeps the existing connection and adds another task.
+Connecting a work's output to several work items launches them in parallel. From its output handle,
+**Add a branch** keeps the existing connection and adds another work item.
 To connect two existing activities, drag the output handle of the first activity
 to the input handle of the second.
-To bring the branches together, connect them directly to the next task: it waits for the
+To bring the branches together, connect them directly to the next work: it waits for the
 activated branches to succeed and then starts once. An unselected decision branch does not block
 this wait. No dedicated parallel block needs to be added. The harness determines how many
-Tasks can actually execute concurrently.
+Work items can actually execute concurrently.
 
 Under **Waits**, **Wait for a deadline** resumes the same run after a delay, at a fixed
 date with a time zone, or at a date supplied by an input variable. **Wait for an event**
@@ -476,15 +476,15 @@ reserves a start for that supplier even if the primary supplier uses the same
 Message.
 In an imported model, BPMN operation references can also distinguish two
 starts that use the same message and sender.
-The same mechanism connects imported **Send Tasks** and **Receive Tasks**.
+The same mechanism connects imported **Send work items** and **Receive work items**.
 An event-based gateway can continue on receipt or on timeout, whichever comes first.
-When an imported task declares a data association, its settings show the bound
+When an imported work declares a data association, its settings show the bound
 variable. The Send Task reads its value and the Receive Task makes that value
 available in its run data. Direct associations support strings, booleans,
 integers, floating-point numbers, objects with a type declared by an imported
 schema, and collections of those types.
 An imported XPath transformation can build the message from multiple
-properties or extract a field on receipt. For example, a receiving task can
+properties or extract a field on receipt. For example, a receiving work can
 write the order number into its variable.
 Imported XPath assignments can also update specific fields within an object.
 They run in the order given in the BPMN.
@@ -503,7 +503,7 @@ the same definition still supports manual launches. When several Message Start
 Events in the same definition belong to a BPMN Conversation, a shared key lets
 later Messages open their branch in the active run. A **Message End** sends
 its message when a token reaches the end. Imported Message events can use a
-direct data association to pass the same types as Send and Receive Tasks.
+direct data association to pass the same types as Send and Receive work items.
 An imported **Multiple End** can send several distinct messages for each
 token that reaches it. Each message uses the data from its own input port.
 The same end can also broadcast a signal with its own data.
@@ -588,7 +588,7 @@ automatic downloads or copies; operations on contents enforce resource access.
 Run output contains initialized variables selected as process outputs. Sharing a Process also shares its runs. Different runs own independent data. Only historical profiles retain
 direct shared-pool editing and copy initial files into their attachments.
 
-Opening a run from Chat's **Processes** panel, a process's execution list or process tracking in Tasks shows
+Opening a run from Chat's **Processes** panel, a process's execution list or process tracking in work items shows
 a dialog centred on the diagram saved at launch.
 If you cancel a process while a Claude Agent activity is waiting for MCP approval, the approval
 is revoked and tracking shows cancellation in progress until Claude confirms it has stopped.
@@ -597,7 +597,7 @@ while preserving the reading position. A new run scrolls the list to the bottom;
 update preserves the position. Diagram code is prepared in the background when an internal
 run is present, and other resource screens load only when opened.
 Active activities are highlighted, including parallel branches. Clicking a node opens its read-only execution details:
-status, dates, attempts, executed instructions, errors and available task or child-process
+status, dates, attempts, executed instructions, errors and available work or child-process
 links. Values are shown in the process variable cards; the details no longer display the
 old input, output or operation-result JSON blocks. Its execution selector reaches an activity's executions, with pagination
 when needed. **History** on a variable card shows its value at launch and later recorded
@@ -610,7 +610,7 @@ the selection. Reconnecting catches up on missed changes; a check every two seco
 remains active while the run is in progress.
 The graph and activity details remain usable while costs and statistics load and
 refresh independently.
-Chat, the catalogue, tracking in Tasks and run links open the same dialog.
+Chat, the catalogue, tracking in work items and run links open the same dialog.
 Its title groups the status, the last
 activity, then elapsed time and the total cost of the process and its child processes.
 The clickable UUID with a transparent background sits to the left of the inspection hint
@@ -627,9 +627,9 @@ composite descendants progress until completion. Pause and breakpoints survive r
 Cancellation remains pending until required stops have been confirmed.
 
 **Run progress** shows completed, active, ready and failed occurrences, the last activity
-and precise waits: a messaging reply, authorization, task or child process. **Resume**
+and precise waits: a messaging reply, authorization, work or child process. **Resume**
 continues the same run. **Stop run** asks for confirmation, closes human requests and
-interrupts active tasks and children. A stopped run cannot be resumed. An uncertain
+interrupts active work items and children. A stopped run cannot be resumed. An uncertain
 operation requires reconciliation before resuming; elapsed time alone does not prove
 that a run is blocked.
 
@@ -651,13 +651,13 @@ the information and files already supplied. File formats and access rights are s
 All human interactions take place through messaging: internal Chat or an external messenger
 channel. An AI activity may also ask a question while working: it waits for your reply in
 the conversation, then resumes with the supplied information without creating an extra
-Task just to wait. The recorded reply is retained when work resumes, even if the agent
+Work just to wait. The recorded reply is retained when work resumes, even if the agent
 rephrases the same request. An activity with no output
 variables may simply produce a result message.
 
 An activity assigned to a human uses a messaging channel
 linked to the assignee's account. A human activity sends its instructions to the conversation
-and waits durably for a reply without starting an AI task just to wait.
+and waits durably for a reply without starting an AI work just to wait.
 Execution tracking shows the recipient, delivery confirmation, and a conversation link
 when you have access to it.
 Reply naturally or attach the requested file, even without text. The agent retrieves pending
@@ -671,7 +671,7 @@ Assignment grants no access to other runs' data. Process tracking stays in Proce
 
 Durations and costs are observation metrics without a blocking Process budget in v1.
 Unavailable or partial costs are never displayed as zero. Inclusive totals add accessible
-children and retain estimated-cost information. Recovery reattaches admitted Tasks/Runs;
+children and retain estimated-cost information. Recovery reattaches admitted work items/Runs;
 Service effects without certain receipts are never blindly replayed.
 Billed cost and inference value are separate, including subscription calls. The table
 details these measurements for each occurrence, including loops and retries. Archiving
@@ -695,7 +695,7 @@ never replace access to the corresponding Process and its data.
 Each case uses the current process version when it starts. In a live run, each
 registered subprocess uses its current version when called. The Lab shows the revision
 used by each case. **Simulation** follows activities and decisions using the case’s
-`responses` field, without creating tasks, contacting participants or calling
+`responses` field, without creating work items, contacting participants or calling
 Services. Supply results as a JSON object keyed by activity ID, using
 `call/activity` within a subprocess. The simulation covers sequential paths and
 decisions and reports unsupported structures. **Real runs** use authorized Services

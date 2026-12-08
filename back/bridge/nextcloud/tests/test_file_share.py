@@ -638,12 +638,12 @@ async def test_interrupted_download_cleans_up_without_retry(
     if interruption == "timeout":
         monkeypatch.setattr(module, "_REQUEST_SECONDS", 0.05)
     destination = tmp_path / "partial"
-    task = asyncio.create_task(adapter.download_to("file.txt", destination))
+    work = asyncio.create_task(adapter.download_to("file.txt", destination))
     await asyncio.wait_for(started.wait(), timeout=1)
     if interruption == "cancel":
-        task.cancel()
+        work.cancel()
     with pytest.raises(TimeoutError if interruption == "timeout" else asyncio.CancelledError):
-        await task
+        await work
     assert calls == ["GET"]
     assert not destination.exists()
 

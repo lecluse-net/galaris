@@ -10,7 +10,7 @@ from loguru import logger
 
 from app.llm import LLM, LLMCallPurpose, llm_service, model_usages
 from app.llm.structured_service import run_structured
-from app.task import task_service
+from app.work import work_service
 from core.params import Params, params_service
 
 
@@ -137,13 +137,13 @@ def _clock(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
-async def resolve_summary_llm(agent_id: int, task_id: UUID | None) -> LLM:
+async def resolve_summary_llm(agent_id: int, work_id: UUID | None) -> LLM:
     """Use the executor model from the agent's effective profile."""
     llm: LLM | None = None
-    if task_id is not None:
-        task = await task_service.get_by_id(task_id)
-        if task is not None and task.agent_id == agent_id:
-            llm = await llm_service.get_executor_llm_for_task(task)
+    if work_id is not None:
+        work = await work_service.get_by_id(work_id)
+        if work is not None and work.agent_id == agent_id:
+            llm = await llm_service.get_executor_llm_for_work(work)
     if llm is None:
         llm = await llm_service.get_profile_llm_for_agent_id(
             model_usages.EXECUTOR, agent_id
@@ -160,7 +160,7 @@ async def summarize_segment(
     *,
     llm: LLM,
     language: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_id: int,
     content_kind: SummaryContentKind = "meeting",
     prompts: SummaryPrompts | None = None,
@@ -184,7 +184,7 @@ async def summarize_segment(
         output_type=str,
         prompt=prompt,
         system_prompt=system_prompt,
-        task_id=task_id,
+        work_id=work_id,
         agent_id=agent_id,
         temperature=0.0,
         request_limit=2,
@@ -223,7 +223,7 @@ async def _reduce_summaries(
     *,
     llm: LLM,
     language: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_id: int,
     content_kind: SummaryContentKind,
     prompts: SummaryPrompts | None,
@@ -243,7 +243,7 @@ async def _reduce_summaries(
                 f"{_summary_block(batch)}"
             ),
             system_prompt=system_prompt,
-            task_id=task_id,
+            work_id=work_id,
             agent_id=agent_id,
             temperature=0.0,
             request_limit=2,
@@ -259,7 +259,7 @@ async def synthesize_meeting(
     *,
     llm: LLM,
     language: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_id: int,
     content_kind: SummaryContentKind = "meeting",
     prompts: SummaryPrompts | None = None,
@@ -278,7 +278,7 @@ async def synthesize_meeting(
             current,
             llm=llm,
             language=language,
-            task_id=task_id,
+            work_id=work_id,
             agent_id=agent_id,
             content_kind=content_kind,
             prompts=prompts,
@@ -300,7 +300,7 @@ async def synthesize_meeting(
             f"{_summary_block(current)}"
         ),
         system_prompt=system_prompt,
-        task_id=task_id,
+        work_id=work_id,
         agent_id=agent_id,
         temperature=0.1,
         request_limit=2,
@@ -315,7 +315,7 @@ async def synthesize_video(
     *,
     llm: LLM,
     language: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_id: int,
     prompts: SummaryPrompts | None = None,
 ) -> str:
@@ -324,7 +324,7 @@ async def synthesize_video(
         summaries,
         llm=llm,
         language=language,
-        task_id=task_id,
+        work_id=work_id,
         agent_id=agent_id,
         content_kind="video",
         prompts=prompts,

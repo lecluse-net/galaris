@@ -20,7 +20,7 @@ from app.incident import service as incident_service
 from app.incident.models import FailureIncident, FailureIncidentTrace, FailurePattern
 from app.lab import evaluation_service as evaluation
 from app.lab import process_evaluation
-from app.lab.models import LabTask
+from app.lab.models import LabWork
 from app.lab.process_evaluation_models import LabProcessCampaign, LabProcessCase
 from app.llm import llm_service
 from app.llm.provider_models import LLM, LLMProvider
@@ -33,7 +33,7 @@ from app.process.tests.test_native_bpmn import graph
 from app.skill import personal_catalogue, skill_service, storage
 from app.skill import router as skills
 from app.skill.models import AgentSkill, AgentSkillCategory, Skill, SkillCategory
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.services.models import Service
 
 
@@ -233,34 +233,34 @@ async def test_llm_capability_filter_runs_before_materialization(db):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("listing", ["candidates", "references"])
-async def test_lab_task_lists_keep_summaries_without_task_payloads_or_agent_avatars(db, read_actors, listing):
+async def test_lab_work_lists_keep_summaries_without_work_payloads_or_agent_avatars(db, read_actors, listing):
     owner, peer = read_actors
     owner_id, peer_id = owner.id, peer.id
     now = datetime.now(timezone.utc)
-    tasks = [Task(agent=owner, label=f"Synthetic Task {index:02d}", objective=f"<p>Synthetic objective {index}</p>",
-                  status=TaskStatus.SUCCESS, updated_at=now - timedelta(seconds=index), data={"synthetic": "x" * 100_000},
+    work_items = [Work(agent=owner, label=f"Synthetic Work {index:02d}", objective=f"<p>Synthetic objective {index}</p>",
+                  status=WorkStatus.SUCCESS, updated_at=now - timedelta(seconds=index), data={"synthetic": "x" * 100_000},
                   execution_result={"synthetic": "y" * 100_000}) for index in range(41)]
-    peer_task = Task(agent=peer, label="Synthetic peer Task", status=TaskStatus.SUCCESS)
-    removed = Task(agent=owner, label="Synthetic deleted Task", status=TaskStatus.SUCCESS)
-    db.add_all([*tasks, peer_task, removed])
+    peer_work = Work(agent=peer, label="Synthetic peer Work", status=WorkStatus.SUCCESS)
+    removed = Work(agent=owner, label="Synthetic deleted Work", status=WorkStatus.SUCCESS)
+    db.add_all([*work_items, peer_work, removed])
     await db.flush()
-    expected = [evaluation.task_summary(task) for task in tasks]
+    expected = [evaluation.work_summary(work) for work in work_items]
     removed.soft_delete()
-    selected = tasks[::2]
-    db.add_all([LabTask(task_id=task.id) for task in [*selected, peer_task, removed]])
+    selected = work_items[::2]
+    db.add_all([LabWork(work_id=work.id) for work in [*selected, peer_work, removed]])
     await db.commit()
-    async with measured(db, f"lab-{listing}", {Task: ("data", "execution_result"), Agent: ("avatar",)}) as report:
+    async with measured(db, f"lab-{listing}", {Work: ("data", "execution_result"), Agent: ("avatar",)}) as report:
         if listing == "candidates":
             result = await evaluation.list_candidates(agent_ids=[owner_id], limit=500)
             assert result == expected[1::2]
         else:
-            result = await evaluation.list_tasks(agent_ids=[owner_id])
-            assert {row.task_id: row.task for row in result} == {
-                **{row.task_id: row for row in expected[::2]}, peer_task.id: None, removed.id: None,
+            result = await evaluation.list_work_items(agent_ids=[owner_id])
+            assert {row.work_id: row.work for row in result} == {
+                **{row.work_id: row for row in expected[::2]}, peer_work.id: None, removed.id: None,
             }
     assert (await evaluation.list_candidates(agent_ids=[peer_id], limit=500)) == []
     assert await evaluation.list_candidates(agent_ids=[], limit=500) == []
-    assert (await evaluation.get_task(tasks[0].id)).data == {"synthetic": "x" * 100_000}
+    assert (await evaluation.get_work(work_items[0].id)).data == {"synthetic": "x" * 100_000}
     assert report["queries"] <= (1 if listing == "candidates" else 2) and report["bytes"] == 0, report
 
 

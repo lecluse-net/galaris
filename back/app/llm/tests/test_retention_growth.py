@@ -15,7 +15,7 @@ from app.llm import retention
 from app.llm.models import LLMCall
 from app.process import retention as process_retention
 from app.process.models import ProcessDefinition, ProcessRun
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from core.params import runtime_settings
 
 
@@ -58,28 +58,28 @@ async def test_twelve_weeks_reach_a_trace_plateau_without_losing_pending_evidenc
     async def release(cohort):
         await db.execute(update(ConversationRound).where(ConversationRound.id == cohort["round"]).values(delivery_state="DELIVERED"))
         await db.execute(update(ConversationProcessLink).where(ConversationProcessLink.process_run_id == cohort["process"]).values(notification_state="DELIVERED"))
-        await db.execute(update(Task).where(Task.id == cohort["task"]).values(status=TaskStatus.SUCCESS))
+        await db.execute(update(Work).where(Work.id == cohort["work"]).values(status=WorkStatus.SUCCESS))
 
     for day in range(84):
         Clock.current = origin + timedelta(days=day)
         completed = Clock.current - timedelta(seconds=1)
         rounds = [ConversationRound(room_id=room.id, status="SUCCEEDED", delivery_state=state,
                                     finished_at=completed) for state in ("DELIVERED", "PENDING")]
-        task = Task(label="Awaited work", agent_id=agent.id, status=TaskStatus.PLAN)
+        work = Work(label="Awaited work", agent_id=agent.id, status=WorkStatus.PLAN)
         runs = [ProcessRun(process_id=definition.id, launcher_agent_id=agent.id,
                            engine_code="retention-test", correlation_id=uuid4().hex,
                            callback_token="test", status="success", finished_at=completed,
                            output={"receipt": "keep"}) for _ in range(2)]
-        db.add_all([*rounds, *runs, task])
+        db.add_all([*rounds, *runs, work])
         await db.flush()
         db.add(ConversationProcessLink(round_id=rounds[1].id, process_run_id=runs[1].id,
                                        action_key=f"wait-{day}", notification_state="PENDING"))
         owners = [{}, {"conversation_round_id": rounds[0].id}, {"process_run_id": runs[0].id},
-                  {"conversation_round_id": rounds[1].id}, {"process_run_id": runs[1].id}, {"task_id": task.id}]
+                  {"conversation_round_id": rounds[1].id}, {"process_run_id": runs[1].id}, {"work_id": work.id}]
         await db.execute(insert(LLMCall), [dict(agent_id=agent.id, status="completed", completed_at=completed,
             updated_at=completed, prompt="p" * 2048, response_text="r" * 2048,
             total_tokens=42, cost=0.125, **owner) for owner in owners for _ in range(copies)])
-        cohorts.append({"round": rounds[1].id, "process": runs[1].id, "task": task.id})
+        cohorts.append({"round": rounds[1].id, "process": runs[1].id, "work": work.id})
         if day >= 21:
             await release(cohorts[day - 21])
         await db.commit()
@@ -92,7 +92,7 @@ async def test_twelve_weeks_reach_a_trace_plateau_without_losing_pending_evidenc
             reasons = await retention.preview_trace_retention()
             assert reasons.get("eligible", 0) == 0
             if day >= 21:
-                assert all(reasons.get(key, 0) > 0 for key in ("conversation", "process", "task"))
+                assert all(reasons.get(key, 0) > 0 for key in ("conversation", "process", "work"))
             logical_bytes = await db.scalar(select(
                 func.sum(func.octet_length(LLMCall.prompt) + func.octet_length(LLMCall.response_text)),
             ).where(raw_calls))

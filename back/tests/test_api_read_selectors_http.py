@@ -6,7 +6,7 @@ from sqlalchemy import select
 from app.agent import Agent
 from app.agent.models import Title
 from app.lab.models import LabEvaluationDataset, LabEvaluationRun
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.topic import Topic
 from core.authorize import Assignment, Privilege, Role
 from core.database import get_db_session
@@ -39,12 +39,12 @@ async def test_selector_routes_keep_read_permissions_scopes_pagination_and_reope
         topic, item = Topic(title="Synthetic HTTP participants"), contact(70)
         db.add_all([topic, item, TeamUser(team_id=team.id, user_id=users[0].id)])
         await db.flush()
-        tasks = [Task(agent_id=agent.id, label=f"Synthetic HTTP source {index}", objective="<p>Source objective</p>",
-                      status=TaskStatus.SUCCESS, dispatch_result={"route": "DIRECT"}, topic_id=topic.id,
+        work_items = [Work(agent_id=agent.id, label=f"Synthetic HTTP source {index}", objective="<p>Source objective</p>",
+                      status=WorkStatus.SUCCESS, dispatch_result={"route": "DIRECT"}, topic_id=topic.id,
                       contact_memory_item_id=item.id if index == 0 else None) for index, agent in enumerate(agents)]
-        db.add_all(tasks)
+        db.add_all(work_items)
         run_paths = []
-        for mechanism in ("dispatcher", "task_analysis"):
+        for mechanism in ("dispatcher", "work_analysis"):
             dataset = LabEvaluationDataset(mechanism=mechanism, name=f"Synthetic HTTP {mechanism} runs")
             db.add(dataset)
             await db.flush()
@@ -53,7 +53,7 @@ async def test_selector_routes_keep_read_permissions_scopes_pagination_and_reope
             run_paths.append(f"/api/evaluation/{mechanism}/datasets/{dataset.id}/runs")
         await db.flush()
         team_id, owner_id, topic_id = team.id, users[0].id, str(topic.id)
-        task_ids = [str(task.id) for task in tasks]
+        work_ids = [str(work.id) for work in work_items]
     paths = ["/api/teams", "/api/teams/humans", f"/api/teams/{team_id}/humans",
              "/api/evaluation/dispatcher/candidates", "/api/evaluation/memory_extraction/candidates",
              "/api/topics", *run_paths]
@@ -80,8 +80,8 @@ async def test_selector_routes_keep_read_permissions_scopes_pagination_and_reope
     assert responses[f"/api/teams/{team_id}/humans"][0]["id"] == owner_id
     for mechanism in ("dispatcher", "memory_extraction"):
         path = f"/api/evaluation/{mechanism}/candidates"
-        assert [item["task_id"] for item in responses[path]] == task_ids[:1]
-        assert [item["task_id"] for item in (await client.get(path, headers=headers[1])).json()] == task_ids[1:]
+        assert [item["work_id"] for item in responses[path]] == work_ids[:1]
+        assert [item["work_id"] for item in (await client.get(path, headers=headers[1])).json()] == work_ids[1:]
         assert (await client.get(path, params={"search": "missing-source", "limit": 500}, headers=headers[0])).json() == []
     topic = next(item for item in responses["/api/topics"]["items"] if item["id"] == topic_id)
     assert topic["users"][0]["display_name"] == "Person 70"

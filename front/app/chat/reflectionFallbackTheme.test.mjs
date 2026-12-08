@@ -6,7 +6,7 @@ import {
   currentAIResponse,
   emptyAIResult,
   finalizeAIResult,
-} from '../task/aiResult.ts'
+} from '../work/aiResult.ts'
 
 test('reflection fragments never become live or finalized conversation text', () => {
   const reflection = {

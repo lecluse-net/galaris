@@ -23,7 +23,7 @@ from app.process.wait_events import MessageDefinition, MessageReference
     *[(kind, 101) for kind in ("Team", "Tool", "Connection", "Model", "Skill")],
     *[(kind, "00000000-0000-4000-8000-000000000001") for kind in ("Topic", "Conversation", "VoiceSession")],
     *[(kind, f"galaris://{collection}/00000000-0000-4000-8000-000000000001") for kind, collection in (
-        ("Task", "task"), ("Goal", "goal"), ("GoalCycle", "goal_cycle"), ("Contact", "contact"),
+        ("Work", "task"), ("Goal", "goal"), ("GoalCycle", "goal_cycle"), ("Contact", "contact"),
         ("ConversationRound", "text"), ("VoiceConversation", "voice"), ("CodeWorkspace", "code"))],
     ("Memory", "memory://00000000-0000-4000-8000-000000000001"),
     ("Process", "galaris://process/synthetic_process"),
@@ -71,7 +71,7 @@ def test_defaults_apply_only_to_absence_and_are_copied_for_each_invocation():
     {"type": "Document", "value": "nextcloud://Shared/synthetic.pdf"},
     {"type": "array", "value": [1]}, {"type": "object", "value": {"untyped": False}},
     {"type": "int"}, {"type": "int", "value": 1, "extra": "ignored?"},
-    {"type": "Task", "value": "galaris://goal/00000000-0000-4000-8000-000000000001"},
+    {"type": "Work", "value": "galaris://goal/00000000-0000-4000-8000-000000000001"},
     {"type": "ProcessRun", "value": "galaris://processes/runs/not-a-uuid"},
     {"type": "Conversation", "value": "invalid"}, {"type": "Team", "value": -1},
     {"type": "Skill", "value": "synthetic"}, {"type": "Memory", "value": "document://00000000-0000-4000-8000-000000000001"},

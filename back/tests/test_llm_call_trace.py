@@ -15,7 +15,7 @@ from app.llm.models import LLMCall
 from app.llm.proxy_service import (
     parse_proxy_model,
     resolve_proxy_llm,
-    resolve_task_executor_llm,
+    resolve_work_executor_llm,
 )
 from app.llm.responses_trace import (
     ResponsesStreamTrace,
@@ -31,14 +31,14 @@ from app.llm.trace import (
     infer_call_purpose,
     llm_id_from_messages,
     response_trace,
-    task_id_from_messages,
+    work_id_from_messages,
     usage_counters,
 )
 
 
 def test_infer_call_type_identifies_internal_orchestration_and_vision() -> None:
     assert infer_call_type([], "You are the Planner. Build a plan.") == "planning"
-    assert infer_call_type([], "You synthesize the overall result of a task.") == "synthesis"
+    assert infer_call_type([], "You synthesize the overall result of a work item.") == "synthesis"
     assert infer_call_type([
         {
             "role": "user",
@@ -70,13 +70,13 @@ async def test_stream_cleanup_survives_an_outer_anyio_cancellation() -> None:
     assert persisted is True
 
 
-def test_agent_execution_trace_projects_the_durable_task_objective() -> None:
+def test_agent_execution_trace_projects_the_durable_work_objective() -> None:
     objective = "Calculer 12 + 5 et communiquer le résultat à Nicolas."
 
     projected = llm_call_service._project_trace_prompt(  # pyright: ignore[reportPrivateUsage]
         purpose="agent.exec",
         request_prompt="<system-reminder>Skill catalogue reminder</system-reminder>",
-        task_objective=objective,
+        work_objective=objective,
     )
 
     assert projected == objective
@@ -100,12 +100,12 @@ def test_extract_prompts_keeps_last_user_and_all_system_messages():
         {"role": "system", "content": "Core instructions"},
         {"role": "user", "content": "First question"},
         {"role": "assistant", "content": "First answer"},
-        {"role": "system", "content": "Task context"},
+        {"role": "system", "content": "Work context"},
         {"role": "user", "content": [{"type": "text", "text": "Final question"}]},
     ])
 
     assert prompt == "Final question"
-    assert system == "Core instructions\n\nTask context"
+    assert system == "Core instructions\n\nWork context"
 
 
 def test_responses_trace_preserves_request_output_usage_and_tools() -> None:
@@ -500,104 +500,104 @@ async def test_resolve_proxy_llm_maps_claude_and_codex_aliases_to_text_tiers(
 
 
 @pytest.mark.asyncio
-async def test_resolve_task_executor_llm_only_overrides_high_tasks(monkeypatch):
-    task_id = uuid4()
+async def test_resolve_work_executor_llm_only_overrides_high_work_items(monkeypatch):
+    work_id = uuid4()
     high_llm = object()
 
-    async def get_by_id(raw_task_id):
-        assert raw_task_id == task_id
+    async def get_by_id(raw_work_id):
+        assert raw_work_id == work_id
         return SimpleNamespace(parent_id=None, effort="high", agent=None)
 
-    async def get_executor_llm_for_task(task):
-        assert task.effort == "high"
+    async def get_executor_llm_for_work(work):
+        assert work.effort == "high"
         return high_llm
 
-    from app.task import task_service
+    from app.work import work_service
 
-    monkeypatch.setattr(task_service, "get_by_id", get_by_id)
+    monkeypatch.setattr(work_service, "get_by_id", get_by_id)
     monkeypatch.setattr(
         proxy_service.llm_service,
-        "get_executor_llm_for_task",
-        get_executor_llm_for_task,
+        "get_executor_llm_for_work",
+        get_executor_llm_for_work,
     )
 
-    assert await resolve_task_executor_llm(task_id) is high_llm
-    assert await resolve_task_executor_llm(None) is None
+    assert await resolve_work_executor_llm(work_id) is high_llm
+    assert await resolve_work_executor_llm(None) is None
 
 
 @pytest.mark.asyncio
-async def test_resolve_task_executor_llm_ignores_standard_tasks(monkeypatch):
-    task_id = uuid4()
+async def test_resolve_work_executor_llm_ignores_standard_work_items(monkeypatch):
+    work_id = uuid4()
 
-    async def get_by_id(raw_task_id):
-        assert raw_task_id == task_id
+    async def get_by_id(raw_work_id):
+        assert raw_work_id == work_id
         return SimpleNamespace(parent_id=None, effort="standard", agent=None)
 
-    async def fail_get_executor_llm_for_task(task):
-        raise AssertionError("standard tasks must keep the requested model")
+    async def fail_get_executor_llm_for_work(work):
+        raise AssertionError("standard work_items must keep the requested model")
 
-    from app.task import task_service
+    from app.work import work_service
 
-    monkeypatch.setattr(task_service, "get_by_id", get_by_id)
+    monkeypatch.setattr(work_service, "get_by_id", get_by_id)
     monkeypatch.setattr(
         proxy_service.llm_service,
-        "get_executor_llm_for_task",
-        fail_get_executor_llm_for_task,
+        "get_executor_llm_for_work",
+        fail_get_executor_llm_for_work,
     )
 
-    assert await resolve_task_executor_llm(task_id) is None
+    assert await resolve_work_executor_llm(work_id) is None
 
 
 @pytest.mark.asyncio
-async def test_resolve_task_executor_llm_ignores_standard_subtasks(monkeypatch):
-    task_id = uuid4()
+async def test_resolve_work_executor_llm_ignores_standard_child_work_items(monkeypatch):
+    work_id = uuid4()
 
-    async def get_by_id(raw_task_id):
-        assert raw_task_id == task_id
+    async def get_by_id(raw_work_id):
+        assert raw_work_id == work_id
         return SimpleNamespace(parent_id=uuid4(), effort="standard", agent=None)
 
-    async def fail_get_executor_llm_for_task(task):
-        raise AssertionError("standard subtasks must keep the requested model")
+    async def fail_get_executor_llm_for_work(work):
+        raise AssertionError("standard child_work_items must keep the requested model")
 
-    from app.task import task_service
+    from app.work import work_service
 
-    monkeypatch.setattr(task_service, "get_by_id", get_by_id)
+    monkeypatch.setattr(work_service, "get_by_id", get_by_id)
     monkeypatch.setattr(
         proxy_service.llm_service,
-        "get_executor_llm_for_task",
-        fail_get_executor_llm_for_task,
+        "get_executor_llm_for_work",
+        fail_get_executor_llm_for_work,
     )
 
-    assert await resolve_task_executor_llm(task_id) is None
+    assert await resolve_work_executor_llm(work_id) is None
 
 
 @pytest.mark.asyncio
-async def test_resolve_task_executor_llm_overrides_high_subtasks(monkeypatch):
-    task_id = uuid4()
+async def test_resolve_work_executor_llm_overrides_high_child_work_items(monkeypatch):
+    work_id = uuid4()
     high_llm = object()
 
-    async def get_by_id(raw_task_id):
-        assert raw_task_id == task_id
+    async def get_by_id(raw_work_id):
+        assert raw_work_id == work_id
         return SimpleNamespace(parent_id=uuid4(), effort="high", agent=None)
 
-    async def get_executor_llm_for_task(task):
-        assert task.effort == "high"
+    async def get_executor_llm_for_work(work):
+        assert work.effort == "high"
         return high_llm
 
-    from app.task import task_service
+    from app.work import work_service
 
-    monkeypatch.setattr(task_service, "get_by_id", get_by_id)
+    monkeypatch.setattr(work_service, "get_by_id", get_by_id)
     monkeypatch.setattr(
         proxy_service.llm_service,
-        "get_executor_llm_for_task",
-        get_executor_llm_for_task,
+        "get_executor_llm_for_work",
+        get_executor_llm_for_work,
     )
 
-    assert await resolve_task_executor_llm(task_id) is high_llm
+    assert await resolve_work_executor_llm(work_id) is high_llm
 
 
 @pytest.mark.asyncio
-async def test_get_executor_llm_for_task_uses_subtask_effort(monkeypatch):
+async def test_get_executor_llm_for_work_uses_child_work_effort(monkeypatch):
     captured: dict[str, object] = {}
     selected_llm = object()
     agent = object()
@@ -613,9 +613,9 @@ async def test_get_executor_llm_for_task_uses_subtask_effort(monkeypatch):
         get_executor_llm_for_effort,
     )
 
-    task = SimpleNamespace(parent_id=uuid4(), effort="standard", agent=agent)
+    work = SimpleNamespace(parent_id=uuid4(), effort="standard", agent=agent)
 
-    assert await llm_service.get_executor_llm_for_task(task) is selected_llm
+    assert await llm_service.get_executor_llm_for_work(work) is selected_llm
     assert captured == {"agent": agent, "effort": "standard"}
 
 
@@ -701,7 +701,7 @@ async def test_proxy_chat_completion_allows_taskless_internal_round_with_agent_i
 
     response = await proxy_service.proxy_chat_completion(
         {"model": "demo", "messages": [], "stream": False},
-        task_id=None,
+        work_id=None,
         conversation_round_id=conversation_round_id,
         agent_id=42,
         llm_override=SimpleNamespace(
@@ -716,15 +716,15 @@ async def test_proxy_chat_completion_allows_taskless_internal_round_with_agent_i
     )
 
     assert response.status_code == 200
-    assert captured["task_id"] is None
+    assert captured["work_id"] is None
     assert captured["conversation_round_id"] == conversation_round_id
     assert captured["agent_id"] == 42
 
 
 @pytest.mark.asyncio
-async def test_proxy_chat_completion_uses_task_high_llm(monkeypatch):
+async def test_proxy_chat_completion_uses_work_high_llm(monkeypatch):
     call_id = uuid4()
-    task_id = uuid4()
+    work_id = uuid4()
     captured: dict[str, object] = {}
 
     class FakeProvider:
@@ -778,12 +778,12 @@ async def test_proxy_chat_completion_uses_task_high_llm(monkeypatch):
         cost_per_output_token=None,
     )
 
-    async def fake_resolve_task_executor_llm(raw_task_id):
-        assert raw_task_id == task_id
+    async def fake_resolve_work_executor_llm(raw_work_id):
+        assert raw_work_id == work_id
         return high_llm
 
     async def fail_resolve_proxy_llm(model, *, agent_id=None):
-        raise AssertionError("high task must not use the requested proxy model")
+        raise AssertionError("high work must not use the requested proxy model")
 
     async def fake_get_provider_with_decrypted_key(provider_id):
         return FakeProvider(), "secret"
@@ -797,12 +797,12 @@ async def test_proxy_chat_completion_uses_task_high_llm(monkeypatch):
     async def fake_finalize_call(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(proxy_service, "resolve_task_executor_llm", fake_resolve_task_executor_llm)
+    monkeypatch.setattr(proxy_service, "resolve_work_executor_llm", fake_resolve_work_executor_llm)
     monkeypatch.setattr(
         proxy_service,
-        "resolve_task_reasoning_effort",
+        "resolve_work_reasoning_effort",
         AsyncMock(
-            return_value=proxy_service.TaskReasoningPolicy(
+            return_value=proxy_service.WorkReasoningPolicy(
                 resolved=True,
                 effort="xhigh",
             )
@@ -821,7 +821,7 @@ async def test_proxy_chat_completion_uses_task_high_llm(monkeypatch):
 
     response = await proxy_service.proxy_chat_completion(
         {"model": "standard", "messages": [], "stream": False},
-        task_id=task_id,
+        work_id=work_id,
         agent_id=42,
         managed_runtime_request=True,
     )
@@ -830,7 +830,7 @@ async def test_proxy_chat_completion_uses_task_high_llm(monkeypatch):
     assert captured["requested_model"] == "standard"
     assert captured["effective_model"] == "provider-high"
     assert captured["purpose"] == "agent.exec"
-    # An opaque deployment delegates support to its provider, preserving the Task effort.
+    # An opaque deployment delegates support to its provider, preserving the work item effort.
     assert captured["json"]["reasoning_effort"] == "xhigh"
     assert captured["json"]["model"] == "provider-high"
 
@@ -852,11 +852,11 @@ def test_profile_reasoning_wins_unless_harness_explicitly_forces() -> None:
 async def test_frozen_automatic_reasoning_does_not_fall_back_to_live_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.task import task_service
+    from app.work import work_service
 
-    task_id = uuid4()
+    work_id = uuid4()
     run_id = uuid4()
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         data={
             "_agent_run_identity": {
                 "request_run_id": str(run_id),
@@ -864,11 +864,11 @@ async def test_frozen_automatic_reasoning_does_not_fall_back_to_live_profile(
             }
         }
     )
-    monkeypatch.setattr(task_service, "get_by_id", AsyncMock(return_value=task))
+    monkeypatch.setattr(work_service, "get_by_id", AsyncMock(return_value=work))
 
-    policy = await proxy_service.resolve_task_reasoning_effort(task_id, run_id)
+    policy = await proxy_service.resolve_work_reasoning_effort(work_id, run_id)
 
-    assert policy == proxy_service.TaskReasoningPolicy(resolved=True, effort=None)
+    assert policy == proxy_service.WorkReasoningPolicy(resolved=True, effort=None)
     assert proxy_service.effective_reasoning_effort(
         "low",
         configured=None,
@@ -877,29 +877,29 @@ async def test_frozen_automatic_reasoning_does_not_fall_back_to_live_profile(
 
 
 @pytest.mark.asyncio
-async def test_task_reasoning_override_wins_in_legacy_proxy_fallback(
+async def test_work_reasoning_override_wins_in_legacy_proxy_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.task import task_service
+    from app.work import work_service
 
-    task_id = uuid4()
-    task = SimpleNamespace(
+    work_id = uuid4()
+    work = SimpleNamespace(
         reasoning_effort_override="high",
         data={},
     )
-    monkeypatch.setattr(task_service, "get_by_id", AsyncMock(return_value=task))
+    monkeypatch.setattr(work_service, "get_by_id", AsyncMock(return_value=work))
 
-    policy = await proxy_service.resolve_task_reasoning_effort(task_id, None)
+    policy = await proxy_service.resolve_work_reasoning_effort(work_id, None)
 
-    assert policy == proxy_service.TaskReasoningPolicy(resolved=True, effort="high")
+    assert policy == proxy_service.WorkReasoningPolicy(resolved=True, effort="high")
 
 
 @pytest.mark.asyncio
 async def test_proxy_chat_completion_rejects_taskless_managed_runtime() -> None:
-    with pytest.raises(ValueError, match="must be attached to a Galaris Task"):
+    with pytest.raises(ValueError, match="must be attached to a Galaris Work"):
         await proxy_service.proxy_chat_completion(
             {"model": "standard", "messages": [], "stream": False},
-            task_id=None,
+            work_id=None,
             agent_id=42,
             managed_runtime_request=True,
         )
@@ -914,7 +914,7 @@ async def test_proxy_responses_uses_frozen_model_code_and_native_provider_payloa
     argument_delivery: str,
 ) -> None:
     call_id = uuid4()
-    task_id = uuid4()
+    work_id = uuid4()
     run_id = uuid4()
     process_run_id = uuid4()
     captured: dict[str, object] = {}
@@ -1030,9 +1030,9 @@ async def test_proxy_responses_uses_frozen_model_code_and_native_provider_payloa
     monkeypatch.setattr(proxy_service, "resolve_proxy_llm", resolve)
     monkeypatch.setattr(
         proxy_service,
-        "resolve_task_reasoning_effort",
+        "resolve_work_reasoning_effort",
         AsyncMock(
-            return_value=proxy_service.TaskReasoningPolicy(
+            return_value=proxy_service.WorkReasoningPolicy(
                 resolved=True,
                 effort="medium",
             )
@@ -1058,7 +1058,7 @@ async def test_proxy_responses_uses_frozen_model_code_and_native_provider_payloa
             "temperature": 0.0,
             "top_p": 0.8,
         },
-        task_id=task_id,
+        work_id=work_id,
         agent_run_id=run_id,
         process_run_id=process_run_id,
         agent_id=7,
@@ -1112,7 +1112,7 @@ async def test_proxy_responses_uses_frozen_model_code_and_native_provider_payloa
             "reasoning_effort": "low",
         },
         operation="compact",
-        task_id=task_id,
+        work_id=work_id,
         agent_run_id=run_id,
         agent_id=7,
         model_code="executor-terra",
@@ -1217,7 +1217,7 @@ async def test_adapted_responses_stream_persists_reconstructed_final_result() ->
 async def test_run_usage_aggregates_gateway_cost_with_quality(
     db, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.task.tests.test_resource_facade import _agents
+    from app.work.tests.test_resource_facade import _agents
     owner, _, _ = await _agents(db)
     run_id = uuid4()
 
@@ -1266,15 +1266,15 @@ async def test_run_usage_aggregates_gateway_cost_with_quality(
     assert usage["cost_quality"] == "exact"
 
 
-def test_task_id_is_read_from_canonical_task_uri_with_legacy_fallback():
-    # New prompts carry the canonical Task URI. The legacy task_id key remains readable so
+def test_work_id_is_read_from_canonical_work_uri_with_legacy_fallback():
+    # New prompts carry the canonical Work URI. The legacy work_id key remains readable so
     # historical traces can still be correlated.
     messages = [
         {
             "role": "user",
             "content": (
                 "<galaris_message_context>\n"
-                '{"task_id": "0f336215-a34a-4b37-9aa1-27421b5c9755", "datetime": "Friday"}\n'
+                '{"work_id": "0f336215-a34a-4b37-9aa1-27421b5c9755", "datetime": "Friday"}\n'
                 "</galaris_message_context>\nAncien tour"
             ),
         },
@@ -1282,19 +1282,19 @@ def test_task_id_is_read_from_canonical_task_uri_with_legacy_fallback():
             "role": "user",
             "content": (
                 "<galaris_message_context>\n"
-                '{"task_uri": "galaris://task/6b1d8c1e-0d0f-4c34-9a58-1c1caa6a6d42"}\n'
+                '{"work_uri": "galaris://work/6b1d8c1e-0d0f-4c34-9a58-1c1caa6a6d42"}\n'
                 "</galaris_message_context>\nCurrent turn"
             ),
         },
     ]
 
-    assert str(task_id_from_messages(messages)) == "6b1d8c1e-0d0f-4c34-9a58-1c1caa6a6d42"
+    assert str(work_id_from_messages(messages)) == "6b1d8c1e-0d0f-4c34-9a58-1c1caa6a6d42"
 
 
 def test_resolved_llm_id_is_read_from_the_latest_message_context() -> None:
     messages = [
-        {"role": "user", "content": '{"task_id": "0f336215-a34a-4b37-9aa1-27421b5c9755", "llm_id": "7"}'},
-        {"role": "user", "content": '{"task_id": "6b1d8c1e-0d0f-4c34-9a58-1c1caa6a6d42", "llm_id": "12"}'},
+        {"role": "user", "content": '{"work_id": "0f336215-a34a-4b37-9aa1-27421b5c9755", "llm_id": "7"}'},
+        {"role": "user", "content": '{"work_id": "6b1d8c1e-0d0f-4c34-9a58-1c1caa6a6d42", "llm_id": "12"}'},
     ]
 
     assert llm_id_from_messages(messages) == 12
@@ -1306,10 +1306,10 @@ def test_resolved_llm_id_is_read_from_the_latest_message_context() -> None:
 def test_runtime_correlation_ignores_records_returned_or_quoted_by_tools(
     role, multipart, with_context,
 ) -> None:
-    task_id, run_id, other_task_id, other_run_id = (uuid4() for _ in range(4))
-    context = json.dumps({"task_uri": f"galaris://task/{task_id}",
+    work_id, run_id, other_work_id, other_run_id = (uuid4() for _ in range(4))
+    context = json.dumps({"work_uri": f"galaris://work/{work_id}",
                           "run_id": str(run_id), "llm_id": 7})
-    record = json.dumps({"task_id": str(other_task_id), "run_id": str(other_run_id),
+    record = json.dumps({"work_id": str(other_work_id), "run_id": str(other_run_id),
                          "llm_id": 99})
     messages = ([{"role": "user", "content":
                  f"<galaris_message_context>{context}</galaris_message_context>\nDo the work."}]
@@ -1317,12 +1317,12 @@ def test_runtime_correlation_ignores_records_returned_or_quoted_by_tools(
     messages.append({"role": role, "content":
                      [{"type": "text", "text": record}] if multipart else record})
 
-    assert task_id_from_messages(messages) == (task_id if with_context else None)
+    assert work_id_from_messages(messages) == (work_id if with_context else None)
     assert agent_run_id_from_messages(messages) == (run_id if with_context else None)
     assert llm_id_from_messages(messages) == (7 if with_context else None)
 
 
-def test_agent_run_id_is_read_without_a_task_id() -> None:
+def test_agent_run_id_is_read_without_a_work_id() -> None:
     messages = [
         {
             "role": "user",
@@ -1330,7 +1330,7 @@ def test_agent_run_id_is_read_without_a_task_id() -> None:
         }
     ]
 
-    assert task_id_from_messages(messages) is None
+    assert work_id_from_messages(messages) is None
     assert str(agent_run_id_from_messages(messages)) == (
         "a2ae2694-e3ab-42c6-a84d-b41912590ec5"
     )
@@ -1421,7 +1421,7 @@ async def test_stream_trace_finalization_error_does_not_abort_sse(monkeypatch, t
 
     response = await proxy_service.proxy_chat_completion(
         {"model": "demo", "messages": [], "stream": True},
-        task_id=None,
+        work_id=None,
         agent_id=None,
     )
 
@@ -1535,7 +1535,7 @@ async def test_cancelled_stream_finalizes_trace_before_transport_cleanup(monkeyp
 
     response = await proxy_service.proxy_chat_completion(
         {"model": "demo", "messages": [], "stream": True},
-        task_id=None,
+        work_id=None,
         agent_id=None,
     )
     assert isinstance(response, StreamingResponse)

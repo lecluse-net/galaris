@@ -59,7 +59,7 @@ async def seed_application_document() -> None:
         await db.flush()
         db.add(DatasetRevision(dataset_id=dataset.id, revision=1, content=DATASET_CONTENT,
             author_agent_id=agent.id, author_user_id=owner.id))
-        document = await document_service.create_document(owner_agent_id=agent.id, title="Restored document", content=FIRST_DOCUMENT_CONTENT, task_id=None)
+        document = await document_service.create_document(owner_agent_id=agent.id, title="Restored document", content=FIRST_DOCUMENT_CONTENT, work_id=None)
         await resource_service.update_item(document.id, DocumentUpdate(expected_revision=1,
             payload=DocumentPayload(text=CURRENT_DOCUMENT_CONTENT)), actor_agent_id=agent.id)
         await resource_service.update_summary(document.id, DocumentUpdate(

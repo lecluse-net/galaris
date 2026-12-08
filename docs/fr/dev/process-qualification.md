@@ -8,7 +8,7 @@ La qualification couvre la définition BPMN, le moteur, les points d’entrée u
 
 | Étape | Commande | Preuve attendue |
 | --- | --- | --- |
-| Moteur, droits, Lab, Chat, tâches et objectifs, éditeur | `make tests-processes` | Résultats pytest et Playwright, dont les suites du bridge n8n et des références Process dans les documents. Les processus sont créés dans PostgreSQL éphémère. Les composants tournent dans Chromium avec des réponses HTTP contrôlées. |
+| Moteur, droits, Lab, Chat, travaux et objectifs, éditeur | `make tests-processes` | Résultats pytest et Playwright, dont les suites du bridge n8n et des références Process dans les documents. Les processus sont créés dans PostgreSQL éphémère. Les composants tournent dans Chromium avec des réponses HTTP contrôlées. |
 | Typage, logique du frontend et traductions | `make typecheck` sur la pile de développement | Pyright, TypeScript et les tests unitaires du frontend, dont l’édition du graphe, les variables, la concurrence et les actions sur les runs. |
 | Application assemblée | `make tests-processes-e2e` | Une pile isolée par navigateur, avec l’API, PostgreSQL et le frontend de production. Les journaux et rapports indiquent le résultat de chaque parcours dans Chromium, Firefox et WebKit. |
 | API REST réelle et réconciliation | `make qualify-process-n8n` | Une instance n8n jetable permet de vérifier la reprise à partir d’une écriture distante confirmée. |
@@ -30,7 +30,7 @@ make tests-processes-e2e ARGS='--project=chromium -g "FOREACH"'
 | --- | --- | --- |
 | Définition et édition | Création, import/export, ouverture, brouillon invalide, révision concurrente, restauration et archivage. | Les données et liens sont conservés au rechargement. L’historique permet de restaurer une définition. Chaque nouveau lancement résout la version courante. |
 | Variables et fichiers | Valeur absente, `null` explicite, défaut, faux/zéro/vide, type incorrect, fichier hors périmètre. | Les valeurs attendues sont comparées avec leur type. L’historique conserve l’origine, les changements intégrés et les itérations. Les écritures refusées restent absentes. |
-| Acteurs et admissions | Chat, objectif, tâche, agent lanceur, acteur explicite, absence de participant, droits révoqués. | La bonne personne reçoit la demande. L’agent autorisé exécute l’activité. Les droits sont revérifiés à l’admission et à la lecture. |
+| Acteurs et admissions | Chat, objectif, travail, agent lanceur, acteur explicite, absence de participant, droits révoqués. | La bonne personne reçoit la demande. L’agent autorisé exécute l’activité. Les droits sont revérifiés à l’admission et à la lecture. |
 | Parcours | Conditions aux bornes, chemin par défaut, convergence, boucles vides et répétées, sous-processus, branches parallèles. | La trace indique les étapes réellement visitées et les admissions uniques. Vérifiez la sortie exacte de chaque fin. |
 | Appels de processus | Entrées suffisantes, supplémentaires ou à demander, sortie de type différent ou devenue absente, révision modifiée avant l’appel. | Le sélecteur suit le contrat de sortie courant. Les entrées supplémentaires sont ignorées, les informations manquantes sont demandées, l’incompatibilité est localisée et l’enfant est admis sur la version courante si son contrat est compatible. |
 | Attente et événements | Réponse humaine avant et après échéance, message/signal non corrélé ou rejoué, minuteur interruptif, arrêt pendant l’attente. | Une seule branche continue. Toute réponse tardive laisse l’état terminal intact. |

@@ -522,9 +522,9 @@ PROCESS_TEST_PATHS := app/process/tests app/lab/tests bridge/n8n/tests \
 	app/conversation/tests/test_process_inputs.py \
 	app/conversation/tests/test_process_outputs.py \
 	app/conversation/tests/test_process_start_events.py \
-	app/conversation/tests/test_task_admission.py \
-	app/conversation/tests/test_task_objective.py \
-	app/goal/tests/test_goal_runner.py app/task/tests/test_operational_state.py
+	app/conversation/tests/test_work_admission.py \
+	app/conversation/tests/test_work_objective.py \
+	app/goal/tests/test_goal_runner.py app/work/tests/test_operational_state.py
 
 tests-processes: ## Run the Process, Lab, launch and editor qualification suites
 	@$(MAKE) tests TEST_ARGS_BACK= ARGS='$(PROCESS_TEST_PATHS)'
@@ -553,11 +553,11 @@ tests-samba: ## Verify the SMB bridge against an isolated Samba server and Postg
 .PHONY: tests-samba
 
 tests-recovery: ## Verify durable tool receipts, SSH crash recovery, retries and attempt ownership
-	@$(MAKE) tests TEST_ARGS_BACK= ARGS='app/harness/tests app/console/tests app/task/tests/test_agent_run_trace.py app/task/tests/test_task_service.py app/task/tests/test_scheduler.py app/agent/tests/test_facade.py app/agent/tests/test_action_guard.py app/services/tests'
+	@$(MAKE) tests TEST_ARGS_BACK= ARGS='app/harness/tests app/console/tests app/work/tests/test_agent_run_trace.py app/work/tests/test_work_service.py app/work/tests/test_scheduler.py app/agent/tests/test_facade.py app/agent/tests/test_action_guard.py app/services/tests'
 .PHONY: tests-recovery
 
-tests-harness-contracts: ## Qualify the Harness boundary, concrete adapters and durable Task integration
-	@$(MAKE) tests TEST_ARGS_BACK= ARGS='app/agent/tests app/harness/tests app/harnesses/tests app/services/tests app/image/tests/test_image_mcp.py bridge/hermes/tests bridge/codex/tests bridge/claude_agent/tests bridge/deepseek_harness/tests app/task/tests/test_scheduler.py app/task/tests/test_agent_run_trace.py app/task/tests/test_task_service.py tests/test_harness_boundaries.py tests/test_driver_conformance.py'
+tests-harness-contracts: ## Qualify the Harness boundary, concrete adapters and durable Work integration
+	@$(MAKE) tests TEST_ARGS_BACK= ARGS='app/agent/tests app/harness/tests app/harnesses/tests app/services/tests app/image/tests/test_image_mcp.py bridge/hermes/tests bridge/codex/tests bridge/claude_agent/tests bridge/deepseek_harness/tests app/work/tests/test_scheduler.py app/work/tests/test_agent_run_trace.py app/work/tests/test_work_service.py tests/test_harness_boundaries.py tests/test_driver_conformance.py'
 .PHONY: tests-harness-contracts
 
 tests-harness-runtimes: ## Execute the real pinned Harness SDKs against an isolated deterministic model
@@ -569,7 +569,7 @@ tests-embedded-harness-image: ## Run Claude, Pydantic and a routing rollback on 
 .PHONY: tests-embedded-harness-image
 
 tests-providers: ## Verify provider parameter contracts without external subscriptions or API calls
-	@PYTEST_ADDOPTS= $(MAKE) tests TEST_ARGS_BACK= ARGS='tests/test_provider_parameters.py tests/test_provider_catalog.py tests/test_pydantic_ai_internal_model.py tests/test_codex_provider.py tests/test_llm_call_trace.py app/llm/tests/test_structured_service.py app/conversation/tests/test_task_objective.py app/conversation/tests/test_task_admission.py app/conversation/tests/test_service.py --junitxml=/repo/artifacts/provider-contracts.xml'
+	@PYTEST_ADDOPTS= $(MAKE) tests TEST_ARGS_BACK= ARGS='tests/test_provider_parameters.py tests/test_provider_catalog.py tests/test_pydantic_ai_internal_model.py tests/test_codex_provider.py tests/test_llm_call_trace.py app/llm/tests/test_structured_service.py app/conversation/tests/test_work_objective.py app/conversation/tests/test_work_admission.py app/conversation/tests/test_service.py --junitxml=/repo/artifacts/provider-contracts.xml'
 .PHONY: tests-providers
 
 tests-dbadmin-load: ## Qualify nullable staging, backfill and indexing on 100k rows in isolation
@@ -726,7 +726,7 @@ benchmark-operating-knowledge: ## Freeze or run paired operating-prompt benchmar
 	@bash bin/benchmark-operating-knowledge.sh $(COMPOSE_FILES) -- $(ARGS)
 .PHONY: benchmark-operating-knowledge
 
-benchmark-embedded-harnesses: ## Compare paired Chat and Task cases in an isolated backend (ARGS, LAB_ACCESS_TOKEN)
+benchmark-embedded-harnesses: ## Compare paired Chat and Work cases in an isolated backend (ARGS, LAB_ACCESS_TOKEN)
 	docker compose $(COMPOSE_FILES) exec -T -e LAB_ACCESS_TOKEN backend python scripts/benchmark_embedded_harnesses.py $(ARGS)
 .PHONY: benchmark-embedded-harnesses
 

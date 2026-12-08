@@ -6,7 +6,7 @@ import type {
   PendingVoiceTranscription,
   RealtimeVoiceTranscriptionEvent,
 } from './types'
-import { currentAIResponse } from '../task/facade.ts'
+import { currentAIResponse } from '../work/facade.ts'
 
 export interface ConversationTimelineEntry {
   activity?: ConversationActivity

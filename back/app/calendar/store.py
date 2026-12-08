@@ -14,7 +14,7 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from core.database import get_db
-from app.agent import find_background_tasks
+from app.agent import find_background_work_items
 from app.connection import Connection
 from . import calculation, ical
 from .crypto import decrypt, digest, encrypt
@@ -109,22 +109,22 @@ async def delete_local_event(feed: CalendarFeed, event: CalendarEvent, *, local:
 
 async def cancel_pending(event_ids: Sequence[UUID]) -> None:
     await get_db().execute(update(CalendarTrigger).where(CalendarTrigger.event_id.in_(event_ids),
-        CalendarTrigger.status.in_(("scheduled", "pending", "error")), CalendarTrigger.task_id.is_(None),
+        CalendarTrigger.status.in_(("scheduled", "pending", "error")), CalendarTrigger.work_id.is_(None),
         CalendarTrigger.process_run_id.is_(None), CalendarTrigger.completed_at.is_(None),
         CalendarTrigger.lease_token.is_(None)).values(status="cancelled"))
 
 
 async def reconcile_admissions(event_ids: Sequence[UUID], agent_id: int) -> None:
     rows = list((await get_db().scalars(select(CalendarTrigger).where(CalendarTrigger.event_id.in_(event_ids),
-        CalendarTrigger.task_id.is_(None), CalendarTrigger.process_run_id.is_(None), CalendarTrigger.completed_at.is_(None),
+        CalendarTrigger.work_id.is_(None), CalendarTrigger.process_run_id.is_(None), CalendarTrigger.completed_at.is_(None),
         or_(CalendarTrigger.status.in_(("pending", "error")), CalendarTrigger.lease_token.is_not(None))))).all())
     for index in range(0, len(rows), 500):
         batch = rows[index:index + 500]
-        tasks = await find_background_tasks(agent_id, [f"calendar:{row.id}" for row in batch])
+        work_items = await find_background_work_items(agent_id, [f"calendar:{row.id}" for row in batch])
         for row in batch:
-            task_id = tasks.get(f"calendar:{row.id}")
-            if task_id:
-                row.task_id, row.status, row.lease_token, row.lease_expires_at = task_id, "submitted", None, None
+            work_id = work_items.get(f"calendar:{row.id}")
+            if work_id:
+                row.work_id, row.status, row.lease_token, row.lease_expires_at = work_id, "submitted", None, None
                 row.error_message = None
     await get_db().flush()
 
@@ -154,15 +154,15 @@ async def project_events(feed: CalendarFeed, events: Sequence[CalendarEvent], *,
                              parsed: dict[str, list[ical.ParsedEvent]]) -> None:
                 # Only pure calculations run concurrently; all SQL stays on the
                 # caller's contextual session. The worker pool still caps CPU at two.
-                tasks = [asyncio.create_task(calculation.events_between(span, lower, upper, feed.timezone, compact=True))
+                work_items = [asyncio.create_task(calculation.events_between(span, lower, upper, feed.timezone, compact=True))
                     for span in spans]
                 try:
-                    results = await asyncio.gather(*tasks)
+                    results = await asyncio.gather(*work_items)
                 finally:
-                    for task in tasks:
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
+                    for work in work_items:
+                        if not work.done():
+                            work.cancel()
+                    await asyncio.gather(*work_items, return_exceptions=True)
                 for occurrences in results:
                     for occurrence in occurrences:
                         parsed[occurrence.uid].append(occurrence)
@@ -239,7 +239,7 @@ async def project_events(feed: CalendarFeed, events: Sequence[CalendarEvent], *,
             statement = insert(CalendarTrigger).values(deadlines[index:index + 200])
             await get_db().execute(statement.on_conflict_do_update(constraint="uq_calendar_action_launch",
                 set_={**{name: getattr(statement.excluded, name) for name in ("event_revision", "action_revision", "occurrence_at", "dispatch_encrypted", "max_lateness_minutes", "status")}, "error_message": None},
-                where=(CalendarTrigger.task_id.is_(None) & CalendarTrigger.process_run_id.is_(None)
+                where=(CalendarTrigger.work_id.is_(None) & CalendarTrigger.process_run_id.is_(None)
                     & CalendarTrigger.completed_at.is_(None) & (CalendarTrigger.status != "submitted"))))
     await get_db().flush()
 

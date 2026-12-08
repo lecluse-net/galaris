@@ -14,7 +14,7 @@ from .desktop_screen import MAX_IMAGE_BYTES, ScreenUnavailable, eligible_tab, re
 
 def _turn(ctx: McpToolContext) -> ConversationTurn | None:
     value = ctx.resource("conversation_turn")
-    if ctx.runtime == "internal" and ctx.conversation_only and ctx.task_id is None and isinstance(value, ConversationTurn):
+    if ctx.runtime == "internal" and ctx.conversation_only and ctx.work_id is None and isinstance(value, ConversationTurn):
         return value if ctx.agent_id == value.agent_id else None
     return None
 
@@ -31,7 +31,7 @@ async def _available(ctx: McpToolContext) -> bool:
                 "Explain why the screenshot is needed. The human chooses a screen or window and approves the upload. "
                 "Returns the saved file's canonical file:// URI, name and media type. Use the URI to attach the image.",
     conversation_policy="short",
-    task_enabled=False,
+    work_enabled=False,
     timeout_seconds=100,
     available_when=_available,
     approval="ask",

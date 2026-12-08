@@ -15,7 +15,7 @@ La façade MCP expose `file_rename(uri, name, expected_lock_version=...)` pour l
 `document://` et `data://`. Le jeton provient de `file_info.lock_version` ; une révision
 de contenu ne suffit pas à détecter deux renommages concurrents. L'opération délègue au
 domaine propriétaire, conserve l'identité et le corps, et retourne le titre enregistré,
-l'URI et le nouveau jeton. Les ACL, le périmètre de tâche et les titres contrôlés par un Goal
+l'URI et le nouveau jeton. Les ACL, le périmètre de travail et les titres contrôlés par un Goal
 restent appliqués. Pour les fichiers mutables à chemin, seul le dernier segment change,
 sans écrasement, et l'appelant conserve la nouvelle URI retournée.
 

@@ -28,7 +28,7 @@ export interface ProcessRunEvent {
 
 export interface ProcessLLMCall {
   id: string
-  task_id: string | null
+  work_id: string | null
   purpose: string | null
   provider_name: string
   requested_model: string
@@ -77,7 +77,7 @@ export interface ProcessRun {
   fresh: boolean
   summary: string
   events?: ProcessRunEvent[]
-  task_ids?: string[]
+  work_ids?: string[]
   llm_calls?: ProcessLLMCall[]
 }
 

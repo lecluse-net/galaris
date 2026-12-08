@@ -22,7 +22,7 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 struct Request {
     command: String,
     cwd: PathBuf,
-    task: Option<String>,
+    work: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -390,7 +390,7 @@ fn legacy_receipt(
         let cwd = request.cwd.to_string_lossy();
         if metadata["command"] != request.command
             || metadata["cwd"] != cwd.as_ref()
-            || metadata["task_id"].as_str() != request.task.as_deref()
+            || metadata["work_id"].as_str() != request.work.as_deref()
         {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -488,7 +488,7 @@ pub fn execute(
                 Ok(_) => {
                     return Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
-                        "The operation id already belongs to a different command, directory or task",
+                        "The operation id already belongs to a different command, directory or work",
                     ));
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => write_record(

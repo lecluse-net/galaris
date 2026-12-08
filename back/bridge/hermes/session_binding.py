@@ -67,32 +67,32 @@ def _was_derived_from_conversation_key(binding: HermesSessionBinding) -> bool:
     return binding.session_id in candidates
 
 
-def conversation_scope(task: AgentRunRequest) -> ConversationScope | None:
+def conversation_scope(work: AgentRunRequest) -> ConversationScope | None:
     """Build the persistent logical key for a conversation.
 
     Messaging is naturally keyed by room. For the OpenAI API, ``conversation_id``
-    serves the same purpose. A background task with neither key gets an isolated
+    serves the same purpose. A background work with neither key gets an isolated
     Hermes session.
     """
-    platform = (task.message_platform or "task").strip() or "task"
-    if task.message_group_id:
-        # Tasks and external callers created before the multi-channel contract do not carry
+    platform = (work.message_platform or "work").strip() or "work"
+    if work.message_group_id:
+        # WorkItems and external callers created before the multi-channel contract do not carry
         # this server-only field. Their legacy room scope remains stable during the transition.
-        connection = int(getattr(task, "messenger_connection_id", None) or 0)
+        connection = int(getattr(work, "messenger_connection_id", None) or 0)
         key = (
-            f"connection:{connection}:room:{task.message_group_id}"
+            f"connection:{connection}:room:{work.message_group_id}"
             if connection
-            else f"room:{task.message_group_id}"
+            else f"room:{work.message_group_id}"
         )
     else:
-        data: dict[str, Any] = task.data if isinstance(task.data, dict) else {}
+        data: dict[str, Any] = work.data if isinstance(work.data, dict) else {}
         conversation_id = data.get("conversation_id")
         if not conversation_id:
             return None
         key = f"conversation:{conversation_id}"
 
     digest = _scope_hash(platform, key)
-    return ConversationScope(task.agent_id, platform, key, digest)
+    return ConversationScope(work.agent_id, platform, key, digest)
 
 
 def _initial_session_id(scope: ConversationScope) -> str:
@@ -101,13 +101,13 @@ def _initial_session_id(scope: ConversationScope) -> str:
     return _new_session_id()
 
 
-def stable_session_key(task: AgentRunRequest) -> str:
-    """Return the stable, non-reversible Hermes channel key for a task."""
-    scope = conversation_scope(task)
+def stable_session_key(work: AgentRunRequest) -> str:
+    """Return the stable, non-reversible Hermes channel key for a work item."""
+    scope = conversation_scope(work)
     logical_key = (
         f"{scope.agent_id}\0{scope.hash}"
         if scope is not None
-        else f"{task.agent_id}\0task\0{task.id}"
+        else f"{work.agent_id}\0task\0{work.id}"
     )
     return f"galaris_key_{hashlib.sha256(logical_key.encode()).hexdigest()}"
 
@@ -198,12 +198,12 @@ async def _claim_legacy_binding(scope: ConversationScope) -> str | None:
     return legacy.session_id
 
 
-async def get_or_create_session_id(task: AgentRunRequest) -> str:
+async def get_or_create_session_id(work: AgentRunRequest) -> str:
     """Return the active session, atomically creating its binding when needed."""
-    scope = conversation_scope(task)
+    scope = conversation_scope(work)
     if scope is None:
-        digest = hashlib.sha256(f"{task.agent_id}\0{task.id}".encode()).hexdigest()
-        return f"galaris_task_{digest[:32]}"
+        digest = hashlib.sha256(f"{work.agent_id}\0{work.id}".encode()).hexdigest()
+        return f"galaris_work_{digest[:32]}"
 
     db = get_db()
     existing = await db.scalar(
@@ -248,7 +248,7 @@ async def get_or_create_session_id(task: AgentRunRequest) -> str:
     if existing is None:
         # This should only happen when the binding is deleted concurrently.
         # A retry recreates the row cleanly without maintaining a local cache.
-        return await get_or_create_session_id(task)
+        return await get_or_create_session_id(work)
     return str(existing)
 
 
@@ -384,7 +384,7 @@ async def migrate_legacy_bindings(
 
 
 async def follow_rotation(
-    task: AgentRunRequest,
+    work: AgentRunRequest,
     previous_id: str,
     effective_id: str,
 ) -> bool:
@@ -393,7 +393,7 @@ async def follow_rotation(
     Comparing against ``previous_id`` prevents an older concurrent request from moving
     the pointer backwards after a recorded rotation.
     """
-    scope = conversation_scope(task)
+    scope = conversation_scope(work)
     validated_effective_id = _validated_session_id(effective_id)
     if (
         scope is None

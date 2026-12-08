@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from core.i18n import tr
 from .capabilities import AICapability, applies_to_capability, with_capability
 from .handlers import LLMModelInfo
 from .handlers.openai_compatible import OpenAICompatibleHandler
@@ -17,7 +18,10 @@ from .provider_facade import (
     resource_discovery_for,
 )
 from .provider_models import LLMProvider
-from .subscription_policy import ensure_subscription_confirmation
+from .subscription_policy import (
+    CHATGPT_CATALOG_CODE, SubscriptionAccessError, ensure_subscription_confirmation,
+    resolve_subscription_requester,
+)
 
 
 def provider_connection(
@@ -59,7 +63,10 @@ async def list_resources(
 ) -> list[LLMModelInfo]:
     """Discover resources through a bridge or the canonical OpenAI protocol."""
 
-    await ensure_subscription_confirmation(provider)
+    if provider.catalog_code == CHATGPT_CATALOG_CODE:
+        if provider.user_id != await resolve_subscription_requester(work_id=None):
+            raise SubscriptionAccessError(await tr("llm_api.errors.subscription_user_mismatch"))
+        await ensure_subscription_confirmation(provider)
     connection = provider_connection(provider, api_key)
     service = resource_discovery_for(connection)
     if service is not None:

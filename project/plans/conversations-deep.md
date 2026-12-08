@@ -16,7 +16,7 @@ le même worktree autorisé.
 
 ## Activer Deep dans le Chat
 
-`@deep` figure dans le menu des commandes existantes, avec `@task`. Envoyée seule,
+`@deep` figure dans le menu des commandes existantes, avec `@work`. Envoyée seule,
 la commande bascule le mode de la conversation. En tête d’un message, elle active
 Deep et transmet la demande qui suit au harnais. L’en-tête affiche **Deep désactivé**
 en mode habituel et **Deep** après activation. Galaris déduplique chaque envoi.
@@ -34,7 +34,7 @@ auquel l’utilisateur peut ajouter une consigne explicite depuis le Chat.
 | Conversation | `app.conversation` et `app.messenger` | Le mode est mémorisé pour le salon du Chat interne. Le journal garde les messages envoyés et les réponses finales, avec leur provenance Deep lorsqu’elle s’applique. |
 | Session Deep | `app.conversation` | Identifiant Galaris, `room_id` d’origine, agent, affectation du harnais, référence persistante de session native, checkout facultatif, état et position dans le flux. Une seule session courante par salon. |
 | Activité Deep | `app.conversation` | Événements ordonnés de la session, regroupables par tour natif quand le harnais en fournit l’identité. Le Chat projette le texte, les résultats et l’état du travail. |
-| Appel LLM | `app.llm` | Si Galaris transporte l’inférence, `deep_session_id` relie l’appel à la session et à son salon d’origine. Les champs `task_id` et `conversation_round_id` restent vides. |
+| Appel LLM | `app.llm` | Si Galaris transporte l’inférence, `deep_session_id` relie l’appel à la session et à son salon d’origine. Les champs `work_id` et `conversation_round_id` restent vides. |
 | Checkout | `app.code` | Référence canonique au checkout et droits existants. Le runtime résout cette référence en répertoire de travail dans le périmètre attribué. |
 | Adaptateur de session | `app.agent` et provider du harnais | Contrat d’ouverture/reprise, de soumission, d’événements et d’interruption. Chaque provider conserve les particularités du protocole natif. |
 
@@ -50,7 +50,7 @@ session. Deux salons du même agent obtiennent deux identifiants natifs.
 Le Chat enregistre le message puis transmet son contenu et ses pièces jointes prises
 en charge à la session. Le harnais charge ses skills et utilise les outils autorisés.
 Deep contourne le dispatcher, le contrôleur conversationnel ordinaire et l’admission
-de tâches. Le mode ne crée ni `Task` ni `ConversationRound`. Le lien au harnais
+de travaux. Le mode ne crée ni `Work` ni `ConversationRound`. Le lien au harnais
 et l’accès MCP sont établis à l’échelle de la session. Les droits des ressources et
 les approbations applicables sont vérifiés à l’usage. Aucun justificatif Galaris
 par tour n’est requis pour les appels LLM Deep.
@@ -148,7 +148,7 @@ l’instance qui porte la session.
    Avec Codex, mener une correction de Galaris dans un worktree autorisé, jusqu’aux
    tests et à la revue du diff dans le panneau Code. Pour les deux harnais, vérifier
    que les appels passant par Galaris ouvrent le bon fil depuis **Activité LLM** et
-   qu’aucune tâche ni `ConversationRound` n’est créée pour ces échanges.
+   qu’aucune travail ni `ConversationRound` n’est créée pour ces échanges.
 2. **Durabilité et concurrence.** Avec le même agent, faire tourner cinq fils sur
    des worktrees distincts. Rediriger et arrêter un seul tour pendant que les autres
    continuent. Vérifier l’isolation des messages, appels LLM, approbations et outils.

@@ -8,7 +8,7 @@ Le build Codex installe la version du SDK Python épinglée dans son fichier `re
 `requirements-resolved.txt` dans l'image conserve les versions effectivement installées.
 Chaque nouvelle version est qualifiée avant de modifier ces références.
 Les mises à jour interviennent lors d'une construction/reconstruction explicite, jamais au
-milieu d'une tâche. Les conteneurs existants ne changent pas à la seule modification du code.
+milieu d'un travail. Les conteneurs existants ne changent pas à la seule modification du code.
 
 Hermès cible l'image `v0.23.2` épinglée par son empreinte. DeepSeek Harness cible la
 préversion `dsh-v0.2.2-rc.5`, au commit `9c2670d3bce5275e0d1610272958121af87787bb`.
@@ -21,7 +21,7 @@ Les instances récentes de Codex et DeepSeek Harness annoncent la corrélation
 des appels LLM par exécution lors du provisionnement. Galaris peut alors attribuer plusieurs
 créneaux au même agent, selon le scheduler et le plafond facultatif du harnais.
 
-Pour une instance antérieure, terminez les tâches de l’agent et sauvegardez les fichiers
+Pour une instance antérieure, terminez les travaux de l’agent et sauvegardez les fichiers
 locaux à conserver avant l’action **Mettre à jour**. La mise à jour recrée l’instance et efface
 ses données locales. Pour une instance déjà qualifiée, la mise à jour du backend suffit pour
 appliquer une nouvelle politique de capacité. [Catalogue fonctionnel](../reference/functional-catalogue.md#harness-multitasking)
@@ -32,7 +32,7 @@ La réponse de supervision fournit `available_actions`, calculé depuis le cycle
 l'état observé et les capacités actuelles du provider. La carte Agent utilise cette projection,
 sans reconstruire sa propre matrice. `absent` propose « Créer » via `restart`, `stopped` propose
 `start`, et `provisioning`/`deprovisioning` ne proposent aucune commande concurrente.
-Les gardes serveur sur les tâches non terminales restent autoritaires lors d'une reconstruction.
+Les gardes serveur sur les travaux non terminales restent autoritaires lors d'une reconstruction.
 
 Ce service FastAPI générique permet à Galaris de créer, piloter et supprimer des instances de
 harnais isolées par répertoire. Il s'exécute sur l'hôte qui possède Docker, en dehors de la stack

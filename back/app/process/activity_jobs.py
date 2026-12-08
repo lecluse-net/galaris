@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from core.database import get_db
 from app.services.facade import RestRequest, RestRequestRejected, execute_rest_request, execute_workflow_tool
-from app.task import task_service
+from app.work import work_service
 from .models import ProcessNodeAttempt, ProcessNodeRun, ProcessRun
 from .process_service import TERMINAL_STATUSES
 
@@ -86,15 +86,15 @@ async def execute_external_activity(identity: UUID) -> None:
             response = await execute_rest_request(agent_id=agent_id, service_code=str(node.config["service_code"]), request=request)
             result = response.model_dump(mode="json")
         else:
-            assert attempt.task_id is not None and operation is not None
-            async with task_service.workflow_operation(attempt.task_id) as admitted:
+            assert attempt.work_id is not None and operation is not None
+            async with work_service.workflow_operation(attempt.work_id) as admitted:
                 if not admitted:
                     await settle_claim(dispatch=False)
                     return
                 if not await settle_claim():
-                    await task_service.complete_workflow_operation(attempt.task_id, {}, error="Workflow stopped before dispatch")
+                    await work_service.complete_workflow_operation(attempt.work_id, {}, error="Workflow stopped before dispatch")
                     return
-                tool_receipt = await execute_workflow_tool(agent_id=agent_id, task_id=attempt.task_id,
+                tool_receipt = await execute_workflow_tool(agent_id=agent_id, work_id=attempt.work_id,
                     tool_name=operation, arguments=prepared["arguments"], operation_id=attempt.id,
                     continuation=prepared.get("authorization", {}).get("continuation"))
                 if tool_receipt["status"] == "completed":
@@ -138,11 +138,11 @@ async def execute_external_activity(identity: UUID) -> None:
         attempt.receipt = {**(attempt.receipt or {}), "lease_until": datetime.now(timezone.utc).isoformat()}
         attempt.error = error
     await get_db().commit()
-    if node.tool_activity and attempt.task_id is not None:
+    if node.tool_activity and attempt.work_id is not None:
         if attempt.status in {"authorization", "returned"}:
-            await task_service.suspend_workflow_operation(attempt.task_id)
+            await work_service.suspend_workflow_operation(attempt.work_id)
         elif attempt.status == "failed":
-            await task_service.complete_workflow_operation(attempt.task_id, attempt.receipt or {}, error=attempt.error)
+            await work_service.complete_workflow_operation(attempt.work_id, attempt.receipt or {}, error=attempt.error)
 
 
 async def discover_external_activities(limit: int, exclude: Collection[UUID]) -> list[UUID]:

@@ -1,17 +1,17 @@
 <template>
   <div class="row q-col-gutter-lg items-stretch">
-    <div v-if="canReadTasks" class="col-12 col-lg-6">
+    <div v-if="canReadWorkItems" class="col-12 col-lg-6">
       <q-card flat class="activity-card full-height">
         <DashboardSectionHeader
           compact
           inline-on-mobile
           icon="task_alt"
           tone="blue"
-          :title="t('index.dashboard.liveActivity.tasksTitle')"
-          :subtitle="t('index.dashboard.liveActivity.tasksSubtitle')"
+          :title="t('index.dashboard.liveActivity.workItemsTitle')"
+          :subtitle="t('index.dashboard.liveActivity.workItemsSubtitle')"
         >
           <template #badge>
-            <q-badge rounded color="primary" class="activity-count-badge">{{ activeTasks.length }}</q-badge>
+            <q-badge rounded color="primary" class="activity-count-badge">{{ activeWorkItems.length }}</q-badge>
             <span class="live-label"><span class="live-pulse" aria-hidden="true"></span>{{ t('index.dashboard.liveActivity.live') }}</span>
           </template>
           <template #action>
@@ -21,8 +21,8 @@
               no-caps
               color="primary"
               icon-right="arrow_forward"
-              :label="t('index.dashboard.liveActivity.allTasks')"
-              to="/task"
+              :label="t('index.dashboard.liveActivity.allWorkItems')"
+              to="/work"
               class="activity-header-action"
             />
           </template>
@@ -31,51 +31,51 @@
         <q-separator />
 
         <q-card-section class="activity-body">
-          <div v-if="tasksLoading && !activeTasks.length" class="activity-loading">
+          <div v-if="workItemsLoading && !activeWorkItems.length" class="activity-loading">
             <q-skeleton type="rect" height="62px" />
           </div>
-          <div v-else-if="tasksError && !activeTasks.length" class="activity-empty activity-empty--error">
+          <div v-else-if="workItemsError && !activeWorkItems.length" class="activity-empty activity-empty--error">
             <q-icon name="cloud_off" size="28px" />
             <span>{{ t('index.dashboard.liveActivity.loadError') }}</span>
           </div>
-          <div v-else-if="!activeTasks.length" class="activity-empty">
+          <div v-else-if="!activeWorkItems.length" class="activity-empty">
             <q-icon name="task_alt" size="30px" />
-            <span>{{ t('index.dashboard.liveActivity.noTasks') }}</span>
+            <span>{{ t('index.dashboard.liveActivity.noWorkItems') }}</span>
           </div>
           <q-list v-else separator class="activity-list">
             <q-item
-              v-for="task in activeTasks"
-              :key="task.id"
+              v-for="work in activeWorkItems"
+              :key="work.id"
               clickable
               v-ripple
               role="button"
-              @click="selectedTaskId = task.id"
+              @click="selectedWorkId = work.id"
               class="activity-item"
             >
               <q-item-section avatar class="activity-avatar-section">
                 <q-avatar size="38px" class="activity-avatar">
-                  <img v-if="agentAvatarUrl(task.agent_id)" :src="agentAvatarUrl(task.agent_id)" alt="" />
+                  <img v-if="agentAvatarUrl(work.agent_id)" :src="agentAvatarUrl(work.agent_id)" alt="" />
                   <q-icon v-else name="smart_toy" color="primary" size="21px" />
                 </q-avatar>
                 <span class="live-pulse" aria-hidden="true"></span>
               </q-item-section>
               <q-item-section class="activity-content">
                 <q-item-label class="activity-primary-line">
-                  <strong>{{ task.label }}</strong>
-                  <span>{{ agentName(task.agent_id) }}</span>
+                  <strong>{{ work.label }}</strong>
+                  <span>{{ agentName(work.agent_id) }}</span>
                 </q-item-label>
                 <q-item-label caption lines="1" class="activity-excerpt">
-                  {{ taskExcerpt(task) }}
+                  {{ workExcerpt(work) }}
                 </q-item-label>
               </q-item-section>
               <q-item-section side class="activity-side">
                 <q-icon
-                  :name="taskStatus(task).icon"
-                  :color="taskStatus(task).color"
+                  :name="workStatus(work).icon"
+                  :color="workStatus(work).color"
                   size="18px"
-                  :class="{ 'activity-spin': task.status === 'DISPATCH' }"
+                  :class="{ 'activity-spin': work.status === 'DISPATCH' }"
                 />
-                <span>{{ t(taskStatus(task).labelKey) }}</span>
+                <span>{{ t(workStatus(work).labelKey) }}</span>
               </q-item-section>
             </q-item>
           </q-list>
@@ -105,7 +105,7 @@
               color="primary"
               icon-right="arrow_forward"
               :label="t('index.dashboard.liveActivity.allCalls')"
-              :to="{ path: '/task', query: { tab: 'llm' } }"
+              :to="{ path: '/work', query: { tab: 'llm' } }"
               class="activity-header-action"
             />
           </template>
@@ -131,7 +131,7 @@
               :key="call.id"
               clickable
               v-ripple
-              :to="{ path: '/task', query: { tab: 'llm' } }"
+              :to="{ path: '/work', query: { tab: 'llm' } }"
               class="activity-item"
             >
               <q-item-section avatar class="activity-avatar-section">
@@ -143,7 +143,7 @@
               </q-item-section>
               <q-item-section class="activity-content">
                 <q-item-label class="activity-primary-line">
-                  <strong>{{ call.task_label || call.process_label || agentName(call.agent_id) }}</strong>
+                  <strong>{{ call.work_label || call.process_label || agentName(call.agent_id) }}</strong>
                   <span>{{ call.effective_model || call.requested_model }}</span>
                 </q-item-label>
                 <q-item-label caption lines="1" class="activity-excerpt">
@@ -166,8 +166,8 @@
         </q-card-section>
       </q-card>
     </div>
-    <ResourceDetailDialog v-if="selectedTaskTarget && canReadTasks" :target="selectedTaskTarget"
-      @close="selectedTaskId = null" />
+    <ResourceDetailDialog v-if="selectedWorkTarget && canReadWorkItems" :target="selectedWorkTarget"
+      @close="selectedWorkId = null" />
   </div>
 </template>
 
@@ -182,9 +182,9 @@ import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { formatBilledCost, LlmCallTokenBadge, useLlmCallProgress } from '@/app/llm'
 import { llmCallService } from '@/app/llm/facade'
 import type { LLMCall, LLMToolCall } from '@/app/llm/types'
-import { taskService } from '@/app/task/interface'
-import { getTaskDisplayStatus, getTaskStatusConfig, isTaskStatusAction } from '@/app/task/interface'
-import type { AIMessage, Task } from '@/app/task/types'
+import { workService } from '@/app/work/interface'
+import { getWorkDisplayStatus, getWorkStatusConfig, isWorkStatusAction } from '@/app/work/interface'
+import type { AIMessage, Work } from '@/app/work/types'
 import { websocket } from '@/core/websocket'
 import DashboardSectionHeader from './DashboardSectionHeader.vue'
 
@@ -193,15 +193,15 @@ const { t } = useI18n()
 const choices = useAgentChoices()
 const agents = computed(() => choices.agents)
 const privilegeStore = usePrivilegeStore()
-const canReadTasks = computed(() => privilegeStore.hasAnyPrivilege([privileges.TASK_ACCESS, privileges.TASK_EDIT]))
+const canReadWorkItems = computed(() => privilegeStore.hasAnyPrivilege([privileges.WORK_ACCESS, privileges.WORK_EDIT]))
 const canReadCalls = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL]))
-const tasks = ref<Task[]>([])
-const { id: selectedTaskId, target: selectedTaskTarget } = useResourceDetail('task')
+const work_items = ref<Work[]>([])
+const { id: selectedWorkId, target: selectedWorkTarget } = useResourceDetail('work')
 const calls = ref<LLMCall[]>([])
 const agentAvatarUrls = reactive<Record<number, string>>({})
-const tasksLoading = ref(true)
+const workItemsLoading = ref(true)
 const callsLoading = ref(true)
-const tasksError = ref(false)
+const workItemsError = ref(false)
 const callsError = ref(false)
 let refreshInFlight = false
 let callsInvalidated = false
@@ -211,8 +211,8 @@ let disposed = false
 let stopPolling: (() => void) | undefined
 const avatarController = new AbortController()
 
-const activeTasks = computed(() => tasks.value
-  .filter(task => isTaskStatusAction(task.status) && !task.paused)
+const activeWorkItems = computed(() => work_items.value
+  .filter(work => isWorkStatusAction(work.status) && !work.paused)
   .sort((a, b) => activityDate(b).localeCompare(activityDate(a)))
   .slice(0, MAX_ITEMS))
 
@@ -221,8 +221,8 @@ const runningCalls = computed(() => calls.value
   .sort((a, b) => b.started_at.localeCompare(a.started_at))
   .slice(0, MAX_ITEMS))
 
-function activityDate(task: Task): string {
-  return task.updated_at || task.created_at || ''
+function activityDate(work: Work): string {
+  return work.updated_at || work.created_at || ''
 }
 
 function agentName(agentId?: number): string {
@@ -236,17 +236,17 @@ function agentAvatarUrl(agentId?: number): string | undefined {
   return agentId ? agentAvatarUrls[agentId] : undefined
 }
 
-function taskStatus(task: Task) {
-  return getTaskStatusConfig(getTaskDisplayStatus(task))
+function workStatus(work: Work) {
+  return getWorkStatusConfig(getWorkDisplayStatus(work))
 }
 
-function taskExcerpt(task: Task): string {
-  const messages = task.execution_result?.messages || []
+function workExcerpt(work: Work): string {
+  const messages = work.execution_result?.messages || []
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (message?.content?.trim()) return messageExcerpt(message)
   }
-  return compactText(richTextExcerpt(task.objective ?? '') || t('index.dashboard.liveActivity.taskFallback'))
+  return compactText(richTextExcerpt(work.objective ?? '') || t('index.dashboard.liveActivity.workFallback'))
 }
 
 function messageExcerpt(message: AIMessage): string {
@@ -306,8 +306,8 @@ async function refreshActivity(): Promise<void> {
   const revision = activityRevision
   const request = new AbortController()
   activityRequest = request
-  const [taskResult, callResult] = await Promise.allSettled([
-    canReadTasks.value ? taskService.getActive(MAX_ITEMS, request.signal) : Promise.resolve([]),
+  const [workResult, callResult] = await Promise.allSettled([
+    canReadWorkItems.value ? workService.getActive(MAX_ITEMS, request.signal) : Promise.resolve([]),
     canReadCalls.value ? llmCallService.getRunning(MAX_ITEMS, undefined, undefined, request.signal) : Promise.resolve([]),
   ])
   if (activityRequest === request) activityRequest = undefined
@@ -315,12 +315,12 @@ async function refreshActivity(): Promise<void> {
   if (disposed) return
   if (revision !== activityRevision) return refreshActivity()
 
-  if (taskResult.status === 'fulfilled') {
-    tasks.value = taskResult.value
-    tasksError.value = false
+  if (workResult.status === 'fulfilled') {
+    work_items.value = workResult.value
+    workItemsError.value = false
   } else {
-    tasksError.value = true
-    console.error('Failed to load active tasks:', taskResult.reason)
+    workItemsError.value = true
+    console.error('Failed to load active work items:', workResult.reason)
   }
   if (callResult.status === 'fulfilled') {
     calls.value = callResult.value
@@ -329,20 +329,20 @@ async function refreshActivity(): Promise<void> {
     callsError.value = true
     console.error('Failed to load running LLM calls:', callResult.reason)
   }
-  tasksLoading.value = false
+  workItemsLoading.value = false
   callsLoading.value = false
   // An invalidation can describe a commit newer than the HTTP snapshot.
   if (callsInvalidated && canReadCalls.value && !document.hidden) void refreshActivity()
 }
 
-function upsertTask(task: Task): void {
-  const index = tasks.value.findIndex(item => item.id === task.id)
-  if (!isTaskStatusAction(task.status) || task.paused) {
-    if (index >= 0) tasks.value.splice(index, 1)
+function upsertWork(work: Work): void {
+  const index = work_items.value.findIndex(item => item.id === work.id)
+  if (!isWorkStatusAction(work.status) || work.paused) {
+    if (index >= 0) work_items.value.splice(index, 1)
     return
   }
-  if (index >= 0) tasks.value[index] = task
-  else tasks.value.unshift(task)
+  if (index >= 0) work_items.value[index] = work
+  else work_items.value.unshift(work)
 }
 
 function upsertCall(call: LLMCall): void {
@@ -361,13 +361,13 @@ function eventData<T>(response: { data?: T } | T): T {
     : response as T
 }
 
-const onTaskCreate = (response: { data?: Task } | Task) => upsertTask(eventData<Task>(response))
-const onTaskUpdate = (response: { data?: Task } | Task) => upsertTask(eventData<Task>(response))
-const onTaskDelete = (response: { data?: { id: string } } | { id: string }) => {
+const onWorkCreate = (response: { data?: Work } | Work) => upsertWork(eventData<Work>(response))
+const onWorkUpdate = (response: { data?: Work } | Work) => upsertWork(eventData<Work>(response))
+const onWorkDelete = (response: { data?: { id: string } } | { id: string }) => {
   const { id } = eventData(response)
-  tasks.value = tasks.value.filter(task => task.id !== id)
+  work_items.value = work_items.value.filter(work => work.id !== id)
 }
-const onTaskRefresh = () => { void refreshActivity() }
+const onWorkRefresh = () => { void refreshActivity() }
 const onCallCreate = (response: { data?: LLMCall } | LLMCall) => upsertCall(eventData(response))
 const onCallUpdate = (response: { data?: LLMCall } | LLMCall) => upsertCall(eventData(response))
 useLlmCallProgress(id => calls.value.find(call => call.id === id), upsertCall)
@@ -401,14 +401,14 @@ async function loadAgents(): Promise<void> {
   }))
 }
 
-watch([canReadTasks, canReadCalls], () => {
+watch([canReadWorkItems, canReadCalls], () => {
   activityRevision++
   activityRequest?.abort()
-  tasks.value = []
+  work_items.value = []
   calls.value = []
-  tasksLoading.value = true
+  workItemsLoading.value = true
   callsLoading.value = true
-  tasksError.value = false
+  workItemsError.value = false
   callsError.value = false
   void refreshActivity()
 })
@@ -416,11 +416,11 @@ onMounted(() => {
   void refreshActivity()
   void loadAgents()
   websocket.createWebsocket()
-  websocket.onEvent('task', 'create', onTaskCreate)
-  websocket.onEvent('task', 'update', onTaskUpdate)
-  websocket.onEvent('task', 'delete', onTaskDelete)
-  websocket.onEvent('task', 'restore', onTaskRefresh)
-  websocket.onEvent('task', 'cleanup', onTaskRefresh)
+  websocket.onEvent('work', 'create', onWorkCreate)
+  websocket.onEvent('work', 'update', onWorkUpdate)
+  websocket.onEvent('work', 'delete', onWorkDelete)
+  websocket.onEvent('work', 'restore', onWorkRefresh)
+  websocket.onEvent('work', 'cleanup', onWorkRefresh)
   websocket.onEvent('llm_call', 'create', onCallCreate)
   websocket.onEvent('llm_call', 'update', onCallUpdate)
   websocket.onEvent('llm_call', 'delete', onCallDelete)
@@ -433,11 +433,11 @@ onUnmounted(() => {
   disposed = true
   activityRequest?.abort()
   avatarController.abort()
-  websocket.offEvent('task', 'create', onTaskCreate)
-  websocket.offEvent('task', 'update', onTaskUpdate)
-  websocket.offEvent('task', 'delete', onTaskDelete)
-  websocket.offEvent('task', 'restore', onTaskRefresh)
-  websocket.offEvent('task', 'cleanup', onTaskRefresh)
+  websocket.offEvent('work', 'create', onWorkCreate)
+  websocket.offEvent('work', 'update', onWorkUpdate)
+  websocket.offEvent('work', 'delete', onWorkDelete)
+  websocket.offEvent('work', 'restore', onWorkRefresh)
+  websocket.offEvent('work', 'cleanup', onWorkRefresh)
   websocket.offEvent('llm_call', 'create', onCallCreate)
   websocket.offEvent('llm_call', 'update', onCallUpdate)
   websocket.offEvent('llm_call', 'delete', onCallDelete)

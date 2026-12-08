@@ -64,7 +64,7 @@ async def test_summary_retirement_refuses_source_or_archive_corruption(db, damag
 @pytest.mark.asyncio
 async def test_metadata_edits_and_content_restore_keep_current_summary_and_keywords(db, agents, memory_storage):
     item = await document_service.create_document(owner_agent_id=agents[0].id, title="Synthetic content history",
-        content="<p>First content.</p>", task_id=None)
+        content="<p>First content.</p>", work_id=None)
     item = await resource_service.update_item(item.id, DocumentUpdate(payload=DocumentPayload(text="<p>Second content.</p>"),
         expected_revision=1), actor_agent_id=agents[0].id)
     await resource_service.update_summary(item.id, DocumentUpdate(payload=DocumentPayload(text="<p>Current description.</p>"),

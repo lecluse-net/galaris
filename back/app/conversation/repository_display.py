@@ -1,4 +1,4 @@
-"""Repository display scope: current controllers and explicitly linked live Tasks."""
+"""Repository display scope: current controllers and explicitly linked live WorkItems."""
 
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
@@ -10,13 +10,13 @@ from sqlalchemy import select
 
 from app.code import RepositoryReferenceError, link_repository, register_repository
 from app.messenger import get_agent_chat_room, get_internal_room
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.services import McpToolContext
 from app.services.contracts import ToolArgumentsRejectedError
 from core.database import get_db
 
 from .contracts import ConversationTurn
-from .models import ConversationRound, ConversationTaskLink
+from .models import ConversationRound, ConversationWorkLink
 from .preparation import ConversationSuperseded
 
 RepositoryPublisher = Callable[[UUID, UUID, str | None, str, str], Awaitable[None]]
@@ -35,16 +35,16 @@ async def repository_scope(ctx: McpToolContext) -> tuple[UUID, UUID, bool] | Non
             return None
         room = await get_agent_chat_room(ctx.agent_id, turn.room_id)
         return (turn.room_id, turn.round_id, True) if room is not None and room.source is None and room.messenger_active and room.agent_id == ctx.agent_id else None
-    if ctx.task_id is None:
+    if ctx.work_id is None:
         return None
-    task = await get_db().get(Task, ctx.task_id, populate_existing=True)
-    if task is None or task.agent_id != ctx.agent_id or task.status != TaskStatus.EXEC or task.paused:
+    work = await get_db().get(Work, ctx.work_id, populate_existing=True)
+    if work is None or work.agent_id != ctx.agent_id or work.status != WorkStatus.EXEC or work.paused:
         return None
-    if task.lease_token is None or task.lease_expires_at is None or task.lease_expires_at <= datetime.now(timezone.utc):
+    if work.lease_token is None or work.lease_expires_at is None or work.lease_expires_at <= datetime.now(timezone.utc):
         return None
     origin = await get_db().scalar(select(ConversationRound).join(
-        ConversationTaskLink, ConversationTaskLink.round_id == ConversationRound.id).where(
-        ConversationTaskLink.task_id == ctx.task_id))
+        ConversationWorkLink, ConversationWorkLink.round_id == ConversationRound.id).where(
+        ConversationWorkLink.work_id == ctx.work_id))
     if origin is None:
         return None
     if origin.requester_user_id is None:
@@ -65,7 +65,7 @@ async def show_repository(ctx: McpToolContext, repository: str, file: str | None
                           view: Literal["changes", "files"]) -> dict[str, str]:
     scope = await repository_scope(ctx)
     if scope is None or _publisher is None:
-        raise PermissionError("Repository presentation requires an authorized internal Chat or its live linked Task")
+        raise PermissionError("Repository presentation requires an authorized internal Chat or its live linked Work")
     if file is not None:
         candidate = PurePosixPath(file)
         if candidate.is_absolute() or ".." in candidate.parts or "\\" in file or len(file) > 1024 or any(ord(char) < 32 for char in file):
@@ -81,7 +81,7 @@ async def show_repository(ctx: McpToolContext, repository: str, file: str | None
     current = await repository_scope(ctx)
     if current is None or current[:2] != scope[:2]:
         raise PermissionError("Repository presentation scope expired")
-    sequence = await link_repository(workspace, scope[0], ctx.task_id, file, view)
+    sequence = await link_repository(workspace, scope[0], ctx.work_id, file, view)
     await get_db().commit()
     if current[2]:
         await _publisher(scope[0], workspace.id, file, view, str(sequence))

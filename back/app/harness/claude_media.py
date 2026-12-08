@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic_ai import BinaryContent
 
-from app.agent.contracts import TaskMessage
+from app.agent.contracts import WorkMessage
 from app.file_share import ResourceContext
 from app.llm import LLM
 
@@ -22,7 +22,7 @@ def _accepts_native(mime: str) -> bool:
 
 
 async def claude_media_blocks(
-    model: LLM, ctx: ResourceContext, current: Sequence[TaskMessage], history: Sequence[TaskMessage], *,
+    model: LLM, ctx: ResourceContext, current: Sequence[WorkMessage], history: Sequence[WorkMessage], *,
     prompt: str, system_prompt: str, tools: Sequence[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     if not any(message.resource_references for message in (*current, *history)):

@@ -158,11 +158,11 @@ class ProcessRun(HistoryMixin, Base):
         ForeignKey("agents.id"), nullable=False, index=True
     )
     requester_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
-    task_id: Mapped[Optional[UUID]] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    work_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("work.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    await_task_id: Mapped[Optional[UUID]] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    await_work_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("work.id", ondelete="SET NULL"), nullable=True, index=True
     )
     launch_snapshot: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=sql_text("'{}'::jsonb")
@@ -379,7 +379,7 @@ class ProcessNodeAttempt(Base):
     node_run_id: Mapped[UUID] = mapped_column(ForeignKey("process_node_runs.id", ondelete="CASCADE"), index=True)
     number: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String(30), default="intent", server_default="intent")
-    task_id: Mapped[UUID | None] = mapped_column(ForeignKey("tasks.id", ondelete="RESTRICT"), nullable=True)
+    work_id: Mapped[UUID | None] = mapped_column(ForeignKey("work.id", ondelete="RESTRICT"), nullable=True)
     child_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("process_runs.id", ondelete="RESTRICT"), nullable=True)
     prompt: Mapped[str | None] = mapped_column(Text)
     input: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=sql_text("'{}'::jsonb"))

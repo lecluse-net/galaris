@@ -1,8 +1,8 @@
-"""Orchestrate and persist EXEC task execution.
+"""Orchestrate and persist EXEC work execution.
 
 Usage:
     >>> from app.agent import executor_service
-    >>> await executor_service.run(task)
+    >>> await executor_service.run(work)
 """
 
 import json
@@ -18,10 +18,10 @@ from app.agent.contracts import (
     AIMessage,
     AIResult,
     ExecutionResult,
-    TaskPhase,
-    TaskTransition,
+    WorkPhase,
+    WorkTransition,
 )
-from app.agent.facade import run_task, stream_task
+from app.agent.facade import run_work, stream_work
 from app.agent.executor_prompts import ExecutorPromptContext, build_executor_prompt_tree
 from app.agent.prompt_tree import (
     PromptNode,
@@ -31,7 +31,7 @@ from app.agent.prompt_tree import (
     section,
     system_prompt_tree,
 )
-from app.agent.task_port import task_port
+from app.agent.work_port import work_port
 from .delivery_evidence import receipt_matches_artifact
 from .work_contracts import WorkPlan
 from .instructions import executor_instructions
@@ -86,21 +86,21 @@ _DELIVERY_RECOVERY_DATA_KEY = "delivery_recovery"
 
 
 async def recover_after_verified_delivery(
-    task: Any,
+    work: Any,
     ai_result: AIResult,
     *,
     failure_kind: str | None,
 ) -> bool:
-    """Recover an empty terminal model response after this Task already delivered.
+    """Recover an empty terminal model response after this work item already delivered.
 
     Tool traces alone are insufficient: both the final artifact and its durable receipt
-    must be active and owned by the current Task in the canonical Working Set.
+    must be active and owned by the current work item in the canonical Working Set.
     """
 
     if ai_result.success or failure_kind != "empty_model_output":
         return False
-    task_id = getattr(task, "task_id", None) or getattr(task, "id", None)
-    if task_id is None:
+    work_id = getattr(work, "work_id", None) or getattr(work, "id", None)
+    if work_id is None:
         return False
     successful_tools = {
         message.tool_name
@@ -109,19 +109,19 @@ async def recover_after_verified_delivery(
     }
     if not successful_tools:
         return False
-    working_set = await task_port.get_working_set(task_id)
+    working_set = await work_port.get_working_set(work_id)
     final_artifacts = [
         resource
         for resource in working_set.active("final_artifact")
         if resource.resource_type == "artifact"
-        and resource.producer_task_id == task_id
+        and resource.producer_work_id == work_id
         and resource.metadata.get("delivered") is True
     ]
     delivery_receipts = [
         resource
         for resource in working_set.active()
         if resource.is_delivery_receipt
-        and resource.producer_task_id == task_id
+        and resource.producer_work_id == work_id
         and resource.metadata.get("tool") in successful_tools
     ]
     final_artifacts = [
@@ -150,8 +150,8 @@ async def recover_after_verified_delivery(
         "terminal_model_failure": failure_text,
     }
     logger.warning(
-        "Recovered Task {} after empty model output because its artifact delivery was verified",
-        task_id,
+        "Recovered Work {} after empty model output because its artifact delivery was verified",
+        work_id,
     )
     return True
 
@@ -159,7 +159,7 @@ async def recover_after_verified_delivery(
 # ──────────────────────────────────────────────────────────────────────────
 # Prompts shared by every executor driver
 #
-# System and task prompts use ordered JSON trees rendered only at the provider boundary.
+# System and work prompts use ordered JSON trees rendered only at the provider boundary.
 # Each driver may add its runtime nodes before the final configurable suffix.
 # ──────────────────────────────────────────────────────────────────────────
 
@@ -172,7 +172,7 @@ def common_system_prompt_tree(
     agent: Any,
     executor_rules: str | None,
 ) -> PromptTree:
-    """Return the shared Task-executor JSON tree."""
+    """Return the shared Work-executor JSON tree."""
     agent_name = f"{agent.first_name} {agent.last_name}"
     gender = (
         "male"
@@ -189,7 +189,7 @@ def common_system_prompt_tree(
         personality=str(agent.personality or ""),
         job_description=str(agent.job_description or ""),
     )
-    return build_executor_prompt_tree("task", context, suffix=executor_rules)
+    return build_executor_prompt_tree("work", context, suffix=executor_rules)
 
 
 def common_system_prompt_sections(
@@ -202,9 +202,9 @@ def common_system_prompt_sections(
 
 
 async def build_system_prompt_tree(agent: Any) -> PromptTree:
-    """Build the shared Task-executor tree with its configured final suffix."""
+    """Build the shared Work-executor tree with its configured final suffix."""
 
-    executor_rules = await executor_instructions("task")
+    executor_rules = await executor_instructions("work")
     return common_system_prompt_tree(agent, executor_rules)
 
 
@@ -219,7 +219,7 @@ async def build_system_prompt(
     *,
     run_context_instructions: str = "",
 ) -> str:
-    """Render the shared Task-executor prompt with per-run instructions."""
+    """Render the shared Work-executor prompt with per-run instructions."""
 
     tree = await build_system_prompt_tree(agent)
     if run_context_instructions.strip():
@@ -265,7 +265,7 @@ def render_prompt_sections(sections: PromptSections | PromptTree) -> str:
     if sections.get("schema"):
         return render_prompt_tree(cast(PromptTree, sections))
     tree = system_prompt_tree(
-        "task",
+        "work",
         [
             _legacy_node(key, content)
             for key, content in cast(PromptSections, sections).items()
@@ -279,7 +279,7 @@ _render_prompt_sections = render_prompt_sections
 
 
 def _messaging_context(data: dict[str, Any]) -> dict[str, str]:
-    """Rebuild normalized sender, room, and message-type context from task data."""
+    """Rebuild normalized sender, room, and message-type context from work data."""
     if not data.get("message_type"):
         return {}
     context: dict[str, str] = {
@@ -296,14 +296,14 @@ def _messaging_context(data: dict[str, Any]) -> dict[str, str]:
 
 
 
-async def build_task_prompt(task: Any, extra_context: Optional[dict[str, str]] = None) -> str:
-    """Build the driver-neutral task prompt and normalized JSON message context."""
+async def build_work_prompt(work: Any, extra_context: Optional[dict[str, str]] = None) -> str:
+    """Build the driver-neutral work prompt and normalized JSON message context."""
     from core.params import runtime_settings
 
-    raw_data = getattr(task, "data", None)
+    raw_data = getattr(work, "data", None)
     data = _string_keyed_dict(raw_data)
     lang = await current_language(data.get("language"))
-    agent = task.agent
+    agent = work.agent
     agent_name = f"{agent.first_name} {agent.last_name}" if agent else "Anonymous"
 
     # Local ISO 8601 remains both LLM-readable and machine-parseable.
@@ -311,21 +311,21 @@ async def build_task_prompt(task: Any, extra_context: Optional[dict[str, str]] =
     date_time = current_time.isoformat(timespec="seconds")
     weekday = current_time.strftime("%A")
 
-    # Combine plan and peer collaboration context without colliding in task data.
-    request_shared_context = getattr(task, "shared_context", None)
+    # Combine plan and peer collaboration context without colliding in work data.
+    request_shared_context = getattr(work, "shared_context", None)
     if isinstance(request_shared_context, str):
         shared_context = request_shared_context
     else:
-        from app.agent.planner_service import task_plan_context
+        from app.agent.planner_service import work_plan_context
 
         shared_context = "\n\n".join(
             part
-            for part in (task_plan_context(task), task_port.collab_context(task))
+            for part in (work_plan_context(work), work_port.collab_context(work))
             if part
         )
-    # Background tasks have no messenger context; their objective remains the message body.
+    # Background work_items have no messenger context; their objective remains the message body.
     messaging_context = _messaging_context(data)
-    raw_request_messaging = getattr(task, "messaging_context", None)
+    raw_request_messaging = getattr(work, "messaging_context", None)
     if isinstance(raw_request_messaging, Mapping):
         typed_request_messaging = cast(Mapping[object, object], raw_request_messaging)
         for key, value in typed_request_messaging.items():
@@ -346,25 +346,25 @@ async def build_task_prompt(task: Any, extra_context: Optional[dict[str, str]] =
         **messaging_context,
         **(extra_context or {}),
     }
-    persisted_task_id = getattr(task, "task_id", None)
-    if persisted_task_id is not None:
-        message_context["task_uri"] = f"galaris://task/{persisted_task_id}"
+    persisted_work_id = getattr(work, "work_id", None)
+    if persisted_work_id is not None:
+        message_context["work_uri"] = f"galaris://work/{persisted_work_id}"
     conversation_round_id = str(data.get("conversation_round_id") or "").strip()
     if conversation_round_id:
         message_context["conversation_round_id"] = conversation_round_id
-    resolved_model = getattr(task, "model", None)
+    resolved_model = getattr(work, "model", None)
     if resolved_model is not None:
         message_context.update(
             {
-                "run_id": str(getattr(task, "run_id", "") or ""),
-                "driver_code": str(getattr(task, "driver_code", "") or ""),
-                "effort": str(getattr(task, "effort", "") or ""),
+                "run_id": str(getattr(work, "run_id", "") or ""),
+                "driver_code": str(getattr(work, "driver_code", "") or ""),
+                "effort": str(getattr(work, "effort", "") or ""),
                 "llm_id": str(getattr(resolved_model, "id", "") or ""),
                 "llm_code": str(getattr(resolved_model, "code", "") or ""),
             }
         )
     message_context = {key: value for key, value in message_context.items() if value}
-    raw_metadata = getattr(task, "metadata", None)
+    raw_metadata = getattr(work, "metadata", None)
     has_request_metadata = isinstance(raw_metadata, Mapping)
     metadata = _string_keyed_dict(raw_metadata)
     sections: PromptSections = {
@@ -372,7 +372,7 @@ async def build_task_prompt(task: Any, extra_context: Optional[dict[str, str]] =
         t("executor.section_message_context", lang): json.dumps(
             message_context, ensure_ascii=False, indent=2
         ),
-        t("executor.section_objectives", lang): task.objective or "",
+        t("executor.section_objectives", lang): work.objective or "",
         t("executor.section_shared_context", lang): shared_context,
     }
     referrer_type = str(data.get("goal_referrer_type") or "").strip()
@@ -392,14 +392,14 @@ async def build_task_prompt(task: Any, extra_context: Optional[dict[str, str]] =
     if data.get("organization") == "direct":
         sections["organization_choice"] = (
             "Complete bounded work directly with its completion check; no tracking is required. "
-            "If inspection reveals long or complex work, organize it with task_update "
+            "If inspection reveals long or complex work, organize it with work_update "
             "when available. If missing user intent changes the scope or expected depth, ask "
             "the requester through the available question tool before those actions."
         )
-    if getattr(task, "task_id", None) is not None:
+    if getattr(work, "work_id", None) is not None:
         sections["completion_check"] = (
             "Before finishing, compare the requested outcome with confirmed tool receipts. "
-            "If a required operation remains blocked, record it with task_update as a "
+            "If a required operation remains blocked, record it with work_update as a "
             "required=true milestone in state=blocked, even for organization=direct. "
             "Include the cause in observation when known and check that the receipt records the blocker. "
             "Keep optional additions required=false. If tracking is unavailable, report the unfinished requirement."
@@ -407,7 +407,7 @@ async def build_task_prompt(task: Any, extra_context: Optional[dict[str, str]] =
     if data.get("organization") == "tracked" or isinstance(data.get("work_plan"), dict):
         sections["work_organization"] = (
             "Inspect authorized sources and existing outputs, then record the milestones that help "
-            'you resume the work. Send small updates with task_update, for example '
+            'you resume the work. Send small updates with work_update, for example '
             'plan={"key":"research","state":"done"}. Reuse existing keys and send changed fields. '
             "Record verified outcomes or blockers in observation when known. Set next_action when "
             "it helps the next step. Keep one end-to-end owner for a coherent deliverable. "
@@ -418,16 +418,16 @@ async def build_task_prompt(task: Any, extra_context: Optional[dict[str, str]] =
         )
     if referrer_type == "AGENT" and data.get("goal_referrer_agent_id") is not None:
         sections["goal_referrer"] = (
-            "This Task advances a long-running Goal. Its referrer—the person who assigned "
+            "This work item advances a long-running Goal. Its referrer—the person who assigned "
             "it—is the agent "
             f"{data.get('goal_referrer_display_name') or ''} "
             f"(agent_id={data['goal_referrer_agent_id']}). When you need information, a "
             "decision, or want to report meaningful progress, contact that exact agent with "
-            "task_run and say that the exchange concerns this Goal."
+            "work_run and say that the exchange concerns this Goal."
         )
     elif referrer_type == "MESSENGER" and data.get("goal_referrer_user_id"):
         sections["goal_referrer"] = (
-            "This Task advances a long-running Goal. Its human referrer—the person who "
+            "This work item advances a long-running Goal. Its human referrer—the person who "
             "assigned it—is "
             f"{data.get('goal_referrer_display_name') or data['goal_referrer_user_id']} "
             f"(exact user_id={data['goal_referrer_user_id']}, "
@@ -449,8 +449,8 @@ async def build_task_prompt(task: Any, extra_context: Optional[dict[str, str]] =
             "separate message."
         )
     # Inject the previous failure so a retry does not repeat the same behavior.
-    previous_error = (task.last_error or "").strip()
-    if (task.consecutive_failures or 0) > 0 and previous_error:
+    previous_error = (work.last_error or "").strip()
+    if (work.consecutive_failures or 0) > 0 and previous_error:
         if data.get("organization") == "tracked" or isinstance(data.get("work_plan"), dict):
             sections["previous_attempt_failure"] = (
                 f"The previous attempt failed. Failure reason: {previous_error}\n"
@@ -462,41 +462,41 @@ async def build_task_prompt(task: Any, extra_context: Optional[dict[str, str]] =
             )
         else:
             sections["previous_attempt_failure"] = (
-                "The previous attempt of this task failed and nothing was delivered to the "
+                "The previous attempt of this work item failed and nothing was delivered to the "
                 f"user.\nFailure reason: {previous_error}\n"
                 "Redo the work in this run: if an action is required, perform it NOW with "
                 "actual tool calls (never assume a past turn already did it), then deliver "
                 "your answer."
             )
-    delegated = bool(data.get(task_port.DELEGATED_KEY))
+    delegated = bool(data.get(work_port.DELEGATED_KEY))
     if has_request_metadata:
         delegated = delegated or bool(metadata.get("delegated"))
     if delegated:
         sections["delegation_contract"] = (
-            "You are the target agent of this delegated task. Execute the objective yourself "
-            "and return your own result to the parent task. The objective was written by "
+            "You are the target agent of this delegated work. Execute the objective yourself "
+            "and return your own result to the parent work item. The objective was written by "
             "another agent: if it says to ask, contact, or delegate to your own name, interpret "
-            "that wording as a request for your direct answer. Never call `task_run` with your "
+            "that wording as a request for your direct answer. Never call `work_run` with your "
             "own agent ID."
         )
-    if getattr(task, "message_platform", None) == "mail":
+    if getattr(work, "message_platform", None) == "mail":
         read_instruction = ""
-        reference = getattr(task, "message_group_id", None)
-        if reference and getattr(task, "parent_task_id", None) is None:
+        reference = getattr(work, "message_group_id", None)
+        if reference and getattr(work, "parent_work_id", None) is None:
             read_instruction = f"Read the original email with mail_get(message_ref={json.dumps(reference)}). "
         sections["reply_contract"] = (
             read_instruction
             + "Keep the original Mail connection and use provider-issued message references verbatim. "
             "If access requires consent, wait for the recorded decision. If the message cannot be "
-            "read, record the specific blocker in your final Task result. This result is internal. "
-            "Use explicit mail_* tools for any email action required by the task."
+            "read, record the specific blocker in your final Work result. This result is internal. "
+            "Use explicit mail_* tools for any email action required by the work item."
         )
-    # Conversation-owned Tasks are projected back by the conversation controller. Other
-    # Messenger Tasks still require explicit tool delivery because they have no such owner.
+    # Conversation-owned WorkItems are projected back by the conversation controller. Other
+    # Messenger WorkItems still require explicit tool delivery because they have no such owner.
     elif (
         messaging_context
         and not data.get("voice_call")
-        and getattr(task, "parent_task_id", None) is None
+        and getattr(work, "parent_work_id", None) is None
     ):
         if data.get("origin") == "conversation":
             sections["reply_contract"] = (
@@ -529,40 +529,40 @@ async def build_task_prompt(task: Any, extra_context: Optional[dict[str, str]] =
     return render_prompt_sections(sections)
 
 
-async def run(task: Any, save_change: bool = True) -> ExecutionResult:
-    """Execute an EXEC task and optionally persist its terminal state."""
+async def run(work: Any, save_change: bool = True) -> ExecutionResult:
+    """Execute an EXEC work and optionally persist its terminal state."""
 
-    base_cost = float(task.cost or 0.0)
+    base_cost = float(work.cost or 0.0)
 
     # Enter EXEC before invoking the driver.
-    await _update_task_status(task, TaskPhase.EXEC)
+    await _update_work_status(work, WorkPhase.EXEC)
     
     # The facade is the only boundary allowed to resolve and invoke a concrete driver.
-    # Active-run context lets stateless MCP tools find their current task.
+    # Active-run context lets stateless MCP tools find their current work item.
     from app.agent import active_run
 
     # A driver rollback expires ORM attributes, including identifiers. Cleanup
     # must use the admitted identity without issuing an implicit database read.
-    agent_id, task_id = task.agent_id, task.id
-    active_run.push(agent_id, task_id)
+    agent_id, work_id = work.agent_id, work.id
+    active_run.push(agent_id, work_id)
     try:
-        execution_result = await _run_delivery_recovery(task)
+        execution_result = await _run_delivery_recovery(work)
         if execution_result is None:
-            execution_result = await run_task(task)
+            execution_result = await run_work(work)
     finally:
-        active_run.pop(agent_id, task_id)
+        active_run.pop(agent_id, work_id)
 
     # Persist results when requested by the caller.
     if save_change:
-        await _update_task_after_execution(task, execution_result, base_cost=base_cost)
+        await _update_work_after_execution(work, execution_result, base_cost=base_cost)
 
     return execution_result
 
 
-async def _run_delivery_recovery(task: Any) -> ExecutionResult | None:
+async def _run_delivery_recovery(work: Any) -> ExecutionResult | None:
     """Perform a server-verified final delivery directly, without an LLM request."""
 
-    data = _string_keyed_dict(getattr(task, "data", None))
+    data = _string_keyed_dict(getattr(work, "data", None))
     recovery = _string_keyed_dict(data.get(_DELIVERY_RECOVERY_DATA_KEY))
     if recovery.get("status") != "running":
         return None
@@ -570,7 +570,7 @@ async def _run_delivery_recovery(task: Any) -> ExecutionResult | None:
     filename = str(recovery.get("filename") or "").strip()
     destination = str(recovery.get("destination") or "").strip()
     if (
-        getattr(task, "parent_id", None) is None
+        getattr(work, "parent_id", None) is None
         or tool_name != "messenger_room_send_file"
         or data.get("plan_tools") != [tool_name]
         or not filename
@@ -593,7 +593,7 @@ async def _run_delivery_recovery(task: Any) -> ExecutionResult | None:
     receipt = _string_keyed_dict(data.get("_delivery_receipt"))
     from .facade import checkpoint_blocks_new_effects
 
-    unresolved = checkpoint_blocks_new_effects(task)
+    unresolved = checkpoint_blocks_new_effects(work)
     if unresolved or receipt.get("status") == "started":
         return ExecutionResult(
             prompt="", success=False,
@@ -607,30 +607,30 @@ async def _run_delivery_recovery(task: Any) -> ExecutionResult | None:
                                tools_used=[tool_name], metadata={"delivery_recovery": "delivered"})
     # Commit before dispatch. An interrupted send must not be repeated by a human
     # retry or by the scheduler merely because no visible result was recorded yet.
-    attempt_id = await task_port.activate_agent_run(task, {
+    attempt_id = await work_port.activate_agent_run(work, {
         "request_run_id": str(uuid4()), "driver_code": "internal",
         "execution_strategy": "delivery_recovery",
     })
 
     async def persist_receipt(receipt: dict[str, Any]) -> None:
-        await task_port.persist_agent_run_state(task.id,
-            expected_objective=str(task.objective or ""), expected_attempt_id=attempt_id,
+        await work_port.persist_agent_run_state(work.id,
+            expected_objective=str(work.objective or ""), expected_attempt_id=attempt_id,
             data_patch={"_delivery_receipt": receipt})
-        task.data = {**_string_keyed_dict(task.data), "_delivery_receipt": receipt}
+        work.data = {**_string_keyed_dict(work.data), "_delivery_receipt": receipt}
 
     await persist_receipt({"status": "started", "arguments": arguments})
     started_at = time.monotonic()
     try:
         output = await execute_native_mcp_tool(
-            int(task.agent_id),
+            int(work.agent_id),
             runtime=str(recovery.get("runtime") or "internal"),
-            task_id=task.id,
+            work_id=work.id,
             tool_name=tool_name,
             arguments=arguments,
         )
     except Exception as exc:
         elapsed = time.monotonic() - started_at
-        logger.exception("Deterministic delivery recovery failed for Task {}", task.id)
+        logger.exception("Deterministic delivery recovery failed for Work {}", work.id)
         return ExecutionResult(
             prompt="",
             success=False,
@@ -673,74 +673,74 @@ async def _run_delivery_recovery(task: Any) -> ExecutionResult | None:
     )
 
 
-async def stream(task: Any) -> AsyncIterator[AIMessage]:
-    """Stream an EXEC task for OpenAI clients and finalize its state afterward.
+async def stream(work: Any) -> AsyncIterator[AIMessage]:
+    """Stream an EXEC work for OpenAI clients and finalize its state afterward.
 
     A driver without native streaming is emitted as one message.
     """
-    base_cost = float(task.cost or 0.0)
-    await _update_task_status(task, TaskPhase.EXEC)
+    base_cost = float(work.cost or 0.0)
+    await _update_work_status(work, WorkPhase.EXEC)
 
     from app.agent import active_run
 
-    agent_id, task_id = task.agent_id, task.id
-    active_run.push(agent_id, task_id)
+    agent_id, work_id = work.agent_id, work.id
+    active_run.push(agent_id, work_id)
     try:
-        async for message in stream_task(task):
+        async for message in stream_work(work):
             yield message
     finally:
-        active_run.pop(agent_id, task_id)
+        active_run.pop(agent_id, work_id)
 
     # Finalize from the result stored by the driver.
-    final = task.get_execution_result()
+    final = work.get_execution_result()
     if final is None:
         final = ExecutionResult(prompt="", success=True)
-    await _update_task_after_execution(task, final, base_cost=base_cost)
+    await _update_work_after_execution(work, final, base_cost=base_cost)
 
 
-async def _update_task_status(task: Any, status: TaskPhase) -> None:
-    """Transition a task into executor processing."""
-    if status != TaskPhase.EXEC:
+async def _update_work_status(work: Any, status: WorkPhase) -> None:
+    """Transition a work item into executor processing."""
+    if status != WorkPhase.EXEC:
         raise ValueError(f"Unexpected executor phase: {status.value}")
-    task_port.transition(task, TaskTransition.START_EXECUTION)
-    await task_port.save(task)
+    work_port.transition(work, WorkTransition.START_EXECUTION)
+    await work_port.save(work)
 
 
-async def _update_task_after_execution(
-    task: Any,
+async def _update_work_after_execution(
+    work: Any,
     execution_result: ExecutionResult,
     *,
     base_cost: float,
 ) -> Any:
     """Persist terminal execution metrics, result, and coordination state."""
     waiting_for_authorization = execution_result.disposition == "waiting_for_authorization"
-    waiting_for_input = await task_port.suspend_on_pending_input(task)
+    waiting_for_input = await work_port.suspend_on_pending_input(work)
     if waiting_for_authorization:
-        task_port.suspend(task, "approval")
-        task.data = {**_string_keyed_dict(task.data), "authorization_requests": [str(identifier) for identifier in execution_result.authorization_requests]}
+        work_port.suspend(work, "approval")
+        work.data = {**_string_keyed_dict(work.data), "authorization_requests": [str(identifier) for identifier in execution_result.authorization_requests]}
     elif not waiting_for_input:
-        task_port.clear_pauses(task)
-    if not waiting_for_authorization and "authorization_requests" in (task.data or {}):
+        work_port.clear_pauses(work)
+    if not waiting_for_authorization and "authorization_requests" in (work.data or {}):
         # Current wait metadata must not outlive the resumed result. The original
         # attempt and its checkpoint retain their authorization history.
-        data = _string_keyed_dict(task.data)
+        data = _string_keyed_dict(work.data)
         data.pop("authorization_requests")
-        task.data = data
+        work.data = data
     # Drivers may persist partial snapshots. Rebase on pre-attempt cost to preserve planning
     # cost without counting executor snapshots twice.
-    task.cost = base_cost + execution_result.cost
+    work.cost = base_cost + execution_result.cost
 
     # Call-stack coordination keeps a parent suspended while peer or delegated children are
     # pending. This also applies after LLM failure because tools may already have created
     # children; fan-in later resumes synthesis without replaying side effects.
-    waiting_for_children = False if waiting_for_input else await task_port.suspend_on_pending_children(task)
+    waiting_for_children = False if waiting_for_input else await work_port.suspend_on_pending_children(work)
     if not waiting_for_children and not waiting_for_authorization and not waiting_for_input:
         # Input reconciliation reloads the progress committed by native tools.
-        data = _string_keyed_dict(getattr(task, "data", None))
+        data = _string_keyed_dict(getattr(work, "data", None))
         raw_plan = data.get("work_plan")
         if "objective_blocker" in data:
             data.pop("objective_blocker")
-            task.data = data
+            work.data = data
         if execution_result.success and raw_plan is not None:
             try:
                 plan = WorkPlan.model_validate(raw_plan)
@@ -752,15 +752,15 @@ async def _update_task_after_execution(
                 reason = "\n".join(
                     f"{item.label}: {item.observation}" if item.observation else item.label for item in blocked
                 )
-                task.data = {**data, "objective_blocker": reason[:4000]}
+                work.data = {**data, "objective_blocker": reason[:4000]}
                 execution_result.metadata = {
                     **execution_result.metadata, "blocked_milestones": [item.key for item in blocked]
                 }
-        task_port.transition(
-            task,
-            TaskTransition.EXECUTION_SUCCEEDED
+        work_port.transition(
+            work,
+            WorkTransition.EXECUTION_SUCCEEDED
             if execution_result.success
-            else TaskTransition.EXECUTION_FAILED,
+            else WorkTransition.EXECUTION_FAILED,
         )
 
     # Preserve the complete final result and trace.
@@ -781,27 +781,27 @@ async def _update_task_after_execution(
         authorization_requests=execution_result.authorization_requests,
     )
 
-    task.set_execution_result(merged_result)
-    task.feedback = _last_sent_response(merged_result)
+    work.set_execution_result(merged_result)
+    work.feedback = _last_sent_response(merged_result)
 
-    updated_task = await task_port.save(task)
-    logger.info("Task {} updated after execution", task.id)
+    updated_work = await work_port.save(work)
+    logger.info("Work {} updated after execution", work.id)
 
-    # Only terminal tasks resolve peer waits and resume plan parents.
-    if task_port.has_terminal_outcome(updated_task):
+    # Only terminal work_items resolve peer waits and resume plan parents.
+    if work_port.has_terminal_outcome(updated_work):
         from app.agent import planner_service
 
-        await task_port.resolve_from_peer_task(updated_task)
-        await planner_service.resume_parent(updated_task)
+        await work_port.resolve_from_peer_work(updated_work)
+        await planner_service.resume_parent(updated_work)
         # Completion may unblock a creator waiting on all coordinated children.
-        await task_port.maybe_fan_in(updated_task.parent_id)
-        from .observers import notify_terminal_task
+        await work_port.maybe_fan_in(updated_work.parent_id)
+        from .observers import notify_terminal_work
 
-        await notify_terminal_task(updated_task)
-    elif task_port.is_paused_for(
-        updated_task, task_port.PAUSE_AWAIT
-    ) or task_port.is_paused_for(updated_task, task_port.PAUSE_CHILD):
+        await notify_terminal_work(updated_work)
+    elif work_port.is_paused_for(
+        updated_work, work_port.PAUSE_AWAIT
+    ) or work_port.is_paused_for(updated_work, work_port.PAUSE_CHILD):
         # Immediately fold coordination that resolved before this run finalized.
-        await task_port.maybe_fan_in(updated_task.id)
+        await work_port.maybe_fan_in(updated_work.id)
 
-    return updated_task
+    return updated_work

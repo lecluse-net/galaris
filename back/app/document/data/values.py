@@ -16,13 +16,13 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 ValueType = Literal["int", "float", "string", "bool", "date", "datetime", "array", "object", "File", "Document", "Dataset",
-    "Agent", "User", "Team", "Tool", "Connection", "Model", "Task", "Goal", "GoalCycle", "Process", "ProcessRun",
+    "Agent", "User", "Team", "Tool", "Connection", "Model", "Work", "Goal", "GoalCycle", "Process", "ProcessRun",
     "Contact", "Memory", "Skill", "Conversation", "ConversationRound", "VoiceConversation", "VoiceSession", "CodeWorkspace", "Topic"]
 VALUE_TYPES: frozenset[str] = frozenset(get_args(ValueType))
 LEGACY_VALUE_TYPES = frozenset({"int", "float", "string", "bool", "Agent", "File", "User", "Document", "array", "object"})
 INTEGER_REFERENCES = frozenset({"Agent", "User", "Team", "Tool", "Connection", "Model", "Skill"})
 UUID_REFERENCES = frozenset({"Conversation", "VoiceSession", "Topic"})
-URI_REFERENCES = {"Task": "task", "Goal": "goal", "GoalCycle": "goal_cycle", "Contact": "contact",
+URI_REFERENCES = {"Work": "work", "Goal": "goal", "GoalCycle": "goal_cycle", "Contact": "contact",
     "ConversationRound": "text", "VoiceConversation": "voice", "CodeWorkspace": "code"}
 MAX_INTEGER = 2**53 - 1
 MAX_VALUE_BYTES = 2_000_000

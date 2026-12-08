@@ -107,6 +107,7 @@ async def search_web(ctx: McpToolContext, query: str) -> str:
 @mcp_tool("service", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect",
 
     name="services_list",
+    effect_policy="read",
     description=(
         "List authorized MCP functions and distinguish those present in this run from "
         "those requiring a new execution context, grouped by service and connection. "
@@ -350,7 +351,7 @@ def build_mcp_server(
 
 # ServiceAdmin's identity is injected by the native loader. All entry points also
 # check the live exact function grant inside the shared administration service.
-@mcp_tool("service", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect", description="List the global administrative Service catalogue. Filter kind integrated/custom/system and protocol capability api/mcp/file_share/messenger/listener/mail/calendar/task.", effect_policy="read", concurrency_policy="safe", conversation_policy="short")
+@mcp_tool("service", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect", description="List the global administrative Service catalogue. Filter kind integrated/custom/system and protocol capability api/mcp/file_share/messenger/listener/mail/calendar/work.", effect_policy="read", concurrency_policy="safe", conversation_policy="short")
 async def service_list(ctx: McpToolContext, search: str = "", kind: str = "", capability: str = "", offset: int = 0, limit: int = 50) -> str:
     from . import admin_service as admin
     return await admin.invoke(ctx, "service_list", admin.list_services, search=search, kind=kind, capability=capability, offset=offset, limit=limit)

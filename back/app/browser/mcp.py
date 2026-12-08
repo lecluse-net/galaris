@@ -63,11 +63,11 @@ def _track_owner_cleanup(ctx: McpToolContext) -> None:
     async def close_owner() -> None:
         await browser_executor.close_owner(
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
         )
 
     add_cleanup(
-        f"browser-owner:{ctx.agent_id}:{ctx.task_id}",
+        f"browser-owner:{ctx.agent_id}:{ctx.work_id}",
         close_owner,
     )
 
@@ -137,7 +137,7 @@ async def _write_part(ctx: McpToolContext, destination: str, data: bytes) -> str
     resource_ctx = ResourceContext(
         agent_id=ctx.agent_id,
         runtime=ctx.runtime,
-        task_id=ctx.task_id,
+        work_id=ctx.work_id,
         console_resource=ctx.resource("console"),
         language=await context_language(ctx),
     )
@@ -234,13 +234,13 @@ async def _action(
         _track_owner_cleanup(ctx)
         resolved = await _resolve_output(ctx, output)
         if current_prepared_authorization() is not None:
-            snapshot = await browser_executor.inspect_action(agent_id=ctx.agent_id, task_id=ctx.task_id,
+            snapshot = await browser_executor.inspect_action(agent_id=ctx.agent_id, work_id=ctx.work_id,
                 session_id=session_id, ref=values.get("ref"))
             await claim_prepared_action(snapshot=snapshot)
             values["expected_snapshot"] = snapshot
         result = await browser_executor.action(
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             session_id=session_id,
             action=action,
             output=resolved,
@@ -286,7 +286,7 @@ async def browser_open(
         _track_owner_cleanup(ctx)
         result = await browser_executor.open(
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             url=url,
             output=await _resolve_output(ctx, output),
             viewport_width=viewport_width,
@@ -335,7 +335,7 @@ async def browser_content(
         _track_owner_cleanup(ctx)
         result = await browser_executor.action(
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             session_id=session_id,
             action="content",
             output="content",
@@ -358,7 +358,7 @@ async def browser_content(
     description=(
         "Capture the current page of an existing browser session; this tool does not open a URL. "
         "Reliable sequence: call browser_open with output='content', keep its exact session_id, "
-        "navigate or interact in that same task, then use browser_content to verify the final "
+        "navigate or interact in that same work, then use browser_content to verify the final "
         "URL and visible state before calling this tool. Pass that unchanged session_id promptly, "
         "because idle sessions expire. If session_not_found is returned, open the page again and "
         "use the new session_id instead of retrying the stale one. The capture waits for the "
@@ -381,7 +381,7 @@ async def browser_screenshot(
         _track_owner_cleanup(ctx)
         result = await browser_executor.action(
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             session_id=session_id,
             action="screenshot",
             output="screenshot",
@@ -492,7 +492,7 @@ async def browser_close(ctx: McpToolContext, session_id: str) -> str:
     try:
         result = await browser_executor.close(
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             session_id=session_id,
         )
         return await _message(ctx, "closed", session_id=result.session_id)

@@ -44,7 +44,7 @@ async function fixtures(page) {
 const open = (page, options = {}) => mount(page, 'core/params/components/PreferencesSectionPage.vue', {
   props: { section: 'harnesses' }, route: '/params/harnesses?tab=managed', privileges: ['HARNESS_CONFIG_ACCESS', 'HARNESS_CONFIG_EDIT', 'AGENT_MANAGE_ALL'], ...options,
 })
-const openTasks = page => open(page, { props: { section: 'tasks' }, route: '/params/tasks', privileges: ['TASK_CONFIG_ACCESS', 'TASK_CONFIG_EDIT'] })
+const openWorkItems = page => open(page, { props: { section: 'work_items' }, route: '/params/work', privileges: ['WORK_CONFIG_ACCESS', 'WORK_CONFIG_EDIT'] })
 
 function pipelineConfigurations(internalPlanner, externalPlanner) {
   return ['internal', 'future-runtime'].map(provider_code => ({
@@ -53,7 +53,7 @@ function pipelineConfigurations(internalPlanner, externalPlanner) {
       use_planner: provider_code === 'internal' ? internalPlanner : externalPlanner,
     },
     descriptor: { configurable: [], policy: {
-      disabled_capabilities: [], max_parallel_tasks: null, execution_timeout_seconds: null,
+      disabled_capabilities: [], max_parallel_work_items: null, execution_timeout_seconds: null,
       idle_timeout_seconds: null, stream_close_timeout_seconds: 5,
       max_message_bytes: 1000000, max_result_bytes: 16000000, max_stream_bytes: 64000000,
     } },
@@ -68,7 +68,7 @@ for (const [scenario, internalPlanner, externalPlanner] of [
   test(`pipeline settings list only eligible harnesses: ${scenario}`, async ({ page }) => {
     await fixtures(page)
     await jsonRoute(page, '**/api/harnesses/pipeline-options', pipelineConfigurations(internalPlanner, externalPlanner))
-    await openTasks(page)
+    await openWorkItems(page)
     await expect(page.getByRole('region', { name: 'Per-run limits', exact: true })).toBeVisible()
     const planner = page.getByRole('region', { name: 'Planner', exact: true })
     await expect(planner).toHaveCount(Number(internalPlanner || externalPlanner))
@@ -77,7 +77,7 @@ for (const [scenario, internalPlanner, externalPlanner] of [
         ...(internalPlanner ? ['Pydantic AI'] : []), ...(externalPlanner ? ['Future runtime'] : []),
       ])
     }
-    await setPrivileges(page, ['TASK_CONFIG_ACCESS'])
+    await setPrivileges(page, ['WORK_CONFIG_ACCESS'])
     if (internalPlanner || externalPlanner) await expect(planner.locator('textarea')).toHaveAttribute('readonly', '')
   })
 }
@@ -100,7 +100,7 @@ test('pipeline prompts recover loading and saving errors, preserve drafts and pe
     param.value = route.request().postDataJSON().value
     return route.fulfill({ json: { ...param, status: 'success' } })
   })
-  const reopen = () => openTasks(page)
+  const reopen = () => openWorkItems(page)
   await reopen()
   await expect(page.getByRole('alert').filter({ hasText: 'Unable to load settings' })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Planner', exact: true })).toHaveCount(0)
@@ -111,8 +111,8 @@ test('pipeline prompts recover loading and saving errors, preserve drafts and pe
     await expect(region.locator('textarea')).toHaveValue(`Existing ${key}`)
     await region.locator('textarea').fill(`Saved ${key}`)
   }
-  await page.getByRole('button', { name: /Task creation/ }).click()
-  await page.getByRole('button', { name: /Task creation/ }).click()
+  await page.getByRole('button', { name: /Work creation/ }).click()
+  await page.getByRole('button', { name: /Work creation/ }).click()
   const planner = page.getByRole('region', { name: 'Planner', exact: true })
   await expect(planner.locator('textarea')).toHaveValue('Saved planner')
   await planner.getByRole('button', { name: 'Save customization', exact: true }).click()
@@ -330,7 +330,7 @@ test('each harness configuration saves its own provider policy and preserves int
   state.failLoad = true
   const configurations = ['openai_messages', 'codex', 'internal'].map(provider_code => ({
     provider_code, label: provider_code, revision: 1, descriptor: {
-      configurable: [], policy: { disabled_capabilities: [], max_parallel_tasks: provider_code === 'internal' ? 2 : 6,
+      configurable: [], policy: { disabled_capabilities: [], max_parallel_work_items: provider_code === 'internal' ? 2 : 6,
         execution_timeout_seconds: null, idle_timeout_seconds: null, stream_close_timeout_seconds: 5,
         max_message_bytes: 1000000, max_result_bytes: 16000000, max_stream_bytes: 64000000 },
     },
@@ -350,7 +350,7 @@ test('each harness configuration saves its own provider policy and preserves int
   })
   await open(page, { route: '/params/harnesses' })
   const internalPanel = page.getByRole('tabpanel', { name: 'Internal harness', exact: true })
-  const concurrency = internalPanel.getByLabel('Maximum concurrent tasks', { exact: true })
+  const concurrency = internalPanel.getByLabel('Maximum concurrent work_items', { exact: true })
   await expect(concurrency).toHaveValue('2')
   await expect(page.getByLabel('Harness', { exact: true })).toHaveCount(0)
   await concurrency.fill('3')
@@ -359,33 +359,33 @@ test('each harness configuration saves its own provider policy and preserves int
   state.failLoad = false
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
   const managedPolicy = page.getByRole('region', { name: 'Codex configuration', exact: true })
-  await expect(managedPolicy.getByLabel('Maximum concurrent tasks', { exact: true })).toHaveValue('6')
-  await managedPolicy.getByLabel('Maximum concurrent tasks', { exact: true }).fill('7')
+  await expect(managedPolicy.getByLabel('Maximum concurrent work_items', { exact: true })).toHaveValue('6')
+  await managedPolicy.getByLabel('Maximum concurrent work_items', { exact: true }).fill('7')
   await page.getByRole('tab', { name: 'Internal harness', exact: true }).click()
   await expect(concurrency).toHaveValue('3')
   await internalPanel.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(internalPanel.getByRole('status')).toHaveText('Settings saved.')
-  expect(writes[0]).toMatchObject({ provider: 'internal', expected_revision: 1, policy: { max_parallel_tasks: 3 } })
+  expect(writes[0]).toMatchObject({ provider: 'internal', expected_revision: 1, policy: { max_parallel_work_items: 3 } })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => window.testApp.dark(true))
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('internal-mobile-dark.png'), fullPage: true })
   await page.getByRole('tab', { name: 'Managed harnesses', exact: true }).click()
-  await expect(managedPolicy.getByLabel('Maximum concurrent tasks', { exact: true })).toHaveValue('7')
+  await expect(managedPolicy.getByLabel('Maximum concurrent work_items', { exact: true })).toHaveValue('7')
   await managedPolicy.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(managedPolicy.getByRole('status')).toHaveText('Settings saved.')
-  expect(writes[1]).toMatchObject({ provider: 'codex', expected_revision: 1, policy: { max_parallel_tasks: 7 } })
+  expect(writes[1]).toMatchObject({ provider: 'codex', expected_revision: 1, policy: { max_parallel_work_items: 7 } })
   await page.getByRole('tab', { name: 'External harnesses', exact: true }).click()
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
   const externalPolicy = page.getByRole('dialog').getByRole('region', { name: 'Harness reliability and capabilities', exact: true })
   await expect(externalPolicy).toContainText('This policy applies to all harnesses using the openai_messages provider.')
-  await externalPolicy.getByLabel('Maximum concurrent tasks', { exact: true }).fill('8')
+  await externalPolicy.getByLabel('Maximum concurrent work_items', { exact: true }).fill('8')
   await externalPolicy.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(externalPolicy.getByRole('status')).toHaveText('Settings saved.')
-  expect(writes[2]).toMatchObject({ provider: 'openai_messages', expected_revision: 1, policy: { max_parallel_tasks: 8 } })
+  expect(writes[2]).toMatchObject({ provider: 'openai_messages', expected_revision: 1, policy: { max_parallel_work_items: 8 } })
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  await expect(externalPolicy.getByLabel('Maximum concurrent tasks', { exact: true })).toHaveValue('8')
+  await expect(externalPolicy.getByLabel('Maximum concurrent work_items', { exact: true })).toHaveValue('8')
   // Reopening must preserve the saved policy, independently of framework load counts.
   await open(page, { route: '/params/harnesses?tab=internal' })
   await expect(concurrency).toHaveValue('3')
@@ -395,9 +395,9 @@ test('each harness configuration saves its own provider policy and preserves int
 })
 
 for (const tab of ['common', 'advanced']) {
-  test(`legacy ${tab} links lead to task execution preferences`, async ({ page }) => {
+  test(`legacy ${tab} links lead to work execution preferences`, async ({ page }) => {
     await fixtures(page)
     await open(page, { route: `/params/harnesses?tab=${tab}` })
-    await expect.poll(() => page.evaluate(() => window.testApp.router.currentRoute.value.path)).toBe('/params/tasks')
+    await expect.poll(() => page.evaluate(() => window.testApp.router.currentRoute.value.path)).toBe('/params/work')
   })
 }

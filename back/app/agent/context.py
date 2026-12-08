@@ -39,7 +39,7 @@ class _RegisteredProvider:
 _providers: dict[str, _RegisteredProvider] = {}
 _CAPSULE_MAX_CHARS = 16_000
 _CAPSULE_KIND_LIMITS = {
-    "task": 5,
+    "work": 5,
     "resource": 10,
     # Memory already enforces its configured per-call limit. Keep the generic
     # capsule ceiling high enough not to silently reduce that result again.
@@ -64,7 +64,7 @@ def _turn_documents(candidates: list[AgentContextCandidate], objective: str) -> 
     references = set(re.findall(uri_pattern, objective))
     objective = search_terms.without_speaker_prefixes(objective)
     words = frozenset(search_terms.terms(re.sub(uri_pattern, " ", objective)))
-    common = search_terms.common_terms(f"{item.title} {item.metadata.get('source_task_label', '')}" for item in historical)
+    common = search_terms.common_terms(f"{item.title} {item.metadata.get('source_work_label', '')}" for item in historical)
     latest = None
     if _DOCUMENT_FOLLOWUP.fullmatch(search_terms.fold(objective.strip())):
         latest = max(historical, key=lambda item: _occurred_timestamp(item.occurred_at)
@@ -72,7 +72,7 @@ def _turn_documents(candidates: list[AgentContextCandidate], objective: str) -> 
     selected = {item.reference for item in historical if (
         item.reference == latest or item.reference in references
         or (latest is None and search_terms.has_turn_evidence(
-            words, item.title, str(item.metadata.get("source_task_label") or ""), common))
+            words, item.title, str(item.metadata.get("source_work_label") or ""), common))
     )}
     return [item for item in candidates if item.kind != "resource"
             or item.metadata.get("resource_type") != "memory_document"
@@ -365,7 +365,7 @@ async def build_agent_run_context(request: AgentContextRequest) -> AgentRunConte
                        or (personal_record_scope and entry.kind == "resource")],
                 )
     if include_history and capsule is None:
-        if request.task_id is None:
+        if request.work_id is None:
             candidates = _turn_documents(candidates, request.objective)
         capsule = compose_context_capsule(
             contact_memory_item_id=request.contact_memory_item_id,
@@ -388,7 +388,7 @@ async def build_agent_run_context(request: AgentContextRequest) -> AgentRunConte
             entries=[
                 entry
                 for entry in capsule.entries
-                if _context_kind(entry) in {"task", "resource"}
+                if _context_kind(entry) in {"work", "resource"}
             ],
         )
         if continuity_context:

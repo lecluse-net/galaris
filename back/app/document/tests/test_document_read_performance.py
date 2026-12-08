@@ -75,17 +75,17 @@ async def test_document_actions_do_not_materialize_the_revision_corpus(db, agent
             assert result.can_manage
         elif operation == "grant":
             result = await document_service.share_document(identity, owner_agent_id=owner_id, target_agent_id=reader_id,
-                access="read", task_id=None)
+                access="read", work_id=None)
             assert result["shared_with"] == [{"agent_id": reader_id, "access": "read"}]
         elif operation == "read":
-            result = await document_service.read_document(identity, actor_agent_id=owner_id, task_id=None)
+            result = await document_service.read_document(identity, actor_agent_id=owner_id, work_id=None)
             assert "Original passage" in result["content"]
         elif operation == "edit":
-            result = await document_service.edit_document(identity, actor_agent_id=owner_id, task_id=None,
+            result = await document_service.edit_document(identity, actor_agent_id=owner_id, work_id=None,
                 old_text="Original passage.", new_text="Updated passage.")
             assert result["state"] == "edited" and result["revision"] == 1002
         else:
-            result = await document_service.append_document(identity, actor_agent_id=owner_id, task_id=None,
+            result = await document_service.append_document(identity, actor_agent_id=owner_id, work_id=None,
                 content="<p>Appended passage.</p>", expected_revision=1001)
             assert result["state"] == "appended" and result["revision"] == 1002
         _, peak = tracemalloc.get_traced_memory()

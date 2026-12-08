@@ -125,8 +125,8 @@ class ModelService(BaseHTTPRequestHandler):
             return
         if parallel := gate.get("parallel_contexts"):
             context = self.headers.get("X-Galaris-Run-Context")
-            task = self.headers.get("X-Galaris-Task-Id")
-            if task is None or context not in parallel or parallel[context] != task or task not in json.dumps(body):
+            work = self.headers.get("X-Galaris-Work-Id")
+            if work is None or context not in parallel or parallel[context] != work or work not in json.dumps(body):
                 self.send_error(403, "Model request did not preserve its runtime identity")
                 return
             with gate["parallel_lock"]:
@@ -137,7 +137,7 @@ class ModelService(BaseHTTPRequestHandler):
                 self.send_error(504, "All model calls must be in flight together")
                 return
         if "/chat/completions" in self.path and gate.get("network_recovery") and gate.get("model_dispatched"):
-            if "Continue the current task from this session" not in json.dumps(body):
+            if "Continue the current work item from this session" not in json.dumps(body):
                 gate["provider_failures"] = gate.get("provider_failures", 0) + 1
                 encoded = json.dumps({"error": {"message": "Synthetic provider interruption", "type": "server_error"}}).encode()
                 self.send_response(502)
@@ -339,11 +339,11 @@ async def qualify_parallel_runs(origin: str, runtime: str) -> None:
     gate.update(parallel_contexts=parallel_contexts, parallel_lock=threading.Lock(),
         parallel_seen=set(), parallel_arrived=threading.Event(), model_dispatched=True)
 
-    async def run_parallel(context: str, task: str) -> dict[str, Any]:
+    async def run_parallel(context: str, work: str) -> dict[str, Any]:
         headers = {"Content-Type": "application/json", "Authorization": "Bearer qualification-token",
-            "X-Galaris-Run-Context": context, "X-Galaris-Task-Id": task}
+            "X-Galaris-Run-Context": context, "X-Galaris-Work-Id": work}
         body = json.dumps({"model": "qualification", "messages": [
-            {"role": "user", "content": f"For task {task}, reply qualification-ok"}]}).encode()
+            {"role": "user", "content": f"For work {work}, reply qualification-ok"}]}).encode()
 
         def request_json(url: str, data: bytes | None = None) -> dict[str, Any]:
             request = urllib.request.Request(url, data=data, headers=headers)
@@ -360,8 +360,8 @@ async def qualify_parallel_runs(origin: str, runtime: str) -> None:
                     return status
                 await asyncio.sleep(0.05)
 
-    parallel_runs = await asyncio.gather(*(run_parallel(context, task)
-        for context, task in parallel_contexts.items()))
+    parallel_runs = await asyncio.gather(*(run_parallel(context, work)
+        for context, work in parallel_contexts.items()))
     assert gate["parallel_seen"] == parallel_contexts.keys()
     assert all(run["status"] == "completed" and run["success"] is True for run in parallel_runs), parallel_runs
     print(f"PASS {runtime}: {len(parallel_contexts)} concurrent model calls retained their own run context")
@@ -418,7 +418,7 @@ async def qualify_deep_sessions(origin: str, runtime: str) -> None:
         system = [payload.get("system"), payload.get("instructions"),
             *[message.get("content") for message in messages if message.get("role") in {"system", "developer"}]]
         assert profile(context) in json.dumps(system), (runtime, context)
-        assert not any("the Galaris task" in item or "<galaris_message_context>" in item for item in user_texts)
+        assert not any("the Galaris work" in item or "<galaris_message_context>" in item for item in user_texts)
         verified_prompts.update((context, message) for message in received)
     expected_prompts = {(context, text) for context in contexts.values()} | {(contexts[session], follow_up)}
     assert verified_prompts == expected_prompts, (runtime, verified_prompts)
@@ -660,9 +660,9 @@ def serve_process_claude() -> None:
     class ProcessModel(ModelService):
         def message_answer(self, body: dict[str, Any]) -> str:
             prompt = json.dumps(body.get("messages", []), ensure_ascii=False)
-            task = self.headers.get("X-Galaris-Task-Id")
-            if task:
-                observations.setdefault(task, []).append(prompt)
+            work = self.headers.get("X-Galaris-Work-Id")
+            if work:
+                observations.setdefault(work, []).append(prompt)
             if "qualification-mcp-output" in prompt:
                 return "Synthetic review finished."
             accepted = ({"type": "string", "value": "invalid"} if "qualification-invalid-output" in prompt
@@ -704,9 +704,9 @@ def serve_process_claude() -> None:
         sys.path.insert(0, str(root))
         module = module_from_file(str(root / "server.py"))
 
-        @module.app.get("/__qualification/model-requests/{task_id}")
-        def model_request(task_id: str) -> dict[str, list[str]]:
-            return {"prompts": observations.get(task_id, [])}
+        @module.app.get("/__qualification/model-requests/{work_id}")
+        def model_request(work_id: str) -> dict[str, list[str]]:
+            return {"prompts": observations.get(work_id, [])}
 
         @module.app.post("/__qualification/configure-mcp")
         def configure_mcp(settings: dict[str, str]) -> dict[str, bool]:
@@ -894,7 +894,7 @@ console.log('PASS DeepSeek shell confinement: workspace write allowed, sessions 
                 offered = gate["offered_tools"]
                 assert {"read", "mcp__galaris__qualification_echo"} <= offered, offered
                 assert not offered & {"ask_user_question", "plugin_manager", "present", "run_code", "web_fetch", "web_search"}, offered
-                assert not any(name.startswith(("office_", "schedule_", "team_task_")) for name in offered), offered
+                assert not any(name.startswith(("office_", "schedule_", "team_work_")) for name in offered), offered
                 print(f"PASS DeepSeek native read without mutation consent: revoked={revoked}")
                 gate.clear()
             for managed_mcp, allowed in ((False, False), (False, True), (True, False), (True, True)):

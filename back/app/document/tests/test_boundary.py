@@ -12,22 +12,22 @@ from app.memory.tests.conftest import agents, memory_storage
 @pytest.mark.asyncio
 async def test_document_content_history_and_sharing_without_a_memory(db, agents, memory_storage, revision_clock):
     owner, reader=agents
-    document=await document_service.create_document(owner_agent_id=owner.id,title="Synthetic launch notes",content="<p>Initial notes.</p>",task_id=None)
+    document=await document_service.create_document(owner_agent_id=owner.id,title="Synthetic launch notes",content="<p>Initial notes.</p>",work_id=None)
     identity=document.id
     assert await db.scalar(select(MemoryItem.id).where(MemoryItem.id==identity)) is None
     with pytest.raises(resource_service.DocumentPermissionError):
-        await document_service.read_document(identity,actor_agent_id=reader.id,task_id=None)
-    await document_service.share_document(identity,owner_agent_id=owner.id,target_agent_id=reader.id,access="edit",task_id=None)
-    result=await document_service.edit_document(identity,actor_agent_id=reader.id,task_id=None,old_text="Initial notes.",new_text="Revised notes.")
+        await document_service.read_document(identity,actor_agent_id=reader.id,work_id=None)
+    await document_service.share_document(identity,owner_agent_id=owner.id,target_agent_id=reader.id,access="edit",work_id=None)
+    result=await document_service.edit_document(identity,actor_agent_id=reader.id,work_id=None,old_text="Initial notes.",new_text="Revised notes.")
     assert result["revision"]==2
     assert await db.scalar(select(func.count()).select_from(DocumentRevision).where(DocumentRevision.document_id==identity))==1
     await revision_clock.settle()
     assert await db.scalar(select(func.count()).select_from(DocumentRevision).where(DocumentRevision.document_id==identity))==2
     assert await db.scalar(select(MemoryItem.id).where(MemoryItem.id==identity)) is None
-    await document_service.share_document(identity,owner_agent_id=owner.id,target_agent_id=reader.id,access="none",task_id=None)
+    await document_service.share_document(identity,owner_agent_id=owner.id,target_agent_id=reader.id,access="none",work_id=None)
     with pytest.raises(resource_service.DocumentPermissionError):
-        await document_service.read_document(identity,actor_agent_id=reader.id,task_id=None)
-    assert "Revised notes." in str(await document_service.read_document(identity,actor_agent_id=owner.id,task_id=None))
+        await document_service.read_document(identity,actor_agent_id=reader.id,work_id=None)
+    assert "Revised notes." in str(await document_service.read_document(identity,actor_agent_id=owner.id,work_id=None))
 
 
 @pytest.mark.asyncio
@@ -51,7 +51,7 @@ async def test_personal_memory_has_no_persisted_policy_and_denies_other_agent(db
 async def test_document_summary_uses_document_rights_without_content_or_keyword_history(db, agents, memory_storage):
     from app.document.schemas import DocumentPayload,DocumentUpdate
     owner,reader=agents
-    document=await document_service.create_document(owner_agent_id=owner.id,title="Synthetic summary source",content="<p>Full source text.</p>",task_id=None)
+    document=await document_service.create_document(owner_agent_id=owner.id,title="Synthetic summary source",content="<p>Full source text.</p>",work_id=None)
     await resource_service.update_summary(document.id,DocumentUpdate(payload=DocumentPayload(text="<p>Shared documentary abstract.</p>"),expected_revision=1),actor_agent_id=owner.id)
     current = await db.get(Document, document.id)
     assert current.summary_content == "<p>Shared documentary abstract.</p>"
@@ -73,15 +73,15 @@ async def test_file_access_and_optional_graph_reference_preserve_document_owners
     from app.memory.schemas import MemoryItemUpdate
     owner, reader = agents
     document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic independent notes",
-        content="<p>Searchable canonical source.</p>", task_id=None)
+        content="<p>Searchable canonical source.</p>", work_id=None)
     identity = document.id
     await resource_service.update_summary(identity, DocumentUpdate(payload=DocumentPayload(text="<p>Shared documentary summary.</p>")), actor_agent_id=owner.id)
-    results = await search_file_resources(agent_id=owner.id, task_id=None, expected_kind="document", query="canonical",
+    results = await search_file_resources(agent_id=owner.id, work_id=None, expected_kind="document", query="canonical",
         mode="text", limit=50, offset=0)
     assert [hit["id"] for hit in results["hits"]] == [str(identity)]
     assert await db.scalar(select(MemoryItem.id).where(MemoryItem.id==identity)) is None
     assert "canonical source" in str(await read_file_resource_text(identity, agent_id=owner.id,
-        task_id=None, expected_kind="document", offset=0, max_chars=1000))
+        work_id=None, expected_kind="document", offset=0, max_chars=1000))
     await refresh(identity)
     await db.commit()
     assert (await memories.get_item(identity, agent_id=owner.id, memory_content=True))[1] == b"<p>Shared documentary summary.</p>"
@@ -92,11 +92,11 @@ async def test_file_access_and_optional_graph_reference_preserve_document_owners
         await memories.add_item_source(identity, personal_source, actor_agent_id=owner.id)
     with pytest.raises(memories.MemoryPermissionError):
         await memories.link_item_source(identity, personal_source, actor_agent_id=owner.id)
-    await document_service.share_document(identity, owner_agent_id=owner.id, target_agent_id=reader.id, access="edit", task_id=None)
+    await document_service.share_document(identity, owner_agent_id=owner.id, target_agent_id=reader.id, access="edit", work_id=None)
     assert (await memories.get_item(identity, agent_id=reader.id))[1] == b"<p>Searchable canonical source.</p>"
     with pytest.raises(resource_service.DocumentPermissionError):
         await resource_service.delete_document(identity, actor_agent_id=reader.id)
-    await document_service.share_document(identity, owner_agent_id=owner.id, target_agent_id=reader.id, access="none", task_id=None)
+    await document_service.share_document(identity, owner_agent_id=owner.id, target_agent_id=reader.id, access="none", work_id=None)
     with pytest.raises(memories.MemoryPermissionError):
         await memories.get_item(identity, agent_id=reader.id)
     reference = await memories.item_record(identity)

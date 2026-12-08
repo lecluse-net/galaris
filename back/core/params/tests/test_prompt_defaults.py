@@ -24,8 +24,9 @@ def test_prompt_defaults_keep_their_english_contracts() -> None:
     continuity = prompt_default(Params.AI_TOPIC_CONTINUITY_SYSTEM_PROMPT)
     resolution = prompt_default(Params.AI_TOPIC_RESOLUTION_SYSTEM_PROMPT)
     planner = prompt_default(Params.AI_PLANNER_SYSTEM_PROMPT)
-    objective = prompt_default(Params.AI_TASK_OBJECTIVE_SYSTEM_PROMPT)
+    objective = prompt_default(Params.AI_WORK_OBJECTIVE_SYSTEM_PROMPT)
     action = prompt_default(Params.AI_CONVERSATION_ACTION_POLICY)
+    operating = prompt_default(Params.AI_GALARIS_OPERATING_PROMPT)
 
     assert continuity is not None and "weak, revisable evidence" in continuity
     assert resolution is not None
@@ -35,11 +36,13 @@ def test_prompt_defaults_keep_their_english_contracts() -> None:
     assert "fully understandable and executable without access" in objective
     assert "automatically returns the terminal result" in objective
     assert action is not None
-    assert "task_run" in action
-    assert "has priority over creating or amending a Task" in action
+    assert "work_run" in action
+    assert "has priority over creating or amending a work item" in action
     assert "without `agent_id`" in action
     assert "Governed conversation effect" in action
-    assert "must not create a Task solely" in action
+    assert "must not create a work item solely" in action
+    assert operating is not None
+    assert "`work_get`" in operating and "`galaris://work/<uuid>`" in operating
 
 
 def test_audio_summary_prompts_keep_their_english_contracts() -> None:

@@ -1,4 +1,4 @@
-"""Goal-owned agenda passages. Calendar reads never schedule or create Tasks."""
+"""Goal-owned agenda passages. Calendar reads never schedule or create WorkItems."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from sqlalchemy.orm import load_only
 from sqlalchemy.sql.elements import ColumnElement
 
 from core.database import get_db
-from app.task import Task
+from app.work import Work
 
 from .models import Goal, GoalCalendarPlan, GoalCycle, GoalOccurrence, GoalStatus
 from .schemas import GoalAgendaEvent, GoalAgendaWindow, GoalRecurrence
@@ -150,7 +150,7 @@ def pending_passage(now: datetime) -> ColumnElement[bool]:
 
 
 async def attach_cycle(goal: Goal, cycle: GoalCycle, *, now: datetime, manual: bool) -> None:
-    """Persist the exact Task/cycle association in the admission transaction."""
+    """Persist the exact Work/cycle association in the admission transaction."""
     db = get_db()
     occurrence = None
     if not manual:
@@ -169,7 +169,7 @@ async def attach_cycle(goal: Goal, cycle: GoalCycle, *, now: datetime, manual: b
     occurrence.state = "linked"
 
 
-def execution_state(occurrence: GoalOccurrence, cycle: GoalCycle | None, task: Task | None) -> str:
+def execution_state(occurrence: GoalOccurrence, cycle: GoalCycle | None, work: Work | None) -> str:
     if occurrence.state != "linked":
         return occurrence.state
     if cycle is None:
@@ -182,23 +182,23 @@ def execution_state(occurrence: GoalOccurrence, cycle: GoalCycle | None, task: T
         if cycle.process_finished_at is None:
             return "running"
         return "error" if cycle.error else "done"
-    if task is None:
+    if work is None:
         return "unavailable"
-    if task.paused:
+    if work.paused:
         return "paused"
-    return {"SUCCESS": "done", "ERROR": "error", "CREATE": "queued", "DISPATCH": "queued"}.get(task.status.value, "running")
+    return {"SUCCESS": "done", "ERROR": "error", "CREATE": "queued", "DISPATCH": "queued"}.get(work.status.value, "running")
 
 
-def agenda_event(occurrence: GoalOccurrence, cycle: GoalCycle | None = None, task: Task | None = None) -> GoalAgendaEvent:
+def agenda_event(occurrence: GoalOccurrence, cycle: GoalCycle | None = None, work: Work | None = None) -> GoalAgendaEvent:
     return GoalAgendaEvent(id=occurrence.id, goal_id=occurrence.goal_id, title=occurrence.title,
         scheduled_at=occurrence.scheduled_at, timezone=occurrence.timezone, projected=False,
-        state=execution_state(occurrence, cycle, task), cycle_id=cycle.id if cycle else None,
+        state=execution_state(occurrence, cycle, work), cycle_id=cycle.id if cycle else None,
         sequence=cycle.sequence if cycle else None,
-        task_uri=f"galaris://task/{cycle.task_id}" if cycle and cycle.task_id else None,
+        work_uri=f"galaris://work/{cycle.work_id}" if cycle and cycle.work_id else None,
         process_run_reference=cycle.process_run_reference if cycle else None,
         process_run_engine=cycle.process_run_engine if cycle else None,
         started_at=cycle.created_at if cycle else None,
-        finished_at=cycle.work_finished_at if cycle else None,
+        finished_at=cycle.cycle_finished_at if cycle else None,
         verdict=cycle.verdict if cycle else None, reason=(cycle.reason or cycle.error) if cycle else None)
 
 
@@ -214,15 +214,15 @@ async def agenda_window(agent_id: int, start: datetime, end: datetime, *,
     if managed_agents is not None:
         conditions.append(or_(Goal.referrer_agent_id.is_(None), Goal.referrer_agent_id.in_(managed_agents)))
     cap = 500
-    # Agenda states need neither Task payloads/history nor judgement evidence.
-    options = (load_only(Task.id, Task.status, Task.paused, raiseload=True),
+    # Agenda states need neither Work payloads/history nor judgement evidence.
+    options = (load_only(Work.id, Work.status, Work.paused, raiseload=True),
         load_only(GoalCycle.id, GoalCycle.goal_id, GoalCycle.sequence, GoalCycle.status,
-            GoalCycle.task_id, GoalCycle.created_at, GoalCycle.process_run_reference, GoalCycle.process_run_engine,
-            GoalCycle.process_finished_at, GoalCycle.task_finished_at, GoalCycle.verdict, GoalCycle.reason,
+            GoalCycle.work_id, GoalCycle.created_at, GoalCycle.process_run_reference, GoalCycle.process_run_engine,
+            GoalCycle.process_finished_at, GoalCycle.work_finished_at, GoalCycle.verdict, GoalCycle.reason,
             GoalCycle.error, raiseload=True))
-    query = (select(GoalOccurrence, GoalCycle, Task).join(Goal, Goal.id == GoalOccurrence.goal_id)
+    query = (select(GoalOccurrence, GoalCycle, Work).join(Goal, Goal.id == GoalOccurrence.goal_id)
         .outerjoin(GoalCycle, GoalCycle.id == GoalOccurrence.cycle_id)
-        .outerjoin(Task, Task.id == GoalCycle.task_id)
+        .outerjoin(Work, Work.id == GoalCycle.work_id)
         .options(*options).where(*conditions, GoalOccurrence.scheduled_at >= start, GoalOccurrence.scheduled_at < end)
         .order_by(GoalOccurrence.scheduled_at, GoalOccurrence.id).limit(cap + 1))
     rows = (await db.execute(query)).all()
@@ -249,15 +249,15 @@ async def agenda_window(agent_id: int, start: datetime, end: datetime, *,
         if len(items) > cap:
             break
     # Existing Goals keep their actual cycle history without inventing historical planning.
-    legacy = (await db.execute(select(GoalCycle, Task, Goal.title).join(Goal, Goal.id == GoalCycle.goal_id)
-        .outerjoin(Task, Task.id == GoalCycle.task_id).options(*options).where(*conditions,
+    legacy = (await db.execute(select(GoalCycle, Work, Goal.title).join(Goal, Goal.id == GoalCycle.goal_id)
+        .outerjoin(Work, Work.id == GoalCycle.work_id).options(*options).where(*conditions,
             GoalCycle.created_at >= start, GoalCycle.created_at < end,
             ~exists().where(GoalOccurrence.cycle_id == GoalCycle.id))
         .order_by(GoalCycle.created_at, GoalCycle.id).limit(cap + 1))).all()
-    for cycle, task, title in legacy:
+    for cycle, work, title in legacy:
         occurrence = GoalOccurrence(id=cycle.id, goal_id=cycle.goal_id, title=title,
             scheduled_at=cycle.created_at, timezone="UTC", state="linked")
-        items[occurrence.id] = agenda_event(occurrence, cycle, task)
+        items[occurrence.id] = agenda_event(occurrence, cycle, work)
     # Delay-based Goals have only one predictable future instant; never fabricate a series.
     goals = (await db.execute(select(Goal.id, Goal.title, Goal.next_cycle_at).where(*conditions, Goal.status == GoalStatus.ACTIVE,
         Goal.recurrence.is_(None), Goal.next_cycle_at >= start, Goal.next_cycle_at < end,

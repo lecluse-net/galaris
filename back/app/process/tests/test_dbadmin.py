@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from app.process.dbadmin import _purge_avatar_processes, _purge_catalog_refresh_processes
 from app.process.models import ProcessDefinition, ProcessRun, ProcessRunEvent, ProcessStartJob
 from app.process.tests.test_recovery import waiting_run
-from app.task.models import TaskStatus
+from app.work.models import WorkStatus
 from app.services import ServiceModel
 
 
@@ -47,7 +47,7 @@ async def test_technical_purge_removes_history_and_jobs_wakes_waiter_and_preserv
     await db.commit()
     await db.refresh(parent)
     await db.refresh(child)
-    assert not parent.paused and child.status == TaskStatus.ERROR
+    assert not parent.paused and child.status == WorkStatus.ERROR
     assert await db.scalar(select(func.count()).select_from(ProcessDefinition).where(
         ProcessDefinition.id == definition_id).execution_options(include_historized=True)) == 0
     assert await db.scalar(select(func.count()).select_from(ProcessRun).where(

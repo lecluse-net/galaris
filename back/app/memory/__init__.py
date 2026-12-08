@@ -50,7 +50,7 @@ from .contracts import (
     MessengerContactIdentityInput,
     MessengerContactRecord,
     ResourceStorage,
-    TaskMemoryAssociationResult,
+    WorkMemoryAssociationResult,
     TopicLinkedMemory,
     TopicLinkedDocument,
     TopicProjectionMatch,
@@ -113,7 +113,7 @@ from .service import (
     upsert_source_managed_item,
 )
 from .contracts import SourceMemoryDocument
-from .usage import list_task_memory_usages
+from .usage import list_work_memory_usages
 from .schemas import (
     MemoryAcquisitionCreate,
     MemoryAcquisitionResult,
@@ -180,7 +180,7 @@ __all__ = [
     "detect_memory_findings",
     "ResourceStorage",
     "SourceMemoryDocument",
-    "TaskMemoryAssociationResult",
+    "WorkMemoryAssociationResult",
     "TopicLinkedMemory",
     "TopicLinkedDocument",
     "TopicProjectionMatch",
@@ -235,7 +235,7 @@ __all__ = [
     "topic_maintenance_plan_from_payload",
     "topic_maintenance_plan_to_payload",
     "topic_maintenance_snapshot_id",
-    "list_task_memory_usages",
+    "list_work_memory_usages",
     "describe_file_resource",
     "read_file_resource_text",
     "search_file_resources",

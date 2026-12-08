@@ -30,7 +30,7 @@ from app.memory.models import MemoryAssociation, MemoryItem, MemoryRevision, Mem
 from app.memory.schemas import MemoryGraphExpandRequest, MemoryGraphCursor, MemoryGraphRootsRequest, MemoryItemCreate, MemoryItemUpdate, ManualMemoryLinkCreate, MemoryLinkCreate, MemoryPayload, MemorySearchRequest, MemorySortField, MemorySourceCreate
 from app.document.schemas import DocumentGrantUpdate
 from core.storage import get_storage
-from .conftest import create_memory_task
+from .conftest import create_memory_work
 from app.document.tests.revision_helpers import revision_clock as revision_clock
 from app.topic import TopicClassification, service as topic_service
 
@@ -1099,13 +1099,13 @@ async def test_only_explicit_llm_reads_update_memory_usage(
     assert content_updated.last_accessed_at is None
     assert content_updated.updated_at == content_updated_at
 
-    task_id = await create_memory_task(db, owner.id)
+    work_id = await create_memory_work(db, owner.id)
     llm_read, _content, _access, _content_type, _media_type = (
         await service.get_item(
             item.id,
             agent_id=owner.id,
             record_llm_access=True,
-            task_id=task_id,
+            work_id=work_id,
         )
     )
     assert llm_read.access_count == 1
@@ -1113,7 +1113,7 @@ async def test_only_explicit_llm_reads_update_memory_usage(
     assert llm_read.updated_at == content_updated_at
 
     await service.search_items(
-        MemorySearchRequest(agent_id=owner.id, task_id=task_id),
+        MemorySearchRequest(agent_id=owner.id, work_id=work_id),
         record_llm_access=True,
     )
     await db.refresh(llm_read)
@@ -1157,7 +1157,7 @@ async def test_llm_read_usage_stays_in_the_callers_transaction(
         item_id,
         agent_id=owner.id,
         record_llm_access=True,
-        task_id=await create_memory_task(db, owner.id),
+        work_id=await create_memory_work(db, owner.id),
     )
     await db.rollback()
 
@@ -1174,7 +1174,7 @@ async def test_llm_read_usage_stays_in_the_callers_transaction(
 
 
 @pytest.mark.asyncio
-async def test_repeated_task_read_records_one_usage_without_conflict(
+async def test_repeated_work_read_records_one_usage_without_conflict(
     db: AsyncSession,
     agents: tuple[Agent, Agent],
     memory_storage: Path,
@@ -1188,14 +1188,14 @@ async def test_repeated_task_read_records_one_usage_without_conflict(
             payload=MemoryPayload(text="Durable content."),
         )
     )
-    task_id = await create_memory_task(db, owner.id)
+    work_id = await create_memory_work(db, owner.id)
 
     for _index in range(2):
         await service.get_item(
             item.id,
             agent_id=owner.id,
             record_llm_access=True,
-            task_id=task_id,
+            work_id=work_id,
         )
     await db.commit()
 
@@ -1203,7 +1203,7 @@ async def test_repeated_task_read_records_one_usage_without_conflict(
         await db.scalar(
             select(func.count(MemoryUsage.id)).where(
                 MemoryUsage.item_id == item.id,
-                MemoryUsage.task_id == task_id,
+                MemoryUsage.work_id == work_id,
                 MemoryUsage.access_kind == "read",
             )
         )
@@ -1238,7 +1238,7 @@ async def test_llm_retrieval_does_not_learn_from_co_injection(
         agent_id=owner.id,
         item_scores=((first.id, 0.9), (second.id, 0.8)),
         query="shared retrieval",
-        task_id=await create_memory_task(db, owner.id),
+        work_id=await create_memory_work(db, owner.id),
     )
 
     association_count = await db.scalar(select(func.count(MemoryAssociation.id)))

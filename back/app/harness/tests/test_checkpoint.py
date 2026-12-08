@@ -40,7 +40,7 @@ from app.harness.checkpoint_policy import InternalCheckpointPolicy
 
 
 @pytest.mark.asyncio
-async def test_task_context_keeps_only_successful_document_creation_receipts_across_resume():
+async def test_work_context_keeps_only_successful_document_creation_receipts_across_resume():
     save = AsyncMock()
     journal = HarnessRunCheckpoint(_request(save_checkpoint=save))
     created = f"document://{uuid4()}"
@@ -275,7 +275,7 @@ def _request(
 ) -> AgentRunRequest:
     return AgentRunRequest(
         run_id=uuid4(),
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent=AgentSnapshot(
             id=3,
             code="alice",

@@ -132,7 +132,7 @@ for (const [device, width] of [['mobile', 390], ['desktop', 1440]]) {
     await page.route('**/api/skills/personal/12', route => {
       if (route.request().method() === 'PUT') { expect(route.request().postDataJSON().expected_revision).toBe(skill.revision); skill.label = route.request().postDataJSON().label; skill.revision++ }
       return route.fulfill({ json: { skill, files: [{ path: 'SKILL.md', name: 'SKILL.md', size: source.length, text: true }], revision: skill.revision,
-        learning_evidences: [{ id: 'synthetic-proof', source_ref: 'galaris://task/00000000-0000-4000-8000-000000000001',
+        learning_evidences: [{ id: 'synthetic-proof', source_ref: 'galaris://work/00000000-0000-4000-8000-000000000001',
           polarity: 'positive', operation: 'CREATE', rationale: 'Synthetic verified procedure.', created_at: '2026-10-24T10:00:00Z' }] } })
     })
     await page.route('**/api/skills/personal/12/content*', route => {

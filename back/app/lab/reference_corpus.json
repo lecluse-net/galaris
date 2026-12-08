@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "mechanism": "task_executor",
+  "mechanism": "work_executor",
   "name": "Editorial workflows and resource boundaries v2",
   "purpose": "validation",
   "description": "Synthetic, public validation corpus. These cases are not a private holdout and do not prove real delivery. Review proposed actions against the evidence and score separately from model judge preferences.",

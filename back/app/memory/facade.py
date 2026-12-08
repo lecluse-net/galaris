@@ -19,16 +19,16 @@ from .schemas import (
 )
 
 
-async def resolve_recall_scope(*, agent_id: int, task_id: UUID | None,
+async def resolve_recall_scope(*, agent_id: int, work_id: UUID | None,
                                conversation_turn: object | None = None) -> tuple[UUID | None, UUID | None]:
     from .recall_scope import resolve_recall_scope as resolve
-    return await resolve(agent_id=agent_id, task_id=task_id, conversation_turn=conversation_turn)
+    return await resolve(agent_id=agent_id, work_id=work_id, conversation_turn=conversation_turn)
 
 
-async def record_agenda_context(*, agent_id: int, task_id: UUID | None, memory_ids: Sequence[UUID]) -> None:
+async def record_agenda_context(*, agent_id: int, work_id: UUID | None, memory_ids: Sequence[UUID]) -> None:
     """Retain usage evidence only for memories actually selected into agent context."""
     from .service import record_llm_retrieval
-    await record_llm_retrieval(agent_id=agent_id, task_id=task_id,
+    await record_llm_retrieval(agent_id=agent_id, work_id=work_id,
         item_scores=[(identity, 1.0) for identity in dict.fromkeys(memory_ids)], query="", access_kind="context")
 
 
@@ -45,7 +45,7 @@ def _search_request(
     limit: int | None,
     node_kinds: Sequence[MemoryNodeKind],
     memory_role: MemoryRoleFilter | None,
-    task_id: UUID | None,
+    work_id: UUID | None,
     topic_item_id: UUID | None,
     contact_item_id: UUID | None,
     strict_contact_scope: bool,
@@ -65,7 +65,7 @@ def _search_request(
         limit=limit,
         node_kinds=list(node_kinds),
         memory_role=memory_role,
-        task_id=task_id,
+        work_id=work_id,
         topic_item_id=topic_item_id,
         contact_item_id=contact_item_id,
         strict_contact_scope=strict_contact_scope,
@@ -88,7 +88,7 @@ async def search_memory(
     limit: int | None = None,
     node_kinds: Sequence[MemoryNodeKind] = (),
     memory_role: MemoryRoleFilter | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     topic_item_id: UUID | None = None,
     contact_item_id: UUID | None = None,
     strict_contact_scope: bool = False,
@@ -114,7 +114,7 @@ async def search_memory(
         limit=limit,
         node_kinds=node_kinds,
         memory_role=memory_role,
-        task_id=task_id,
+        work_id=work_id,
         topic_item_id=topic_item_id,
         contact_item_id=contact_item_id,
         strict_contact_scope=strict_contact_scope,
@@ -141,7 +141,7 @@ async def search_memory(
     indexed = await resource_search(_search_request(text, agent_id=agent_id, target_at=target_at,
         exclude_temporal=exclude_temporal, keyword=keyword, filter_topic_item_id=filter_topic_item_id,
         filter_contact_item_id=filter_contact_item_id, semantic_query=semantic_query, limit=limit,
-        node_kinds=node_kinds, memory_role=memory_role, task_id=task_id, topic_item_id=topic_item_id,
+        node_kinds=node_kinds, memory_role=memory_role, work_id=work_id, topic_item_id=topic_item_id,
         contact_item_id=contact_item_id, strict_contact_scope=strict_contact_scope,
         exclude_agent_projections=exclude_agent_projections, exclude_source_managed=exclude_source_managed))
     from .reference_questions import parse_reference_question
@@ -173,7 +173,7 @@ async def search_memory_detailed(
     limit: int | None = None,
     node_kinds: Sequence[MemoryNodeKind] = (),
     memory_role: MemoryRoleFilter | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     topic_item_id: UUID | None = None,
     contact_item_id: UUID | None = None,
     strict_contact_scope: bool = False,
@@ -197,7 +197,7 @@ async def search_memory_detailed(
         limit=limit,
         node_kinds=node_kinds,
         memory_role=memory_role,
-        task_id=task_id,
+        work_id=work_id,
         topic_item_id=topic_item_id,
         contact_item_id=contact_item_id,
         strict_contact_scope=strict_contact_scope,

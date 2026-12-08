@@ -74,10 +74,10 @@ async def decisions(runtime, monkeypatch):
 
     monkeypatch.setattr(httpx, "AsyncClient", Client)
     request = DecisionInferenceRequest(
-        llm_id=llm.id, fallback_llm_id=text_model.id, prompt="Choose the task effort.",
+        llm_id=llm.id, fallback_llm_id=text_model.id, prompt="Choose the work item effort.",
         purpose="lab.mechanism_run", count_tokens_before_request=False,
         questions={"dispatch": ChoiceQuestion(instructions="Choose an execution effort.", criteria={
-            "EXEC:standard": "Routine task", "EXEC:high": "Difficult task",
+            "EXEC:standard": "Routine work", "EXEC:high": "Difficult work",
         })},
     )
     return db, request, calls, text_requests, mode
@@ -126,36 +126,36 @@ async def test_access_denied_never_uses_text_fallback(decisions, status):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("specialized", [False, True])
-async def test_task_profile_selects_decision_or_existing_text_path(decisions, runtime, monkeypatch, specialized):
+async def test_work_profile_selects_decision_or_existing_text_path(decisions, runtime, monkeypatch, specialized):
     from dataclasses import replace
     from app.agent.contracts import DriverPipelinePolicy
     from app.agent.dispatcher import Dispatcher
     from app.agent.registry import INTERNAL_HARNESS
     from app.llm.profile_models import LlmProfile
-    from app.task import task_service
+    from app.work import work_service
     from tests.test_dispatcher_inference import dispatch_context
 
     db, request, calls, text_calls, _ = decisions
     _, text_model, _, text_mode = runtime
-    _, _, task_id, _ = await dispatch_context(db, "task")
-    task = await task_service.get_by_id(task_id)
+    _, _, work_id, _ = await dispatch_context(db, "work")
+    work = await work_service.get_by_id(work_id)
     profile = LlmProfile(label=f"decision-profile-{uuid4()}",
                          decision_llm_id=request.llm_id if specialized else None,
                          text_low_llm_id=text_model.id)
     db.add(profile)
     await db.flush()
-    task.agent.profile_id = profile.id
+    work.agent.profile_id = profile.id
     await db.commit()
     spec = replace(INTERNAL_HARNESS, pipeline_policy=DriverPipelinePolicy(
         use_planner=False, uses_llm_calls=True,
         execution_efforts=frozenset({"standard", "high"}),
     ))
     # The harness is an execution boundary; exercise the real dispatcher and profile resolution.
-    async def harness(self, task):
+    async def harness(self, work):
         return spec
-    monkeypatch.setattr(Dispatcher, "_resolve_task_driver", harness)
+    monkeypatch.setattr(Dispatcher, "_resolve_work_driver", harness)
     text_mode["outputs"] = [json.dumps({"route": "EXEC", "effort": "high", "language": "fr"})]
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
     assert result.success
     assert (result.decision.route, result.decision.effort, result.decision.language) == ("EXEC", "high", "fr")
     assert len(calls) == int(specialized)

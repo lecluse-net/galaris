@@ -4,13 +4,12 @@ import * as vue from 'vue'
 import * as pinia from 'pinia'
 import { loadTypescript, deferred } from '../../test-support/load-typescript.mjs'
 
-function setup(usesNativeWork = false) {
+function setup() {
   const auth = vue.reactive({ isAuthenticated: true, user: { id: 1 } })
   const authorize = vue.reactive({ activeRole: { id: 1 } })
   const requests = []
   const { usePrivilegeStore } = loadTypescript(new URL('./stores/privilegeStore.ts', import.meta.url), {
     vue, pinia,
-    '@/core/api': { usesNativeWork },
     '@/core/user/facade': { useAuthStore: () => auth },
     '@/core/authorize/stores/authorizeStore': { useAuthorizeStore: () => authorize },
     '@/core/authorize/services/privilege.service': { privilegeService: {
@@ -20,43 +19,6 @@ function setup(usesNativeWork = false) {
   const store = usePrivilegeStore(pinia.createPinia())
   return { store, auth, authorize, requests, close: () => store.$dispose() }
 }
-
-test('work actions require the grant of the selected backend and never the retired grant in Rust', async () => {
-  for (const [mode, grant] of [[false, 'TASK_ACCESS'], [true, 'WORK_ACCESS']]) {
-    const state = setup(mode)
-    try {
-      const loaded = state.store.loadPrivileges()
-      state.requests[0].resolve([grant, mode ? 'TASK_EDIT' : 'WORK_EDIT'])
-      await loaded
-      assert.equal(state.store.hasPrivilege('TASK_ACCESS'), true)
-      assert.equal(state.store.hasPrivilege('TASK_EDIT'), false)
-    } finally { state.close() }
-  }
-})
-
-test('work preferences apply the selected backend grant separately for view, edit and purge', async () => {
-  for (const native of [false, true]) {
-    const state = setup(native)
-    const live = native ? 'WORK' : 'TASK'
-    const other = native ? 'TASK' : 'WORK'
-    try {
-      const loaded = state.store.loadPrivileges()
-      state.requests[0].resolve([`${live}_CONFIG_ACCESS`, `${other}_CONFIG_EDIT`, `${other}_PURGE`, 'TASK_VENDOR'])
-      await loaded
-      assert.equal(state.store.hasPrivilege('TASK_CONFIG_ACCESS'), true)
-      assert.equal(state.store.hasPrivilege('TASK_CONFIG_EDIT'), false)
-      assert.equal(state.store.hasPrivilege('TASK_PURGE'), false)
-      assert.equal(state.store.hasPrivilege('TASK_VENDOR'), true)
-      assert.equal(state.store.hasPrivilege('WORK_VENDOR'), false)
-
-      const refreshed = state.store.refreshPrivileges()
-      state.requests[1].resolve([`${live}_CONFIG_EDIT`, `${live}_PURGE`])
-      await refreshed
-      assert.equal(state.store.hasAnyPrivilege(['TASK_CONFIG_ACCESS', 'TASK_CONFIG_EDIT']), true)
-      assert.equal(state.store.hasPrivilege('TASK_PURGE'), true)
-    } finally { state.close() }
-  }
-})
 
 test('concurrent consumers wait for the same privilege response', async () => {
   const state = setup()

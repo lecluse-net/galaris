@@ -29,12 +29,12 @@ from app.dream.tests.test_memory_extraction import memory_extraction_storage  # 
 
 
 async def profile_context(decisions, runtime, *, specialized=True, fallback=True):
-    from app.task import task_service
+    from app.work import work_service
 
     db, request, _, _, _ = decisions
     _, text_model, _, _ = runtime
-    _, _, task_id, _ = await dispatch_context(db, "task")
-    task = await task_service.get_by_id(task_id)
+    _, _, work_id, _ = await dispatch_context(db, "work")
+    work = await work_service.get_by_id(work_id)
     profile = LlmProfile(
         label=f"closed-choices-{uuid4()}",
         text_ultra_low_llm_id=text_model.id,
@@ -43,9 +43,9 @@ async def profile_context(decisions, runtime, *, specialized=True, fallback=True
     )
     db.add(profile)
     await db.flush()
-    task.agent.profile_id = profile.id
+    work.agent.profile_id = profile.id
     await db.commit()
-    return task, profile
+    return work, profile
 
 
 @pytest.mark.asyncio
@@ -54,32 +54,32 @@ async def test_conversation_dispatch_uses_personal_decision_profile_and_persists
     decisions, runtime, outcome,
 ):
     from app.agent import analyze_conversation_work
-    from app.conversation import ConversationTaskLink
+    from app.conversation import ConversationWorkLink
     from app.process import agent_process_dispatch_candidates
     from app.process.models import ProcessDefinition, ProcessRun
     from app.services.models import Service
 
     db, _, native_calls, text_calls, mode = decisions
-    task, _ = await profile_context(decisions, runtime, specialized=outcome != "absent", fallback=False)
+    work, _ = await profile_context(decisions, runtime, specialized=outcome != "absent", fallback=False)
     tool = Service(code=f"synthetic-dispatch-{uuid4().hex}", label="Synthetic workflow engine", connection_schema={})
     db.add(tool)
     await db.flush()
-    definition = ProcessDefinition(agent_id=task.agent_id, service_id=tool.id,
+    definition = ProcessDefinition(agent_id=work.agent_id, service_id=tool.id,
         engine_process_id="synthetic-report", label="Synthetic report", description="Produce a fictional report.")
     db.add(definition)
     await db.flush()
-    round_id = await db.scalar(select(ConversationTaskLink.round_id).where(ConversationTaskLink.task_id == task.id))
+    round_id = await db.scalar(select(ConversationWorkLink.round_id).where(ConversationWorkLink.work_id == work.id))
     await db.commit()
     mode["selections"] = {"continuity": "interaction:SYNTH123" if outcome == "selected" else "none",
         "process": str(definition.id) if outcome == "selected" else "uncertain" if outcome == "uncertain" else "none"}
     if outcome == "failure":
         mode["status"] = 503
 
-    result = await analyze_conversation_work(agent=task.agent, agent_id=task.agent_id,
+    result = await analyze_conversation_work(agent=work.agent, agent_id=work.agent_id,
         round_id=round_id, run_id=round_id, objective="Here is the fictional launch code. Also start a synthetic report.",
         history="Assistant: Which fictional code?", active_work=(),
         pending_interactions=({"reference": "SYNTH123", "body": "Which fictional code?"},),
-        load_processes=lambda: agent_process_dispatch_candidates(task.agent_id,
+        load_processes=lambda: agent_process_dispatch_candidates(work.agent_id,
             {"file_list", "file_read", "process_start_conversation"}))
 
     assert text_calls == []
@@ -99,7 +99,7 @@ async def test_conversation_dispatch_uses_personal_decision_profile_and_persists
     if outcome == "absent":
         assert calls == []
     else:
-        assert calls and all(call.task_id is None and call.conversation_round_id == round_id for call in calls)
+        assert calls and all(call.work_id is None and call.conversation_round_id == round_id for call in calls)
 
 
 @pytest.mark.asyncio
@@ -109,15 +109,15 @@ async def test_topic_reuse_avoids_writer_and_novel_subject_uses_writer(
 ):
     db, _, native_calls, text_calls, mode = decisions
     _, _, _, text_mode = runtime
-    task, _ = await profile_context(decisions, runtime)
+    work, _ = await profile_context(decisions, runtime)
     candidate = TopicCandidate(id=uuid4(), title="Gardening", description="Growing plants.")
     mode["selections"] = {"topic": "new" if new_topic else str(candidate.id)}
     text_mode["outputs"] = [json.dumps({"title": "Astronomy", "description": "Studying the sky."})]
     result, cost = await classifier.classify(
         activity="Observe Saturn." if new_topic else "Grow tomatoes.",
         candidates=[candidate],
-        task_id=task.id,
-        agent_id=task.agent_id,
+        work_id=work.id,
+        agent_id=work.agent_id,
         language="en",
     )
     assert result.action == ("create" if new_topic else "reuse")
@@ -137,7 +137,7 @@ async def test_large_topic_catalogue_fits_native_decision_without_losing_candida
     decisions, runtime, entrypoint,
 ):
     _, _, calls, text_calls, mode = decisions
-    task, _ = await profile_context(decisions, runtime, fallback=False)
+    work, _ = await profile_context(decisions, runtime, fallback=False)
     candidates = [TopicCandidate(
         id=uuid4(), title=f"Synthetic subject {index}",
         description=("A synthetic subject covering imaginary examples and their context. " * 5),
@@ -148,14 +148,14 @@ async def test_large_topic_catalogue_fits_native_decision_without_losing_candida
     activity = "Synthetic completed activity with preserved evidence. " * 400
     if entrypoint == "activity":
         result, _ = await classifier.classify(
-            activity=activity, candidates=candidates, task_id=task.id,
-            agent_id=task.agent_id, language="en",
+            activity=activity, candidates=candidates, work_id=work.id,
+            agent_id=work.agent_id, language="en",
         )
     else:
         _, text_model, _, _ = runtime
         detector = PromptedTopicDetectionModel(
             llm=text_model,
-            task_id=task.id, agent_id=task.agent_id, use_decision_profile=True,
+            work_id=work.id, agent_id=work.agent_id, use_decision_profile=True,
         )
         result, _ = await detector.classify_current_message(
             rendered_window=activity[:12_000], candidates=candidates,
@@ -182,10 +182,10 @@ async def test_topic_continuity_uses_a_choice_without_inventing_a_probability(
 ):
     _, _, native_calls, text_calls, mode = decisions
     _, text_model, _, _ = runtime
-    task, _ = await profile_context(decisions, runtime)
+    work, _ = await profile_context(decisions, runtime)
     mode["selections"] = {"continuity": choice}
     model = PromptedTopicDetectionModel(
-        text_model, task_id=task.id, agent_id=task.agent_id, use_decision_profile=True
+        text_model, work_id=work.id, agent_id=work.agent_id, use_decision_profile=True
     )
     output, cost = await model.interpret_continuity(
         rendered_window='{"current_message":true,"text":"And the soil?"}',
@@ -217,7 +217,7 @@ async def test_memory_gate_links_without_rewriting_and_preserves_mixed_facts(
 ):
     _, _, native_calls, text_calls, mode = decisions
     _, text_model, _, text_mode = runtime
-    task, _ = await profile_context(decisions, runtime)
+    work, _ = await profile_context(decisions, runtime)
     memory_id = str(uuid4())
     mode["selections"] = {"retention": retention, "memory_0": link}
     new_fact = {
@@ -230,7 +230,7 @@ async def test_memory_gate_links_without_rewriting_and_preserves_mixed_facts(
     }
     text_mode.update(structured=False, outputs=[json.dumps({"operations": [new_fact]})])
     input_data = MemoryExtractionInput(
-        source_kind="task",
+        source_kind="work",
         topic={"title": "Preferences"},
         current=[
             MemoryExtractionMessage(
@@ -249,8 +249,8 @@ async def test_memory_gate_links_without_rewriting_and_preserves_mixed_facts(
         llm=text_model,
         input_data=input_data,
         system_prompt=MEMORY_EXTRACTION_SYSTEM_PROMPT,
-        task_id=task.id,
-        agent_id=task.agent_id,
+        work_id=work.id,
+        agent_id=work.agent_id,
         language_instruction="Write in English.",
     )
     assert len(native_calls) == 1 and len(text_calls) == int(writer)
@@ -275,7 +275,7 @@ async def test_custom_profile_without_decision_does_not_borrow_global_model(
 
     db, request, native_calls, text_calls, _ = decisions
     _, text_model, _, text_mode = runtime
-    task, profile = await profile_context(decisions, runtime, specialized=False)
+    work, profile = await profile_context(decisions, runtime, specialized=False)
     global_profile = LlmProfile(
         label=f"Global specialist {uuid4()}",
         decision_llm_id=request.llm_id,
@@ -290,15 +290,15 @@ async def test_custom_profile_without_decision_does_not_borrow_global_model(
     prepared, _ = await run_memory_extraction(
         llm=text_model,
         input_data=MemoryExtractionInput(
-            source_kind="task",
+            source_kind="work",
             topic={"title": "Greetings"},
             current=[
                 MemoryExtractionMessage(speaker_name="Morgan", speaker_kind="human", text="Hello!")
             ],
         ),
         system_prompt=MEMORY_EXTRACTION_SYSTEM_PROMPT,
-        task_id=task.id,
-        agent_id=task.agent_id,
+        work_id=work.id,
+        agent_id=work.agent_id,
         language_instruction="Write in English.",
     )
     assert profile.decision_llm_id is None
@@ -316,15 +316,15 @@ async def test_custom_profile_without_decision_does_not_borrow_global_model(
 async def test_dream_profile_honours_decision_fallback_policy(decisions, runtime, fallback):
     _, _, native_calls, text_calls, mode = decisions
     _, _, _, text_mode = runtime
-    task, _ = await profile_context(decisions, runtime, fallback=fallback)
+    work, _ = await profile_context(decisions, runtime, fallback=fallback)
     candidate = TopicCandidate(id=uuid4(), title="Gardening")
     mode.update(status=503, selections={"topic": str(candidate.id)})
     text_mode["outputs"] = [json.dumps({"selections": {"topic": str(candidate.id)}})]
     operation = classifier.classify(
         activity="Grow tomatoes.",
         candidates=[candidate],
-        task_id=task.id,
-        agent_id=task.agent_id,
+        work_id=work.id,
+        agent_id=work.agent_id,
         language="en",
     )
     if fallback:
@@ -364,11 +364,11 @@ async def test_memory_similarity_needs_semantic_agreement_and_fresh_candidate(
     from app.memory.tests.embedding_fixtures import published_chunk
 
     db, _, calls, text_calls, mode = decisions
-    task, _ = await profile_context(decisions, runtime)
+    work, _ = await profile_context(decisions, runtime)
     original = "Morgan sends reports every month."
     existing, _ = await service.create_item(
         MemoryItemCreate(
-            owner_agent_id=task.agent_id,
+            owner_agent_id=work.agent_id,
             title="Reporting cadence",
             payload=MemoryPayload(text=original),
         )
@@ -415,12 +415,12 @@ async def test_memory_similarity_needs_semantic_agreement_and_fresh_candidate(
 
         mode["before_response"] = revise_during_inference
     data = MemoryAcquisitionCreate(
-        agent_id=task.agent_id,
+        agent_id=work.agent_id,
         action="create",
         title="Cadence preference",
         content="A report is sent by Morgan each month.",
-        source_kind="task",
-        source_ref=f"galaris://task/{task.id}",
+        source_kind="work",
+        source_ref=f"galaris://work/{work.id}",
         idempotency_key=f"synthetic-acquisition-{uuid4()}",
     )
     from datetime import datetime, timedelta, timezone
@@ -431,9 +431,9 @@ async def test_memory_similarity_needs_semantic_agreement_and_fresh_candidate(
     from app.dream.service import receipt_correlation_ref
 
     receipt = DreamReceipt(
-        mechanism_key="memory.extract_task",
-        subject_kind="task",
-        subject_id=str(task.id),
+        mechanism_key="memory.extract_work",
+        subject_kind="work",
+        subject_id=str(work.id),
         lease_token=uuid4(),
         lease_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
         status="running",
@@ -446,7 +446,7 @@ async def test_memory_similarity_needs_semantic_agreement_and_fresh_candidate(
     results = []
 
     class PreparedAcquisition:
-        key = "memory.extract_task"
+        key = "memory.extract_work"
 
         async def apply(self, claim, payload):
             results.append(await acquire_memory(data))
@@ -461,8 +461,8 @@ async def test_memory_similarity_needs_semantic_agreement_and_fresh_candidate(
         DreamClaim(
             receipt_id=receipt.id,
             lease_token=receipt.lease_token,
-            subject_kind="task",
-            subject_id=str(task.id),
+            subject_kind="work",
+            subject_id=str(work.id),
             attempts=1,
             prepared_payload={},
         ),
@@ -479,7 +479,7 @@ async def test_memory_similarity_needs_semantic_agreement_and_fresh_candidate(
     assert len(calls) == 1 and not text_calls
     replay = await acquire_memory(data)
     assert replay.memory_id == result.memory_id and len(calls) == 1
-    _, content, _, _, _ = await service.get_item(existing.id, agent_id=task.agent_id)
+    _, content, _, _, _ = await service.get_item(existing.id, agent_id=work.agent_id)
     assert original in content.decode()
 
 

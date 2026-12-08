@@ -3,7 +3,7 @@ import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 const room = '00000000-0000-4000-8000-000000000101'
 const message = '00000000-0000-4000-8000-000000000102'
 const document = '00000000-0000-4000-8000-000000000103'
-const task = '00000000-0000-4000-8000-000000000104'
+const work = '00000000-0000-4000-8000-000000000104'
 
 test('first mission retries the same message, restores progress and requires a saved document for completion', async ({ page }, testInfo) => {
   await jsonRoute(page, '**/api/chat/status', { enabled: true, chat_enabled: true })
@@ -14,12 +14,12 @@ test('first mission retries the same message, restores progress and requires a s
   await page.route('**/api/chat/rooms', route => { creations++; return route.fulfill({ json: { id: room } }) })
   await page.route(`**/api/chat/rooms/${room}/messages`, route => {
     const payload = route.request().postDataJSON(); clients.push(payload.client_message_id)
-    expect(payload.task_requested).toBe(true)
+    expect(payload.work_requested).toBe(true)
     return failSend ? route.fulfill({ status: 503, json: { detail: 'Synthetic uncertain delivery' } }) : route.fulfill({ json: { id: message } })
   })
-  await page.route(`**/api/chat/rooms/${room}/tasks?*`, route => route.fulfill({ json: { items: finished ? [{ id: task, label: 'First mission', status: 'SUCCESS', paused: false }] : [], total: finished ? 1 : 0 } }))
+  await page.route(`**/api/chat/rooms/${room}/work?*`, route => route.fulfill({ json: { items: finished ? [{ id: work, label: 'First mission', status: 'SUCCESS', paused: false }] : [], total: finished ? 1 : 0 } }))
   await page.route(`**/api/chat/rooms/${room}/documents?*`, route => route.fulfill({ json: { items: saved ? [{ id: document, label: 'Workshop summary', uri: `document://${document}` }] : [], total: saved ? 1 : 0 } }))
-  const missionPrivileges = ['CHAT_ACCESS', 'CHAT_MANAGE', 'CHAT_SEND', 'TASK_ACCESS', 'DOCUMENT_ACCESS']
+  const missionPrivileges = ['CHAT_ACCESS', 'CHAT_MANAGE', 'CHAT_SEND', 'WORK_ACCESS', 'DOCUMENT_ACCESS']
   await mount(page, 'app/onboarding/components/FirstMission.vue', { privileges: missionPrivileges })
   await expect(page.getByRole('textbox', { name: 'Request to delegate' })).not.toBeEmpty()
   await page.getByRole('button', { name: 'Start mission', exact: true }).click()
@@ -59,7 +59,7 @@ test('a role change during room creation prevents a late mission send', async ({
     await route.fulfill({ json: { id: room } })
   })
   await page.route(`**/api/chat/rooms/${room}/messages`, route => { sends++; return route.fulfill({ json: { id: message } }) })
-  await mount(page, 'app/onboarding/components/FirstMission.vue', { privileges: ['CHAT_ACCESS', 'CHAT_MANAGE', 'CHAT_SEND', 'TASK_ACCESS', 'DOCUMENT_ACCESS'] })
+  await mount(page, 'app/onboarding/components/FirstMission.vue', { privileges: ['CHAT_ACCESS', 'CHAT_MANAGE', 'CHAT_SEND', 'WORK_ACCESS', 'DOCUMENT_ACCESS'] })
   await expect(page.getByRole('button', { name: 'Start mission', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: 'Start mission', exact: true }).click()
   await expect.poll(() => Boolean(release)).toBe(true)

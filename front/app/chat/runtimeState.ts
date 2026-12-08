@@ -1,4 +1,4 @@
-import { appendAIMessage, finalizeAIResult, reconcileAIResult, resetAIResultText } from '../task/facade.ts'
+import { appendAIMessage, finalizeAIResult, reconcileAIResult, resetAIResultText } from '../work/facade.ts'
 import { startLiveConversationRound } from './liveState.ts'
 import type { LiveAgentRound, RealtimeRuntimeEvent } from './types'
 

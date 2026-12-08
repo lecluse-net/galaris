@@ -68,7 +68,7 @@ async def test_interrupted_provider_stream_does_not_complete_the_round(
     agent.profile_id = profile.id
     agent.agent_driver = driver
     await db.commit()
-    monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", 1)
+    monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_REQUESTS", 1)
     monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
     monkeypatch.setattr(round_controller, "_controller", HarnessConversationController())
     gate, receipts, closed = asyncio.Event(), [], set()

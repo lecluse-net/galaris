@@ -99,7 +99,7 @@ def resource_privileges(uri: str, *, write: bool = False) -> tuple[str, ...]:
             "topic": (Privileges.TOPIC_ACCESS,),
             "agent": (Privileges.AGENT_ACCESS, Privileges.AGENT_EDIT),
             "process": (Privileges.PROCESS_READ, Privileges.PROCESS_EDIT, Privileges.PROCESS_ADMIN),
-            "task": (Privileges.TASK_ACCESS, Privileges.TASK_EDIT),
+            "work": (Privileges.WORK_ACCESS, Privileges.WORK_EDIT),
             "text": (Privileges.CONVERSATION_ACCESS, Privileges.CONVERSATION_CONTROL),
             "voice": (Privileges.VOICE_HISTORY_ACCESS, Privileges.VOICE_HISTORY_CONTROL),
             "goal": (Privileges.GOAL_ACCESS, Privileges.GOAL_EDIT),

@@ -12,8 +12,16 @@ async function home(page, options = {}) {
   const created = []
   const recipientRequests = []
   const agents = options.agents ?? [agent, otherAgent]
+  const activity = { conversations: [], work_items: [] }
   await jsonRoute(page, '**/api/auth/me/help-dismissals', ['chat'])
   await jsonRoute(page, '**/api/chat/status', { enabled: true, chat_enabled: true, max_attachment_bytes: 1000000 })
+  await page.route('**/api/chat/rooms/active-agents', route => route.fulfill({ json: activity.conversations }))
+  await page.route('**/api/work/active-agents', route => route.fulfill({ json: activity.work_items }))
+  await page.route('**/api/chat/rooms/participants?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    const people = options.participants ?? agents.map(agent => ({ value: `agent:${agent.agent_id}`, label: agent.display_name }))
+    return route.fulfill({ json: people.filter(option => option.label.toLowerCase().includes(params.get('search').toLowerCase())) })
+  })
   let recipientAttempts = 0
   await page.route('**/api/chat/recipients?*', route => {
     recipientAttempts += 1
@@ -34,6 +42,7 @@ async function home(page, options = {}) {
     const items = rooms.filter(item => (!item.source || params.get('include_external') === 'true')
       && (!item.archived || params.get('include_archived') === 'true')
       && (params.get('unread_only') !== 'true' || item.unread_count > 0)
+      && (!params.has('participant') || (item.participants ?? [`agent:${item.agent_id}`]).includes(params.get('participant')))
       && item.label.toLowerCase().includes((params.get('search') ?? '').toLowerCase())
       && (cutoff === null || (item.last_message && Date.parse(item.last_message.created_at) >= cutoff)))
     const currentPage = Number(params.get('page') ?? 1)
@@ -60,14 +69,19 @@ async function home(page, options = {}) {
     await expect(backdrop).toBeHidden()
   }
   await expect(page.getByRole('textbox', { name: 'Search conversations…' })).toBeVisible()
-  return { requests, created, recipientRequests }
+  return { requests, created, recipientRequests, activity }
 }
 
 for (const width of [390, 1440]) {
   test(`chat home resumes private and dated conversations and creates with the chosen agent at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 900 })
-    const state = await home(page, { shell: true })
-    await expect(page.getByRole('heading', { name: 'Who would you like to talk to?' })).toBeVisible()
+    const state = await home(page, { shell: true, agents: [
+      { ...agent, job_title: 'Project analyst', personality_preview: 'Curious and methodical. Explains decisions in plain language…' },
+      otherAgent,
+    ] })
+    const contactsHeading = page.getByRole('heading', { name: 'Who would you like to talk to?' })
+    if (width < 1024) await expect(contactsHeading).toBeHidden()
+    else await expect(contactsHeading).toBeVisible()
     await expect(page.getByRole('button', { name: 'New conversation', exact: true })).toHaveCount(0)
     await expect(page.getByText('Hidden preview')).toHaveCount(0)
     const recent = page.getByRole('button', { name: /Project outline Alice/ })
@@ -91,7 +105,17 @@ for (const width of [390, 1440]) {
     else await chatHome.click()
     await expect(page).toHaveURL('/chat')
     await expect(recent).toBeVisible()
-    await page.getByRole('button', { name: 'New conversation with Alice', exact: true }).click()
+    if (width < 1024) {
+      await page.getByRole('tab', { name: 'Contacts' }).press('Enter')
+      await expect(contactsHeading).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath('chat-home-contacts-dark.png'), fullPage: true, animations: 'disabled' })
+      await page.evaluate(() => window.testApp.dark(false))
+      await page.screenshot({ path: testInfo.outputPath('chat-home-contacts-light.png'), fullPage: true, animations: 'disabled' })
+    }
+    const alice = page.getByRole('button', { name: 'New conversation with Alice', exact: true })
+    await expect(alice).toHaveAccessibleDescription('Project analyst')
+    await expect(alice).toContainText('Curious and methodical.')
+    await alice.click()
     await expect(page.getByRole('textbox', { name: 'Conversation name', exact: true })).toHaveValue('Alice (3)')
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
     await page.getByRole('button', { name: 'New conversation with Alice', exact: true }).click()
@@ -179,6 +203,54 @@ test('chat home keeps search and filters visible without creation privileges', a
   await expect.poll(() => requests.at(-1)?.search).toBe('Project')
 })
 
+test('filtering by an agent or a person stays in the current conversation view', async ({ page }) => {
+  const contacts = [{ value: 'agent:7', label: 'Alice' }, { value: 'user:32', label: 'Morgan Example' }]
+  const rooms = [
+    { ...room, participants: ['agent:7'] },
+    { ...room, id: 'group', label: 'Shared project', agent_id: 8, agent_name: 'Alexandrine', participants: ['agent:8', 'user:32'] },
+  ]
+  const state = await home(page, { rooms, participants: contacts, privileges: [] })
+  const picker = page.getByRole('combobox', { name: 'With whom?' })
+  await picker.fill('Alice')
+  await page.getByRole('option', { name: 'Alice', exact: true }).click()
+  await expect(page.getByText('Project outline', { exact: true })).toBeVisible()
+  await expect(page.getByText('Shared project', { exact: true })).toBeHidden()
+  expect(state.requests.at(-1)).toMatchObject({ participant: 'agent:7', page: '1' })
+  expect(state.requests.at(-1)).not.toHaveProperty('agent_id')
+
+  await picker.fill('Morgan')
+  await page.getByRole('option', { name: 'Morgan Example', exact: true }).click()
+  await expect(page.getByText('Shared project', { exact: true })).toBeVisible()
+  await expect(page.getByText('Project outline', { exact: true })).toBeHidden()
+  expect(state.requests.at(-1)).toMatchObject({ participant: 'user:32', page: '1' })
+  expect(state.requests.at(-1)).not.toHaveProperty('agent_id')
+})
+
+test('a contact remains marked as working until both sources of activity finish', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  const { activity } = await home(page, { privileges: ['CHAT_MANAGE', 'WORK_ACCESS'] })
+  const socket = (subject, data) => page.evaluate(([name, data]) => window.testApp.emitSocket(name, { data }), [subject, data])
+  await page.getByRole('tab', { name: 'Contacts' }).click()
+  const contact = page.getByRole('button', { name: 'New conversation with Alice', exact: true })
+  await expect(contact).toBeVisible()
+  await expect(contact).not.toHaveAccessibleDescription('Agent working')
+  activity.conversations = [7]
+  await socket('chat.personal_activity', { room_id: 'room-a' })
+  await expect(contact).toHaveAccessibleDescription('Agent working')
+
+  activity.work_items = [7, 8]
+  activity.conversations = []
+  const refreshed = page.waitForResponse('**/api/chat/rooms/active-agents')
+  await socket('work.update', { agent_id: 7 })
+  await socket('chat.personal_activity', { room_id: 'room-a' })
+  await refreshed
+  await expect(page.getByRole('button', { name: 'New conversation with Alexandrine Montclair' })).toHaveAccessibleDescription('Agent working')
+  await expect(contact).toHaveAccessibleDescription('Agent working')
+  activity.work_items = []
+  await socket('work.update', { agent_id: 7 })
+  await expect(contact).not.toHaveAccessibleDescription('Agent working')
+})
+
 test('home finds unread internal conversations and excludes archives and external messaging', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 900 })
   const rooms = [
@@ -224,8 +296,12 @@ for (const count of [50, 51, 1000]) {
     const state = await home(page, { agents, rooms })
     const agentPages = page.getByRole('navigation', { name: 'Agent pages', exact: true })
     const roomPages = page.getByRole('navigation', { name: 'Conversation pages', exact: true })
+    const conversationCards = page.locator('#chat-home-conversations .room-item--card')
+    const agentsTab = page.getByRole('tab', { name: 'Contacts' })
+    const roomsTab = page.getByRole('tab', { name: 'Conversations', exact: true })
+    await agentsTab.click()
     await expect(page.getByRole('button', { name: /^New conversation with Agent / })).toHaveCount(50)
-    await expect(page.locator('.room-item--card')).toHaveCount(50)
+    await expect(conversationCards).toHaveCount(50)
     if (count === 50) {
       await expect(agentPages).toHaveCount(0)
       await expect(roomPages).toHaveCount(0)
@@ -233,17 +309,19 @@ for (const count of [50, 51, 1000]) {
     }
     await agentPages.getByRole('button', { name: '2', exact: true }).click()
     await expect(page.getByRole('button', { name: 'New conversation with Agent 51', exact: true })).toBeVisible()
-    await expect(page.locator('.room-item--card').first()).toContainText('Conversation 1')
+    await expect(conversationCards.first()).toContainText('Conversation 1')
     await page.getByRole('button', { name: 'New conversation with Agent 51', exact: true }).click()
     await expect(page.getByRole('textbox', { name: 'Conversation name', exact: true })).toHaveValue('Agent 51 (2)')
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await roomsTab.click()
     await roomPages.getByRole('button', { name: String(Math.ceil(count / 50)), exact: true }).click()
-    await expect(page.locator('.room-item--card').last()).toContainText(`Conversation ${count}`)
+    await expect(conversationCards.last()).toContainText(`Conversation ${count}`)
     expect(state.recipientRequests.every(request => request.page_size === '50')).toBe(true)
     expect(state.requests.every(request => request.page_size === '50')).toBe(true)
     await page.getByRole('textbox', { name: 'Search conversations…' }).fill(`Conversation ${count}`)
-    await expect(page.locator('.room-item--card')).toHaveCount(1)
+    await expect(conversationCards).toHaveCount(1)
     await expect(roomPages).toHaveCount(0)
+    await agentsTab.click()
     await expect(agentPages).toBeVisible()
     await expect.poll(() => state.requests.at(-1)?.page).toBe('1')
     if (count === 1000) {
@@ -282,7 +360,7 @@ test('home and the conversation panel show outstanding questions even in a read 
   await expect(page.getByText('Older exchange', { exact: true })).toBeVisible()
   await expect(page.getByText('No messages yet', { exact: true })).toBeVisible()
   expect(state.requests.every(request => !('recent_days' in request))).toBe(true)
-  const cards = await page.locator('.room-item--card .room-agent-name > span').allTextContents()
+  const cards = await page.locator('#chat-home-conversations .room-item--card .room-agent-name > span').allTextContents()
   await page.screenshot({ path: testInfo.outputPath('pending-question-home-light.png'), animations: 'disabled' })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => window.testApp.dark(true))
@@ -329,6 +407,6 @@ test('conversation pagination recovers from errors and ignores a late page after
   await expect(page.getByText('No conversations to display.')).toBeVisible()
   await deferredRoute.fulfill({ json: { items: rooms.slice(50), total: 51, page: 2, page_size: 50 } })
   await expect(pagination).toHaveCount(0)
-  await expect(page.locator('.room-item--card')).toHaveCount(0)
+  await expect(page.locator('#chat-home-conversations .room-item--card')).toHaveCount(0)
   await expect(page.getByRole('alert')).toHaveCount(0)
 })

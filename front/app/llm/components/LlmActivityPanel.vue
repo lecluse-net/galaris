@@ -50,7 +50,7 @@
           :call="call"
           :agent-name="agentName(call.agent_id)"
           :agent-avatar-url="agentAvatarUrl(call.agent_id)"
-          :task-color="taskColor(call)"
+          :work-color="workColor(call)"
           :deletable="canPurge"
           filterable @filter-deep="filterDeep"
           @delete="requestDelete"
@@ -101,7 +101,7 @@
                 :call="props.row"
                 :agent-name="agentName(props.row.agent_id)"
                 :agent-avatar-url="agentAvatarUrl(props.row.agent_id)"
-                :task-color="taskColor(props.row)"
+                :work-color="workColor(props.row)"
                 :deletable="canPurge"
                 filterable @filter-deep="filterDeep"
                 @delete="requestDelete"
@@ -127,7 +127,7 @@ import { useAgentChoices } from '@/app/agent'
 import { agentService } from '@/app/agent/facade'
 import LlmCall from './LlmCall.vue'
 import { llmCallService } from '../services/llmCallService'
-import { assignTaskColors, callTaskKey, type LlmTaskColor } from '../taskColors'
+import { assignWorkColors, callWorkKey, type LlmWorkColor } from '../workColors'
 import type { LLMCall, LLMCallPage, LLMCallSummary } from '../types'
 import { useLlmCallProgress } from '../useLlmCallProgress'
 
@@ -163,7 +163,7 @@ const historyColumns: QTableColumn[] = [
 ]
 const historyPagination = ref({ page: 1, rowsPerPage: 50, rowsNumber: 0 })
 const runningCalls = computed(() => liveCalls.value.filter(call => call.status === 'running'))
-const taskColors = computed(() => assignTaskColors([runningCalls.value, recentCalls.value]))
+const workColors = computed(() => assignWorkColors([runningCalls.value, recentCalls.value]))
 
 const metrics = computed(() => [
   { key: 'completed', label: t('llmCalls.metrics.completed'), value: summary.value.completed, icon: 'check_circle', color: 'positive' },
@@ -408,8 +408,8 @@ async function loadAgents(): Promise<void> {
   }))
 }
 
-function taskColor(call: LLMCall): LlmTaskColor {
-  return taskColors.value.get(callTaskKey(call))!
+function workColor(call: LLMCall): LlmWorkColor {
+  return workColors.value.get(callWorkKey(call))!
 }
 
 function formatCost(cost: number): string {

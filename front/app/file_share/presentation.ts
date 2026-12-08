@@ -3,7 +3,7 @@ import type { FileEntry } from './services/fileBrowserService'
 
 /** Execution resources use their creation time as a readable, stable UI label. */
 export function executionResourceLabel(entry: FileEntry, locale?: string): string | null {
-  if (entry.is_collection || !/^galaris:\/\/(task|text|voice)\/[^/]+$/.test(entry.uri)) return null
+  if (entry.is_collection || !/^galaris:\/\/(work|text|voice)\/[^/]+$/.test(entry.uri)) return null
   const createdAt = entry.metadata?.created_at
   if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) return null
   return new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium' }).format(new Date(createdAt))
@@ -71,7 +71,7 @@ export function resourceTarget(entry: FileEntry, agentId: number, locale?: strin
   if (run) return { kind: 'process_run', id: run[1]!, title, agentId }
   const process = /^galaris:\/\/process(?:es)?\/([A-Za-z_][A-Za-z0-9_.-]{0,254})$/.exec(entry.uri)
   if (process && (entry.uri.startsWith('galaris://processes/') || entry.metadata?.service_code === 'galaris')) return { kind: 'process', id: process[1]!, title, agentId }
-  const business = /^galaris:\/\/(task|text|voice|goal)\/([^/]+)$/.exec(entry.uri)
+  const business = /^galaris:\/\/(work|text|voice|goal)\/([^/]+)$/.exec(entry.uri)
   if (!business) return null
   return { kind: business[1] === 'text' ? 'round' : business[1]!, id: business[2]!, title: executionResourceLabel(entry, locale) ?? entry.name, agentId }
 }

@@ -30,7 +30,7 @@ The [document reference contract](document-references.md) describes available mo
 
 ## Mind maps and agents
 
-The **File Sharing** Service exposes these tools in Chat and Tasks according to allowed
+The **File Sharing** Service exposes these tools in Chat and work items according to allowed
 functions and runtime rules. Operations with a `selector` apply document access rights
 and Documents scope. The format interprets the selector.
 
@@ -133,7 +133,7 @@ permissions and passes the bytes of two saved revisions compatible with the code
 Return a JSON object of at most 12,000 serialized characters. Drawing reports the changed
 pixel count and its bounding rectangle. Without a compatible codec, the result tells whether
 the content hashes differ. Agents use `document_revision_list`, `file_read(revision=…)`, and
-`document_revision_compare`. An analysis task with a vision model can use
+`document_revision_compare`. An analysis work with a vision model can use
 `document_analyze(revision=…)` on a historical image revision.
 
 ## Document toolbar

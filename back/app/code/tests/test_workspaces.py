@@ -432,13 +432,13 @@ async def test_a_dead_runtime_does_not_starve_other_session_cleanup(repository_s
 
 
 @pytest.mark.asyncio
-async def test_linked_live_task_presents_before_completion_and_superseded_round_does_not_take_focus(repository_scope, db, monkeypatch):
+async def test_linked_live_work_presents_before_completion_and_superseded_round_does_not_take_focus(repository_scope, db, monkeypatch):
     from app.conversation import repository_display
     from app.conversation.mcp import chat_repository_show
-    from app.conversation.models import ConversationRound, ConversationTaskLink
+    from app.conversation.models import ConversationRound, ConversationWorkLink
     from app.code.models import CodeDisplayRequest
     from app.messenger import create_internal_room
-    from app.task import Task, TaskStatus
+    from app.work import Work, WorkStatus
     from app.services import McpToolContext, list_enabled_native_mcp_definitions
 
     _, agent, _, _, _ = repository_scope
@@ -448,22 +448,22 @@ async def test_linked_live_task_presents_before_completion_and_superseded_round_
     room = await create_internal_room(actor_user_id=agent.user_id, agent_id=agent.id)
     origin = ConversationRound(room_id=room.id, requester_user_id=agent.user_id,
         language="en", status="SUCCEEDED", created_at=service.now())
-    task = Task(agent_id=agent.id, label="Synthetic repository development", status=TaskStatus.EXEC,
+    work = Work(agent_id=agent.id, label="Synthetic repository development", status=WorkStatus.EXEC,
         paused=False, lease_token=uuid4(), lease_expires_at=service.now() + timedelta(minutes=5))
-    db.add_all([origin, task])
+    db.add_all([origin, work])
     await db.flush()
-    db.add(ConversationTaskLink(round_id=origin.id, task_id=task.id, action_key="synthetic-repository-task"))
+    db.add(ConversationWorkLink(round_id=origin.id, work_id=work.id, action_key="synthetic-repository-work"))
     await db.flush()
     publisher = AsyncMock()
     monkeypatch.setattr(repository_display, "_publisher", publisher)
-    ctx = McpToolContext(agent_id=agent.id, runtime="internal", task_id=task.id)
-    definitions = await list_enabled_native_mcp_definitions(agent.id, runtime="internal", task_id=task.id,
+    ctx = McpToolContext(agent_id=agent.id, runtime="internal", work_id=work.id)
+    definitions = await list_enabled_native_mcp_definitions(agent.id, runtime="internal", work_id=work.id,
         allowed_tool_names={"chat_repository_show", "repository_show"})
     assert {definition.name for definition in definitions} == {"chat_repository_show"}
     shown = await chat_repository_show(ctx, "console://project/", "source.py", "changes")
     assert shown["status"] == "requested"
     publisher.assert_awaited_once()
-    assert task.status == TaskStatus.EXEC
+    assert work.status == WorkStatus.EXEC
     first_sequence = int(publisher.await_args.args[-1])
     db.add(ConversationRound(room_id=room.id, requester_user_id=agent.user_id,
         language="en", status="RUNNING", created_at=origin.created_at + timedelta(seconds=1)))
@@ -473,15 +473,15 @@ async def test_linked_live_task_presents_before_completion_and_superseded_round_
     assert publisher.await_count == 1
     requests = (await db.scalars(select(CodeDisplayRequest).where(CodeDisplayRequest.room_id == room.id).order_by(CodeDisplayRequest.id))).all()
     assert len(requests) == 2 and requests[0].id == first_sequence
-    task.paused = True
+    work.paused = True
     await db.flush()
     with pytest.raises(PermissionError):
         await chat_repository_show(ctx, shown["uri"], None, "changes")
-    unlinked = Task(agent_id=agent.id, label="Synthetic autonomous task", status=TaskStatus.EXEC,
+    unlinked = Work(agent_id=agent.id, label="Synthetic autonomous work", status=WorkStatus.EXEC,
         lease_token=uuid4(), lease_expires_at=service.now() + timedelta(minutes=5))
     db.add(unlinked)
     await db.flush()
-    assert not await repository_display.can_show_repository(McpToolContext(agent_id=agent.id, runtime="internal", task_id=unlinked.id))
+    assert not await repository_display.can_show_repository(McpToolContext(agent_id=agent.id, runtime="internal", work_id=unlinked.id))
 
 
 @pytest.mark.asyncio

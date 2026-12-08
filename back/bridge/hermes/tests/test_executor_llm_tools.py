@@ -42,7 +42,7 @@ async def test_sync_llm_tool_messages_adds_and_updates_without_duplicates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(hermes_driver, "HERMES_HIGH_KANBAN_ENABLED", True)
-    task_id = uuid4()
+    work_id = uuid4()
     call = SimpleNamespace(
         id=uuid4(),
         tool_calls=[
@@ -56,7 +56,7 @@ async def test_sync_llm_tool_messages_adds_and_updates_without_duplicates(
         ],
     )
 
-    async def list_calls(*, task_id: object = None, limit: int = 200):
+    async def list_calls(*, work_id: object = None, limit: int = 200):
         return [call]
 
     from app.llm import llm_call_service
@@ -65,7 +65,7 @@ async def test_sync_llm_tool_messages_adds_and_updates_without_duplicates(
 
     result = AIResult(prompt="prompt")
     seen: dict[str, AIMessage] = {}
-    await executor.sync_llm_tool_messages(task_id, result, seen)
+    await executor.sync_llm_tool_messages(work_id, result, seen)
 
     assert len(result.messages) == 1
     assert result.messages[0].type == "tool"
@@ -78,7 +78,7 @@ async def test_sync_llm_tool_messages_adds_and_updates_without_duplicates(
     call.tool_calls[0]["status"] = "completed"
     call.tool_calls[0]["result"] = {"items": [1, 2]}
     call.tool_calls[0]["completed_at"] = "2026-07-09T10:00:02.500000+00:00"
-    await executor.sync_llm_tool_messages(task_id, result, seen)
+    await executor.sync_llm_tool_messages(work_id, result, seen)
 
     assert len(result.messages) == 1
     assert result.messages[0].content == '{"items": [1, 2]}'
@@ -92,7 +92,7 @@ async def test_sync_llm_tool_messages_unwraps_deferred_hermes_tool_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(hermes_driver, "HERMES_HIGH_KANBAN_ENABLED", True)
-    task_id = uuid4()
+    work_id = uuid4()
     call = SimpleNamespace(
         id=uuid4(),
         tool_calls=[
@@ -112,7 +112,7 @@ async def test_sync_llm_tool_messages_unwraps_deferred_hermes_tool_call(
         ],
     )
 
-    async def list_calls(*, task_id: object = None, limit: int = 200):
+    async def list_calls(*, work_id: object = None, limit: int = 200):
         return [call]
 
     from app.llm import llm_call_service
@@ -120,7 +120,7 @@ async def test_sync_llm_tool_messages_unwraps_deferred_hermes_tool_call(
     monkeypatch.setattr(llm_call_service, "list_calls", list_calls)
 
     result = AIResult(prompt="prompt")
-    await executor.sync_llm_tool_messages(task_id, result, {})
+    await executor.sync_llm_tool_messages(work_id, result, {})
 
     assert len(result.messages) == 1
     assert result.messages[0].tool_name == "messenger_room_send_message"
@@ -136,7 +136,7 @@ async def test_sync_llm_tool_messages_skips_dispatcher_final_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(hermes_driver, "HERMES_HIGH_KANBAN_ENABLED", True)
-    task_id = uuid4()
+    work_id = uuid4()
     call = SimpleNamespace(
         id=uuid4(),
         tool_calls=[
@@ -153,7 +153,7 @@ async def test_sync_llm_tool_messages_skips_dispatcher_final_result(
         ],
     )
 
-    async def list_calls(*, task_id: object = None, limit: int = 200):
+    async def list_calls(*, work_id: object = None, limit: int = 200):
         return [call]
 
     from app.llm import llm_call_service
@@ -162,7 +162,7 @@ async def test_sync_llm_tool_messages_skips_dispatcher_final_result(
 
     result = AIResult(prompt="prompt")
     seen: dict[str, AIMessage] = {}
-    await executor.sync_llm_tool_messages(task_id, result, seen)
+    await executor.sync_llm_tool_messages(work_id, result, seen)
 
     assert result.messages == []
     assert result.tools_used == []
@@ -174,7 +174,7 @@ async def test_sync_llm_tool_messages_excludes_previous_attempts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(hermes_driver, "HERMES_HIGH_KANBAN_ENABLED", True)
-    task_id = uuid4()
+    work_id = uuid4()
     previous = SimpleNamespace(
         id=uuid4(),
         tool_calls=[{"id": "old", "name": "messenger_room_send_message"}],
@@ -184,7 +184,7 @@ async def test_sync_llm_tool_messages_excludes_previous_attempts(
         tool_calls=[{"id": "new", "name": "search", "result": "ok"}],
     )
 
-    async def list_calls(*, task_id: object = None, limit: int = 200):
+    async def list_calls(*, work_id: object = None, limit: int = 200):
         return [previous, current]
 
     from app.llm import llm_call_service
@@ -192,7 +192,7 @@ async def test_sync_llm_tool_messages_excludes_previous_attempts(
     monkeypatch.setattr(llm_call_service, "list_calls", list_calls)
     result = AIResult(prompt="reprise")
     await executor.sync_llm_tool_messages(
-        task_id,
+        work_id,
         result,
         {},
         excluded_call_ids={str(previous.id)},
@@ -419,7 +419,7 @@ async def test_executor_resumes_checkpoint_without_starting_another_hermes_run(
     monkeypatch: pytest.MonkeyPatch,
     saved_target: bool,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
     save_checkpoint = AsyncMock()
     checkpoint = AgentRunCheckpoint(
         driver_code="hermes",
@@ -439,7 +439,7 @@ async def test_executor_resumes_checkpoint_without_starting_another_hermes_run(
         )
     request = AgentRunRequest(
         run_id=uuid4(),
-        task_id=task_id,
+        work_id=work_id,
         agent=AgentSnapshot(
             id=1,
             code="aster",
@@ -469,13 +469,13 @@ async def test_executor_resumes_checkpoint_without_starting_another_hermes_run(
     from app.agent import executor_service
     from app.llm import llm_call_service
 
-    monkeypatch.setattr(executor_service, "build_task_prompt", AsyncMock(return_value="Sample"))
+    monkeypatch.setattr(executor_service, "build_work_prompt", AsyncMock(return_value="Sample"))
     monkeypatch.setattr(executor, "build_context_instructions", AsyncMock(return_value="system"))
     monkeypatch.setattr(executor, "current_content", AsyncMock(return_value="Sample"))
     monkeypatch.setattr(
         executor.session_binding,
         "get_or_create_session_id",
-        # A newer task may have advanced the shared binding while this checkpoint
+        # A newer work may have advanced the shared binding while this checkpoint
         # was interrupted. The resumed compare-and-swap must still use its origin.
         AsyncMock(return_value="session-newer"),
     )

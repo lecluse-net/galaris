@@ -1,7 +1,7 @@
 """Bounded real-model agent qualification on disposable, entirely synthetic files.
 
 Development only. The filesystem provider is isolated; the MCP read functions,
-document reader, embeddings and configured conversation model are real. No Task,
+document reader, embeddings and configured conversation model are real. No Work,
 Agent, Document or Memory item is created. Reports contain synthetic evidence only.
 """
 

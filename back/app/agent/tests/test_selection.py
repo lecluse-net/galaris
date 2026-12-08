@@ -1,4 +1,4 @@
-"""The common selector follows operation scopes, without granting task management to teammates."""
+"""The common selector follows operation scopes, without granting work management to teammates."""
 
 from uuid import uuid4
 from base64 import b64decode
@@ -12,7 +12,7 @@ from core.team import TeamModel
 from core.team.service import set_human_membership
 from app.agent.models import Agent, Title
 from app.agent.dialogue_service import set_agent_membership
-from app.task.models import Task
+from app.work.models import Work
 
 
 @pytest.mark.asyncio
@@ -43,7 +43,7 @@ async def test_selection_avatar_reads_preserve_scope_without_agent_administratio
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("public_origin", ["http://localhost", "https://galaris.example"])
-async def test_selection_scopes_and_task_management_follow_authenticated_authority(client, monkeypatch, public_origin):
+async def test_selection_scopes_and_work_management_follow_authenticated_authority(client, monkeypatch, public_origin):
     from core import settings
     monkeypatch.setattr(settings, "APP_HOST", public_origin)
     password = "Selection-test-password-123"
@@ -59,7 +59,7 @@ async def test_selection_scopes_and_task_management_follow_authenticated_authori
         # Signup also creates the administrator's default Galaris assistant.
         initial_agent_ids = list(await db.scalars(select(Agent.id)))
         privileges = list((await db.scalars(select(Privilege).where(Privilege.code.in_([
-            'AGENT_ACCESS', 'AGENT_EDIT', 'TASK_ACCESS', 'TASK_EDIT', 'TEAM_ACCESS', 'CHAT_ACCESS',
+            'AGENT_ACCESS', 'AGENT_EDIT', 'WORK_ACCESS', 'WORK_EDIT', 'TEAM_ACCESS', 'CHAT_ACCESS',
             'PROCESS_READ', 'SKILL_ACCESS', 'MAIL_ACCESS',
         ])))).all())
         role = Role(code=f"selection-{uuid4().hex}", display_name="Local manager", privileges=privileges)
@@ -82,14 +82,14 @@ async def test_selection_scopes_and_task_management_follow_authenticated_authori
         await set_agent_membership(private_team.id, outside.id, True)
         peer_teams = [{'id': other_team.id, 'name': other_team.name, 'order': 10},
                       {'id': team.id, 'name': team.name, 'order': 20}]
-        tasks = [Task(agent_id=agent.id, label='Managed task') for agent in (own, peer, outside)]
-        unassigned = Task(label='Unassigned task')
-        db.add_all([*tasks, unassigned])
+        work_items = [Work(agent_id=agent.id, label='Managed work') for agent in (own, peer, outside)]
+        unassigned = Work(label='Unassigned work')
+        db.add_all([*work_items, unassigned])
         await db.flush()
         from app.goal.tests.factories import make_goal
         goal = await make_goal(title='Foreign goal', description='Private', agent_id=outside.id)
         ids = [own.id, peer.id, outside.id]
-        task_ids = [str(task.id) for task in tasks]
+        work_ids = [str(work.id) for work in work_items]
         unassigned_id = str(unassigned.id)
         goal_id = str(goal.id)
         team_id = team.id
@@ -105,13 +105,13 @@ async def test_selection_scopes_and_task_management_follow_authenticated_authori
     peer_profile = profiles[ids[1]]
     assert peer_profile['job_title'] == 'Synthetic team specialist'
     assert not peer_profile['is_owner']
-    assert not {'user', 'user_id', 'profile_id', 'task_harness_id', 'memory_item_id'} & peer_profile.keys()
+    assert not {'user', 'user_id', 'profile_id', 'work_harness_id', 'memory_item_id'} & peer_profile.keys()
     assert (await client.get(f'/api/agents/{ids[1]}', headers=human)).json() == peer_profile
     assert (await client.get(f'/api/agents/{ids[2]}', headers=human)).status_code == 404
     assert (await client.put(f'/api/agents/{ids[1]}', headers=human, json={'job_title': 'Denied'})).status_code == 403
     assert (await client.delete(f'/api/agents/{ids[1]}', headers=human)).status_code == 403
     for path, parameter, outsider_status in [
-        ('/api/tasks/recent', 'agent_id', 200), ('/api/processes/runs', 'agent_id', 404),
+        ('/api/work/recent', 'agent_id', 200), ('/api/processes/runs', 'agent_id', 404),
         ('/api/mail/outbound', 'agent_id', 404), ('/api/skills/personal', 'owner_agent_id', 404),
     ]:
         assert (await client.get(path, params={parameter: ids[2]}, headers=human)).status_code == outsider_status
@@ -146,28 +146,28 @@ async def test_selection_scopes_and_task_management_follow_authenticated_authori
     current = next(item for item in reopened if item['id'] == ids[0])
     assert current['has_avatar'] and current['updated_at'] is not None
     assert current['updated_at'] != own_version
-    for task_id in task_ids[1:]:
-        assert (await client.get(f'/api/tasks/{task_id}', headers=human)).status_code == 404
-        assert (await client.get(f'/api/tasks/{task_id}/budget', headers=human)).status_code == 404
-        assert (await client.get(f'/api/tasks/{task_id}/budget', headers=admin)).status_code == 200
-        assert (await client.get(f'/api/tasks/{task_id}', headers=admin)).status_code == 200
-        assert (await client.post(f'/api/tasks/{task_id}/cancel', headers=human, json={'expected_revision': 1})).status_code == 404
-    assert (await client.get(f'/api/tasks/{task_ids[0]}', headers=human)).status_code == 200
-    budget_url = f'/api/tasks/{task_ids[0]}/budget'
+    for work_id in work_ids[1:]:
+        assert (await client.get(f'/api/work/{work_id}', headers=human)).status_code == 404
+        assert (await client.get(f'/api/work/{work_id}/budget', headers=human)).status_code == 404
+        assert (await client.get(f'/api/work/{work_id}/budget', headers=admin)).status_code == 200
+        assert (await client.get(f'/api/work/{work_id}', headers=admin)).status_code == 200
+        assert (await client.post(f'/api/work/{work_id}/cancel', headers=human, json={'expected_revision': 1})).status_code == 404
+    assert (await client.get(f'/api/work/{work_ids[0]}', headers=human)).status_code == 200
+    budget_url = f'/api/work/{work_ids[0]}/budget'
     assert (await client.get(budget_url)).status_code == 401
     budget = await client.get(budget_url, headers=human)
     assert budget.status_code == 200
     assert budget.json()['enabled'] is False
     assert budget.json()['max_cost'] is None
-    for references in [{'parent_id': task_ids[2]}, {'source_task_id': task_ids[2]}, {'requester_agent_id': ids[2]}, {'goal_id': goal_id}]:
-        response = await client.post('/api/tasks', headers=human, json={'agent_id': ids[0], 'label': 'Attempt', **references})
+    for references in [{'parent_id': work_ids[2]}, {'source_work_id': work_ids[2]}, {'requester_agent_id': ids[2]}, {'goal_id': goal_id}]:
+        response = await client.post('/api/work', headers=human, json={'agent_id': ids[0], 'label': 'Attempt', **references})
         assert response.status_code == 404
-    response = await client.post('/api/tasks', headers=human, json={'agent_id': ids[0], 'label': 'Allowed', 'parent_id': task_ids[0]})
+    response = await client.post('/api/work', headers=human, json={'agent_id': ids[0], 'label': 'Allowed', 'parent_id': work_ids[0]})
     assert response.status_code == 201
-    assert (await client.post(f'/api/tasks/{unassigned_id}/cancel', headers=admin, json={'expected_revision': 1})).status_code == 404
-    assert (await client.post(f'/api/tasks/{task_ids[0]}/cancel', headers=human, json={'expected_revision': 99})).status_code == 409
-    assert (await client.post(f'/api/tasks/{task_ids[0]}/cancel', headers=human, json={'expected_revision': 1})).status_code == 200
-    assert (await client.post(f'/api/tasks/{task_ids[2]}/cancel', headers=admin, json={'expected_revision': 1})).status_code == 200
+    assert (await client.post(f'/api/work/{unassigned_id}/cancel', headers=admin, json={'expected_revision': 1})).status_code == 404
+    assert (await client.post(f'/api/work/{work_ids[0]}/cancel', headers=human, json={'expected_revision': 99})).status_code == 409
+    assert (await client.post(f'/api/work/{work_ids[0]}/cancel', headers=human, json={'expected_revision': 1})).status_code == 200
+    assert (await client.post(f'/api/work/{work_ids[2]}/cancel', headers=admin, json={'expected_revision': 1})).status_code == 200
     async with get_db_session():
         await set_human_membership(team_id, user_id, False)
     assert (await client.get(f'/api/agents/{ids[1]}', headers=human)).status_code == 404

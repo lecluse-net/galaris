@@ -15,7 +15,7 @@ _LINKED_RESOURCE_PROMPT_LIMIT = 10
 
 
 class ConversationContextSource(Protocol):
-    """Read-only conversation fields shared by persisted tasks and run DTOs."""
+    """Read-only conversation fields shared by persisted work_items and run DTOs."""
 
     @property
     def data(self) -> Mapping[str, Any] | None: ...
@@ -474,11 +474,11 @@ def _compact_metadata_identity(value: object) -> str:
     return f"{compact[:47]}…#{digest}"
 
 
-def _task_resource_uri(value: object) -> str:
+def _work_resource_uri(value: object) -> str:
     raw = str(value or "").strip()
-    if raw.startswith("galaris://task/"):
+    if raw.startswith("galaris://work/"):
         return raw
-    return f"galaris://task/{raw}"
+    return f"galaris://work/{raw}"
 
 
 LINKED_WORK_GUIDANCE = (
@@ -488,7 +488,7 @@ LINKED_WORK_GUIDANCE = (
     "Compare the current message and attachments with these outstanding requests before "
     "starting new work: a short reply or file may answer a question and unblock existing work. "
     "Use the matching pending interaction and its authorized response tool when available; "
-    "otherwise inspect the exact Task or Process and use its supported reply action. "
+    "otherwise inspect the exact Work or Process and use its supported reply action. "
     "If the match is ambiguous, ask for clarification. This snapshot grants no permission "
     "to disclose another conversation's contents or to resume a manual hold."
 )
@@ -521,13 +521,13 @@ def linked_work_context(items: Sequence[Mapping[str, object]], *, data_only: boo
                 line += "\n  activity: " + json.dumps(dict(wait), ensure_ascii=False, default=str)
             lines.append(line)
             continue
-        task_uri = _task_resource_uri(item.get("resource_uri") or item.get("task_id"))
-        if task_uri in seen:
+        work_uri = _work_resource_uri(item.get("resource_uri") or item.get("work_id"))
+        if work_uri in seen:
             continue
-        seen.add(task_uri)
+        seen.add(work_uri)
         label = f"label={item.get('label')}"
         line = (
-            f"- {label + ' ' if data_only else ''}task={task_uri} "
+            f"- {label + ' ' if data_only else ''}work={work_uri} "
             f"revision={item.get('revision')} "
             f"state={item.get('operational_state') or item.get('status')} "
             f"amendable={str(bool(item.get('amendable'))).lower()}"
@@ -658,12 +658,12 @@ def message_line(
 
 
 def is_current_message(
-    task: ConversationContextSource,
+    work: ConversationContextSource,
     message: object,
     index: int,
     total: int,
 ) -> bool:
-    data = task.data or {}
+    data = work.data or {}
     current_id = str(data.get("id") or data.get("message_id") or "")
     mapping = _as_mapping(message)
     raw_message_id = (
@@ -675,34 +675,34 @@ def is_current_message(
     message_id = str(raw_message_id or "")
     if current_id and message_id and message_id == current_id:
         return True
-    if task.message_platform == "openai" and index == total - 1:
+    if work.message_platform == "openai" and index == total - 1:
         return True
 
-    objective = str(task.objective or "").strip()
+    objective = str(work.objective or "").strip()
     text = message_text(message)
     return bool(text and index == total - 1 and text == objective)
 
 
 def current_message_line(
-    task: ConversationContextSource,
+    work: ConversationContextSource,
     messages: Sequence[object],
     *,
     max_chars: int,
 ) -> str:
-    if task.data is not None:
-        current = message_history_text(task.data)
-        sender = _as_mapping(task.data.get("sender"))
-        who = _contact_author(task.data) or (
-            task.data.get("sender.display_name")
-            or task.data.get("sender.id")
-            or task.data.get("sender_display_name")
-            or task.data.get("sender_external_id")
+    if work.data is not None:
+        current = message_history_text(work.data)
+        sender = _as_mapping(work.data.get("sender"))
+        who = _contact_author(work.data) or (
+            work.data.get("sender.display_name")
+            or work.data.get("sender.id")
+            or work.data.get("sender_display_name")
+            or work.data.get("sender_external_id")
             or (sender.get("display_name") if sender is not None else None)
             or (sender.get("id") if sender is not None else None)
             or "Interlocutor"
         )
         if current:
-            raw_timestamp = task.data.get("timestamp") or task.data.get("time")
+            raw_timestamp = work.data.get("timestamp") or work.data.get("time")
             try:
                 epoch = int(str(raw_timestamp or 0))
             except (TypeError, ValueError):
@@ -713,7 +713,7 @@ def current_message_line(
                     .astimezone()
                     .strftime("%Y-%m-%d %H:%M")
                 )
-                role = "AI" if bool(task.data.get("sender_is_ai")) else "human"
+                role = "AI" if bool(work.data.get("sender_is_ai")) else "human"
                 return (
                     f"[{timestamp} | {who} | {role}] "
                     f"{compact_text(current, max_chars, strip_code_blocks=False)}"
@@ -727,7 +727,7 @@ def current_message_line(
 
 
 def conversation_context_block(
-    task: ConversationContextSource,
+    work: ConversationContextSource,
     *,
     max_messages: int = 10,
     max_chars: int = 500,
@@ -735,16 +735,16 @@ def conversation_context_block(
     messages_override: Sequence[object] | None = None,
 ) -> str:
     """Render shared compact history and optional current-message context."""
-    source_messages = task.messages if messages_override is None else messages_override
+    source_messages = work.messages if messages_override is None else messages_override
     messages = list(source_messages or ())
     selected_previous, _ = previous_message_lines(
-        task,
+        work,
         max_messages=max_messages,
         max_chars=max_chars,
         messages_override=messages,
     )
     current = (
-        current_message_line(task, messages, max_chars=max_chars)
+        current_message_line(work, messages, max_chars=max_chars)
         if include_current
         else ""
     )
@@ -762,20 +762,20 @@ def conversation_context_block(
 
 
 def previous_message_lines(
-    task: ConversationContextSource,
+    work: ConversationContextSource,
     *,
     max_messages: int,
     max_chars: int,
     messages_override: Sequence[object] | None = None,
 ) -> tuple[list[str], int]:
-    source_messages = task.messages if messages_override is None else messages_override
+    source_messages = work.messages if messages_override is None else messages_override
     messages = list(source_messages or ())
     total = len(messages)
     previous = [
         message_line(message, max_chars=max_chars, strip_code_blocks=True)
         for index, message in enumerate(messages)
         if message_history_text(message)
-        and not is_current_message(task, message, index, total)
+        and not is_current_message(work, message, index, total)
     ]
     selected = previous[-max_messages:]
     return selected, len(previous) - len(selected)

@@ -41,15 +41,15 @@ from app.dream.mechanisms.conversation_memory import (
     round_execution_context,
 )
 from app.dream.mechanisms.memory_extraction import existing_memories_from_hits
-from app.dream.mechanisms.task_memory import (
-    build_task_extraction_input,
+from app.dream.mechanisms.work_memory import (
+    build_work_extraction_input,
 )
 from app.llm import LLM, LLMCall, LLMCallPurpose, llm_service
 from app.llm import StructuredOutputRetry, run_structured
 from app.memory import search_memory_detailed
 from app.messenger import Message, Room
 from app.process import ProcessRun
-from app.task import Task, TaskMessage, TaskStatus, get_conversation_followup
+from app.work import Work, WorkMessage, WorkStatus, get_conversation_followup
 from app.topic import Topic, service as topic_service
 from app.topic.evaluation import (
     TopicDetectionLabConfiguration,
@@ -559,10 +559,10 @@ async def list_source_candidates(
         for marker in (definition.marker, *definition.marker_aliases)
     ]
     query = (
-        select(LLMCall, Task.label)
-        .outerjoin(Task, Task.id == LLMCall.task_id)
+        select(LLMCall, Work.label)
+        .outerjoin(Work, Work.id == LLMCall.work_id)
         .options(load_only(
-            LLMCall.id, LLMCall.task_id, LLMCall.created_at,
+            LLMCall.id, LLMCall.work_id, LLMCall.created_at,
             LLMCall.prompt, LLMCall.response_text, LLMCall.tool_calls,
             LLMCall.requested_model, LLMCall.effective_model,
             raiseload=True,
@@ -576,7 +576,7 @@ async def list_source_candidates(
         query = query.where(
             or_(
                 LLMCall.agent_id.in_(agent_ids),
-                LLMCall.task_id.in_(select(Task.id).where(Task.agent_id.in_(agent_ids))),
+                LLMCall.work_id.in_(select(Work.id).where(Work.agent_id.in_(agent_ids))),
                 LLMCall.conversation_round_id.in_(
                     select(ConversationRound.id)
                     .join(Room, Room.id == ConversationRound.room_id)
@@ -606,21 +606,21 @@ async def list_source_candidates(
         ).all()
     )
     result: list[MechanismSourceCandidate] = []
-    for call, task_label in calls:
+    for call, work_label in calls:
         try:
             _source_input(mechanism, call.prompt)
             definition.validate_output(_source_output(call))
         except ValueError:
             continue
         label = (
-            task_label if task_label is not None else f"{mechanism} · {call.created_at:%Y-%m-%d %H:%M}"
+            work_label if work_label is not None else f"{mechanism} · {call.created_at:%Y-%m-%d %H:%M}"
         )
         result.append(
             MechanismSourceCandidate(
                 source_id=call.id,
                 source_kind="llm_call",
                 call_id=call.id,
-                task_id=call.task_id,
+                work_id=call.work_id,
                 label=label,
                 model=call.effective_model or call.requested_model,
                 created_at=call.created_at,
@@ -642,21 +642,21 @@ async def _list_memory_extraction_candidates(
 
     normalized = (search or "").strip()
     pattern = f"%{normalized}%"
-    task_query = select(Task).options(load_only(
-        Task.id, Task.label, Task.objective, Task.created_at, raiseload=True,
+    work_query = select(Work).options(load_only(
+        Work.id, Work.label, Work.objective, Work.created_at, raiseload=True,
     )).where(
-        Task.status == TaskStatus.SUCCESS,
-        Task.data["objective_blocker"].as_string().is_(None),
-        Task.agent_id.is_not(None),
-        Task.topic_id.is_not(None),
-        Task.deleted_at.is_(None),
+        Work.status == WorkStatus.SUCCESS,
+        Work.data["objective_blocker"].as_string().is_(None),
+        Work.agent_id.is_not(None),
+        Work.topic_id.is_not(None),
+        Work.deleted_at.is_(None),
     )
     if agent_ids is not None:
-        task_query = task_query.where(Task.agent_id.in_(agent_ids))
+        work_query = work_query.where(Work.agent_id.in_(agent_ids))
     if normalized:
-        task_query = task_query.where(or_(Task.label.ilike(pattern), Task.objective.ilike(pattern)))
-    tasks = list(
-        (await get_db().scalars(task_query.order_by(Task.created_at.desc()).limit(limit))).all()
+        work_query = work_query.where(or_(Work.label.ilike(pattern), Work.objective.ilike(pattern)))
+    work_items = list(
+        (await get_db().scalars(work_query.order_by(Work.created_at.desc()).limit(limit))).all()
     )
     first_input_text = (
         select(Message.text)
@@ -713,15 +713,15 @@ async def _list_memory_extraction_candidates(
     )
     result = [
         MechanismSourceCandidate(
-            source_id=task.id,
-            source_kind="task",
-            task_id=task.id,
-            label=task.label,
-            model="Task",
-            created_at=task.created_at,
-            input_preview=" ".join(str(task.objective or "").split())[:300],
+            source_id=work.id,
+            source_kind="work",
+            work_id=work.id,
+            label=work.label,
+            model="Work",
+            created_at=work.created_at,
+            input_preview=" ".join(str(work.objective or "").split())[:300],
         )
-        for task in tasks
+        for work in work_items
     ]
     result.extend(
         MechanismSourceCandidate(
@@ -750,9 +750,9 @@ def _journal_message_time(row: Message) -> int:
     return int(row.created_at.timestamp())
 
 
-def _topic_message(row: Message, *, owner_agent_id: int) -> TaskMessage:
+def _topic_message(row: Message, *, owner_agent_id: int) -> WorkMessage:
     outbound = row.direction == "outbound"
-    return TaskMessage(
+    return WorkMessage(
         messenger_message_id=row.id,
         external_message_id=row.remote_message_id,
         platform="lab",
@@ -909,30 +909,30 @@ async def _topic_titles_by_message(
     message_ids = {row.remote_message_id for row in rows}
     if not message_ids:
         return {}
-    tasks = list(
+    work_items = list(
         (
             await get_db().execute(
-                select(Task, Topic.title)
-                .join(Topic, Topic.id == Task.topic_id)
+                select(Work, Topic.title)
+                .join(Topic, Topic.id == Work.topic_id)
                 .where(
-                    Task.agent_id == agent_id,
-                    Task.topic_id.is_not(None),
-                    Task.deleted_at.is_(None),
+                    Work.agent_id == agent_id,
+                    Work.topic_id.is_not(None),
+                    Work.deleted_at.is_(None),
                     Topic.deleted_at.is_(None),
-                    Task.created_at >= date_from - timedelta(days=1),
-                    Task.created_at <= date_to + timedelta(days=1),
+                    Work.created_at >= date_from - timedelta(days=1),
+                    Work.created_at <= date_to + timedelta(days=1),
                 )
-                .order_by(Task.created_at)
+                .order_by(Work.created_at)
             )
         ).all()
     )
     result: dict[tuple[int, str], str] = {}
-    for task, title in tasks:
-        if task.messenger_connection_id is None:
+    for work, title in work_items:
+        if work.messenger_connection_id is None:
             continue
-        for message in cast(list[TaskMessage] | None, task.messages) or []:
+        for message in cast(list[WorkMessage] | None, work.messages) or []:
             if message.external_message_id in message_ids:
-                result[(task.messenger_connection_id, message.external_message_id)] = title
+                result[(work.messenger_connection_id, message.external_message_id)] = title
     return result
 
 
@@ -992,7 +992,7 @@ async def import_topic_message_range(
     if preview.truncated:
         raise ValueError(await tr("evaluation_api.errors.message_range_too_large"))
     input_data = TopicDetectionLabInput(
-        messages=[TaskMessage.model_validate(item.message) for item in preview.messages],
+        messages=[WorkMessage.model_validate(item.message) for item in preview.messages],
         initial_topic=None,
     ).model_dump(mode="json")
     topics = [item.detected_topic or "" for item in preview.messages]
@@ -1120,40 +1120,40 @@ async def _previous_scoped_topics(
         (
             await get_db().execute(
                 select(
-                    Task.id,
-                    Task.label,
-                    Task.created_at,
+                    Work.id,
+                    Work.label,
+                    Work.created_at,
                     Topic.title,
                     Topic.description,
                     Topic.keywords,
                 )
-                .join(Topic, Topic.id == Task.topic_id)
+                .join(Topic, Topic.id == Work.topic_id)
                 .where(
-                    Task.messenger_connection_id == target.connection_id,
-                    Task.message_group_id == target.room_id,
-                    Task.topic_id.is_not(None),
-                    Task.deleted_at.is_(None),
+                    Work.messenger_connection_id == target.connection_id,
+                    Work.message_group_id == target.room_id,
+                    Work.topic_id.is_not(None),
+                    Work.deleted_at.is_(None),
                     Topic.deleted_at.is_(None),
-                    Task.created_at < target.created_at,
+                    Work.created_at < target.created_at,
                 )
-                .order_by(Task.created_at.desc(), Task.id.desc())
+                .order_by(Work.created_at.desc(), Work.id.desc())
                 .limit(MAX_MESSAGES)
             )
         ).all()
     )
     return [
         {
-            "task_uri": f"galaris://task/{task_id}",
+            "work_uri": f"galaris://work/{work_id}",
             "topic_title": topic_title,
             "topic_description": topic_description,
             "topic_keywords": list(topic_keywords),
-            "task_label": task_label,
-            "task_created_at": task_created_at.isoformat(),
+            "work_label": work_label,
+            "work_created_at": work_created_at.isoformat(),
         }
         for (
-            task_id,
-            task_label,
-            task_created_at,
+            work_id,
+            work_label,
+            work_created_at,
             topic_title,
             topic_description,
             topic_keywords,
@@ -1224,7 +1224,7 @@ async def _import_topic_message_case(
             "messages": message_capture,
             "previous_topics": previous_topics,
             "current_topic_provenance": (
-                "latest_prior_scoped_task" if previous_topics else "unavailable"
+                "latest_prior_scoped_work" if previous_topics else "unavailable"
             ),
         },
     }
@@ -1287,7 +1287,7 @@ async def _import_memory_extraction_source_case(
     agent_ids: Collection[int] | None = None,
 ) -> EvaluationCaseRead:
     source_id = data.resolved_source_id
-    task = await get_db().get(Task, source_id)
+    work = await get_db().get(Work, source_id)
     source_kind: str
     name: str
     agent_id: int
@@ -1295,30 +1295,30 @@ async def _import_memory_extraction_source_case(
     topic: Topic | None
     extraction_input: MemoryExtractionInput
     source_revision: int | None = None
-    source_task_id: UUID | None = None
+    source_work_id: UUID | None = None
 
     if (
-        task is not None
-        and task.status == TaskStatus.SUCCESS
-        and objective_blocker(task.data) is None
-        and task.agent_id is not None
-        and task.topic_id is not None
+        work is not None
+        and work.status == WorkStatus.SUCCESS
+        and objective_blocker(work.data) is None
+        and work.agent_id is not None
+        and work.topic_id is not None
     ):
-        topic = await get_db().get(Topic, task.topic_id)
+        topic = await get_db().get(Topic, work.topic_id)
         if topic is None:
-            raise ValueError("The Task Topic is no longer available.")
-        followup = await get_conversation_followup(task)
-        extraction_input = build_task_extraction_input(
-            task,
+            raise ValueError("The work item Topic is no longer available.")
+        followup = await get_conversation_followup(work)
+        extraction_input = build_work_extraction_input(
+            work,
             followup=followup,
             topic=topic,
         )
-        source_kind = "task"
-        name = task.label
-        agent_id = task.agent_id
-        contact_item_id = task.contact_memory_item_id
-        source_revision = int(task.revision or 1)
-        source_task_id = task.id
+        source_kind = "work"
+        name = work.label
+        agent_id = work.agent_id
+        contact_item_id = work.contact_memory_item_id
+        source_revision = int(work.revision or 1)
+        source_work_id = work.id
     else:
         round_ = await get_db().get(ConversationRound, source_id)
         if round_ is not None and round_.topic_id is not None:
@@ -1371,8 +1371,8 @@ async def _import_memory_extraction_source_case(
     }
     row = LabEvaluationCase(
         dataset_id=dataset_id,
-        source_task_id=source_task_id,
-        source_task_revision=source_revision,
+        source_work_id=source_work_id,
+        source_work_revision=source_revision,
         name=(data.name.strip() if data.name else name)[:400],
         enabled=True,
         readiness="draft",
@@ -1419,11 +1419,11 @@ async def import_source_case(
     input_data = _source_input(mechanism, call.prompt)
     expected_output = definition.validate_output(_source_output(call))
     llm = await llm_service.get_llm(call.llm_id) if call.llm_id is not None else None
-    task = await get_db().get(Task, call.task_id) if call.task_id else None
+    work = await get_db().get(Work, call.work_id) if call.work_id else None
     if agent_ids is not None:
         allowed = call.agent_id in agent_ids
-        if task is not None:
-            allowed = allowed or task.agent_id in agent_ids
+        if work is not None:
+            allowed = allowed or work.agent_id in agent_ids
         if call.conversation_round_id is not None:
             round_ = await get_db().get(ConversationRound, call.conversation_round_id)
             context = await round_execution_context(round_) if round_ is not None else None
@@ -1452,21 +1452,21 @@ async def import_source_case(
         "llm": reference,
         "prompts": {"system_prompt": call.system_prompt}
         if mechanism
-        in {"planner", "outcome_reflection", "goal_tracking", "task_analysis"}
+        in {"planner", "outcome_reflection", "goal_tracking", "work_analysis"}
         else {},
     }
     row = LabEvaluationCase(
         dataset_id=dataset_id,
-        source_task_id=call.task_id,
-        source_task_revision=int(task.revision or 1) if task is not None else None,
-        name=(data.name or (task.label if task is not None else f"{mechanism} {call.id}"))[:400],
+        source_work_id=call.work_id,
+        source_work_revision=int(work.revision or 1) if work is not None else None,
+        name=(data.name or (work.label if work is not None else f"{mechanism} {call.id}"))[:400],
         enabled=True,
         readiness="draft" if isinstance(input_data, str) else "ready",
         input_data=capture_input(
             mechanism,
             input_data,
-            objective=task.objective
-            if task is not None and mechanism in {"planner"}
+            objective=work.objective
+            if work is not None and mechanism in {"planner"}
             else None,
         ),
         expected_output=expected_output,
@@ -1480,20 +1480,20 @@ async def import_source_case(
     return EvaluationCaseRead.model_validate(row)
 
 
-async def import_task_case(
+async def import_work_case(
     mechanism: EvaluationMechanism,
     dataset_id: UUID,
     data: DispatcherCaseImport,
 ) -> EvaluationCaseRead:
-    """Import the latest matching real inference attached to one Task."""
+    """Import the latest matching real inference attached to one work item."""
     await _dataset(mechanism, dataset_id)
-    if mechanism == "task_analysis":
-        from .evidence_service import build_task_evidence
+    if mechanism == "work_analysis":
+        from .evidence_service import build_work_evidence
 
-        bundle = await build_task_evidence(data.task_id)
+        bundle = await build_work_evidence(data.work_id)
         row = LabEvaluationCase(
             dataset_id=dataset_id,
-            source_task_id=data.task_id,
+            source_work_id=data.work_id,
             name=data.name or bundle.summary.label,
             readiness="draft",
             input_data=capture_input(mechanism, bundle.payload),
@@ -1509,12 +1509,12 @@ async def import_task_case(
         return await _import_memory_extraction_source_case(
             dataset_id,
             MechanismCaseImport(
-                source_id=data.task_id, name=data.name, confirmation_token=data.confirmation_token
+                source_id=data.work_id, name=data.name, confirmation_token=data.confirmation_token
             ),
         )
     definition = get_mechanism(mechanism)
-    task = await get_db().get(Task, data.task_id)
-    if task is None:
+    work = await get_db().get(Work, data.work_id)
+    if work is None:
         raise LookupError(await tr("evaluation_api.errors.case_not_found"))
     marker_filters = [
         LLMCall.system_prompt.ilike(f"%{marker}%")
@@ -1523,7 +1523,7 @@ async def import_task_case(
     call = await get_db().scalar(
         select(LLMCall)
         .where(
-            LLMCall.task_id == data.task_id,
+            LLMCall.work_id == data.work_id,
             LLMCall.status.in_(_SUCCESS_CALL_STATUSES),
             or_(*marker_filters),
         )
@@ -1541,11 +1541,11 @@ async def import_task_case(
 
     input_data: Any
     raw_output: Any
-    if mechanism == "planner" and task.plan:
+    if mechanism == "planner" and work.plan:
         if call is None or not call.prompt.strip():
             raise ValueError(await tr("evaluation_api.errors.source_capture_missing"))
         input_data = call.prompt
-        raw_output = task.plan
+        raw_output = work.plan
     else:
         raise ValueError(await tr("evaluation_api.errors.source_capture_missing"))
 
@@ -1569,15 +1569,15 @@ async def import_task_case(
     }
     row = LabEvaluationCase(
         dataset_id=dataset_id,
-        source_task_id=task.id,
-        source_task_revision=int(task.revision or 1),
-        name=(data.name or task.label)[:400],
+        source_work_id=work.id,
+        source_work_revision=int(work.revision or 1),
+        name=(data.name or work.label)[:400],
         enabled=True,
         readiness="draft" if isinstance(input_data, str) else "ready",
         input_data=capture_input(
             mechanism,
             input_data,
-            objective=task.objective if mechanism in {"planner"} else None,
+            objective=work.objective if mechanism in {"planner"} else None,
         ),
         expected_output=expected_output,
         reference=reference,
@@ -1636,14 +1636,14 @@ def _executor_tool_calls(
 
 def _executor_action(tool_calls: list[dict[str, Any]]) -> str:
     names = {str(item.get("name") or "") for item in tool_calls}
-    if "task_submit" in names or any(
-        item.get("name") == "task_run" and _mapping(item.get("arguments")).get("agent_id") is None
+    if "work_submit" in names or any(
+        item.get("name") == "work_run" and _mapping(item.get("arguments")).get("agent_id") is None
         for item in tool_calls
     ):
-        return "start_task"
+        return "start_work"
     if "process_start_conversation" in names:
         return "start_process"
-    if names & {"task_get", "task_status"}:
+    if names & {"work_get", "work_status"}:
         return "read_status"
     if tool_calls:
         return "use_tool"
@@ -1693,7 +1693,7 @@ def _conversation_executor_case(
         )
         room_id = str(room.get("id") or "")
         links: dict[str, list[Any]] = {
-            "task_links": _items(snapshot.get("task_links")),
+            "work_links": _items(snapshot.get("work_links")),
             "process_links": _items(snapshot.get("process_links")),
         }
     else:
@@ -1706,7 +1706,7 @@ def _conversation_executor_case(
         captured_datetime = str(turn.get("started_at") or "")
         channel = str(session.get("transport_kind") or "voice")
         room_id = str(session.get("room_id") or "")
-        links = {"task_links": [], "process_links": []}
+        links = {"work_links": [], "process_links": []}
     if not message and executor != "voice":
         raise ValueError("The source execution has no usable request")
     tool_calls = _executor_tool_calls(
@@ -1714,8 +1714,8 @@ def _conversation_executor_case(
         _items(snapshot.get("llm_calls")),
     )
     action = _executor_action(tool_calls)
-    if not tool_calls and links["task_links"]:
-        action = "start_task"
+    if not tool_calls and links["work_links"]:
+        action = "start_work"
     elif not tool_calls and links["process_links"]:
         action = "start_process"
     observed_processes = [
@@ -1728,9 +1728,9 @@ def _conversation_executor_case(
     ]
     linked_work = (
         "\n".join(
-            f"- {str(_mapping(item).get('task_id') or '')}"
-            for item in links["task_links"]
-            if _mapping(item).get("task_id")
+            f"- {str(_mapping(item).get('work_id') or '')}"
+            for item in links["work_links"]
+            if _mapping(item).get("work_id")
         )
         or "- none"
     )
@@ -1790,23 +1790,23 @@ async def import_executor_case(
         raise ValueError("The selected mechanism is not an executor benchmark")
 
     source_snapshot: dict[str, Any]
-    source_task_id: UUID | None = None
-    source_task_revision: int | None = None
-    if mechanism == "task_executor":
-        task = await get_db().get(Task, data.source_id)
-        if task is None:
+    source_work_id: UUID | None = None
+    source_work_revision: int | None = None
+    if mechanism == "work_executor":
+        work = await get_db().get(Work, data.source_id)
+        if work is None:
             raise LookupError(await tr("evaluation_api.errors.case_not_found"))
-        if agent_ids is not None and task.agent_id not in agent_ids:
+        if agent_ids is not None and work.agent_id not in agent_ids:
             raise LookupError(await tr("evaluation_api.errors.case_not_found"))
-        execution_result = _mapping(task.execution_result)
-        message = str(execution_result.get("prompt") or task.objective or "").strip()
+        execution_result = _mapping(work.execution_result)
+        message = str(execution_result.get("prompt") or work.objective or "").strip()
         if not message or not execution_result:
             raise ValueError(await tr("evaluation_api.errors.source_capture_missing"))
-        agent = await get_db().get(Agent, task.agent_id) if task.agent_id is not None else None
+        agent = await get_db().get(Agent, work.agent_id) if work.agent_id is not None else None
         tool_calls = _executor_tool_calls(execution_result, [])
         input_data = {
             "message": message,
-            "language": str(_mapping(task.data).get("language") or "en"),
+            "language": str(_mapping(work.data).get("language") or "en"),
             "agent": _executor_agent({}, agent),
             "available_tools": sorted(
                 {str(item.get("name") or "") for item in tool_calls if item.get("name")}
@@ -1817,26 +1817,26 @@ async def import_executor_case(
             "response": str(execution_result.get("result") or ""),
             "tool_calls": tool_calls,
         }
-        label = task.label
+        label = work.label
         reference = {
-            "source_kind": "task",
-            "observed_status": task.status.value,
+            "source_kind": "work",
+            "observed_status": work.status.value,
             "driver": agent.agent_driver if agent is not None else "",
         }
         source_snapshot = {
-            "task": {
-                "uri": f"galaris://task/{task.id}",
-                "revision": task.revision,
-                "label": task.label,
-                "objective": task.objective,
-                "status": task.status.value,
-                "data": task.data,
-                "execution_result": task.execution_result,
+            "work": {
+                "uri": f"galaris://work/{work.id}",
+                "revision": work.revision,
+                "label": work.label,
+                "objective": work.objective,
+                "status": work.status.value,
+                "data": work.data,
+                "execution_result": work.execution_result,
             },
             "agent": input_data["agent"],
         }
-        source_task_id = task.id
-        source_task_revision = task.revision
+        source_work_id = work.id
+        source_work_revision = work.revision
     elif mechanism == "conversation_executor":
         round_ = await get_db().get(ConversationRound, data.source_id)
         context = await round_execution_context(round_) if round_ is not None else None
@@ -1884,8 +1884,8 @@ async def import_executor_case(
     }
     row = LabEvaluationCase(
         dataset_id=dataset_id,
-        source_task_id=source_task_id,
-        source_task_revision=source_task_revision,
+        source_work_id=source_work_id,
+        source_work_revision=source_work_revision,
         name=(data.name or label)[:400],
         enabled=True,
         readiness="draft" if request_missing else "ready",
@@ -1952,8 +1952,8 @@ async def duplicate_case(mechanism: EvaluationMechanism, case_id: UUID) -> Evalu
     duplicate = LabEvaluationCase(
         dataset_id=source.dataset_id,
         derived_from_case_id=source.id,
-        source_task_id=source.source_task_id,
-        source_task_revision=source.source_task_revision,
+        source_work_id=source.source_work_id,
+        source_work_revision=source.source_work_revision,
         name=f"{source.name[:393]} — copy",
         enabled=source.enabled,
         categories=list(source.categories),
@@ -2226,7 +2226,7 @@ async def start_run(
     get_db().add(run)
     await publish()
     await get_db().refresh(run)
-    from app.task import scheduler
+    from app.work import scheduler
 
     scheduler.wake()
     return EvaluationRunRead.model_validate(run)
@@ -2517,7 +2517,7 @@ async def analyze_run(
             "judge defects and dataset defects. Never invent missing facts; distinguish evidence from "
             "inference."
         ),
-        task_id=None,
+        work_id=None,
         agent_id=None,
         temperature=0.1,
         request_limit=3,
@@ -2574,7 +2574,7 @@ __all__ = [
     "get_run",
     "import_executor_case",
     "import_source_case",
-    "import_task_case",
+    "import_work_case",
     "import_topic_message_range",
     "list_cases",
     "list_datasets",
@@ -2634,7 +2634,7 @@ def algorithm_description(mechanism: EvaluationMechanism) -> dict[str, Any]:
     definition = get_mechanism(mechanism)
     return {
         "inference": {
-            "temperature": 0.1 if mechanism == "task_analysis" else 0,
+            "temperature": 0.1 if mechanism == "work_analysis" else 0,
             "request_limit": 4
             if definition.executor
             else None

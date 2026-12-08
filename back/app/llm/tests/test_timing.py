@@ -113,7 +113,7 @@ async def test_first_output_read_remains_bounded_as_the_stream_grows(db, generic
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("purpose", ["agent.exec", "agent.synthesis", "conversation.text", "conversation.audio",
-                                  "agent.dispatch", "conversation.task_objective", None])
+                                  "agent.dispatch", "conversation.work_objective", None])
 async def test_first_output_requires_execution_evidence_and_observes_later_events(db, purpose):
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     call = LLMCall(purpose=purpose, started_at=start)
@@ -124,5 +124,5 @@ async def test_first_output_requires_execution_evidence_and_observes_later_event
     db.add(LLMCallEvent(call_id=call.id, sequence=0, created_at=start + timedelta(seconds=2),
         payload={"kind": "message", "message": {"type": "text", "content": "Synthetic answer"}}))
     await db.flush()
-    expected = None if purpose in ("agent.dispatch", "conversation.task_objective", None) else start + timedelta(seconds=2)
+    expected = None if purpose in ("agent.dispatch", "conversation.work_objective", None) else start + timedelta(seconds=2)
     assert await db.scalar(query) == expected

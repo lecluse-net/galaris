@@ -1,4 +1,4 @@
-"""Run a paired benchmark through the normal Chat and Task APIs of an isolated instance."""
+"""Run a paired benchmark through the normal Chat and Work APIs of an isolated instance."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ class CaseInput(BaseModel):
 
 class Case(CaseInput):
     key: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,49}$")
-    family: Literal["conversation", "task"]
+    family: Literal["conversation", "work"]
     variants: list[CaseInput] = Field(default_factory=list[CaseInput], max_length=200)
     success_noninferiority_margin: float = Field(default=0.05, ge=0, le=0.30)
     minimum_useful_latency_gain_seconds: float = Field(default=1, ge=0, allow_inf_nan=False)
@@ -66,15 +66,15 @@ class Case(CaseInput):
     @model_validator(mode="after")
     def validate_turns(self) -> Case:
         for sample in (self, *self.variants):
-            if self.family == "task" and len(sample.turns) != 1:
-                raise ValueError("A Task case must have one objective and one oracle")
+            if self.family == "work" and len(sample.turns) != 1:
+                raise ValueError("A work item case must have one objective and one oracle")
             if self.family == "conversation" and len(sample.turns) < 2:
                 raise ValueError("A Chat case must exercise at least two turns in the same room")
             if (sample.expected_dataset is None) != (self.expected_dataset is None):
                 raise ValueError("All variants must use the same kind of effect oracle")
             if sample.expected_dataset is not None:
-                if self.family != "task":
-                    raise ValueError("A Data document creation case must run through Tasks")
+                if self.family != "work":
+                    raise ValueError("A Data document creation case must run through WorkItems")
                 if len(canonical_json(sample.expected_dataset)) > 4_000:
                     raise ValueError("The synthetic Data document must occupy at most 4000 characters")
         if len({sample.input_digest() for sample in self.variants}) != len(self.variants):
@@ -103,8 +103,8 @@ class Campaign(BaseModel):
             raise ValueError("Use two dedicated agents")
         if len({case.key for case in self.cases}) != len(self.cases):
             raise ValueError("Case keys must be unique")
-        if {case.family for case in self.cases} != {"conversation", "task"}:
-            raise ValueError("Include both Chat and Task cases")
+        if {case.family for case in self.cases} != {"conversation", "work"}:
+            raise ValueError("Include both Chat and Work cases")
         if len(self.cases) * self.repetitions * len(DRIVERS) > self.max_legs:
             raise ValueError("Planned legs exceed max_legs")
         if any(case.variants and len(case.variants) != self.repetitions for case in self.cases):
@@ -118,8 +118,8 @@ class Call(BaseModel):
     id: UUID
     purpose: str | None
     agent_id: int | None
-    task_id: UUID | None
-    task_attempt_id: UUID | None
+    work_id: UUID | None
+    work_attempt_id: UUID | None
     conversation_round_id: UUID | None
     agent_run_id: UUID | None
     correlation_ref: str | None
@@ -214,7 +214,7 @@ class Benchmark:
         tool_policies: list[list[tuple[int, list[tuple[str, str, str, bool]]]]] = []
         for driver, identifier in self.agents.items():
             agent = await self.request("GET", f"/api/agents/{identifier}")
-            if agent["agent_driver"] != driver or agent.get("task_harness_id") is not None:
+            if agent["agent_driver"] != driver or agent.get("work_harness_id") is not None:
                 raise BenchmarkMismatch(f"Agent {identifier} does not have the expected embedded driver {driver}")
             if agent.get("profile_id") is None or agent.get("fallback_profile_id") is not None:
                 raise BenchmarkMismatch("Use an explicit shared profile without an agent fallback")
@@ -346,7 +346,7 @@ class Benchmark:
             status = "confirmed"
         return DatasetEvidence(title=title, status=status, new_ids=new_ids)
 
-    async def task(self, case: Case, driver: Driver, dataset_title: str | None) -> list[Observation]:
+    async def work(self, case: Case, driver: Driver, dataset_title: str | None) -> list[Observation]:
         turn = case.turns[0]
         objective = f"<p>{escape(turn.prompt)}</p>"
         before: dict[UUID, dict[str, Any]] = {}
@@ -355,23 +355,23 @@ class Benchmark:
             objective += (f'<p>Use file_create with path="data://".</p><p>Dataset title: {dataset_title}</p>'
                           + f"<p>Complete JSON content: {escape(canonical_json(case.expected_dataset))}</p>")
         started = monotonic()
-        task = await self.request("POST", "/api/tasks", json={
+        work = await self.request("POST", "/api/work", json={
             "agent_id": self.agents[driver], "label": f"Harness benchmark · {case.key}",
             "objective": objective,
             "forced_route": "EXEC", "forced_effort": "standard",
             "reasoning_effort_override": self.campaign.reasoning_effort,
         })
-        operation_id = UUID(task["id"])
-        self.write({"event": "task_created", "operation_id": str(operation_id)})
-        path = f"/api/tasks/{operation_id}"
+        operation_id = UUID(work["id"])
+        self.write({"event": "work_created", "operation_id": str(operation_id)})
+        path = f"/api/work/{operation_id}"
         await self.request("POST", f"{path}/run")
 
-        async def terminal_task() -> dict[str, Any] | None:
+        async def terminal_work() -> dict[str, Any] | None:
             record = await self.request("GET", path)
             return record if record["status"] in {"SUCCESS", "ERROR"} else None
 
         try:
-            record = await poll(terminal_task, timeout=self.campaign.operation_timeout)
+            record = await poll(terminal_work, timeout=self.campaign.operation_timeout)
         except TimeoutError:
             try:
                 pending = await self.request("GET", path)
@@ -382,23 +382,23 @@ class Benchmark:
                 self.write({"event": "stop_failed", "error_type": type(exc).__name__})
             raise
         elapsed = monotonic() - started
-        activity = await self.request("POST", "/api/tasks/activity", json={"task_ids": [str(operation_id)]})
-        if len(activity) != 1 or activity[0]["task_id"] != str(operation_id):
-            raise BenchmarkMismatch(f"Could not read timing for task {operation_id}")
+        activity = await self.request("POST", "/api/work/activity", json={"work_ids": [str(operation_id)]})
+        if len(activity) != 1 or activity[0]["work_id"] != str(operation_id):
+            raise BenchmarkMismatch(f"Could not read timing for work {operation_id}")
         startup = cast(dict[str, object] | None, activity[0].get("startup_timing"))
         record["execution_timing"] = startup.get("execution_timing") if startup else None
-        observation = await self.observe(operation_id, "task", driver, turn, record, elapsed)
+        observation = await self.observe(operation_id, "work", driver, turn, record, elapsed)
         if dataset_title is not None and case.expected_dataset is not None:
             observation.dataset = await self.observe_dataset(dataset_title, before, case.expected_dataset, driver,
                                                             record.get("execution_result") or {})
         return [observation]
 
     async def observe(
-        self, operation_id: UUID, family: Literal["conversation", "task"], driver: Driver,
+        self, operation_id: UUID, family: Literal["conversation", "work"], driver: Driver,
         turn: Turn, record: dict[str, Any], elapsed: float,
     ) -> Observation:
         is_chat = family == "conversation"
-        owner_field = "conversation_round_id" if is_chat else "task_id"
+        owner_field = "conversation_round_id" if is_chat else "work_id"
         purpose = "conversation.text" if is_chat else "agent.exec"
         execution: dict[str, Any] = record.get("execution_result") or {}
         metadata: dict[str, Any] = execution.get("metadata") or {}
@@ -425,10 +425,10 @@ class Benchmark:
                 or call.llm_id != self.campaign.model_id
                 or call.reasoning_effort != self.campaign.reasoning_effort):
                 raise BenchmarkMismatch(f"Incompatible run identity or model settings for {call.id}")
-            if not is_chat and call.task_attempt_id is None:
-                raise BenchmarkMismatch(f"Task call {call.id} has no owning attempt")
+            if not is_chat and call.work_attempt_id is None:
+                raise BenchmarkMismatch(f"Work call {call.id} has no owning attempt")
             if expected_driver == "claude_embedded":
-                attempt_ref = f"task:{operation_id}:attempt:{call.task_attempt_id}"
+                attempt_ref = f"work:{operation_id}:attempt:{call.work_attempt_id}"
                 if call.correlation_ref != attempt_ref:
                     raise BenchmarkMismatch(f"Claude call {call.id} lacks its exact origin")
             binding = call.binding()
@@ -491,7 +491,7 @@ def paired_success_interval(deltas: list[float]) -> list[float]:
 
 def summary(pairs: list[dict[str, Any]], cases: list[Case]) -> dict[str, Any]:
     report: dict[str, Any] = {}
-    for family in ("conversation", "task"):
+    for family in ("conversation", "work"):
         family_pairs = [pair for pair in pairs if pair["family"] == family]
         if not family_pairs:
             continue
@@ -565,7 +565,7 @@ async def run(benchmark: Benchmark, write: Callable[[dict[str, Any]], None]) -> 
                 if case.family == "conversation":
                     observations = await benchmark.conversation(case, driver)
                 else:
-                    observations = await benchmark.task(case, driver, dataset_title)
+                    observations = await benchmark.work(case, driver, dataset_title)
                 if await benchmark.model_snapshot() != model_snapshot:
                     raise BenchmarkMismatch("Model endpoint or configuration changed during the campaign")
                 metrics = leg_metrics(observations, len(case.turns))

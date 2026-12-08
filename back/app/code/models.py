@@ -46,7 +46,7 @@ class CodeConversationLink(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     workspace_id: Mapped[UUID] = mapped_column(ForeignKey("code_workspaces.id", ondelete="CASCADE"), index=True)
     room_id: Mapped[UUID] = mapped_column(ForeignKey("messenger_rooms.id", ondelete="CASCADE"), index=True)
-    task_id: Mapped[UUID | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), index=True)
+    work_id: Mapped[UUID | None] = mapped_column(ForeignKey("work.id", ondelete="SET NULL"), index=True)
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     __table_args__ = (UniqueConstraint("workspace_id", "room_id"),)
 
@@ -56,7 +56,7 @@ class CodeDisplayRequest(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     workspace_id: Mapped[UUID] = mapped_column(ForeignKey("code_workspaces.id", ondelete="CASCADE"), index=True)
     room_id: Mapped[UUID] = mapped_column(ForeignKey("messenger_rooms.id", ondelete="CASCADE"), index=True)
-    task_id: Mapped[UUID | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"))
+    work_id: Mapped[UUID | None] = mapped_column(ForeignKey("work.id", ondelete="SET NULL"))
     file: Mapped[str | None] = mapped_column(String(1024))
     view: Mapped[str] = mapped_column(String(10))
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

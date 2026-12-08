@@ -254,15 +254,15 @@ async def editor_ws(identifier: UUID, path: str, websocket: WebSocket) -> None:
                         else:
                             await websocket.send_text(message)
 
-                tasks = [asyncio.create_task(incoming()), asyncio.create_task(outgoing()), asyncio.create_task(_watch(identifier, cookie))]
+                work_items = [asyncio.create_task(incoming()), asyncio.create_task(outgoing()), asyncio.create_task(_watch(identifier, cookie))]
                 try:
-                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                    for task in done:
-                        task.result()
+                    done, _ = await asyncio.wait(work_items, return_when=asyncio.FIRST_COMPLETED)
+                    for work in done:
+                        work.result()
                 finally:
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
+                    for work in work_items:
+                        work.cancel()
+                    await asyncio.gather(*work_items, return_exceptions=True)
     except (PermissionError, FileNotFoundError, ValueError, ConnectionClosed, InvalidHandshake, WebSocketDisconnect, OSError, RuntimeError):
         pass
     finally:

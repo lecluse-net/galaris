@@ -50,7 +50,7 @@ test('a group that requires visible children disappears when its last child beco
       requiresVisibleChildren: true,
       children: {
         planner: { to: '/lab/planner', privileges: ['PLANNER_EVALUATION_ACCESS'] },
-        tasks: { to: '/lab/ai-evaluations', visible: false },
+        work_items: { to: '/lab/ai-evaluations', visible: false },
       },
     },
     home: { to: '/', children: { extra: { visible: false } } },

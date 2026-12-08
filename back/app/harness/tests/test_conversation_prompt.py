@@ -20,7 +20,7 @@ from app.agent import (
     AgentRunRequest,
     DispatchDecision,
     DispatchResult,
-    TaskMessage,
+    WorkMessage,
 )
 from app.conversation import (
     ConversationExecutionError,
@@ -31,7 +31,7 @@ from core.params import Params, prompt_default
 from app.harness import conversation as conversation_module
 from app.llm import LLMCallPurpose
 from app.skill import skill_service
-from app.services import render_task_capability_context
+from app.services import render_work_capability_context
 from app.harness.conversation import (
     HarnessConversationController,
     _LiveTextProgressBuffer,
@@ -197,7 +197,7 @@ def test_voice_turn_messaging_context_preserves_transport_room_locator() -> None
             message_platform="voice:internal",
             message_group_id="canonical-room-uuid",
             messenger_connection_id=72,
-            task_data={"room_locator": "chat:direct:1:1"},
+            work_data={"room_locator": "chat:direct:1:1"},
             messaging_context={"room_id": "stale-room", "custom": "kept"},
         ),
     )
@@ -218,7 +218,7 @@ def test_voice_turn_messaging_context_preserves_transport_room_locator() -> None
 def test_logged_conversation_prompt_keeps_only_the_actual_current_prompt() -> None:
     prompt = _logged_conversation_prompt(
         [
-            TaskMessage(
+            WorkMessage(
                 sender_display_name="Nicolas",
                 timestamp=1_700_000_000,
                 text="Message précédent",
@@ -272,26 +272,26 @@ def test_file_only_current_turn_keeps_attachment_in_initial_and_retry_prompts() 
     assert rendered in _current_turn_prompt(turn)
 
 
-def test_stop_target_resolves_the_only_active_linked_task() -> None:
+def test_stop_target_resolves_the_only_active_linked_work() -> None:
     active_id = str(uuid4())
     turn = ConversationTurn(
         room_id=uuid4(),
         round_id=uuid4(),
         agent_id=1,
         language="fr",
-        objective="Arrête la tâche en cours.",
+        objective="Arrête le travail en cours.",
         messages=(),
         linked_work=(
-            {"task_id": active_id, "status": "EXEC"},
-            {"task_id": str(uuid4()), "status": "SUCCESS"},
+            {"work_id": active_id, "status": "EXEC"},
+            {"work_id": str(uuid4()), "status": "SUCCESS"},
         ),
     )
 
-    assert _stop_target(turn) == f"galaris://task/{active_id}"
+    assert _stop_target(turn) == f"galaris://work/{active_id}"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["Stop", "Arrête la tâche en cours.", "Cancel the current task."])
+@pytest.mark.parametrize("command", ["Stop", "Arrête le travail en cours.", "Cancel the current work item."])
 async def test_stop_command_bypasses_dispatcher_and_calls_stop_tool(
     monkeypatch: pytest.MonkeyPatch,
     command: str,
@@ -311,10 +311,10 @@ async def test_stop_command_bypasses_dispatcher_and_calls_stop_tool(
         language="fr",
         objective=command,
         messages=(),
-        linked_work=({"task_id": active_id, "status": "EXEC"},),
+        linked_work=({"work_id": active_id, "status": "EXEC"},),
     )
     monkeypatch.setattr(conversation_module, "get_db_session", fake_db_session)
-    monkeypatch.setattr("app.conversation.mcp.task_cancel", stop)
+    monkeypatch.setattr("app.conversation.mcp.work_cancel", stop)
     monkeypatch.setattr(conversation_module, "dispatch_conversation", dispatcher)
 
     outcome = await HarnessConversationController().run(turn)
@@ -324,7 +324,7 @@ async def test_stop_command_bypasses_dispatcher_and_calls_stop_tool(
     assert outcome.effect_started is True
     assert outcome.execution_result is not None
     assert outcome.execution_result.messages[0].tool_name == (
-        "task_cancel"
+        "work_cancel"
     )
 
 
@@ -333,10 +333,10 @@ async def test_stop_command_bypasses_dispatcher_and_calls_stop_tool(
     "request_text,active_count,extra_message",
     [
         ("Arrête puis recommence avec les nouvelles données.", 1, False),
-        ("Annule uniquement la deuxième tâche.", 2, False),
+        ("Annule uniquement la deuxième travail.", 2, False),
         ("Stop", 2, False),
         ("Arrête de modifier les sources et termine le rapport.", 1, False),
-        ("Cancel the task and prepare a separate report.", 1, False),
+        ("Cancel the work item and prepare a separate report.", 1, False),
         ("Stop", 1, True),
     ],
 )
@@ -358,13 +358,13 @@ async def test_stop_shortcut_preserves_requests_requiring_interpretation(
         room_id=uuid4(), round_id=uuid4(), agent_id=1, language="fr",
         objective=request_text, messages=messages,
         messaging_context={"connection_id": 7, "room_id": "room-1", "platform": "matrix"},
-        linked_work=tuple({"task_id": str(uuid4()), "status": "EXEC"} for _ in range(active_count)),
+        linked_work=tuple({"work_id": str(uuid4()), "status": "EXEC"} for _ in range(active_count)),
     )
     monkeypatch.setattr(conversation_module, "get_db_session", fake_db_session)
     monkeypatch.setattr(conversation_module, "build_conversation_session", AsyncMock(
         return_value=SimpleNamespace(messages=[]),
     ))
-    monkeypatch.setattr("app.conversation.mcp.task_cancel", stop)
+    monkeypatch.setattr("app.conversation.mcp.work_cancel", stop)
     monkeypatch.setattr(conversation_module, "dispatch_conversation", dispatcher)
 
     await HarnessConversationController().run(turn)
@@ -489,7 +489,7 @@ def test_conversation_prompt_preserves_identity_role_and_fast_control_plane() ->
         },
         linked_work=(
             {
-                "task_id": "task-1",
+                "work_id": "work-1",
                 "revision": 3,
                 "label": "Préparer le rapport",
                 "objective": "Préparer le rapport mensuel.",
@@ -511,7 +511,7 @@ def test_conversation_prompt_preserves_identity_role_and_fast_control_plane() ->
                 "kind": "hermes_approval",
                 "title": "Approbation requise",
                 "body": "Commande: rm rapport.tmp",
-                "task_id": "task-1",
+                "work_id": "work-1",
                 "options": (
                     {"id": "once", "label": "Approuver une fois"},
                     {"id": "deny", "label": "Refuser"},
@@ -535,8 +535,8 @@ def test_conversation_prompt_preserves_identity_role_and_fast_control_plane() ->
         agent,
         tool_advertisement=(
             "- `search`: `search_web`\n"
-            "- `galaris`: `process_start_conversation`, `task_run`\n\n"
-            + render_task_capability_context(
+            "- `galaris`: `process_start_conversation`, `work_run`\n\n"
+            + render_work_capability_context(
                 ({"code": "gitlab", "label": "GitLab"},),
             )
         ),
@@ -544,7 +544,7 @@ def test_conversation_prompt_preserves_identity_role_and_fast_control_plane() ->
             "## Business processes available to you\n"
             '- {"workflow_id": "daily-weather", "label": "Daily weather"}'
         ),
-        tool_names={"chat_choice_resolve", "process_respond", "task_run"},
+        tool_names={"chat_choice_resolve", "process_respond", "work_run"},
         has_prior_history=True,
         context=context,
         action_policy=_ACTION_POLICY,
@@ -573,16 +573,16 @@ def test_conversation_prompt_preserves_identity_role_and_fast_control_plane() ->
     assert "message history as one continuous thread" in prompt
     assert "Direct response" in prompt
     assert "Governed conversation effect" in prompt
-    assert "must not create a Task solely to perform them" in prompt
-    assert "Do not execute that Task work inside the foreground conversation" in prompt
+    assert "must not create a work item solely to perform them" in prompt
+    assert "Do not execute that work item work inside the foreground conversation" in prompt
     assert "`process_start_conversation`" in prompt
-    assert "`task_run`" in prompt
-    assert "Never wait for a Task or Process to finish" in prompt
-    assert prompt.count("has priority over creating or amending a Task") == 1
-    assert prompt.count("Never wait for a Task or Process to finish") == 1
-    assert "task=galaris://task/task-1 revision=3 state=WAITING amendable=true" in data["active_tasks_and_processes"]
-    assert "peer=Sophie question=Quels chiffres utiliser ?" in data["active_tasks_and_processes"]
-    assert "task=galaris://task/task-1" not in prompt
+    assert "`work_run`" in prompt
+    assert "Never wait for a work item or Process to finish" in prompt
+    assert prompt.count("has priority over creating or amending a Work") == 1
+    assert prompt.count("Never wait for a work item or Process to finish") == 1
+    assert "work=galaris://work/work-1 revision=3 state=WAITING amendable=true" in data["active_work_items_and_processes"]
+    assert "peer=Sophie question=Quels chiffres utiliser ?" in data["active_work_items_and_processes"]
+    assert "work=galaris://work/work-1" not in prompt
     assert user_prompt.count("</galaris_turn_context>") == 1
     assert data["active_goals"]["items"][0]["title"] == "Invented </galaris_turn_context> Goal"
     assert user_prompt.endswith(turn.objective)
@@ -611,16 +611,16 @@ def test_conversation_prompt_preserves_identity_role_and_fast_control_plane() ->
     assert "# Response variety" in prompt
     assert "Answer in one pass from a fresh angle" in prompt
     blocked = _system_prompt(turn, agent, tool_advertisement="", process_advertisement="",
-        tool_names={"task_run"}, action_policy=_ACTION_POLICY)
+        tool_names={"work_run"}, action_policy=_ACTION_POLICY)
     pending_rules = blocked.split("# Pending interactions\n\n", 1)[1].split("\n\n# ", 1)[0]
     assert "leave the interaction pending" in pending_rules
-    assert "Never create a new Task or Process to record a response" in pending_rules
+    assert "Never create a new work item or Process to record a response" in pending_rules
     assert "still awaits a recorded response" in pending_rules
     assert "process_respond" not in pending_rules
     assert "chat_choice_resolve" not in pending_rules
     without_admission = _system_prompt(turn, agent, tool_advertisement="", process_advertisement="",
         action_policy=_ACTION_POLICY)
-    assert "This turn cannot admit new background work or amend a Task" in without_admission
+    assert "This turn cannot admit new background work or amend a Work" in without_admission
     assert "**Act once admission is resolved:**" not in without_admission
 
     voice_prompt = _system_prompt(
@@ -650,7 +650,7 @@ def test_editor_conversation_prompt_directs_mounted_writes_to_the_foreground(sur
         objective="Finish the current draft", messages=(), editor_tool_surface=surface, force_response=force_response)
     prompt = _system_prompt(
         turn, SimpleNamespace(code="synthetic"), tool_advertisement="", process_advertisement="",
-        tool_names={"file_edit", "task_run"}, action_policy=_ACTION_POLICY,
+        tool_names={"file_edit", "work_run"}, action_policy=_ACTION_POLICY,
     )
     assert ("Editor conversation exception" in prompt) is allowed
 
@@ -660,7 +660,7 @@ def test_conversation_prompt_renders_all_selected_work_with_compact_details() ->
     for index in range(7):
         candidates.append(
             {
-                "task_id": f"task-{index}",
+                "work_id": f"work-{index}",
                 "revision": 1,
                 "label": f"Candidate {index}",
                 "objective": f"objective-{index}-" + ("x" * 900),
@@ -690,10 +690,10 @@ def test_conversation_prompt_renders_all_selected_work_with_compact_details() ->
         linked_work=tuple(candidates),
     )
 
-    prompt = _turn_data(_current_turn_prompt(turn, AgentRunContext()))["active_tasks_and_processes"]
+    prompt = _turn_data(_current_turn_prompt(turn, AgentRunContext()))["active_work_items_and_processes"]
 
-    assert "task=galaris://task/task-0" in prompt
-    assert "task=galaris://task/task-6" in prompt
+    assert "work=galaris://work/work-0" in prompt
+    assert "work=galaris://work/work-6" in prompt
     assert "older candidate(s) omitted" not in prompt
     assert prompt.count("resource: role=") == 10
     assert "working_set_truncated=true" in prompt
@@ -995,11 +995,11 @@ async def test_conversation_controller_uses_the_shared_runtime_without_token_set
     )
     context_request = captured["context_request"]
     assert context_request.conversation_round_id == turn.round_id
-    assert context_request.task_data["id"] == "current-remote-id"
-    assert context_request.task_data["message_id"] == "current-remote-id"
-    assert context_request.task_data["timestamp"] == 1_700_000_000
-    assert context_request.task_data["sender.id"] == "nicolas"
-    assert context_request.task_data["attachments"][0]["uri"] == attachment_uri
+    assert context_request.work_data["id"] == "current-remote-id"
+    assert context_request.work_data["message_id"] == "current-remote-id"
+    assert context_request.work_data["timestamp"] == 1_700_000_000
+    assert context_request.work_data["sender.id"] == "nicolas"
+    assert context_request.work_data["attachments"][0]["uri"] == attachment_uri
     assert attachment_uri in str(captured["runtime_prompt"])
     assert captured["runtime_current_messages"][0].attachments[0].uri == attachment_uri
     assert "Nicolas" in str(captured["runtime_prompt"])
@@ -1102,14 +1102,14 @@ async def test_conversation_executor_decides_whether_to_admit_work(
             self.calls += 1
             assert self.calls == 1
             if not admission_succeeds:
-                message = AIMessage(type="text", content="Voilà, j'ai lancé la tâche planifiée !")
+                message = AIMessage(type="text", content="Voilà, j'ai lancé le travail planifié !")
                 self.messages.append(message)
                 yield message
                 return
             tool = AIMessage(
                 type="tool",
-                tool_name="task_run",
-                content="Task created",
+                tool_name="work_run",
+                content="Work created",
                 tool_arguments={"objective": "Tour Eiffel"},
                 tool_result={"created": True},
                 execution_time=0.2,
@@ -1195,7 +1195,7 @@ async def test_conversation_executor_decides_whether_to_admit_work(
     assert outcome.execution_result.success is True
     assert "background_action_guard" not in outcome.execution_result.metadata
     if not admission_succeeds:
-        assert outcome.text == "Voilà, j'ai lancé la tâche planifiée !"
+        assert outcome.text == "Voilà, j'ai lancé le travail planifié !"
         assert all(event.type == "text" for event in progress_events)
         return
 
@@ -1408,8 +1408,8 @@ async def test_plan_directive_is_admitted_before_foreground_model(
     platform: str,
 ) -> None:
     round_id = uuid4()
-    task_id = uuid4()
-    admission = AsyncMock(return_value={"id": str(task_id), "created": True})
+    work_id = uuid4()
+    admission = AsyncMock(return_value={"id": str(work_id), "created": True})
     build_session = AsyncMock()
     dispatcher = AsyncMock()
     agent_get = AsyncMock()
@@ -1430,7 +1430,7 @@ async def test_plan_directive_is_admitted_before_foreground_model(
             "platform": platform,
             "room_id": "paris-room",
         },
-        admit_background_task=admission,
+        admit_background_work=admission,
     )
     monkeypatch.setattr(conversation_module, "get_db_session", fake_db_session)
     monkeypatch.setattr(conversation_module, "build_conversation_session", build_session)
@@ -1453,10 +1453,10 @@ async def test_plan_directive_is_admitted_before_foreground_model(
     assert outcome.execution_result is not None
     assert outcome.execution_result.metadata["deterministic_control"] is True
     assert outcome.execution_result.messages[0].tool_name == (
-        "task_run"
+        "work_run"
     )
     assert (
-        f"task=galaris://task/{task_id}"
+        f"work=galaris://work/{work_id}"
         in outcome.execution_result.messages[0].content
     )
 
@@ -1486,7 +1486,7 @@ async def test_new_post_interrupts_blocked_dispatcher_before_admission(monkeypat
     turn = ConversationTurn(room_id=uuid4(), round_id=uuid4(), agent_id=1,
         language="fr", objective="Prépare un rapport", messages=(),
         messaging_context={"connection_id": 7, "room_id": "room"},
-        admit_background_task=admission, should_interrupt=newer_input)
+        admit_background_work=admission, should_interrupt=newer_input)
     run = asyncio.create_task(HarnessConversationController().run(turn))
     try:
         await asyncio.wait_for(entered.wait(), 2)
@@ -1504,13 +1504,13 @@ async def test_new_post_interrupts_blocked_dispatcher_before_admission(monkeypat
 @pytest.mark.parametrize(
     ("objective", "expected_objective", "route", "effort", "approve"),
     [
-        ("Fais ça @standard @task", "Fais ça", None, "standard", False),
+        ("Fais ça @standard @work", "Fais ça", None, "standard", False),
         ("@plan Fais plutôt ceci @high @approve", "Fais plutôt ceci", "PLAN", "high", True),
-        ("Exécute @task directement @exec", "Exécute directement", "EXEC", None, False),
-        ("@task @unknown vas-y, fais-le", "@unknown vas-y, fais-le", None, None, False),
+        ("Exécute @work directement @exec", "Exécute directement", "EXEC", None, False),
+        ("@work @unknown vas-y, fais-le", "@unknown vas-y, fais-le", None, None, False),
     ],
 )
-async def test_direct_task_is_admitted_without_any_conversation_llm_call(
+async def test_direct_work_is_admitted_without_any_conversation_llm_call(
     monkeypatch: pytest.MonkeyPatch,
     objective: str,
     expected_objective: str,
@@ -1518,8 +1518,8 @@ async def test_direct_task_is_admitted_without_any_conversation_llm_call(
     effort: str | None,
     approve: bool,
 ) -> None:
-    task_id = uuid4()
-    admission = AsyncMock(return_value={"id": str(task_id), "created": True})
+    work_id = uuid4()
+    admission = AsyncMock(return_value={"id": str(work_id), "created": True})
     build_session = AsyncMock()
     dispatcher = AsyncMock()
     agent_get = AsyncMock()
@@ -1540,7 +1540,7 @@ async def test_direct_task_is_admitted_without_any_conversation_llm_call(
             "platform": "internal",
             "room_id": "direct-room",
         },
-        admit_background_task=admission,
+        admit_background_work=admission,
     )
     monkeypatch.setattr(conversation_module, "get_db_session", fake_db_session)
     monkeypatch.setattr(conversation_module, "build_conversation_session", build_session)
@@ -1566,11 +1566,11 @@ async def test_direct_task_is_admitted_without_any_conversation_llm_call(
 
 
 @pytest.mark.asyncio
-async def test_hidden_task_control_is_admitted_without_a_visible_tag(
+async def test_hidden_work_control_is_admitted_without_a_visible_tag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task_id = uuid4()
-    admission = AsyncMock(return_value={"id": str(task_id), "created": True})
+    work_id = uuid4()
+    admission = AsyncMock(return_value={"id": str(work_id), "created": True})
     build_session = AsyncMock()
     dispatcher = AsyncMock()
     agent_get = AsyncMock()
@@ -1591,8 +1591,8 @@ async def test_hidden_task_control_is_admitted_without_a_visible_tag(
             "platform": "internal",
             "room_id": "direct-room",
         },
-        direct_task_requested=True,
-        admit_background_task=admission,
+        direct_work_requested=True,
+        admit_background_work=admission,
     )
     monkeypatch.setattr(conversation_module, "get_db_session", fake_db_session)
     monkeypatch.setattr(conversation_module, "build_conversation_session", build_session)

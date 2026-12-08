@@ -31,8 +31,8 @@ class FailureEvent(BaseModel):
     attempt_number: int | None = Field(default=None, ge=1)
     retry_limit: int | None = Field(default=None, ge=0)
     will_retry: bool | None = None
-    task_id: UUID | None = None
-    task_attempt_id: UUID | None = None
+    work_id: UUID | None = None
+    work_attempt_id: UUID | None = None
     llm_call_id: UUID | None = None
     conversation_round_id: UUID | None = None
     process_run_id: UUID | None = None

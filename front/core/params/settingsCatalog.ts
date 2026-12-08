@@ -517,91 +517,91 @@ export const voiceFields: SettingField[] = [
     { name: 'VOICE_AUTO_ANSWER_DISCOVERY_INTERVAL', labelKey: 'configuration.fields.autoAnswerDiscovery', input: 'number', min: 5, step: 1, advanced: true },
 ]
 
-export const taskSchedulerFields: SettingField[] = [
+export const workSchedulerFields: SettingField[] = [
     ...[
-        ['TASK_SCHEDULER_FAIRNESS_SECONDS', 'fairnessSeconds'],
-        ['TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER', 'userConcurrency'],
+        ['WORK_SCHEDULER_FAIRNESS_SECONDS', 'fairnessSeconds'],
+        ['WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER', 'userConcurrency'],
     ].map(([name, key]) => ({
         name,
-        labelKey: `taskSettings.fields.${key}`,
-        descriptionKey: `taskSettings.fields.${key}Hint`,
+        labelKey: `workSettings.fields.${key}`,
+        descriptionKey: `workSettings.fields.${key}Hint`,
         input: 'integer' as const,
         min: 0,
         advanced: true,
     })),
     {
-        name: 'TASK_SCHEDULER_MAX_CONCURRENCY',
-        labelKey: 'taskSettings.fields.concurrency',
-        descriptionKey: 'taskSettings.fields.concurrencyHint',
+        name: 'WORK_SCHEDULER_MAX_CONCURRENCY',
+        labelKey: 'workSettings.fields.concurrency',
+        descriptionKey: 'workSettings.fields.concurrencyHint',
         input: 'integer',
         min: 1,
         max: 10,
     },
     {
-        name: 'TASK_SCHEDULER_LEASE_SECONDS',
-        labelKey: 'taskSettings.fields.lease',
-        descriptionKey: 'taskSettings.fields.leaseHint',
+        name: 'WORK_SCHEDULER_LEASE_SECONDS',
+        labelKey: 'workSettings.fields.lease',
+        descriptionKey: 'workSettings.fields.leaseHint',
         input: 'integer',
         min: 30,
         max: 3600,
     },
     {
-        name: 'TASK_ACTION_TIMEOUT_SECONDS',
-        labelKey: 'taskSettings.fields.actionTimeout',
-        descriptionKey: 'taskSettings.fields.actionTimeoutHint',
+        name: 'WORK_ACTION_TIMEOUT_SECONDS',
+        labelKey: 'workSettings.fields.actionTimeout',
+        descriptionKey: 'workSettings.fields.actionTimeoutHint',
         input: 'integer',
         min: 30,
         max: 86400,
     },
     {
         name: 'LLM_CALL_TIMEOUT_MINUTES',
-        labelKey: 'taskSettings.fields.llmCallTimeout',
-        descriptionKey: 'taskSettings.fields.llmCallTimeoutHint',
+        labelKey: 'workSettings.fields.llmCallTimeout',
+        descriptionKey: 'workSettings.fields.llmCallTimeoutHint',
         input: 'integer',
         min: 1,
         max: 1440,
     },
 ]
 
-export const taskRetryFields: SettingField[] = [
+export const workRetryFields: SettingField[] = [
     {
-        name: 'TASK_ACTION_MAX_ATTEMPTS',
-        labelKey: 'taskSettings.fields.actionAttempts',
-        descriptionKey: 'taskSettings.fields.actionAttemptsHint',
+        name: 'WORK_ACTION_MAX_ATTEMPTS',
+        labelKey: 'workSettings.fields.actionAttempts',
+        descriptionKey: 'workSettings.fields.actionAttemptsHint',
         input: 'integer',
         min: 1,
         max: 20,
     },
     {
-        name: 'TASK_ACTION_RETRY_BASE_SECONDS',
-        labelKey: 'taskSettings.fields.actionRetryBase',
-        descriptionKey: 'taskSettings.fields.actionRetryBaseHint',
+        name: 'WORK_ACTION_RETRY_BASE_SECONDS',
+        labelKey: 'workSettings.fields.actionRetryBase',
+        descriptionKey: 'workSettings.fields.actionRetryBaseHint',
         input: 'number',
         min: 0.1,
         max: 300,
         step: 0.1,
     },
     {
-        name: 'TASK_NETWORK_MAX_ATTEMPTS',
-        labelKey: 'taskSettings.fields.networkAttempts',
-        descriptionKey: 'taskSettings.fields.networkAttemptsHint',
+        name: 'WORK_NETWORK_MAX_ATTEMPTS',
+        labelKey: 'workSettings.fields.networkAttempts',
+        descriptionKey: 'workSettings.fields.networkAttemptsHint',
         input: 'integer',
         min: 2,
         max: 30,
     },
     {
-        name: 'TASK_NETWORK_RETRY_BASE_SECONDS',
-        labelKey: 'taskSettings.fields.networkRetryBase',
-        descriptionKey: 'taskSettings.fields.networkRetryBaseHint',
+        name: 'WORK_NETWORK_RETRY_BASE_SECONDS',
+        labelKey: 'workSettings.fields.networkRetryBase',
+        descriptionKey: 'workSettings.fields.networkRetryBaseHint',
         input: 'number',
         min: 1,
         max: 600,
         step: 1,
     },
     {
-        name: 'TASK_NETWORK_RETRY_MAX_SECONDS',
-        labelKey: 'taskSettings.fields.networkRetryMax',
-        descriptionKey: 'taskSettings.fields.networkRetryMaxHint',
+        name: 'WORK_NETWORK_RETRY_MAX_SECONDS',
+        labelKey: 'workSettings.fields.networkRetryMax',
+        descriptionKey: 'workSettings.fields.networkRetryMaxHint',
         input: 'number',
         min: 10,
         max: 3600,
@@ -609,34 +609,34 @@ export const taskRetryFields: SettingField[] = [
     },
 ]
 
-export const taskCreationFields: SettingField[] = [
+export const workCreationFields: SettingField[] = [
     {
-        name: 'ai.task-objective-system-prompt',
-        labelKey: 'taskSettings.fields.taskObjectiveSystemPrompt',
-        descriptionKey: 'taskSettings.fields.taskObjectiveSystemPromptHint',
+        name: 'ai.work-objective-system-prompt',
+        labelKey: 'workSettings.fields.workObjectiveSystemPrompt',
+        descriptionKey: 'workSettings.fields.workObjectiveSystemPromptHint',
         input: 'prompt',
         advanced: true,
     },
 ]
 
-export const taskBudgetFields: SettingField[] = [
+export const workBudgetFields: SettingField[] = [
     {
-        name: 'TASK_BUDGET_SHARE_GOAL',
-        labelKey: 'taskSettings.fields.shareGoal',
-        descriptionKey: 'taskSettings.fields.shareGoalHint',
+        name: 'WORK_BUDGET_SHARE_GOAL',
+        labelKey: 'workSettings.fields.shareGoal',
+        descriptionKey: 'workSettings.fields.shareGoalHint',
         input: 'boolean',
         advanced: true,
     },
     ...[
-        ['TASK_ROOT_MAX_TOKENS', 'rootTokens', 'integer'],
-        ['TASK_ROOT_MAX_COST', 'rootCost', 'number'],
-        ['TASK_ROOT_MAX_SECONDS', 'rootSeconds', 'integer'],
-        ['TASK_ROOT_RESERVE_TOKENS', 'reserveTokens', 'integer'],
-        ['TASK_ROOT_RESERVE_COST', 'reserveCost', 'number'],
+        ['WORK_ROOT_MAX_TOKENS', 'rootTokens', 'integer'],
+        ['WORK_ROOT_MAX_COST', 'rootCost', 'number'],
+        ['WORK_ROOT_MAX_SECONDS', 'rootSeconds', 'integer'],
+        ['WORK_ROOT_RESERVE_TOKENS', 'reserveTokens', 'integer'],
+        ['WORK_ROOT_RESERVE_COST', 'reserveCost', 'number'],
     ].map(([name, key, input]) => ({
         name,
-        labelKey: `taskSettings.fields.${key}`,
-        descriptionKey: `taskSettings.fields.${key}Hint`,
+        labelKey: `workSettings.fields.${key}`,
+        descriptionKey: `workSettings.fields.${key}Hint`,
         input: input as 'integer' | 'number',
         min: name.includes('RESERVE') ? 0.01 : 0,
         advanced: true,
@@ -648,24 +648,24 @@ export const traceRetentionFields: SettingField[] = [
     ['LLM_TRACE_RETENTION_DAYS', 'llmRetention'],
 ].map(([name, key]) => ({
     name,
-    labelKey: `taskSettings.fields.${key}`,
-    descriptionKey: `taskSettings.fields.${key}Hint`,
+    labelKey: `workSettings.fields.${key}`,
+    descriptionKey: `workSettings.fields.${key}Hint`,
     input: 'integer',
     min: 0,
 }))
 
-export const taskCollaborationFields: SettingField[] = [
+export const workCollaborationFields: SettingField[] = [
     {
-        name: 'TASK_ASK_AGENT_TIMEOUT_SECONDS',
-        labelKey: 'taskSettings.fields.askTimeout',
-        descriptionKey: 'taskSettings.fields.askTimeoutHint',
+        name: 'WORK_ASK_AGENT_TIMEOUT_SECONDS',
+        labelKey: 'workSettings.fields.askTimeout',
+        descriptionKey: 'workSettings.fields.askTimeoutHint',
         input: 'integer',
         min: 60,
     },
     {
-        name: 'TASK_ASK_AGENT_MAX_ROUNDS',
-        labelKey: 'taskSettings.fields.askRounds',
-        descriptionKey: 'taskSettings.fields.askRoundsHint',
+        name: 'WORK_ASK_AGENT_MAX_ROUNDS',
+        labelKey: 'workSettings.fields.askRounds',
+        descriptionKey: 'workSettings.fields.askRoundsHint',
         input: 'integer',
         min: 1,
         max: 50,

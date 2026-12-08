@@ -21,10 +21,10 @@ test('page subscriptions stop on navigation while global message notifications r
   const consumers = [
     { path: '/goal', event: 'goal.update' },
     { path: '/documents', event: 'document.invalidate' },
-    { path: '/task', tab: 'Tâches', event: 'task.update' },
-    { path: '/task', tab: 'Activité LLM', event: 'llm_call.update' },
-    { path: '/task', tab: 'Processus', event: 'process_run.update' },
-    { path: '/task', tab: 'Appels téléphoniques', event: 'voice_conversation.update' },
+    { path: '/work', tab: 'Travaux', event: 'work.update' },
+    { path: '/work', tab: 'Activité LLM', event: 'llm_call.update' },
+    { path: '/work', tab: 'Processus', event: 'process_run.update' },
+    { path: '/work', tab: 'Appels téléphoniques', event: 'voice_conversation.update' },
   ]
   for (const { path, tab, event } of consumers) {
     for (let visit = 0; visit < 2; visit++) {

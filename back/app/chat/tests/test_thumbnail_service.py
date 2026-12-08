@@ -52,7 +52,7 @@ async def test_private_thumbnail_generation_uses_its_own_database_context(
 
 
 @pytest.mark.asyncio
-async def test_private_thumbnail_task_does_not_inherit_request_context(
+async def test_private_thumbnail_work_does_not_inherit_request_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     marker: ContextVar[str] = ContextVar("thumbnail_test_marker", default="detached")
@@ -62,13 +62,13 @@ async def test_private_thumbnail_task_does_not_inherit_request_context(
         nonlocal observed
         observed = marker.get()
 
-    thumbnail_service._tasks.clear()  # pyright: ignore[reportPrivateUsage]
+    thumbnail_service._work_items.clear()  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(thumbnail_service, "_generate_html_thumbnail", generate)
     token = marker.set("request")
     try:
         thumbnail_service.schedule_html_thumbnail(agent_id=7, uri="console://page.html")
-        tasks = tuple(thumbnail_service._tasks.values())  # pyright: ignore[reportPrivateUsage]
-        await asyncio.gather(*tasks)
+        work_items = tuple(thumbnail_service._work_items.values())  # pyright: ignore[reportPrivateUsage]
+        await asyncio.gather(*work_items)
     finally:
         marker.reset(token)
 

@@ -28,7 +28,7 @@ from .resource_uri import ResourceUri, ResourceUriError, ResourceRevisionConflic
 GalarisResourceKind = Literal[
     "contact",
     "code",
-    "task",
+    "work",
     "voice",
     "text",
     "goal",
@@ -42,7 +42,7 @@ GalarisResourceKind = Literal[
 _KINDS: tuple[GalarisResourceKind, ...] = (
     "contact",
     "code",
-    "task",
+    "work",
     "voice",
     "text",
     "goal",
@@ -134,7 +134,7 @@ def _route(reference: ResourceUri) -> _Route:
         raise PermissionError("Official Galaris documentation is read-only; use documentation_search or file_read.")
     if raw_kind not in _KINDS:
         raise ResourceUriError(
-            "galaris:// supports contact, code, task, voice, text, goal, goal_cycle, agent, process, calendar, topic, and skill."
+            "galaris:// supports contact, code, work, voice, text, goal, goal_cycle, agent, process, calendar, topic, and skill."
         )
     kind = raw_kind
     if len(segments) == 1 and reference.is_collection:
@@ -202,8 +202,8 @@ def _item_name(kind: GalarisResourceKind, payload: dict[str, Any]) -> str:
         )
         or "resource"
     )
-    if kind in {"task", "code", "calendar"}:
-        return str(payload.get("label") or f"Task {identifier}")
+    if kind in {"work", "code", "calendar"}:
+        return str(payload.get("label") or f"Work {identifier}")
     if kind == "text" or kind == "voice":
         round_payload = payload.get("round")
         room_payload = payload.get("room")
@@ -275,14 +275,14 @@ def _descriptor(
             "agent_id",
             "requester_agent_id",
             "goal_id",
-            "task_id",
+            "work_id",
             "service_code",
             "native_code",
         )
         if payload.get(key) is not None
     }
     metadata["label"] = label
-    if kind in {"task", "text", "voice"}:
+    if kind in {"work", "text", "voice"}:
         round_payload = payload.get("round")
         source = cast(dict[str, Any], round_payload) if isinstance(round_payload, dict) else payload
         if isinstance(source.get("created_at"), str):
@@ -307,7 +307,7 @@ def _descriptor(
 def _collection_descriptor(kind: GalarisResourceKind) -> ResourceDescriptor:
     labels = {
         "contact": "Contacts",
-        "task": "Tasks",
+        "work": "Work",
         "voice": "Voice conversations",
         "text": "Text conversations",
         "goal": "Goals",
@@ -407,11 +407,11 @@ async def _read_payload(
     if kind == "agent":
         from app.agent import read_agent_resource
         return await read_agent_resource(int(str(identifier)), actor_agent_id=ctx.agent_id)
-    if kind == "task":
-        from app.task import read_task_resource
+    if kind == "work":
+        from app.work import read_work_resource
 
         assert isinstance(identifier, UUID)
-        return await read_task_resource(identifier, actor_agent_id=ctx.agent_id,
+        return await read_work_resource(identifier, actor_agent_id=ctx.agent_id,
             allow_delegation=not ctx.browser_navigation)
     if kind == "text" or kind == "voice":
         from app.conversation import read_conversation_round_resource
@@ -464,10 +464,10 @@ async def _list_payloads(
     if kind == "agent":
         from app.agent import list_agent_resources
         return await list_agent_resources(actor_agent_id=ctx.agent_id, query=query, offset=offset, limit=limit)
-    if kind == "task":
-        from app.task import list_task_resources
+    if kind == "work":
+        from app.work import list_work_resources
 
-        return await list_task_resources(
+        return await list_work_resources(
             actor_agent_id=ctx.agent_id,
             allow_delegation=not ctx.browser_navigation,
             query=query,

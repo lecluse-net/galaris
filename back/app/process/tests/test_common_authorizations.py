@@ -16,8 +16,8 @@ from app.process import process_service as service
 from app.process.engine import ProcessEngineError
 from app.process.models import ProcessDefinition, ProcessRun, ProcessStartJob
 from app.process.schemas import EngineRunSnapshot, EngineStartResult, ProcessCallbackEvent
-from app.task import task_service
-from app.task.models import Task, TaskStatus
+from app.work import work_service
+from app.work.models import Work, WorkStatus
 from app.services import ServiceModel, build_agent_galaris_fastmcp
 from app.services.authorization import AuthorizationClosed, answer_action
 from app.services.authorization_models import ActionAuthorization
@@ -43,14 +43,14 @@ async def governed_process(committed_database, monkeypatch):
         await db.flush()
         tool = await db.scalar(select(ServiceModel).where(ServiceModel.code == "process"))
         connection = Connection(agent_id=agent.id, service_id=tool.id, active=True)
-        task = Task(agent_id=agent.id, label="Synthetic workflow", status=TaskStatus.EXEC,
+        work = Work(agent_id=agent.id, label="Synthetic workflow", status=WorkStatus.EXEC,
                     objective="<p>Prepare the approved result.</p>")
         definition = ProcessDefinition(agent_id=agent.id, service_id=remote.id,
                                        engine_process_id="approved-workflow", label="Approved workflow")
-        db.add_all([connection, task, definition])
+        db.add_all([connection, work, definition])
         await db.flush()
         fixture = SimpleNamespace(agent_id=agent.id, connection_id=connection.id,
-                                  task_id=task.id, definition_id=definition.id)
+                                  work_id=work.id, definition_id=definition.id)
     engine = SimpleNamespace(
         start_timeout_seconds=5, refresh_timeout_seconds=5,
         prepare_input=AsyncMock(side_effect=lambda _agent, _workflow, payload: payload),
@@ -60,7 +60,7 @@ async def governed_process(committed_database, monkeypatch):
     monkeypatch.setitem(service.registry._engines, code, engine)
     async with get_db_session():
         fixture.server = await build_agent_galaris_fastmcp(fixture.agent_id,
-            allowed_tool_names={"process_start"}, task_id=fixture.task_id)
+            allowed_tool_names={"process_start"}, work_id=fixture.work_id)
     fixture.engine = engine
     return fixture
 
@@ -94,10 +94,10 @@ async def test_process_worker_revalidates_and_consumes_exact_mcp_agreement(gover
             elif scenario == "revoked_connection":
                 (await db.get(Connection, fixture.connection_id)).active = False
             elif scenario == "paused":
-                task_service.suspend(await db.get(Task, fixture.task_id), task_service.PAUSE_USER)
+                work_service.suspend(await db.get(Work, fixture.work_id), work_service.PAUSE_USER)
             else:
-                # A durable continuation remains authorized after its launching Task finishes.
-                (await db.get(Task, fixture.task_id)).status = TaskStatus.SUCCESS
+                # A durable continuation remains authorized after its launching Work finishes.
+                (await db.get(Work, fixture.work_id)).status = WorkStatus.SUCCESS
         if scenario == "lost_response":
             fixture.engine.start_run.side_effect = TimeoutError("Accepted start reply lost")
         elif scenario == "buffered":
@@ -111,7 +111,7 @@ async def test_process_worker_revalidates_and_consumes_exact_mcp_agreement(gover
                 job = await db.scalar(select(ProcessStartJob).where(ProcessStartJob.run_id == run_id))
                 assert row.status == "executing" and row.dispatch_claimed_at is None
                 assert job.attempts == 0 and job.locked_at is None
-                task_service.release(await db.get(Task, fixture.task_id), task_service.PAUSE_USER)
+                work_service.release(await db.get(Work, fixture.work_id), work_service.PAUSE_USER)
                 job.available_at = datetime.now(timezone.utc)
             async with get_db_session():
                 assert await service.process_start_jobs(batch_size=1) == 1
@@ -128,12 +128,12 @@ async def test_process_worker_revalidates_and_consumes_exact_mcp_agreement(gover
                     output={"receipt": "durable"}))
             else:
                 assert run.status == "running" and row.status == "completed"
-                task = await db.get(Task, fixture.task_id)
-                task_service.suspend(task, task_service.PAUSE_USER)
+                work = await db.get(Work, fixture.work_id)
+                work_service.suspend(work, work_service.PAUSE_USER)
                 await db.commit()
                 assert (await service.refresh_run(run_id)).status == "running"
                 fixture.engine.get_run.assert_not_awaited()
-                task_service.release(task, task_service.PAUSE_USER)
+                work_service.release(work, work_service.PAUSE_USER)
                 await db.commit()
                 assert (await service.refresh_run(run_id)).status == "success"
             await db.refresh(row)

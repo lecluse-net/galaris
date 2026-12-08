@@ -39,7 +39,7 @@ def test_ordinary_reads_and_creation_preserve_autonomy_without_publication_grant
     ("galaris://skill/personnal/32/procedure/SKILL.md", False),
     ("galaris://skill/personnal/", False),
     ("galaris://skill/procedure/SKILL.md", False),
-    ("galaris://task/new", False),
+    ("galaris://work/new", False),
     ("synthetic://external/procedure/SKILL.md", False),
 ])
 def test_personal_creation_uses_server_identity_and_preserves_other_namespaces(actor, target, private):
@@ -83,7 +83,7 @@ def test_run_attachment_creation_requires_its_exact_sourced_parent(grant):
 
 def test_scope_amendment_keeps_requirements_and_only_adds_sourced_grants():
     scope = admitted_scope(uuid4(), "<p>Prepare the report.</p>")
-    amended = amend_scope(scope, "<p>Send to synthetic://requested</p>", "galaris://task/amendment/verified")
+    amended = amend_scope(scope, "<p>Send to synthetic://requested</p>", "galaris://work/amendment/verified")
     assert amended.revision == scope.revision + 1
     assert amended.requirements[0] == scope.requirements[0]
     assert amended.grants[0].source_reference == amended.requirements[1].source_reference
@@ -105,7 +105,7 @@ def test_owner_assigned_selection_preserves_abstract_requests_but_not_explicit_t
 
 @pytest.mark.parametrize("defect", ["omitted", "unknown", "unsourced", "nested_omission"])
 def test_plan_validator_rejects_semantic_drift(defect):
-    scope = amend_scope(admitted_scope(uuid4(), "<p>Write report.</p>"), "<p>Also summarize it.</p>", "galaris://task/amendment/1")
+    scope = amend_scope(admitted_scope(uuid4(), "<p>Write report.</p>"), "<p>Also summarize it.</p>", "galaris://work/amendment/1")
     keys = [requirement.key for requirement in scope.requirements]
     valid = PlanStep(objective="<p>Write and summarize.</p>", label="Report", requirement_ids=keys)
     validate_plan_scope(scope, [valid])

@@ -62,7 +62,7 @@ async def console_exec(
     execution = current_tool_execution()
     if execution is not None:
         return _result(await _resource(ctx).execution.exec_operation(
-            command, operation_id=execution.operation_id, task_id=ctx.task_id,
+            command, operation_id=execution.operation_id, work_id=ctx.work_id,
             cwd=cwd, timeout_s=timeout_s,
         ))
     return _result(
@@ -88,7 +88,7 @@ async def console_start(
     execution = current_tool_execution()
     return _result(
         await _resource(ctx).execution.start(
-            command, cwd=cwd, task_id=ctx.task_id,
+            command, cwd=cwd, work_id=ctx.work_id,
             operation_id=execution.operation_id if execution is not None else None,
         )
     )

@@ -2,42 +2,97 @@ import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
 const subscription = {
   key: 'openai-codex', code: 'openai-codex', display_name: 'ChatGPT subscription', provider_type: 'openai_compatible', auth_type: 'oauth_device',
-  default_base_url: 'https://example.invalid', is_custom: false, configuration_fields: [], connection: { user_id: 1, is_active: false, oauth_connected: false },
+  default_base_url: 'https://example.invalid', is_custom: false, configuration_fields: [], connection: { id: 11, user_id: 1, is_active: false, oauth_connected: false },
+  chatgpt_connections: [
+    { provider_id: 11, user_id: 1, label: 'Alice', status: 'not_connected' },
+    { provider_id: 12, user_id: 2, label: 'Bob', status: 'connected' },
+  ],
 }
 
 for (const locale of ['en', 'fr']) {
-test(`subscription owner acknowledgement gates saving, survives reload and resets for a new owner (${locale})`, async ({ page }) => {
+test(`ChatGPT consent gates saving and reopens for the signed-in owner (${locale})`, async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 1100 })
-  await mount(page, 'app/llm/components/ProviderConfigPanel.vue', { locale, props: { item: subscription, detail: null, users: [{ id: 1, label: 'Alice' }, { id: 2, label: 'Bob' }], activeUserCount: 2 }, privileges: ['LLM_PROVIDER_EDIT'] })
+  await mount(page, 'app/llm/components/ProviderConfigPanel.vue', { locale, props: { item: subscription, detail: null, users: [{ id: 1, label: 'Alice' }], activeUserCount: 2 }, privileges: ['LLM_PROVIDER_EDIT'] })
   const save = page.getByRole('button', { name: /^(save|enregistrer)$/i })
+  const cards = page.getByRole('region', { name: /ChatGPT connections|Connexions ChatGPT/ })
+  const alice = cards.getByRole('article', { name: 'Alice' })
+  const bob = cards.getByRole('article', { name: 'Bob' })
+  await expect(bob.getByText(/^(Connected|Connecté)$/)).toBeVisible()
+  await expect(bob.getByRole('button', { name: /^(Reconnect account|Reconnecter le compte)$/ })).toBeVisible()
+  await expect(bob.getByRole('button', { name: /^(Delete|Supprimer)$/ })).toBeVisible()
+  const connect = alice.getByRole('button', { name: /^(Connect account|Connecter le compte)$/ })
+  await expect(connect).toBeDisabled()
   await expect(save).toBeDisabled()
   const ack = page.getByRole('checkbox')
   await ack.check()
+  await expect(connect).toBeEnabled()
+  await connect.click()
+  await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'connect-oauth').at(-1)?.value))
+    .toMatchObject({ user_id: 1, subscription_acknowledged: true })
   await expect(save).toBeEnabled()
   await save.click()
   await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'save').at(-1)?.value)).toMatchObject({ user_id: 1, subscription_acknowledged: true, is_active: false })
-  await page.evaluate(() => window.testApp.setProps({ detail: { user_id: 1, is_active: false, subscription_acknowledged: true } }))
+  await page.evaluate(() => window.testApp.setProps({ detail: { id: 11, user_id: 1, is_active: false, subscription_acknowledged: true } }))
   await expect(ack).toBeChecked()
   // Reopening starts a fresh form and must restore the persisted value.
-  await mount(page, 'app/llm/components/ProviderConfigPanel.vue', { locale, props: { item: subscription, detail: { user_id: 1, is_active: false, subscription_acknowledged: true }, users: [{ id: 1, label: 'Alice' }, { id: 2, label: 'Bob' }], activeUserCount: 2 }, privileges: ['LLM_PROVIDER_EDIT'] })
+  await mount(page, 'app/llm/components/ProviderConfigPanel.vue', { locale, props: { item: subscription, detail: { id: 11, user_id: 1, is_active: false, subscription_acknowledged: true }, users: [{ id: 1, label: 'Alice' }], activeUserCount: 2 }, privileges: ['LLM_PROVIDER_EDIT'] })
   await expect(ack).toBeChecked()
   await ack.uncheck()
-  await page.evaluate(() => window.testApp.setProps({ detail: { user_id: 1, is_active: false, subscription_acknowledged: true } }))
+  await page.evaluate(() => window.testApp.setProps({ detail: { id: 11, user_id: 1, is_active: false, subscription_acknowledged: true } }))
   await expect(ack).not.toBeChecked()
   await expect(save).toBeDisabled()
   await ack.check()
   await expect(save).toBeEnabled()
-  await page.getByRole('combobox').click()
-  await page.getByRole('option', { name: 'Bob', exact: true }).click()
-  await expect(ack).not.toBeChecked()
-  await expect(save).toBeDisabled()
-  const terms = page.locator('a[href="https://openai.com/policies/terms-of-use/"]')
+  await expect(alice).toBeVisible()
+  const terms = page.locator('a[href="https://openai.com/policies/sign-in-with-chatgpt-terms/"]')
   await expect(terms).toBeVisible()
   await expect(terms).toHaveAttribute('rel', 'noopener noreferrer')
   await setPrivileges(page, [])
-  await expect(ack).toBeDisabled()
+  await expect(connect).toHaveCount(0)
+  await expect(bob.getByRole('button')).toHaveCount(0)
 })
 }
+
+test('a regular user connects and disconnects their ChatGPT account from their profile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const provider = { id: 9, is_active: true, subscription_acknowledged: true, oauth_connected: false }
+  let connection = null
+  await page.route('**/api/llm/me/chatgpt', route => {
+    if (route.request().method() === 'PUT') {
+      expect(route.request().postDataJSON()).toEqual({ subscription_acknowledged: true })
+      connection = provider
+    }
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(connection) })
+  })
+  await jsonRoute(page, '**/api/llm-providers/9/oauth/device', {
+    verification_uri: 'https://oauth.example.invalid', user_code: 'TEST-CODE',
+    device_auth_id: 'synthetic-device', interval: 1, expires_in: 60,
+  })
+  await page.route('**/api/llm-providers/9/oauth/device/poll', route => {
+    expect(route.request().postDataJSON()).toEqual({ device_auth_id: 'synthetic-device', user_code: 'TEST-CODE' })
+    connection = { ...provider, oauth_connected: true }
+    return route.fulfill({ json: { status: 'connected', oauth_connected: true } })
+  })
+  await page.route('**/api/llm-providers/9/oauth', route => {
+    expect(route.request().method()).toBe('DELETE')
+    connection = provider
+    return route.fulfill({ status: 204 })
+  })
+  const open = () => mount(page, 'app/llm/components/PersonalChatGptConnection.vue', { privileges: [] })
+  await open()
+  const connect = page.getByRole('button', { name: 'Connect account', exact: true })
+  await expect(connect).toBeDisabled()
+  await page.getByRole('checkbox').check()
+  await connect.click()
+  await expect(page.getByText('TEST-CODE', { exact: true })).toBeVisible()
+  const disconnect = page.getByRole('button', { name: 'Disconnect account', exact: true })
+  await expect(disconnect).toBeVisible()
+  await open()
+  await disconnect.click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect account', exact: true }).click()
+  await expect(connect).toBeVisible()
+  await expect(disconnect).toHaveCount(0)
+})
 
 test('Harness Manager diagnostics display failures, recover on retry and keep both installation guides', async ({ page }) => {
   await jsonRoute(page, '**/api/harness-manager/release', { version: '1.1.0', update_url: 'https://galaris.test/api/harness-manager/updates', sha256: 'test', size: 100 })

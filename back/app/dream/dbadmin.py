@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connection import Connection
 from app.messenger import Interaction, Message, MessengerUser
-from app.task import Task
+from app.work import Work
 from app.topic import Topic, TopicClassification
 from core.dbadmin import DbAdminReconciler, DbAdminRegistry
 
@@ -45,14 +45,14 @@ async def _reconcile_topic_assignments(session: AsyncSession) -> None:
                 DreamReceipt.prepared_payload,
             ).where(
                 DreamReceipt.mechanism_key.in_(
-                    ("topic.classify_message", "topic.classify_task")
+                    ("topic.classify_message", "topic.classify_work")
                 ),
                 replayable_topic_application(),
             )
         )
     ).all()
     message_ids: dict[UUID, list[UUID]] = defaultdict(list)
-    task_ids: dict[UUID, list[UUID]] = defaultdict(list)
+    work_ids: dict[UUID, list[UUID]] = defaultdict(list)
     for subject_kind, raw_subject_id, payload in rows:
         topic_id = _checkpoint_topic_id(payload)
         if topic_id is None:
@@ -63,10 +63,10 @@ async def _reconcile_topic_assignments(session: AsyncSession) -> None:
             continue
         if subject_kind == "message":
             message_ids[topic_id].append(subject_id)
-        elif subject_kind == "task":
-            task_ids[topic_id].append(subject_id)
+        elif subject_kind == "work":
+            work_ids[topic_id].append(subject_id)
 
-    candidate_topic_ids = set(message_ids) | set(task_ids)
+    candidate_topic_ids = set(message_ids) | set(work_ids)
     if not candidate_topic_ids:
         return
     active_topic_ids = set(
@@ -80,7 +80,7 @@ async def _reconcile_topic_assignments(session: AsyncSession) -> None:
         ).all()
     )
     restored_messages = 0
-    restored_tasks = 0
+    restored_work_items = 0
     for topic_id in sorted(active_topic_ids, key=str):
         target_message_ids = message_ids.get(topic_id, [])
         if target_message_ids:
@@ -95,23 +95,23 @@ async def _reconcile_topic_assignments(session: AsyncSession) -> None:
                 .returning(Message.id)
             )
             restored_messages += len(restored_message_ids.all())
-        target_task_ids = task_ids.get(topic_id, [])
-        if target_task_ids:
-            restored_task_ids = await session.scalars(
-                update(Task)
+        target_work_ids = work_ids.get(topic_id, [])
+        if target_work_ids:
+            restored_work_ids = await session.scalars(
+                update(Work)
                 .where(
-                    Task.id.in_(target_task_ids),
-                    Task.topic_id.is_(None),
-                    Task.deleted_at.is_(None),
+                    Work.id.in_(target_work_ids),
+                    Work.topic_id.is_(None),
+                    Work.deleted_at.is_(None),
                 )
                 .values(topic_id=topic_id)
-                .returning(Task.id)
+                .returning(Work.id)
             )
-            restored_tasks += len(restored_task_ids.all())
+            restored_work_items += len(restored_work_ids.all())
     logger.info(
-        "Dream Topic assignment reconciliation: messages={} tasks={}",
+        "Dream Topic assignment reconciliation: messages={} work_items={}",
         restored_messages,
-        restored_tasks,
+        restored_work_items,
     )
 
 
@@ -119,7 +119,7 @@ async def _reconcile_topic_approval_recipients(session: AsyncSession) -> None:
     """Repair the recipient projection of pending message-based Topic approvals.
 
     The source message and its exact Tool/connection/room must prove the identity.
-    Captured decisions and approvals for Tasks or other domains remain untouched.
+    Captured decisions and approvals for WorkItems or other domains remain untouched.
     """
 
     repaired = await session.scalars(
@@ -153,7 +153,7 @@ async def _reconcile_topic_approval_recipients(session: AsyncSession) -> None:
 
 async def _retire_skill_learning_receipts(session: AsyncSession) -> None:
     await session.execute(update(DreamReceipt).where(
-        DreamReceipt.mechanism_key == "skill.learn_task_outcome",
+        DreamReceipt.mechanism_key == "skill.learn_work_outcome",
         DreamReceipt.status.in_(("running", "retry")),
     ).values(
         status="error", lease_token=None, lease_owner=None, lease_expires_at=None,

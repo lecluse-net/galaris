@@ -20,29 +20,29 @@ from app.agent.models import Agent, Title
 from app.agent.contracts import AIMessage, AIResult, WorkingResource, WorkingSet
 from app.connection.models import Connection
 from app.conversation import service as conversation_service
-from app.conversation import task_projection
+from app.conversation import work_link_projection
 from app.conversation import work_projection
 from app.conversation.contracts import ConversationOutcome
 from app.conversation.document_metadata import ConversationDocumentMetadata
-from app.conversation.task_objective import PreparedTaskFields
+from app.conversation.work_objective import PreparedWorkFields
 from app.conversation.models import (
     ConversationProcessLink,
     ConversationRound,
     ConversationRoundAttempt,
     ConversationRoundMessage,
-    ConversationTaskLink,
+    ConversationWorkLink,
 )
 from app.conversation.service import (
     admit_message,
     build_turn,
     claim_next_process_notification,
-    claim_next_task_notification,
+    claim_next_work_notification,
     claim_next_round,
     claim_next_round_notification,
     complete_round,
     deliver_process_notification,
     deliver_round_notification,
-    deliver_task_notification,
+    deliver_work_notification,
     fail_round,
     mark_effect_if_fresh,
     reconcile_terminal_round_llm_calls,
@@ -54,8 +54,8 @@ from app.file_share import DeliveredResource
 from app.messenger import (
     CONVERSATION_OUTPUT_PENDING_METADATA_KEY,
     CONVERSATION_ROUND_METADATA_KEY,
-    TASK_REQUESTED_METADATA_KEY,
-    TASK_REASONING_EFFORT_METADATA_KEY,
+    WORK_REQUESTED_METADATA_KEY,
+    WORK_REASONING_EFFORT_METADATA_KEY,
     Interaction,
     Message,
     MessengerUser,
@@ -63,8 +63,8 @@ from app.messenger import (
     message_sent,
 )
 from app.process.models import ProcessDefinition, ProcessRun
-from app.task.models import Task, TaskAttempt, TaskAttemptStatus, TaskStatus
-from app.task import parse_working_set
+from app.work.models import Work, WorkAttempt, WorkAttemptStatus, WorkStatus
+from app.work import parse_working_set
 from app.topic import Topic
 from app.services.models import Service
 from tests.conftest import responses_sse  # noqa: F401
@@ -109,77 +109,77 @@ async def _scope(db: AsyncSession, *, user_id: int | None = None) -> tuple[Agent
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["resource", "checkpoint", "objective", "terminal"])
-async def test_amendment_after_concurrent_update_keeps_one_task(db, monkeypatch, change):
-    from app.conversation.mcp import task_submit
+async def test_amendment_after_concurrent_update_keeps_one_work(db, monkeypatch, change):
+    from app.conversation.mcp import work_submit
     from app.conversation import mcp
     from app.conversation.contracts import ConversationTurn
-    from app.task.working_set import upsert_working_resource
-    from app.task.models import TaskAmendment
+    from app.work.working_set import upsert_working_resource
+    from app.work.models import WorkAmendment
     from app.services import McpToolContext
 
     agent, connection, room = await _scope(db)
-    task = Task(label="Report", objective="<p>Prepare the report.</p>",
-                status=TaskStatus.CREATE, agent_id=agent.id,
+    work = Work(label="Report", objective="<p>Prepare the report.</p>",
+                status=WorkStatus.CREATE, agent_id=agent.id,
                 messenger_connection_id=connection.id, message_group_id=str(room.id))
-    db.add(task)
+    db.add(work)
     await db.commit()
-    revision = task.revision
+    revision = work.revision
     snapshot = await conversation_service.linked_work_snapshot(room.id)
-    assert snapshot[0]["task_id"] == str(task.id)
+    assert snapshot[0]["work_id"] == str(work.id)
     turn = ConversationTurn(room_id=room.id, round_id=uuid4(), agent_id=agent.id,
         language="fr", objective="Ajoute un PDF au rapport", messages=(),
         messaging_context={"connection_id": connection.id, "room_id": str(room.id)},
         linked_work=snapshot)
     if change == "resource":
-        await upsert_working_resource(task.id, WorkingResource(
+        await upsert_working_resource(work.id, WorkingResource(
             resource_type="artifact", role="source", reference="https://example.test/source"))
     elif change == "checkpoint":
-        task.data = {"_agent_run_checkpoint": {"driver_code": "internal",
+        work.data = {"_agent_run_checkpoint": {"driver_code": "internal",
             "runtime_run_id": "synthetic-run", "status": "interrupted",
             "data": {"version": 4, "resume_safe": True, "receipt": "confirmed"}}}
     elif change == "objective":
-        task.objective = "<p>Prepare a different report.</p>"
+        work.objective = "<p>Prepare a different report.</p>"
     else:
-        task.status = TaskStatus.SUCCESS
+        work.status = WorkStatus.SUCCESS
     await db.commit()
-    assert task.revision > revision
+    assert work.revision > revision
     create = AsyncMock(return_value={"created": True})
-    monkeypatch.setattr(mcp, "_create_conversation_task", create)
-    monkeypatch.setattr("app.task.scheduler.wake", lambda *_: None)
+    monkeypatch.setattr(mcp, "_create_conversation_work", create)
+    monkeypatch.setattr("app.work.scheduler.wake", lambda *_: None)
     ctx = McpToolContext(agent_id=agent.id, runtime="internal", resources={"conversation_turn": turn})
-    result = await task_submit(ctx, objective="Ajouter une version PDF.",
-        disposition="AMEND_QUEUED", target_task_id=str(task.id), expected_revision=revision)
+    result = await work_submit(ctx, objective="Ajouter une version PDF.",
+        disposition="AMEND_QUEUED", target_work_id=str(work.id), expected_revision=revision)
 
     create.assert_not_awaited()
     assert result["created"] is False
     if change in {"resource", "checkpoint"}:
         assert result["amended"] is True
-        assert "Ajouter une version PDF." in task.objective
+        assert "Ajouter une version PDF." in work.objective
         # Redelivery of the same action uses its receipt even with the old revision.
-        again = await task_submit(ctx, objective="Ajouter une version PDF.",
-            disposition="AMEND_QUEUED", target_task_id=str(task.id), expected_revision=revision)
+        again = await work_submit(ctx, objective="Ajouter une version PDF.",
+            disposition="AMEND_QUEUED", target_work_id=str(work.id), expected_revision=revision)
         assert again["amended"] is False
-        assert len(list(await db.scalars(select(TaskAmendment).where(TaskAmendment.task_id == task.id)))) == 1
+        assert len(list(await db.scalars(select(WorkAmendment).where(WorkAmendment.work_id == work.id)))) == 1
         if change == "checkpoint":
-            assert task.data["_agent_run_checkpoint"]["data"]["receipt"] == "confirmed"
+            assert work.data["_agent_run_checkpoint"]["data"]["receipt"] == "confirmed"
         else:
-            assert parse_working_set(task).active()[0].reference == "https://example.test/source"
+            assert parse_working_set(work).active()[0].reference == "https://example.test/source"
     else:
         assert result["amended"] is False
         assert result["conflict"] == "amendment_revision_changed"
-        assert "Ajouter une version PDF." not in task.objective
+        assert "Ajouter une version PDF." not in work.objective
         if change == "objective":
             # A fresh decision against the returned revision must not become stuck
             # just because resource registration progressed once more meanwhile.
             reviewed_revision = result["revision"]
-            await upsert_working_resource(task.id, WorkingResource(
+            await upsert_working_resource(work.id, WorkingResource(
                 resource_type="artifact", role="source", reference="https://example.test/reviewed"))
             await db.commit()
-            reconsidered = await task_submit(ctx, objective="Ajouter une version PDF.",
-                disposition="AMEND_QUEUED", target_task_id=str(task.id), expected_revision=reviewed_revision)
+            reconsidered = await work_submit(ctx, objective="Ajouter une version PDF.",
+                disposition="AMEND_QUEUED", target_work_id=str(work.id), expected_revision=reviewed_revision)
             assert reconsidered["amended"] is True
-            assert "different report" in task.objective
-            assert "Ajouter une version PDF." in task.objective
+            assert "different report" in work.objective
+            assert "Ajouter une version PDF." in work.objective
             create.assert_not_awaited()
 
 
@@ -191,12 +191,12 @@ async def test_failed_amendment_preserves_target_and_explicit_new_work_is_idempo
 
     agent, connection, room = await _scope(db)
     document = f"document://{uuid4()}"
-    original = Task(
+    original = Work(
         label="Rapport existant", objective=f"<p>Ajouter un graphique au rapport {document}.</p>",
         agent_id=agent.id, messenger_connection_id=connection.id,
         message_group_id=str(room.id),
-        status=(TaskStatus.SUCCESS if blocker == "terminal" else
-                TaskStatus.ERROR if blocker == "failed" else TaskStatus.PLAN),
+        status=(WorkStatus.SUCCESS if blocker == "terminal" else
+                WorkStatus.ERROR if blocker == "failed" else WorkStatus.PLAN),
         last_error="Source unavailable" if blocker == "failed" else None,
         execution_result={"prompt": "", "result": "Source unavailable", "success": False}
         if blocker == "failed" else None,
@@ -215,17 +215,17 @@ async def test_failed_amendment_preserves_target_and_explicit_new_work_is_idempo
     await db.commit()
     original_state = (original.revision, original.status, original.objective, original.plan, original.lease_token, original.data)
     original_failure = (original.last_error, original.execution_result, original.attempt_count)
-    generate = AsyncMock(return_value=PreparedTaskFields("Rapport", f"<p>{request} Préserver le contenu existant.</p>", 0.0))
+    generate = AsyncMock(return_value=PreparedWorkFields("Rapport", f"<p>{request} Préserver le contenu existant.</p>", 0.0))
     cancel = MagicMock()
-    monkeypatch.setattr("app.task.scheduler.cancel", cancel)
-    monkeypatch.setattr(mcp, "generate_task_fields", generate)
-    monkeypatch.setattr("app.task.task_service.publish_created", AsyncMock())
-    monkeypatch.setattr("app.task.runner.go_next", lambda *_: None)
+    monkeypatch.setattr("app.work.scheduler.cancel", cancel)
+    monkeypatch.setattr(mcp, "generate_work_fields", generate)
+    monkeypatch.setattr("app.work.work_service.publish_created", AsyncMock())
+    monkeypatch.setattr("app.work.runner.go_next", lambda *_: None)
     ctx = McpToolContext(agent_id=agent.id, runtime="internal", resources={"conversation_turn": turn})
 
-    result = await mcp.task_submit(
+    result = await mcp.work_submit(
         ctx, objective="Ajouter une synthèse.", disposition="AMEND_CURRENT",
-        target_task_id=str(uuid4() if blocker == "missing" else original.id),
+        target_work_id=str(uuid4() if blocker == "missing" else original.id),
         expected_revision=None if blocker == "incomplete" else original.revision,
     )
 
@@ -242,36 +242,36 @@ async def test_failed_amendment_preserves_target_and_explicit_new_work_is_idempo
     await db.refresh(round_)
     assert (original.revision, original.status, original.objective, original.plan, original.lease_token, original.data) == original_state
     assert round_.effect_started is False
-    assert len(list(await db.scalars(select(Task).where(Task.agent_id == agent.id)))) == 1
+    assert len(list(await db.scalars(select(Work).where(Work.agent_id == agent.id)))) == 1
 
-    created = await mcp.task_submit(
+    created = await mcp.work_submit(
         ctx, objective=request, disposition="CREATE_NEW",
     )
-    repeated = await mcp.task_submit(
+    repeated = await mcp.work_submit(
         ctx, objective=request, disposition="CREATE_NEW",
     )
     assert created["created"] is True and repeated["created"] is False
     assert created["resource_uri"] == repeated["resource_uri"]
     generate.assert_awaited_once()
-    assert len(list(await db.scalars(select(Task).where(Task.agent_id == agent.id)))) == 2
+    assert len(list(await db.scalars(select(Work).where(Work.agent_id == agent.id)))) == 2
     await db.refresh(original)
     assert (original.revision, original.status, original.objective, original.plan, original.lease_token, original.data) == original_state
     cancel.assert_not_called()
     assert (original.last_error, original.execution_result, original.attempt_count) == original_failure
-    successor = await db.scalar(select(Task).where(Task.agent_id == agent.id, Task.id != original.id))
-    assert successor.status == TaskStatus.CREATE and successor.lease_token is None
+    successor = await db.scalar(select(Work).where(Work.agent_id == agent.id, Work.id != original.id))
+    assert successor.status == WorkStatus.CREATE and successor.lease_token is None
     assert document in successor.objective
 
 
 @pytest.mark.asyncio
-async def test_voice_amendment_refusal_leaves_remote_work_running_and_new_task_queued(db, monkeypatch):
-    from app.agent import submit_realtime_task
-    from app.task import scheduler
+async def test_voice_amendment_refusal_leaves_remote_work_running_and_new_work_queued(db, monkeypatch):
+    from app.agent import submit_realtime_work
+    from app.work import scheduler
 
     agent, connection, room = await _scope(db)
     document = f"document://{uuid4()}"
-    original = Task(label="Chart", objective=f"<p>Add a chart to {document}.</p>",
-        status=TaskStatus.EXEC, agent_id=agent.id, message_group_id=str(room.id),
+    original = Work(label="Chart", objective=f"<p>Add a chart to {document}.</p>",
+        status=WorkStatus.EXEC, agent_id=agent.id, message_group_id=str(room.id),
         lease_token=uuid4(), data={"_agent_run_checkpoint": {"driver_code": "hermes",
             "runtime_run_id": "synthetic-voice-run", "status": "running", "data": {}}})
     db.add(original)
@@ -282,19 +282,19 @@ async def test_voice_amendment_refusal_leaves_remote_work_running_and_new_task_q
     monkeypatch.setattr(scheduler, "wake", lambda *_, **__: None)
     args = dict(agent_id=agent.id, conversation_id=str(room.id), transport_kind="test",
         language="en", label="Glossary", objective=f"<p>Add a glossary to {document}.</p>")
-    refused = await submit_realtime_task(**args, disposition="AMEND_CURRENT",
-        target_task_id=original.id, expected_revision=original.revision)
+    refused = await submit_realtime_work(**args, disposition="AMEND_CURRENT",
+        target_work_id=original.id, expected_revision=original.revision)
     assert refused["action"] == "CONFLICT" and not refused["created"]
-    assert len(list(await db.scalars(select(Task).where(Task.agent_id == agent.id)))) == 1
-    created = await submit_realtime_task(**args, disposition="CREATE_NEW")
+    assert len(list(await db.scalars(select(Work).where(Work.agent_id == agent.id)))) == 1
+    created = await submit_realtime_work(**args, disposition="CREATE_NEW")
     assert created["created"]
-    successor = await db.scalar(select(Task).where(Task.agent_id == agent.id, Task.id != original.id))
-    assert successor.status == TaskStatus.CREATE and successor.lease_token is None
+    successor = await db.scalar(select(Work).where(Work.agent_id == agent.id, Work.id != original.id))
+    assert successor.status == WorkStatus.CREATE and successor.lease_token is None
     # Exercise the real external driver's concurrency ceiling with the existing live lease.
-    assert await scheduler._claim_locked_task(db, task_id=successor.id, status=successor.status,
+    assert await scheduler._claim_locked_work(db, work_id=successor.id, status=successor.status,
         agent_id=agent.id, priority=0, now=datetime.now(timezone.utc)) is None
     await db.refresh(original)
-    assert original.status == TaskStatus.EXEC
+    assert original.status == WorkStatus.EXEC
     assert (original.revision, original.objective, original.lease_token, original.data) == original_state
     cancel.assert_not_called()
 
@@ -303,15 +303,15 @@ async def test_voice_amendment_refusal_leaves_remote_work_running_and_new_task_q
 @pytest.mark.parametrize("transport", ["text", "voice"])
 async def test_explicit_replacement_admits_one_waiting_successor_and_keeps_independent_work(db, monkeypatch, transport):
     from app.conversation import mcp
-    from app.agent import submit_realtime_task
-    from app.task import reconcile_replacements
+    from app.agent import submit_realtime_work
+    from app.work import reconcile_replacements
     from app.services import McpToolContext
 
     agent, connection, room = await _scope(db)
-    original = Task(label="Initial", objective="<p>Ancien rapport.</p>", status=TaskStatus.CREATE,
+    original = Work(label="Initial", objective="<p>Ancien rapport.</p>", status=WorkStatus.CREATE,
         agent_id=agent.id, messenger_connection_id=connection.id if transport == "text" else None,
         message_group_id=str(room.id) if transport == "text" else room.external_id)
-    independent = Task(label="Independent", status=TaskStatus.CREATE, agent_id=agent.id)
+    independent = Work(label="Independent", status=WorkStatus.CREATE, agent_id=agent.id)
     db.add_all([original, independent])
     message = await _message(db, connection, room, 1, "Remplace ce travail par un bilan corrigé.")
     await admit_message(message, agent_id=agent.id, connection_id=connection.id)
@@ -320,29 +320,29 @@ async def test_explicit_replacement_admits_one_waiting_successor_and_keeps_indep
     await db.commit()
     revision = original.revision
     original_id = original.id
-    monkeypatch.setattr(mcp, "generate_task_fields", AsyncMock(return_value=PreparedTaskFields(
+    monkeypatch.setattr(mcp, "generate_work_fields", AsyncMock(return_value=PreparedWorkFields(
         "Bilan corrigé", "<p>Préparer le bilan corrigé.</p>", 0.0)))
-    monkeypatch.setattr("app.task.task_service.publish_created", AsyncMock())
-    monkeypatch.setattr("app.task.runner.go_next", lambda *_, **__: None)
-    monkeypatch.setattr("app.task.scheduler.wake", lambda *_, **__: None)
+    monkeypatch.setattr("app.work.work_service.publish_created", AsyncMock())
+    monkeypatch.setattr("app.work.runner.go_next", lambda *_, **__: None)
+    monkeypatch.setattr("app.work.scheduler.wake", lambda *_, **__: None)
     ctx = McpToolContext(agent_id=agent.id, runtime="internal", resources={"conversation_turn": turn})
     async def submit():
         if transport == "text":
-            return await mcp.task_submit(ctx, disposition="REPLACE",
-                objective="Préparer le bilan corrigé.", target_task_id=str(original_id), expected_revision=revision)
-        return await submit_realtime_task(agent_id=agent.id, disposition="REPLACE",
+            return await mcp.work_submit(ctx, disposition="REPLACE",
+                objective="Préparer le bilan corrigé.", target_work_id=str(original_id), expected_revision=revision)
+        return await submit_realtime_work(agent_id=agent.id, disposition="REPLACE",
             objective="Préparer le bilan corrigé.", label="Bilan", conversation_id=room.external_id,
-            transport_kind="test", language="fr", target_task_id=original_id, expected_revision=revision)
+            transport_kind="test", language="fr", target_work_id=original_id, expected_revision=revision)
     first, repeated = await submit(), await submit()
     assert first["created"] is True and repeated["created"] is False
     assert first["action"] == "REPLACE"
     assert first["replacement"]["state"] == "pending"
-    tasks = list(await db.scalars(select(Task).where(Task.agent_id == agent.id)))
-    assert len(tasks) == 3
-    successor = next(item for item in tasks if item.source_task_id == original.id)
-    assert successor.paused and successor.status == TaskStatus.CREATE
-    assert original.status == TaskStatus.ERROR
-    assert independent.status == TaskStatus.CREATE and not independent.paused
+    work_items = list(await db.scalars(select(Work).where(Work.agent_id == agent.id)))
+    assert len(work_items) == 3
+    successor = next(item for item in work_items if item.source_work_id == original.id)
+    assert successor.paused and successor.status == WorkStatus.CREATE
+    assert original.status == WorkStatus.ERROR
+    assert independent.status == WorkStatus.CREATE and not independent.paused
     await reconcile_replacements()
     await db.refresh(successor)
     assert not successor.paused
@@ -354,9 +354,9 @@ async def test_explicit_replacement_admits_one_waiting_successor_and_keeps_indep
 @pytest.mark.parametrize("target_kind", ["document", "folder"])
 async def test_continuation_admission_preserves_resolved_writes_in_child_scope(committed_database, monkeypatch, origin, target_kind):
     from app.agent import AgentRunContext, EffectDescriptorV1, parse_scope
-    from app.conversation import ConversationTurn, mcp, task_objective
-    from app.task import TaskCreate, task_service
-    from app.task.agent_adapter import SqlAlchemyAgentTaskAdapter
+    from app.conversation import ConversationTurn, mcp, work_objective
+    from app.work import WorkCreate, work_service
+    from app.work.agent_adapter import SqlAlchemyAgentWorkAdapter
     from app.agent import AgentManagementScope
     from app.document import document_tags
     from app.document.schemas import DocumentTagWrite
@@ -367,21 +367,21 @@ async def test_continuation_admission_preserves_resolved_writes_in_child_scope(c
     request = ("Update the obsolete documents in the same synthetic folder."
         if target_kind == "folder" else "Continue the next synthetic batch using the same tracking document.")
     quote = f"Tracking document: {ledger}"
-    monkeypatch.setattr(task_objective, "llm_service", SimpleNamespace(
+    monkeypatch.setattr(work_objective, "llm_service", SimpleNamespace(
         get_profile_llm=AsyncMock(return_value=SimpleNamespace(id=42))))
-    monkeypatch.setattr(task_objective.params_service, "get_or_default", AsyncMock(return_value="Prepare the task."))
+    monkeypatch.setattr(work_objective.params_service, "get_or_default", AsyncMock(return_value="Prepare the work item."))
 
     async def infer(**kwargs):
-        output = task_objective._GeneratedTaskFields.model_validate({
+        output = work_objective._GeneratedWorkFields.model_validate({
             "label": "Next batch", "objective": f"<p>Update {ledger}; leave {unrelated} untouched.</p>",
             "write_targets": [{"target": ledger, "request_quote": request,
                 "context_quote": f"The selected working folder is {ledger}" if target_kind == "folder" else quote}],
         })
         return SimpleNamespace(output=kwargs["output_validator"](output), cost=0.0)
 
-    monkeypatch.setattr(task_objective, "run_structured", infer)
-    monkeypatch.setattr(task_service, "publish_created", AsyncMock())
-    monkeypatch.setattr("app.task.runner.go_next", lambda *_: None)
+    monkeypatch.setattr(work_objective, "run_structured", infer)
+    monkeypatch.setattr(work_service, "publish_created", AsyncMock())
+    monkeypatch.setattr("app.work.runner.go_next", lambda *_: None)
     async with get_db_session() as db:
         user = UserModel(email=f"continuation-{uuid4().hex}@example.test", hashed_password="synthetic")
         db.add(user)
@@ -396,7 +396,7 @@ async def test_continuation_admission_preserves_resolved_writes_in_child_scope(c
             await rule(folder, management, [("agent", agent.id, True)])
             ledger, write_uri = f"document://folders/{folder.id}/", f"document://{item.id}"
             quote = f"Working folder: {ledger}"
-        monkeypatch.setattr(task_objective, "build_agent_run_context", AsyncMock(return_value=AgentRunContext(
+        monkeypatch.setattr(work_objective, "build_agent_run_context", AsyncMock(return_value=AgentRunContext(
             continuity_context=f"{quote}\nUnrelated resource: {unrelated}",
         )))
         round_ = ConversationRound(room_id=room.id, status="RUNNING", language="en")
@@ -405,21 +405,21 @@ async def test_continuation_admission_preserves_resolved_writes_in_child_scope(c
         turn = ConversationTurn(room_id=room.id, round_id=round_.id, agent_id=agent.id, language="en",
             objective=request, source_request=request, messages=(), origin=origin,
             messaging_context={"connection_id": connection.id, "room_id": str(room.id), "platform": "internal"})
-        result = await mcp._create_conversation_task(turn, clean_label="Batch", clean_objective=request,
+        result = await mcp._create_conversation_work(turn, clean_label="Batch", clean_objective=request,
             normalized_effort="high", action_key="synthetic-continuation", requested_disposition="CREATE_NEW")
-        repeated = await mcp._create_conversation_task(turn, clean_label="Batch", clean_objective=request,
+        repeated = await mcp._create_conversation_work(turn, clean_label="Batch", clean_objective=request,
             normalized_effort="high", action_key="synthetic-continuation", requested_disposition="CREATE_NEW")
         assert repeated["id"] == result["id"] and repeated["created"] is False
-        root = await db.get(Task, UUID(result["id"]))
+        root = await db.get(Work, UUID(result["id"]))
         scope = parse_scope(root.data)
         assert scope.requirements[0].source_reference == f"galaris://{origin}/{round_.id}"
         assert root.data["_resolved_write_targets"][0]["request_quote"] == request
         assert root.data["_resolved_write_targets"][0]["context_quote"] == (ledger if target_kind == "folder" else quote)
-        child = await task_service.create(TaskCreate(parent_id=root.id, agent_id=agent.id, label="Inventory",
+        child = await work_service.create(WorkCreate(parent_id=root.id, agent_id=agent.id, label="Inventory",
             objective="<p>Record the inventory.</p>", data={"_resolved_write_targets": [{"target": unrelated}]}))
         assert parse_scope(child.data) == scope
         child_id, agent_id = child.id, agent.id
-    adapter = SqlAlchemyAgentTaskAdapter()
+    adapter = SqlAlchemyAgentWorkAdapter()
     for target, capability, kind, expected in (
         (write_uri, "file.write", "mutate", "allow"),
         (unrelated, "file.write", "mutate", "clarify"),
@@ -432,10 +432,10 @@ async def test_continuation_admission_preserves_resolved_writes_in_child_scope(c
         assert decision.decision == expected
     if target_kind == "folder":
         from fastmcp import Client
-        from app.agent.task_port import task_port
-        from app.task.tests.test_execution_scope import _native_creation_server
+        from app.agent.work_port import work_port
+        from app.work.tests.test_execution_scope import _native_creation_server
 
-        monkeypatch.setattr(task_port, "record_scope_preflight", adapter.record_scope_preflight)
+        monkeypatch.setattr(work_port, "record_scope_preflight", adapter.record_scope_preflight)
         server = await _native_creation_server(child_id, agent_id, {"file_sharing": ["file_read", "file_edit"]})
         async with Client(server) as client:
             original = json.loads((await client.call_tool("file_read", {"uri": write_uri})).content[0].text)
@@ -716,7 +716,7 @@ async def test_admission_uses_only_canonical_room_messages_and_is_idempotent(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider_outcome", ["success", "invalid", "unavailable"])
-async def test_internal_messenger_turn_exposes_background_task_admission(
+async def test_internal_messenger_turn_exposes_background_work_admission(
     inference_db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     provider_outcome: str,
@@ -724,7 +724,7 @@ async def test_internal_messenger_turn_exposes_background_task_admission(
 ) -> None:
     from app.llm import LlmProfile
     from app.llm.provider_models import LLM, LLMProvider
-    from app.task import runner
+    from app.work import runner
 
     db = inference_db
     agent, connection, room = await _scope(db)
@@ -790,7 +790,7 @@ async def test_internal_messenger_turn_exposes_background_task_admission(
     turn = await build_turn(round_.id, lease_token=round_.lease_token)
 
     assert turn.messaging_context["platform"] == "internal"
-    assert turn.admit_background_task is not None
+    assert turn.admit_background_work is not None
     assert turn.linked_work == ()
     assert turn.pending_interactions == ()
 
@@ -799,33 +799,33 @@ async def test_internal_messenger_turn_exposes_background_task_admission(
 
         error_type = ModelHTTPError if provider_outcome == "unavailable" else UnexpectedModelBehavior
         with pytest.raises(error_type):
-            await turn.admit_background_task(turn.objective)
+            await turn.admit_background_work(turn.objective)
         assert len(requests) == (1 if provider_outcome == "unavailable" else 3)
-        assert await db.scalar(select(ConversationTaskLink).where(ConversationTaskLink.round_id == round_.id)) is None
-        assert await db.scalar(select(Task).where(Task.agent_id == agent.id)) is None
+        assert await db.scalar(select(ConversationWorkLink).where(ConversationWorkLink.round_id == round_.id)) is None
+        assert await db.scalar(select(Work).where(Work.agent_id == agent.id)) is None
         assert wakeups == []
         return
 
-    created = await turn.admit_background_task(turn.objective)
-    repeated = await turn.admit_background_task(turn.objective)
+    created = await turn.admit_background_work(turn.objective)
+    repeated = await turn.admit_background_work(turn.objective)
     assert created["created"] is True
     assert repeated["created"] is False
     assert len(requests) == 2
-    task_link = await db.scalar(select(ConversationTaskLink).where(ConversationTaskLink.round_id == round_.id))
-    assert task_link is not None
-    task = await db.get(Task, task_link.task_id)
-    assert task is not None
+    work_link = await db.scalar(select(ConversationWorkLink).where(ConversationWorkLink.round_id == round_.id))
+    assert work_link is not None
+    work = await db.get(Work, work_link.work_id)
+    assert work is not None
     from core.util import visible_text
 
-    assert source_request in visible_text(task.objective)
-    assert visible_text(objective) in visible_text(task.objective)
-    assert "&lt; 7 &amp;" in task.objective
-    assert task.messages is None
-    assert task.data["objective_is_standalone"] is True
-    assert source_request in visible_text(task.data["_original_demand"])
-    assert task.label == "Catalogue fictif"
-    assert task.status == TaskStatus.CREATE
-    assert wakeups == [task.id]
+    assert source_request in visible_text(work.objective)
+    assert visible_text(objective) in visible_text(work.objective)
+    assert "&lt; 7 &amp;" in work.objective
+    assert work.messages is None
+    assert work.data["objective_is_standalone"] is True
+    assert source_request in visible_text(work.data["_original_demand"])
+    assert work.label == "Catalogue fictif"
+    assert work.status == WorkStatus.CREATE
+    assert wakeups == [work.id]
     calls = list((await db.scalars(select(LLMCall).where(LLMCall.conversation_round_id == round_.id))).all())
     assert len(calls) == 2
     assert all(call.status == "completed" for call in calls)
@@ -835,17 +835,17 @@ async def test_internal_messenger_turn_exposes_background_task_admission(
 @pytest.mark.parametrize(
     ("metadata", "expected_effort"),
     [
-        ({TASK_REQUESTED_METADATA_KEY: True}, None),
+        ({WORK_REQUESTED_METADATA_KEY: True}, None),
         (
             {
-                TASK_REQUESTED_METADATA_KEY: True,
-                TASK_REASONING_EFFORT_METADATA_KEY: "xhigh",
+                WORK_REQUESTED_METADATA_KEY: True,
+                WORK_REASONING_EFFORT_METADATA_KEY: "xhigh",
             },
             "xhigh",
         ),
     ],
 )
-async def test_build_turn_exposes_hidden_task_request_and_optional_reasoning_override(
+async def test_build_turn_exposes_hidden_work_request_and_optional_reasoning_override(
     db: AsyncSession,
     metadata: dict[str, object],
     expected_effort: str | None,
@@ -861,7 +861,7 @@ async def test_build_turn_exposes_hidden_task_request_and_optional_reasoning_ove
 
     turn = await build_turn(round_.id, lease_token=round_.lease_token)
 
-    assert turn.direct_task_requested is True
+    assert turn.direct_work_requested is True
     assert turn.reasoning_effort_override == expected_effort
 
 
@@ -970,7 +970,7 @@ async def test_build_turn_uses_only_the_current_internal_process_editor_snapshot
 
 
 @pytest.mark.asyncio
-async def test_build_turn_treats_plan_directive_as_a_direct_task(
+async def test_build_turn_treats_plan_directive_as_a_direct_work(
     db: AsyncSession,
 ) -> None:
     agent, connection, room = await _scope(db)
@@ -983,7 +983,7 @@ async def test_build_turn_treats_plan_directive_as_a_direct_task(
 
     turn = await build_turn(round_.id, lease_token=round_.lease_token)
 
-    assert turn.direct_task_requested is True
+    assert turn.direct_work_requested is True
 
 
 @pytest.mark.asyncio
@@ -1012,7 +1012,7 @@ async def test_build_turn_projects_a_pending_choice_for_the_exact_sender(
             {"id": "once", "label": "Approuver une fois"},
             {"id": "deny", "label": "Refuser"},
         ],
-        metadata_={"task_id": str(uuid4())},
+        metadata_={"work_id": str(uuid4())},
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
     )
     db.add(interaction)
@@ -1040,7 +1040,7 @@ async def test_build_turn_projects_a_pending_choice_for_the_exact_sender(
                 {"id": "once", "label": "Approuver une fois"},
                 {"id": "deny", "label": "Refuser"},
             ),
-            "task_id": interaction.metadata_["task_id"],
+            "work_id": interaction.metadata_["work_id"],
             "expires_at": interaction.expires_at.isoformat(),
         },
     )
@@ -1106,7 +1106,7 @@ async def test_admission_copies_exact_contact_before_topic_classification(
 
 
 @pytest.mark.asyncio
-async def test_linked_work_uses_creation_time_for_a_never_updated_task(
+async def test_linked_work_uses_creation_time_for_a_never_updated_work(
     db: AsyncSession,
 ) -> None:
     agent, _connection, room = await _scope(db)
@@ -1116,20 +1116,20 @@ async def test_linked_work_uses_creation_time_for_a_never_updated_task(
         status="SUCCEEDED",
         finished_at=datetime.now(timezone.utc),
     )
-    task = Task(
-        label="Tâche historique",
-        objective="Conserver une tâche qui n'a jamais été modifiée.",
-        status=TaskStatus.SUCCESS,
+    work = Work(
+        label="Travail historique",
+        objective="Conserver un travail qui n'a jamais été modifiée.",
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
     )
-    db.add_all([historical_round, task])
+    db.add_all([historical_round, work])
     await db.flush()
-    assert task.updated_at is None
+    assert work.updated_at is None
     db.add(
-        ConversationTaskLink(
+        ConversationWorkLink(
             round_id=historical_round.id,
-            task_id=task.id,
-            action_key=f"task-{uuid4()}",
+            work_id=work.id,
+            action_key=f"work-{uuid4()}",
         )
     )
     await db.flush()
@@ -1137,40 +1137,40 @@ async def test_linked_work_uses_creation_time_for_a_never_updated_task(
     snapshots = await conversation_service.linked_work_snapshot(room.id)
 
     assert len(snapshots) == 1
-    assert snapshots[0]["task_id"] == str(task.id)
-    assert snapshots[0]["created_at"] == task.created_at.astimezone().isoformat(
+    assert snapshots[0]["work_id"] == str(work.id)
+    assert snapshots[0]["created_at"] == work.created_at.astimezone().isoformat(
         timespec="minutes"
     )
-    assert snapshots[0]["state_since"] == task.created_at.astimezone().isoformat(
+    assert snapshots[0]["state_since"] == work.created_at.astimezone().isoformat(
         timespec="minutes"
     )
-    assert snapshots[0]["updated_at"] == task.created_at.isoformat()
+    assert snapshots[0]["updated_at"] == work.created_at.isoformat()
 
 
 @pytest.mark.asyncio
-async def test_linked_work_includes_voice_task_bound_to_the_canonical_room(
+async def test_linked_work_includes_voice_work_bound_to_the_canonical_room(
     db: AsyncSession,
 ) -> None:
     agent, _connection, room = await _scope(db)
-    task = Task(
-        label="Tâche audio",
+    work = Work(
+        label="Travail audio",
         objective="<p>Travail admis pendant l'appel.</p>",
-        status=TaskStatus.CREATE,
+        status=WorkStatus.CREATE,
         agent_id=agent.id,
         message_group_id=str(room.id),
         message_platform="voice:nextcloud_talk",
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
 
     snapshots = await conversation_service.linked_work_snapshot(room.id)
 
-    assert [snapshot["task_id"] for snapshot in snapshots] == [str(task.id)]
+    assert [snapshot["work_id"] for snapshot in snapshots] == [str(work.id)]
     assert snapshots[0]["objective"] == "<p>Travail admis pendant l'appel.</p>"
 
 
 @pytest.mark.asyncio
-async def test_linked_work_filters_and_orders_tasks_by_operational_recency(
+async def test_linked_work_filters_and_orders_work_items_by_operational_recency(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1186,88 +1186,88 @@ async def test_linked_work_filters_and_orders_tasks_by_operational_recency(
     db.add(historical_round)
     await db.flush()
 
-    tasks = [
-        Task(
+    work_items = [
+        Work(
             label="Running",
             objective="R" * 400,
-            status=TaskStatus.EXEC,
+            status=WorkStatus.EXEC,
             agent_id=agent.id,
             lease_token=uuid4(),
             created_at=now - timedelta(days=4),
             updated_at=now - timedelta(days=3),
         ),
-        Task(
+        Work(
             label="Waiting old",
-            status=TaskStatus.DISPATCH,
+            status=WorkStatus.DISPATCH,
             paused=True,
             data={"pause_reasons": ["await"]},
             agent_id=agent.id,
             created_at=now - timedelta(days=4),
             updated_at=now - timedelta(days=3),
         ),
-        Task(
+        Work(
             label="Queued",
-            status=TaskStatus.CREATE,
+            status=WorkStatus.CREATE,
             agent_id=agent.id,
             created_at=now - timedelta(days=5),
         ),
-        Task(
+        Work(
             label="Paused recent",
-            status=TaskStatus.DISPATCH,
+            status=WorkStatus.DISPATCH,
             paused=True,
             data={"pause_reasons": ["user"]},
             agent_id=agent.id,
             created_at=now - timedelta(days=2),
             updated_at=now - timedelta(hours=24),
         ),
-        Task(
+        Work(
             label="Paused stale",
-            status=TaskStatus.DISPATCH,
+            status=WorkStatus.DISPATCH,
             paused=True,
             data={"pause_reasons": ["user"]},
             agent_id=agent.id,
             created_at=now - timedelta(days=2),
             updated_at=now - timedelta(hours=25),
         ),
-        Task(
+        Work(
             label="Terminal newest",
-            status=TaskStatus.SUCCESS,
+            status=WorkStatus.SUCCESS,
             agent_id=agent.id,
             created_at=now - timedelta(days=1),
             updated_at=now - timedelta(minutes=10),
         ),
-        Task(
+        Work(
             label="Terminal second",
-            status=TaskStatus.ERROR,
+            status=WorkStatus.ERROR,
             agent_id=agent.id,
             created_at=now - timedelta(days=1),
             updated_at=now - timedelta(minutes=20),
         ),
-        Task(
+        Work(
             label="Terminal third",
-            status=TaskStatus.SUCCESS,
+            status=WorkStatus.SUCCESS,
             agent_id=agent.id,
             created_at=now - timedelta(days=1),
             updated_at=now - timedelta(minutes=30),
             data={"working_set": {"resources": "unread historical checkpoint"}},
         ),
-        Task(
+        Work(
             label="Terminal stale",
-            status=TaskStatus.ERROR,
+            status=WorkStatus.ERROR,
             agent_id=agent.id,
             created_at=now - timedelta(days=1),
             updated_at=now - timedelta(minutes=60),
             data={"working_set": {"resources": "unread historical checkpoint"}},
         ),
     ]
-    db.add_all(tasks)
+    db.add_all(work_items)
     await db.flush()
-    for task in tasks:
+    for work in work_items:
         db.add(
-            ConversationTaskLink(
+            ConversationWorkLink(
                 round_id=historical_round.id,
-                task_id=task.id,
-                action_key=f"task-{task.id}",
+                work_id=work.id,
+                action_key=f"work-{work.id}",
             )
         )
     await db.flush()
@@ -1293,7 +1293,7 @@ async def test_linked_work_filters_and_orders_tasks_by_operational_recency(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("old_missions", [0, 100, 1000])
-async def test_linked_work_keeps_every_non_terminal_task_beyond_legacy_limit(
+async def test_linked_work_keeps_every_non_terminal_work_beyond_legacy_limit(
     db: AsyncSession, old_missions: int,
 ) -> None:
     from tests.sql_reads import measured_reads
@@ -1304,27 +1304,27 @@ async def test_linked_work_keeps_every_non_terminal_task_beyond_legacy_limit(
         status="SUCCEEDED",
         finished_at=datetime.now(timezone.utc),
     )
-    tasks = [
-        Task(
+    work_items = [
+        Work(
             label=f"Queued {index}",
-            status=TaskStatus.CREATE,
+            status=WorkStatus.CREATE,
             agent_id=agent.id,
         )
         for index in range(12)
     ]
     past = datetime.now(timezone.utc) - timedelta(days=7)
-    history = [Task(label="Old mission", status=TaskStatus.SUCCESS, agent_id=agent.id,
+    history = [Work(label="Old mission", status=WorkStatus.SUCCESS, agent_id=agent.id,
                     created_at=past, updated_at=past) for _ in range(old_missions)]
-    db.add_all([historical_round, *tasks, *history])
+    db.add_all([historical_round, *work_items, *history])
     await db.flush()
     db.add_all(
         [
-            ConversationTaskLink(
+            ConversationWorkLink(
                 round_id=historical_round.id,
-                task_id=task.id,
-                action_key=f"task-{task.id}",
+                work_id=work.id,
+                action_key=f"work-{work.id}",
             )
-            for task in [*tasks, *history]
+            for work in [*work_items, *history]
         ]
     )
     await db.flush()
@@ -1333,14 +1333,14 @@ async def test_linked_work_keeps_every_non_terminal_task_beyond_legacy_limit(
         snapshots = await conversation_service.linked_work_snapshot(room.id)
 
     assert len(snapshots) == 12
-    assert {snapshot["task_id"] for snapshot in snapshots} == {
-        str(task.id) for task in tasks
+    assert {snapshot["work_id"] for snapshot in snapshots} == {
+        str(work.id) for work in work_items
     }
     assert len(reads) <= 3
 
 
 @pytest.mark.asyncio
-async def test_room_task_projection_keeps_the_full_cross_agent_hierarchy(
+async def test_room_work_projection_keeps_the_full_cross_agent_hierarchy(
     db: AsyncSession,
 ) -> None:
     agent, _connection, room = await _scope(db)
@@ -1354,57 +1354,57 @@ async def test_room_task_projection_keeps_the_full_cross_agent_hierarchy(
     db.add(other_agent)
     await db.flush()
     round_ = ConversationRound(room_id=room.id, language="fr", status="SUCCEEDED")
-    stale_topic = Topic(title=f"Stale task topic {uuid4().hex[:8]}")
+    stale_topic = Topic(title=f"Stale work topic {uuid4().hex[:8]}")
     db.add(stale_topic)
     await db.flush()
-    root = Task(
+    root = Work(
         label="Conversation root",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         agent_id=agent.id,
         topic_id=stale_topic.id,
     )
-    unrelated_parent = Task(label="Outside parent", status=TaskStatus.SUCCESS, agent_id=agent.id)
-    unrelated = Task(label="Unrelated", status=TaskStatus.EXEC, agent_id=agent.id)
+    unrelated_parent = Work(label="Outside parent", status=WorkStatus.SUCCESS, agent_id=agent.id)
+    unrelated = Work(label="Unrelated", status=WorkStatus.EXEC, agent_id=agent.id)
     db.add_all([round_, root, unrelated_parent, unrelated])
     await db.flush()
-    delegated = Task(
-        label="Delegated task",
-        status=TaskStatus.EXEC,
+    delegated = Work(
+        label="Delegated work",
+        status=WorkStatus.EXEC,
         agent_id=other_agent.id,
         parent_id=root.id,
-        source_task_id=root.id,
+        source_work_id=root.id,
     )
     db.add(delegated)
     await db.flush()
-    causal_only = Task(
+    causal_only = Work(
         label="Causal continuation",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         agent_id=other_agent.id,
         parent_id=unrelated_parent.id,
-        source_task_id=delegated.id,
+        source_work_id=delegated.id,
     )
     db.add(causal_only)
     await db.flush()
-    grandchild = Task(
+    grandchild = Work(
         label="Grandchild",
-        status=TaskStatus.CREATE,
+        status=WorkStatus.CREATE,
         agent_id=agent.id,
         parent_id=causal_only.id,
     )
     db.add(grandchild)
     await db.flush()
     db.add(
-        ConversationTaskLink(
+        ConversationWorkLink(
             round_id=round_.id,
-            task_id=root.id,
-            action_key="root-task",
+            work_id=root.id,
+            action_key="root-work",
         )
     )
     await db.flush()
 
-    first_page = await task_projection.list_room_tasks(room.id, page=1, page_size=2)
-    second_page = await task_projection.list_room_tasks(room.id, page=2, page_size=2)
-    third_page = await task_projection.list_room_tasks(room.id, page=3, page_size=2)
+    first_page = await work_link_projection.list_room_work_items(room.id, page=1, page_size=2)
+    second_page = await work_link_projection.list_room_work_items(room.id, page=2, page_size=2)
+    third_page = await work_link_projection.list_room_work_items(room.id, page=3, page_size=2)
 
     by_id = {item.id: item for item in [*first_page.items, *second_page.items, *third_page.items]}
     assert set(by_id) == {root.id, delegated.id, causal_only.id, grandchild.id, unrelated.id}
@@ -1424,45 +1424,45 @@ async def test_room_task_projection_keeps_the_full_cross_agent_hierarchy(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_message", [False, True])
-async def test_room_tasks_include_agent_work_outside_the_message_window(
+async def test_room_work_items_include_agent_work_outside_the_message_window(
     db: AsyncSession, with_message: bool,
 ) -> None:
     agent, connection, room = await _scope(db)
     other_agent, _other_connection, other_room = await _scope(db)
     message = await _message(db, connection, room, 1, "Current exchange") if with_message else None
     ongoing = [
-        Task(label=f"Ongoing {status.value}", agent_id=agent.id, status=status)
-        for status in (TaskStatus.CREATE, TaskStatus.DISPATCH, TaskStatus.PLAN, TaskStatus.EXEC)
+        Work(label=f"Ongoing {status.value}", agent_id=agent.id, status=status)
+        for status in (WorkStatus.CREATE, WorkStatus.DISPATCH, WorkStatus.PLAN, WorkStatus.EXEC)
     ]
-    waiting = Task(
-        label="Waiting for a reply", agent_id=agent.id, status=TaskStatus.EXEC,
+    waiting = Work(
+        label="Waiting for a reply", agent_id=agent.id, status=WorkStatus.EXEC,
         paused=True, data={"pause_reasons": ["await"], "awaiting_reply": {"kind": "goal_referrer"}},
     )
     excluded = [
-        Task(label="Completed elsewhere", agent_id=agent.id, status=TaskStatus.SUCCESS),
-        Task(label="Failed elsewhere", agent_id=agent.id, status=TaskStatus.ERROR),
-        Task(label="Manually paused", agent_id=agent.id, status=TaskStatus.EXEC,
+        Work(label="Completed elsewhere", agent_id=agent.id, status=WorkStatus.SUCCESS),
+        Work(label="Failed elsewhere", agent_id=agent.id, status=WorkStatus.ERROR),
+        Work(label="Manually paused", agent_id=agent.id, status=WorkStatus.EXEC,
              paused=True, data={"pause_reasons": ["user"]}),
-        Task(label="Deleted work", agent_id=agent.id, status=TaskStatus.EXEC,
+        Work(label="Deleted work", agent_id=agent.id, status=WorkStatus.EXEC,
              deleted_at=datetime.now(timezone.utc)),
     ]
-    foreign = Task(label="Other agent work", agent_id=other_agent.id, status=TaskStatus.EXEC)
+    foreign = Work(label="Other agent work", agent_id=other_agent.id, status=WorkStatus.EXEC)
     db.add_all([*ongoing, waiting, *excluded, foreign])
     await db.flush()
     anchor = message.id if message else None
 
-    tree = await task_projection.list_room_tasks(room.id, anchor)
-    assert {item.id for item in tree.items} == {task.id for task in [*ongoing, waiting]}
+    tree = await work_link_projection.list_room_work_items(room.id, anchor)
+    assert {item.id for item in tree.items} == {work.id for work in [*ongoing, waiting]}
     assert tree.total == len(ongoing) + 1
     assert all(not item.directly_linked for item in tree.items)
-    other_tree = await task_projection.list_room_tasks(other_room.id)
+    other_tree = await work_link_projection.list_room_work_items(other_room.id)
     assert [item.id for item in other_tree.items] == [foreign.id]
 
-    ongoing[-1].status = TaskStatus.SUCCESS
-    waiting.status = TaskStatus.SUCCESS
+    ongoing[-1].status = WorkStatus.SUCCESS
+    waiting.status = WorkStatus.SUCCESS
     await db.flush()
-    refreshed = await task_projection.list_room_tasks(room.id, anchor)
-    assert {item.id for item in refreshed.items} == {task.id for task in ongoing[:-1]}
+    refreshed = await work_link_projection.list_room_work_items(room.id, anchor)
+    assert {item.id for item in refreshed.items} == {work.id for work in ongoing[:-1]}
 
 
 @pytest.mark.asyncio
@@ -1506,9 +1506,9 @@ async def test_room_work_projection_starts_at_oldest_displayed_message(
         ]
     )
     old_document_id = uuid4()
-    old_task = Task(
-        label="Old task",
-        status=TaskStatus.SUCCESS,
+    old_work = Work(
+        label="Old work",
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         data={
             "working_set": WorkingSet(
@@ -1523,9 +1523,9 @@ async def test_room_work_projection_starts_at_oldest_displayed_message(
             ).model_dump(mode="json")
         },
     )
-    visible_task = Task(
-        label="Visible task",
-        status=TaskStatus.SUCCESS,
+    visible_work = Work(
+        label="Visible work",
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         data={
             "working_set": WorkingSet(
@@ -1540,19 +1540,19 @@ async def test_room_work_projection_starts_at_oldest_displayed_message(
             ).model_dump(mode="json")
         },
     )
-    db.add_all([old_task, visible_task])
+    db.add_all([old_work, visible_work])
     await db.flush()
     db.add_all(
         [
-            ConversationTaskLink(
+            ConversationWorkLink(
                 round_id=old_round.id,
-                task_id=old_task.id,
-                action_key="old-task",
+                work_id=old_work.id,
+                action_key="old-work",
             ),
-            ConversationTaskLink(
+            ConversationWorkLink(
                 round_id=visible_round.id,
-                task_id=visible_task.id,
-                action_key="visible-task",
+                work_id=visible_work.id,
+                action_key="visible-work",
             ),
         ]
     )
@@ -1567,7 +1567,7 @@ async def test_room_work_projection_starts_at_oldest_displayed_message(
     old_run = ProcessRun(
         process_id=definition.id,
         launcher_agent_id=agent.id,
-        task_id=old_task.id,
+        work_id=old_work.id,
         engine_code="fake",
         correlation_id=f"old-{uuid4()}",
         callback_token=uuid4().hex,
@@ -1577,7 +1577,7 @@ async def test_room_work_projection_starts_at_oldest_displayed_message(
     visible_run = ProcessRun(
         process_id=definition.id,
         launcher_agent_id=agent.id,
-        task_id=visible_task.id,
+        work_id=visible_work.id,
         engine_code="fake",
         correlation_id=f"visible-{uuid4()}",
         callback_token=uuid4().hex,
@@ -1633,7 +1633,7 @@ async def test_room_work_projection_starts_at_oldest_displayed_message(
         AsyncMock(return_value=()),
     )
 
-    tasks = await task_projection.list_room_tasks(room.id, visible_message.id)
+    work_items = await work_link_projection.list_room_work_items(room.id, visible_message.id)
     first_document_page = await work_projection.list_room_documents(
         room.id, visible_message.id, agent_id=agent.id, page=1, page_size=1
     )
@@ -1647,7 +1647,7 @@ async def test_room_work_projection_starts_at_oldest_displayed_message(
         room.id, visible_message.id, page=2, page_size=1
     )
 
-    assert [item.id for item in tasks.items] == [visible_task.id]
+    assert [item.id for item in work_items.items] == [visible_work.id]
     documents = [*first_document_page.items, *second_document_page.items]
     assert first_document_page.total == second_document_page.total == 2
     assert {item.id for item in documents} == {
@@ -1819,7 +1819,7 @@ async def test_preparation_interruption_preserves_inputs_and_starts_successor(co
     monkeypatch.setattr(facade, "publish_round_activity", AsyncMock())
     monkeypatch.setattr(facade, "publish_runtime_event", AsyncMock())
     monkeypatch.setattr(scheduler, "_shutdown_requested", False)
-    monkeypatch.setattr(scheduler, "_scheduler_task", None)
+    monkeypatch.setattr(scheduler, "_scheduler_work", None)
     monkeypatch.setattr(scheduler, "_running", {})
     monkeypatch.setattr(harness, "build_conversation_session", AsyncMock(return_value=SimpleNamespace(messages=[])))
     resend = AsyncMock()
@@ -1838,10 +1838,10 @@ async def test_preparation_interruption_preserves_inputs_and_starts_successor(co
     elif phase == "history":
         monkeypatch.setattr(harness, "build_conversation_session", blocked)
     elif phase == "objective":
-        monkeypatch.setattr(mcp, "generate_task_fields", blocked)
+        monkeypatch.setattr(mcp, "generate_work_fields", blocked)
     else:
         monkeypatch.setattr(harness, "dispatch_conversation", blocked)
-    initial = "@task Prépare le rapport" if phase == "objective" else "Prépare le rapport"
+    initial = "@work Prépare le rapport" if phase == "objective" else "Prépare le rapport"
     if phase == "attachment":
         initial = "Renvoie le fichier rapport.pdf déjà créé."
     async with get_db_session() as db:
@@ -1874,7 +1874,7 @@ async def test_preparation_interruption_preserves_inputs_and_starts_successor(co
             previous = await db.get(ConversationRound, round_id)
             assert previous.status == ("FROZEN" if cause == "shutdown" else "SUPERSEDED")
             assert previous.effect_started is False
-            assert not list(await db.scalars(select(Task).where(Task.agent_id == agent.id)))
+            assert not list(await db.scalars(select(Work).where(Work.agent_id == agent.id)))
             successor = await claim_next_round("next-worker")
             assert successor is not None
             turn = await build_turn(successor.id, lease_token=successor.lease_token)
@@ -2200,7 +2200,7 @@ async def test_reply_only_mode_survives_pause_and_resume(db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["completed", "preparing_task", "unknown", "missing", "corrupt"])
+@pytest.mark.parametrize("state", ["completed", "preparing_work", "unknown", "missing", "corrupt"])
 async def test_worker_restart_preserves_receipts_and_refuses_uncertain_mutations(db, state):
     from dataclasses import replace
     from app.agent import AgentRunCheckpoint
@@ -2212,9 +2212,9 @@ async def test_worker_restart_preserves_receipts_and_refuses_uncertain_mutations
     round_ = await claim_next_round("original-worker")
     turn = await build_turn(round_.id, lease_token=round_.lease_token)
     assert turn.save_checkpoint is not None
-    effect = {"tool_name": "task_submit" if state == "preparing_task" else "synthetic_write",
+    effect = {"tool_name": "work_submit" if state == "preparing_work" else "synthetic_write",
               "status": "completed" if state == "completed" else "started",
-              "effect_policy": "idempotent" if state == "preparing_task" else "non_idempotent",
+              "effect_policy": "idempotent" if state == "preparing_work" else "non_idempotent",
               "result": "Durable synthetic receipt"}
     checkpoint = AgentRunCheckpoint(driver_code="internal", runtime_run_id=str(round_.id),
         status="interrupted", data={"version": 5, "resume_safe": state != "unknown", "effects": [effect],
@@ -2233,14 +2233,14 @@ async def test_worker_restart_preserves_receipts_and_refuses_uncertain_mutations
         from app.conversation.checkpoint_journal import read_checkpoint_payload
         assert type(read_checkpoint_payload(round_.encrypted_checkpoint)["data"]["message_history"][1]["synthetic"]) is int
     await db.refresh(round_)
-    if state != "preparing_task":
+    if state != "preparing_work":
         assert await turn.assert_fresh_before_effect()
     if state == "corrupt":
         round_.encrypted_checkpoint = "invalid encrypted checkpoint"
     round_.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
     await db.commit()
     recovered = await claim_next_round("replacement-worker")
-    if state in {"completed", "preparing_task"}:
+    if state in {"completed", "preparing_work"}:
         assert recovered is not None and recovered.id == round_.id
         resumed_turn = await build_turn(recovered.id, lease_token=recovered.lease_token)
         assert resumed_turn.resume_checkpoint == checkpoint
@@ -2322,7 +2322,7 @@ async def test_scheduler_shutdown_releases_the_round_after_checkpoint_cleanup(db
     monkeypatch.setattr(facade, "publish_runtime_event", AsyncMock())
     monkeypatch.setattr(facade, "publish_round_activity", AsyncMock())
     monkeypatch.setattr(scheduler, "_shutdown_requested", False)
-    monkeypatch.setattr(scheduler, "_scheduler_task", None)
+    monkeypatch.setattr(scheduler, "_scheduler_work", None)
     monkeypatch.setattr(scheduler, "_running", {})
     worker = asyncio.create_task(scheduler._execute(round_.id, old_token))
     await asyncio.wait_for(entered.wait(), 2)
@@ -2719,15 +2719,15 @@ def test_completed_round_uses_only_all_text_ai_messages() -> None:
 
 
 def test_completed_round_falls_back_to_outcome_text_for_tool_only_trace() -> None:
-    acknowledgement = "J’ai créé et lancé la tâche « Dire bonjour »."
+    acknowledgement = "J’ai créé et lancé le travail « Dire bonjour »."
     result = AIResult(
-        prompt="@task dis bonjour",
+        prompt="@work dis bonjour",
         result=acknowledgement,
         messages=[
             AIMessage(
                 type="tool",
-                tool_name="task_submit",
-                content="Task admission completed",
+                tool_name="work_submit",
+                content="Work admission completed",
             )
         ],
     )
@@ -2850,7 +2850,7 @@ async def test_terminal_process_notification_uses_link_directly(
 
 
 @pytest.mark.asyncio
-async def test_terminal_task_failure_creates_message_with_redacted_cause(
+async def test_terminal_work_failure_creates_message_with_redacted_cause(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2859,12 +2859,12 @@ async def test_terminal_task_failure_creates_message_with_redacted_cause(
     assert await admit_message(
         message, agent_id=agent.id, connection_id=connection.id, language="fr"
     )
-    round_ = await claim_next_round("task-worker")
+    round_ = await claim_next_round("work-worker")
     assert round_ is not None
-    task = Task(
+    work = Work(
         label="Rapport mensuel",
         objective="Préparer le rapport.",
-        status=TaskStatus.ERROR,
+        status=WorkStatus.ERROR,
         agent_id=agent.id,
         messenger_connection_id=connection.id,
         message_platform="telegram",
@@ -2879,22 +2879,22 @@ async def test_terminal_task_failure_creates_message_with_redacted_cause(
             "failure": {"code": "configuration", "message": "HTTP 401 api_key=sk-live-secret123"},
         },
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
-    attempt = TaskAttempt(
-        task_id=task.id,
+    attempt = WorkAttempt(
+        work_id=work.id,
         attempt_number=1,
-        phase=TaskStatus.DISPATCH.value,
-        status=TaskAttemptStatus.ERROR.value,
-        worker_id="task-worker",
+        phase=WorkStatus.DISPATCH.value,
+        status=WorkAttemptStatus.ERROR.value,
+        worker_id="work-worker",
         lease_token=uuid4(),
-        error=task.last_error,
+        error=work.last_error,
     )
-    link = ConversationTaskLink(
+    link = ConversationWorkLink(
         round_id=round_.id,
-        task_id=task.id,
-        action_key=f"task-{uuid4()}",
-        notification_task_attempt_count=0,
+        work_id=work.id,
+        action_key=f"work-{uuid4()}",
+        notification_work_attempt_count=0,
     )
     db.add_all([attempt, link])
     await db.commit()
@@ -2910,34 +2910,34 @@ async def test_terminal_task_failure_creates_message_with_redacted_cause(
         transaction_states,
     )
 
-    assert await claim_next_task_notification() == link.id
-    await deliver_task_notification(link.id)
+    assert await claim_next_work_notification() == link.id
+    await deliver_work_notification(link.id)
     await db.refresh(link)
 
     assert link.notification_state == "DELIVERED"
     assert link.notification_message_id is not None
-    assert link.notification_task_attempt_count == 1
+    assert link.notification_work_attempt_count == 1
     assert transaction_states == [False]
     assert sent == [
         (
             room.id,
-            "⚠️ Un problème s’est produit pendant la tâche « Rapport mensuel » et "
+            "⚠️ Un problème s’est produit pendant le travail « Rapport mensuel » et "
             "je n’ai pas pu la terminer.\n\nCause : HTTP 401 api_key=[redacted]",
         )
     ]
 
-    task.attempt_count = 2
-    retry_attempt = TaskAttempt(
-        task_id=task.id,
+    work.attempt_count = 2
+    retry_attempt = WorkAttempt(
+        work_id=work.id,
         attempt_number=2,
-        phase=TaskStatus.DISPATCH.value,
-        status=TaskAttemptStatus.ERROR.value,
-        worker_id="task-worker-retry",
+        phase=WorkStatus.DISPATCH.value,
+        status=WorkAttemptStatus.ERROR.value,
+        worker_id="work-worker-retry",
         lease_token=uuid4(),
         error="HTTP 503 provider unavailable",
     )
-    task.last_error = retry_attempt.error
-    task.execution_result = {
+    work.last_error = retry_attempt.error
+    work.execution_result = {
         "prompt": "Préparer le rapport.",
         "result": retry_attempt.error,
         "success": False,
@@ -2946,10 +2946,10 @@ async def test_terminal_task_failure_creates_message_with_redacted_cause(
     db.add(retry_attempt)
     await db.commit()
 
-    assert await claim_next_task_notification() == link.id
-    await deliver_task_notification(link.id)
+    assert await claim_next_work_notification() == link.id
+    await deliver_work_notification(link.id)
     await db.refresh(link)
-    assert link.notification_task_attempt_count == 2
+    assert link.notification_work_attempt_count == 2
     assert transaction_states == [False, False]
     assert len(sent) == 2
     assert "HTTP 503 provider unavailable" in sent[1][1]
@@ -2960,55 +2960,55 @@ async def test_terminal_task_failure_creates_message_with_redacted_cause(
     "native_idle", "native_leased", "native_expired", "wrong_link", "wrong_worker", "historical",
     "native_create", "legacy_create", "native_plan", "legacy_plan",
 ])
-async def test_task_notification_uses_the_current_native_attempt_and_exact_link(
+async def test_work_notification_uses_the_current_native_attempt_and_exact_link(
     db: AsyncSession, monkeypatch: pytest.MonkeyPatch, scenario: str,
 ) -> None:
-    from app.task.models import NATIVE_TEXT_LEASE_OWNER
+    from app.work.models import NATIVE_TEXT_LEASE_OWNER
 
     agent, connection, room = await _scope(db)
     now = datetime.now(timezone.utc)
     round_ = ConversationRound(room_id=room.id, status="SUCCEEDED", language="en",
                                delivery_state="DELIVERED", finished_at=now)
-    phase = TaskStatus.DISPATCH
+    phase = WorkStatus.DISPATCH
     if scenario in {"native_create", "legacy_create"}:
-        phase = TaskStatus.CREATE
+        phase = WorkStatus.CREATE
     elif scenario in {"native_plan", "legacy_plan"}:
-        phase = TaskStatus.PLAN
-    failed = phase != TaskStatus.DISPATCH
-    attempt_number = 1 if phase == TaskStatus.CREATE else 2
-    task = Task(
-        label="Synthetic task", status=TaskStatus.ERROR if failed else TaskStatus.SUCCESS,
+        phase = WorkStatus.PLAN
+    failed = phase != WorkStatus.DISPATCH
+    attempt_number = 1 if phase == WorkStatus.CREATE else 2
+    work = Work(
+        label="Synthetic work", status=WorkStatus.ERROR if failed else WorkStatus.SUCCESS,
         agent_id=agent.id, attempt_count=attempt_number, feedback="Synthetic result",
         lease_owner=NATIVE_TEXT_LEASE_OWNER,
     )
-    db.add_all([round_, task])
+    db.add_all([round_, work])
     await db.flush()
     link_id = uuid4()
     leased = scenario in {"native_leased", "native_expired"}
     notification_lease = uuid4() if leased else None
     expiry = now + timedelta(minutes=-1 if scenario == "native_expired" else 1) if leased else None
-    link = ConversationTaskLink(
-        id=link_id, round_id=round_.id, task_id=task.id,
+    link = ConversationWorkLink(
+        id=link_id, round_id=round_.id, work_id=work.id,
         action_key="direct-submit:0123456789abcdef0123456789abcdef",
         notification_state="SENDING" if leased else "IDLE",
         notification_lease_token=notification_lease, notification_lease_expires_at=expiry,
-        notification_task_attempt_count=2 if leased else 0,
+        notification_work_attempt_count=2 if leased else 0,
     )
     worker = (
-        "python-task-worker" if scenario in {"wrong_worker", "historical"} or scenario.startswith("legacy_")
+        "python-work-worker" if scenario in {"wrong_worker", "historical"} or scenario.startswith("legacy_")
         else NATIVE_TEXT_LEASE_OWNER
     )
-    data = {"native_chat_task_link": str(uuid4() if scenario == "wrong_link" else link_id)}
-    attempt = TaskAttempt(
-        task_id=task.id, attempt_number=attempt_number, phase=phase.value,
-        status=TaskAttemptStatus.ERROR.value if failed else TaskAttemptStatus.SUCCESS.value,
+    data = {"native_chat_work_link": str(uuid4() if scenario == "wrong_link" else link_id)}
+    attempt = WorkAttempt(
+        work_id=work.id, attempt_number=attempt_number, phase=phase.value,
+        status=WorkAttemptStatus.ERROR.value if failed else WorkAttemptStatus.SUCCESS.value,
         worker_id=worker, lease_token=uuid4(), finished_at=now,
         data=data if scenario != "historical" else {},
     )
     db.add_all([link, attempt])
     if scenario == "historical":
-        db.add(TaskAttempt(
-            task_id=task.id, attempt_number=1, phase="DISPATCH", status=TaskAttemptStatus.SUCCESS.value,
+        db.add(WorkAttempt(
+            work_id=work.id, attempt_number=1, phase="DISPATCH", status=WorkAttemptStatus.SUCCESS.value,
             worker_id=NATIVE_TEXT_LEASE_OWNER, lease_token=uuid4(), finished_at=now, data=data,
         ))
     await db.commit()
@@ -3016,12 +3016,12 @@ async def test_task_notification_uses_the_current_native_attempt_and_exact_link(
     _install_messenger(monkeypatch, db, connection, room, sent)
 
     if scenario == "native_leased":
-        await deliver_task_notification(link_id)
+        await deliver_work_notification(link_id)
     elif scenario.startswith("native_"):
-        assert await claim_next_task_notification() is None
+        assert await claim_next_work_notification() is None
     else:
-        assert await claim_next_task_notification() == link_id
-        await deliver_task_notification(link_id)
+        assert await claim_next_work_notification() == link_id
+        await deliver_work_notification(link_id)
     await db.refresh(link)
 
     if scenario.startswith("native_"):
@@ -3041,7 +3041,7 @@ async def test_task_notification_uses_the_current_native_attempt_and_exact_link(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("attachment_failure", [None, "metadata", "metadata_database", "transfer", "receipt", "projection", "timeout", "working_set"])
-async def test_terminal_task_success_delivers_its_result_once(
+async def test_terminal_work_success_delivers_its_result_once(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     attachment_failure: str | None,
@@ -3051,7 +3051,7 @@ async def test_terminal_task_success_delivers_its_result_once(
     assert await admit_message(
         message, agent_id=agent.id, connection_id=connection.id, language="fr"
     )
-    round_ = await claim_next_round("successful-task-worker")
+    round_ = await claim_next_round("successful-work-worker")
     assert round_ is not None
     result_text = "4 + 3 = 7."
     working_set = WorkingSet()
@@ -3077,7 +3077,7 @@ async def test_terminal_task_success_delivers_its_result_once(
             transfer.side_effect = failure
         monkeypatch.setattr("app.file_share.deliver_resource_to_messenger", transfer)
         if attachment_failure == "receipt":
-            monkeypatch.setattr("app.task.upsert_working_resource", AsyncMock(side_effect=RuntimeError("Receipt unavailable")))
+            monkeypatch.setattr("app.work.upsert_working_resource", AsyncMock(side_effect=RuntimeError("Receipt unavailable")))
         if attachment_failure == "projection":
             monkeypatch.setattr("app.conversation.artifact_delivery.resolve_presented_artifacts", AsyncMock(side_effect=LookupError("Optional projection failed")))
         if attachment_failure == "timeout":
@@ -3085,16 +3085,16 @@ async def test_terminal_task_success_delivers_its_result_once(
                 await asyncio.Event().wait()
 
             monkeypatch.setattr("app.conversation.artifact_delivery.resource_info", slow_metadata)
-            monkeypatch.setattr(conversation_service, "TASK_NOTIFICATION_ARTIFACT_TIMEOUT_SECONDS", 0.01)
+            monkeypatch.setattr(conversation_service, "WORK_NOTIFICATION_ARTIFACT_TIMEOUT_SECONDS", 0.01)
         if attachment_failure == "metadata_database":
             async def failed_metadata(*_args):
                 await db.execute(sql_text("SELECT 1 / 0"))
 
             monkeypatch.setattr("app.conversation.artifact_delivery.resource_info", failed_metadata)
-    task = Task(
+    work = Work(
         label="Calcul",
         objective="Calcule 4 + 3.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         messenger_connection_id=connection.id,
         message_platform="telegram",
@@ -3110,24 +3110,24 @@ async def test_terminal_task_success_delivers_its_result_once(
         },
     )
     if attachment_failure == "working_set":
-        task.data = {"working_set": {"resources": [{"resource_type": "invalid"}]}}
-    db.add(task)
+        work.data = {"working_set": {"resources": [{"resource_type": "invalid"}]}}
+    db.add(work)
     await db.flush()
     db.add_all(
         [
-            TaskAttempt(
-                task_id=task.id,
+            WorkAttempt(
+                work_id=work.id,
                 attempt_number=1,
-                phase=TaskStatus.DISPATCH.value,
-                status=TaskAttemptStatus.SUCCESS.value,
-                worker_id="successful-task-worker",
+                phase=WorkStatus.DISPATCH.value,
+                status=WorkAttemptStatus.SUCCESS.value,
+                worker_id="successful-work-worker",
                 lease_token=uuid4(),
             ),
-            ConversationTaskLink(
+            ConversationWorkLink(
                 round_id=round_.id,
-                task_id=task.id,
-                action_key=f"task-{uuid4()}",
-                notification_task_attempt_count=0,
+                work_id=work.id,
+                action_key=f"work-{uuid4()}",
+                notification_work_attempt_count=0,
             ),
         ]
     )
@@ -3145,22 +3145,22 @@ async def test_terminal_task_success_delivers_its_result_once(
     )
 
     link = await db.scalar(
-        select(ConversationTaskLink).where(ConversationTaskLink.task_id == task.id)
+        select(ConversationWorkLink).where(ConversationWorkLink.work_id == work.id)
     )
     assert link is not None
     link_id = link.id
     room_id = room.id
-    assert await claim_next_task_notification() == link.id
-    await deliver_task_notification(link_id)
+    assert await claim_next_work_notification() == link.id
+    await deliver_work_notification(link_id)
     await db.refresh(link)
 
     assert sent == [(room_id, result_text)]
     assert transaction_states == [False]
     assert link.notification_state == "DELIVERED"
     assert link.notification_message_id is not None
-    assert link.notification_task_attempt_count == 1
-    assert await claim_next_task_notification() is None
-    await deliver_task_notification(link.id)
+    assert link.notification_work_attempt_count == 1
+    assert await claim_next_work_notification() is None
+    await deliver_work_notification(link.id)
     assert len(sent) == 1
 
 
@@ -3168,7 +3168,7 @@ async def test_terminal_task_success_delivers_its_result_once(
 @pytest.mark.parametrize("already_uploaded", [False, True])
 @pytest.mark.parametrize("text_already_delivered", [False, True])
 @pytest.mark.parametrize("attachment_unavailable", [False, True])
-async def test_terminal_task_copies_presented_provider_file_to_origin_room(
+async def test_terminal_work_copies_presented_provider_file_to_origin_room(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     already_uploaded: bool,
@@ -3180,7 +3180,7 @@ async def test_terminal_task_copies_presented_provider_file_to_origin_room(
     assert await admit_message(
         message, agent_id=agent.id, connection_id=connection.id, language="fr"
     )
-    round_ = await claim_next_round("artifact-task-worker")
+    round_ = await claim_next_round("artifact-work-worker")
     assert round_ is not None
     source_uri = "nextcloud://foreign-room/attachment-12"
     working_set = WorkingSet(
@@ -3210,10 +3210,10 @@ async def test_terminal_task_copies_presented_provider_file_to_origin_room(
             ),
         ]
     )
-    task = Task(
+    work = Work(
         label="Page HTML",
         objective="Crée index.html.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         messenger_connection_id=connection.id,
         message_platform="internal",
@@ -3230,22 +3230,22 @@ async def test_terminal_task_copies_presented_provider_file_to_origin_room(
             "cost": 0.0,
         },
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
-    link = ConversationTaskLink(
+    link = ConversationWorkLink(
         round_id=round_.id,
-        task_id=task.id,
-        action_key=f"task-{uuid4()}",
-        notification_task_attempt_count=0,
+        work_id=work.id,
+        action_key=f"work-{uuid4()}",
+        notification_work_attempt_count=0,
     )
     db.add_all(
         [
-            TaskAttempt(
-                task_id=task.id,
+            WorkAttempt(
+                work_id=work.id,
                 attempt_number=1,
-                phase=TaskStatus.DISPATCH.value,
-                status=TaskAttemptStatus.SUCCESS.value,
-                worker_id="artifact-task-worker",
+                phase=WorkStatus.DISPATCH.value,
+                status=WorkAttemptStatus.SUCCESS.value,
+                worker_id="artifact-work-worker",
                 lease_token=uuid4(),
             ),
             link,
@@ -3267,28 +3267,28 @@ async def test_terminal_task_copies_presented_provider_file_to_origin_room(
         monkeypatch.setattr(resource_service, "resolve_resource_transport_with_service",
                             AsyncMock(return_value=(transport, "messenger")))
         mutation = await resource_create(
-            ResourceContext(agent_id=agent.id, runtime="hermes", task_id=task.id),
+            ResourceContext(agent_id=agent.id, runtime="hermes", work_id=work.id),
             f"chat-test://{room.id}/index.html", b"<html>page</html>",
         )
         source_uri = mutation.uri
-        task.execution_result = {**task.execution_result, "result": f"Votre fichier : {source_uri}"}
+        work.execution_result = {**work.execution_result, "result": f"Votre fichier : {source_uri}"}
         # The image tool returns the URI without a generic artifact effect. Only
         # the receipt written by resource_create proves delivery after a reload.
         from app.file_share import ResourceDescriptor
         monkeypatch.setattr("app.conversation.artifact_delivery.resource_info", AsyncMock(
             return_value=ResourceDescriptor(uri=source_uri, name="index.html")))
         await db.commit()
-        await db.refresh(task)
+        await db.refresh(work)
         assert upload.await_count == 1
 
     sent: list[tuple[UUID | str, str]] = []
     _install_messenger(monkeypatch, db, connection, room, sent)
     if text_already_delivered:
-        task.execution_result = {
-            **task.execution_result,
+        work.execution_result = {
+            **work.execution_result,
             "messages": [{
                 "type": "tool", "tool_name": "messenger_room_send_message",
-                "tool_arguments": {"room_id": room.external_id, "message": task.execution_result["result"]},
+                "tool_arguments": {"room_id": room.external_id, "message": work.execution_result["result"]},
                 "success": True, "content": "Delivered.",
             }],
         }
@@ -3312,13 +3312,13 @@ async def test_terminal_task_copies_presented_provider_file_to_origin_room(
         delivery,
     )
 
-    claimed = await claim_next_task_notification()
+    claimed = await claim_next_work_notification()
     if text_already_delivered and already_uploaded:
         assert claimed is None
     else:
         assert claimed == link.id
-        await deliver_task_notification(link.id)
-    await db.refresh(task)
+        await deliver_work_notification(link.id)
+    await db.refresh(work)
     await db.refresh(link)
 
     expected_text = f"Votre fichier : {source_uri}" if attachment_unavailable and not already_uploaded else "Votre fichier : index.html"
@@ -3326,26 +3326,26 @@ async def test_terminal_task_copies_presented_provider_file_to_origin_room(
     assert delivery.await_count == (0 if already_uploaded else 1)
     if not already_uploaded:
         resource_ctx, _messenger, target_room, delivered_source = delivery.await_args.args
-        assert resource_ctx.task_id == task.id
+        assert resource_ctx.work_id == work.id
         assert target_room == room.id
         assert delivered_source == source_uri
     receipts = [
         item
-        for item in parse_working_set(task).active()
+        for item in parse_working_set(work).active()
         if item.resource_type == "delivery_receipt"
-        and item.metadata.get("tool") == "conversation_task_notification"
+        and item.metadata.get("tool") == "conversation_work_notification"
     ]
     assert len(receipts) == (0 if already_uploaded or attachment_unavailable else 1)
     if receipts:
         assert receipts[0].metadata["destination_room_id"] == str(room.id)
         assert receipts[0].metadata["connection_id"] == connection.id
     assert link.notification_state == ("SKIPPED" if text_already_delivered else "DELIVERED")
-    assert await claim_next_task_notification() is None
+    assert await claim_next_work_notification() is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("delivered_text", ["résultat", "progression", "failed", "another_room"])
-async def test_terminal_task_success_skips_only_an_already_delivered_result(
+async def test_terminal_work_success_skips_only_an_already_delivered_result(
     db: AsyncSession,
     delivered_text: str,
 ) -> None:
@@ -3358,9 +3358,9 @@ async def test_terminal_task_success_skips_only_an_already_delivered_result(
     assert round_ is not None
     result_text = "Travail terminé."
     sent_text = "Je commence." if delivered_text == "progression" else result_text
-    task = Task(
+    work = Work(
         label="Travail",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         attempt_count=1,
         execution_result={
@@ -3382,21 +3382,21 @@ async def test_terminal_task_success_skips_only_an_already_delivered_result(
             ],
         },
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
-    link = ConversationTaskLink(
+    link = ConversationWorkLink(
         round_id=round_.id,
-        task_id=task.id,
-        action_key=f"task-{uuid4()}",
-        notification_task_attempt_count=0,
+        work_id=work.id,
+        action_key=f"work-{uuid4()}",
+        notification_work_attempt_count=0,
     )
     db.add_all(
         [
-            TaskAttempt(
-                task_id=task.id,
+            WorkAttempt(
+                work_id=work.id,
                 attempt_number=1,
-                phase=TaskStatus.DISPATCH.value,
-                status=TaskAttemptStatus.SUCCESS.value,
+                phase=WorkStatus.DISPATCH.value,
+                status=WorkAttemptStatus.SUCCESS.value,
                 worker_id="delivery-proof-worker",
                 lease_token=uuid4(),
             ),
@@ -3405,12 +3405,12 @@ async def test_terminal_task_success_skips_only_an_already_delivered_result(
     )
     await db.commit()
 
-    claimed = await claim_next_task_notification()
+    claimed = await claim_next_work_notification()
     await db.refresh(link)
     if delivered_text == "résultat":
         assert claimed is None
         assert link.notification_state == "SKIPPED"
-        assert link.notification_task_attempt_count == 1
+        assert link.notification_work_attempt_count == 1
     else:
         assert claimed == link.id
         assert link.notification_state == "SENDING"
@@ -3418,123 +3418,123 @@ async def test_terminal_task_success_skips_only_an_already_delivered_result(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("initial_status", "reasons", "action"), [
-    (TaskStatus.ERROR, None, "retried"),
-    (TaskStatus.DISPATCH, ["user"], "resumed"),
-    (TaskStatus.DISPATCH, ["user", "await"], "resumed"),
-    (TaskStatus.DISPATCH, [], "resumed"),
-    (TaskStatus.DISPATCH, ["await"], "unchanged"),
-    (TaskStatus.SUCCESS, None, "retried"),
-    (TaskStatus.SUCCESS, None, "unchanged"),
+    (WorkStatus.ERROR, None, "retried"),
+    (WorkStatus.DISPATCH, ["user"], "resumed"),
+    (WorkStatus.DISPATCH, ["user", "await"], "resumed"),
+    (WorkStatus.DISPATCH, [], "resumed"),
+    (WorkStatus.DISPATCH, ["await"], "unchanged"),
+    (WorkStatus.SUCCESS, None, "retried"),
+    (WorkStatus.SUCCESS, None, "unchanged"),
 ])
-async def test_conversation_task_resume_uses_the_durable_state(db, monkeypatch, initial_status, reasons, action):
+async def test_conversation_work_resume_uses_the_durable_state(db, monkeypatch, initial_status, reasons, action):
     from app.conversation import ConversationTurn
-    from app.conversation.mcp import task_resume
+    from app.conversation.mcp import work_resume
     from app.services import McpToolContext
 
     agent, connection, room = await _scope(db)
-    original_result = {"prompt": "", "result": "Previous result", "success": initial_status == TaskStatus.SUCCESS}
+    original_result = {"prompt": "", "result": "Previous result", "success": initial_status == WorkStatus.SUCCESS}
     data = {"receipt": "existing-effect"}
-    if initial_status == TaskStatus.SUCCESS and action == "retried":
+    if initial_status == WorkStatus.SUCCESS and action == "retried":
         data["objective_blocker"] = "Waiting for a verified source."
     if reasons:
         data["pause_reasons"] = reasons
-    task = Task(
+    work = Work(
         label="Report", objective="<p>Prepare the report.</p>",
         status=initial_status, agent_id=agent.id, paused=reasons is not None,
         messenger_connection_id=connection.id, message_group_id=room.external_id,
-        last_error="Source temporarily unavailable" if initial_status == TaskStatus.ERROR else None,
+        last_error="Source temporarily unavailable" if initial_status == WorkStatus.ERROR else None,
         attempt_count=1, execution_result=original_result, data=data,
     )
-    db.add(task)
+    db.add(work)
     await db.commit()
     wake = MagicMock()
-    monkeypatch.setattr("app.task.runner.go_next", wake)
+    monkeypatch.setattr("app.work.runner.go_next", wake)
     ctx = McpToolContext(
         agent_id=agent.id, runtime="internal", conversation_only=True,
         resources={"conversation_turn": ConversationTurn(
             room_id=room.id, round_id=uuid4(), agent_id=agent.id, language="fr",
-            objective="Poursuis cette tâche.", messages=(),
+            objective="Poursuis ce travail.", messages=(),
             messaging_context={"connection_id": connection.id, "room_id": room.external_id},
         )},
     )
 
-    uri = f"galaris://task/{task.id}"
-    original_revision = task.revision
-    result = await task_resume(ctx, task_id=uri)
+    uri = f"galaris://work/{work.id}"
+    original_revision = work.revision
+    result = await work_resume(ctx, work_id=uri)
 
-    await db.refresh(task)
+    await db.refresh(work)
     assert result["resource_uri"] == uri
     assert result["action"] == action
-    assert task.status == (TaskStatus.DISPATCH if action == "retried" else initial_status)
-    assert task.objective == "<p>Prepare the report.</p>"
-    assert task.data["receipt"] == "existing-effect"
-    assert "objective_blocker" not in task.data
-    assert task.data.get("pause_reasons", []) == [reason for reason in reasons or [] if reason != "user"]
-    assert task.paused == ("await" in (reasons or []))
-    assert task.attempt_count == 1
-    assert task.last_error is None
-    assert task.execution_result == (None if action == "retried" else original_result)
-    assert len(list(await db.scalars(select(Task).where(Task.agent_id == agent.id)))) == 1
+    assert work.status == (WorkStatus.DISPATCH if action == "retried" else initial_status)
+    assert work.objective == "<p>Prepare the report.</p>"
+    assert work.data["receipt"] == "existing-effect"
+    assert "objective_blocker" not in work.data
+    assert work.data.get("pause_reasons", []) == [reason for reason in reasons or [] if reason != "user"]
+    assert work.paused == ("await" in (reasons or []))
+    assert work.attempt_count == 1
+    assert work.last_error is None
+    assert work.execution_result == (None if action == "retried" else original_result)
+    assert len(list(await db.scalars(select(Work).where(Work.agent_id == agent.id)))) == 1
     if action == "unchanged":
         assert result["revision"] == original_revision
         wake.assert_not_called()
     else:
-        wake.assert_called_once_with(task.id, fast=True)
+        wake.assert_called_once_with(work.id, fast=True)
     wake.reset_mock()
-    repeated = await task_resume(ctx, task_id=uri)
+    repeated = await work_resume(ctx, work_id=uri)
     assert repeated["action"] == "unchanged"
     assert repeated["revision"] == result["revision"]
     wake.assert_not_called()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("initial_status", [TaskStatus.EXEC, TaskStatus.SUCCESS, TaskStatus.ERROR])
+@pytest.mark.parametrize("initial_status", [WorkStatus.EXEC, WorkStatus.SUCCESS, WorkStatus.ERROR])
 async def test_conversation_stop_preserves_terminal_state_on_repeated_request(
-    db: AsyncSession, initial_status: TaskStatus,
+    db: AsyncSession, initial_status: WorkStatus,
 ) -> None:
     from app.conversation import ConversationTurn
-    from app.conversation.mcp import task_cancel
+    from app.conversation.mcp import work_cancel
     from app.services import McpToolContext
 
     agent, connection, room = await _scope(db)
-    task = Task(
+    work = Work(
         label="Travail à arrêter",
         status=initial_status,
         agent_id=agent.id,
-        last_error="Cause initiale" if initial_status == TaskStatus.ERROR else None,
+        last_error="Cause initiale" if initial_status == WorkStatus.ERROR else None,
         execution_result={"prompt": "", "result": "Résultat conservé", "success": True},
         data={"receipt": "existing-effect"},
     )
-    db.add(task)
+    db.add(work)
     await db.commit()
-    before = (task.revision, task.last_error, task.updated_at)
+    before = (work.revision, work.last_error, work.updated_at)
     ctx = McpToolContext(
         agent_id=agent.id,
         runtime="internal",
         conversation_only=True,
         resources={"conversation_turn": ConversationTurn(
             room_id=room.id, round_id=uuid4(), agent_id=agent.id, language="fr",
-            objective="Arrête cette tâche", messages=(),
+            objective="Arrête ce travail", messages=(),
             messaging_context={"connection_id": connection.id, "room_id": room.external_id},
         )},
     )
 
-    first = await task_cancel(ctx, task_id=f"galaris://task/{task.id}")
+    first = await work_cancel(ctx, work_id=f"galaris://work/{work.id}")
     await db.commit()
-    await db.refresh(task)
-    after_first = (task.revision, task.last_error, task.updated_at)
-    second = await task_cancel(ctx, task_id=f"galaris://task/{task.id}")
+    await db.refresh(work)
+    after_first = (work.revision, work.last_error, work.updated_at)
+    second = await work_cancel(ctx, work_id=f"galaris://work/{work.id}")
     await db.commit()
-    await db.refresh(task)
+    await db.refresh(work)
 
-    expected = TaskStatus.ERROR if initial_status == TaskStatus.EXEC else initial_status
+    expected = WorkStatus.ERROR if initial_status == WorkStatus.EXEC else initial_status
     assert first["status"] == second["status"] == expected.value
     assert first["operational_state"] == second["operational_state"] == "TERMINAL"
     assert first["result"] == second["result"] == "Résultat conservé"
-    assert task.status == expected
-    assert task.data == {"receipt": "existing-effect"}
-    assert (task.revision, task.last_error, task.updated_at) == after_first
-    if initial_status != TaskStatus.EXEC:
+    assert work.status == expected
+    assert work.data == {"receipt": "existing-effect"}
+    assert (work.revision, work.last_error, work.updated_at) == after_first
+    if initial_status != WorkStatus.EXEC:
         assert after_first == before
 
     # A terminal state must not bypass the agent scope check.
@@ -3543,11 +3543,11 @@ async def test_conversation_stop_preserves_terminal_state_on_repeated_request(
         agent_id=other_agent.id, runtime="internal", resources=ctx.resources, conversation_only=True,
     )
     with pytest.raises(PermissionError, match="current conversation agent"):
-        await task_cancel(other_ctx, task_id=f"galaris://task/{task.id}")
+        await work_cancel(other_ctx, work_id=f"galaris://work/{work.id}")
 
 
 @pytest.mark.asyncio
-async def test_cancelled_task_does_not_create_failure_notification(
+async def test_cancelled_work_does_not_create_failure_notification(
     db: AsyncSession,
 ) -> None:
     agent, connection, room = await _scope(db)
@@ -3555,40 +3555,40 @@ async def test_cancelled_task_does_not_create_failure_notification(
     assert await admit_message(
         message, agent_id=agent.id, connection_id=connection.id, language="fr"
     )
-    round_ = await claim_next_round("cancelled-task-worker")
+    round_ = await claim_next_round("cancelled-work-worker")
     assert round_ is not None
-    task = Task(
-        label="Tâche arrêtée",
-        status=TaskStatus.ERROR,
+    work = Work(
+        label="Travail arrêtée",
+        status=WorkStatus.ERROR,
         agent_id=agent.id,
         attempt_count=1,
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
     db.add_all(
         [
-            TaskAttempt(
-                task_id=task.id,
+            WorkAttempt(
+                work_id=work.id,
                 attempt_number=1,
-                phase=TaskStatus.DISPATCH.value,
-                status=TaskAttemptStatus.CANCELLED.value,
-                worker_id="cancelled-task-worker",
+                phase=WorkStatus.DISPATCH.value,
+                status=WorkAttemptStatus.CANCELLED.value,
+                worker_id="cancelled-work-worker",
                 lease_token=uuid4(),
             ),
-            ConversationTaskLink(
+            ConversationWorkLink(
                 round_id=round_.id,
-                task_id=task.id,
-                action_key=f"task-{uuid4()}",
+                work_id=work.id,
+                action_key=f"work-{uuid4()}",
             ),
         ]
     )
     await db.commit()
 
-    assert await claim_next_task_notification() is None
+    assert await claim_next_work_notification() is None
 
 
 @pytest.mark.asyncio
-async def test_historical_task_failure_is_not_notified_retroactively(
+async def test_historical_work_failure_is_not_notified_retroactively(
     db: AsyncSession,
 ) -> None:
     agent, connection, room = await _scope(db)
@@ -3596,38 +3596,38 @@ async def test_historical_task_failure_is_not_notified_retroactively(
     assert await admit_message(
         message, agent_id=agent.id, connection_id=connection.id, language="fr"
     )
-    round_ = await claim_next_round("historical-task-worker")
+    round_ = await claim_next_round("historical-work-worker")
     assert round_ is not None
-    task = Task(
-        label="Ancienne tâche en échec",
-        status=TaskStatus.ERROR,
+    work = Work(
+        label="Ancienne travail en échec",
+        status=WorkStatus.ERROR,
         agent_id=agent.id,
         attempt_count=1,
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
     db.add_all(
         [
-            TaskAttempt(
-                task_id=task.id,
+            WorkAttempt(
+                work_id=work.id,
                 attempt_number=1,
-                phase=TaskStatus.DISPATCH.value,
-                status=TaskAttemptStatus.ERROR.value,
-                worker_id="historical-task-worker",
+                phase=WorkStatus.DISPATCH.value,
+                status=WorkAttemptStatus.ERROR.value,
+                worker_id="historical-work-worker",
                 lease_token=uuid4(),
                 error="ancienne erreur",
             ),
-            ConversationTaskLink(
+            ConversationWorkLink(
                 round_id=round_.id,
-                task_id=task.id,
-                action_key=f"task-{uuid4()}",
-                notification_task_attempt_count=None,
+                work_id=work.id,
+                action_key=f"work-{uuid4()}",
+                notification_work_attempt_count=None,
             ),
         ]
     )
     await db.commit()
 
-    assert await claim_next_task_notification() is None
+    assert await claim_next_work_notification() is None
 
 
 @pytest.mark.asyncio
@@ -3669,7 +3669,7 @@ async def test_active_delivery_cannot_be_resolved_by_operator(db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["task", "process"])
+@pytest.mark.parametrize("kind", ["work", "process"])
 @pytest.mark.parametrize("decision", ["DELIVERED", "SKIPPED"])
 async def test_notification_resolution_is_scoped_versioned_and_does_not_replay_work(db, kind, decision):
     from app.conversation.management_service import resolve_unknown_notification, DeliveryResolutionConflict
@@ -3682,11 +3682,11 @@ async def test_notification_resolution_is_scoped_versioned_and_does_not_replay_w
     round_ = ConversationRound(room_id=room.id, status="SUCCEEDED", delivery_state="DELIVERED")
     db.add_all([actor, round_])
     await db.flush()
-    if kind == "task":
-        work = Task(label="Completed work", status=TaskStatus.ERROR, feedback="Preserved result")
+    if kind == "work":
+        work = Work(label="Completed work", status=WorkStatus.ERROR, feedback="Preserved result")
         db.add(work)
         await db.flush()
-        link = ConversationTaskLink(round_id=round_.id, task_id=work.id, action_key="notification")
+        link = ConversationWorkLink(round_id=round_.id, work_id=work.id, action_key="notification")
     else:
         definition = ProcessDefinition(agent_id=agent.id, service_id=connection.service_id,
                                        engine_process_id=f"workflow-{uuid4()}", label="Completed work")
@@ -3740,7 +3740,7 @@ async def test_notification_resolution_is_scoped_versioned_and_does_not_replay_w
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["task", "process"])
+@pytest.mark.parametrize("kind", ["work", "process"])
 async def test_remote_success_before_local_commit_recovers_unknown_without_resend(db, monkeypatch, kind):
     """The remote effect cannot be rolled back when recording its receipt fails."""
     from datetime import timedelta
@@ -3751,17 +3751,17 @@ async def test_remote_success_before_local_commit_recovers_unknown_without_resen
     round_ = ConversationRound(room_id=room.id, status="SUCCEEDED", delivery_state="DELIVERED")
     db.add(round_)
     await db.flush()
-    if kind == "task":
-        work = Task(label="Durable result", agent_id=agent.id, status=TaskStatus.ERROR,
+    if kind == "work":
+        work = Work(label="Durable result", agent_id=agent.id, status=WorkStatus.ERROR,
                     attempt_count=1, last_error="Preserved error")
         db.add(work)
         await db.flush()
-        db.add(TaskAttempt(task_id=work.id, attempt_number=1, phase="DISPATCH", status="ERROR",
+        db.add(WorkAttempt(work_id=work.id, attempt_number=1, phase="DISPATCH", status="ERROR",
                            worker_id="crashed", lease_token=uuid4()))
-        link = ConversationTaskLink(round_id=round_.id, task_id=work.id, action_key="crash",
-                                    notification_task_attempt_count=1)
-        deliver = deliver_task_notification
-        claim = claim_next_task_notification
+        link = ConversationWorkLink(round_id=round_.id, work_id=work.id, action_key="crash",
+                                    notification_work_attempt_count=1)
+        deliver = deliver_work_notification
+        claim = claim_next_work_notification
     else:
         definition = ProcessDefinition(agent_id=agent.id, service_id=connection.service_id,
                                        engine_process_id=uuid4().hex, label="Durable result")

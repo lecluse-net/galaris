@@ -96,7 +96,7 @@ async def run_structured(
     output_type: type[OutputT],
     prompt: str,
     system_prompt: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_id: int | None,
     temperature: float,
     request_limit: int | None,
@@ -128,7 +128,7 @@ async def run_structured(
         if max_tokens is not None:
             parameters["max_tokens"] = max_tokens
         request = StructuredInferenceRequest(
-            llm_id=llm.id, task_id=task_id, agent_id=agent_id,
+            llm_id=llm.id, work_id=work_id, agent_id=agent_id,
             agent_run_id=agent_run_id, conversation_round_id=conversation_round_id,
             prompt=prompt, system_prompt=system_prompt,
             parameters={**parameters, **capture.parameters},
@@ -146,7 +146,7 @@ async def run_structured(
 
     model: Model = await build_model_for_llm(
         llm,
-        task_id=task_id,
+        work_id=work_id,
         agent_run_id=agent_run_id,
         conversation_round_id=conversation_round_id,
         agent_id=agent_id,
@@ -200,7 +200,7 @@ async def run_prompted(
     output_type: type[OutputT],
     prompt: str,
     system_prompt: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_id: int | None,
     temperature: float,
     request_limit: int | None,
@@ -225,7 +225,7 @@ async def run_prompted(
         output_type=output_type,
         prompt=prompt,
         system_prompt=system_prompt,
-        task_id=task_id,
+        work_id=work_id,
         agent_id=agent_id,
         temperature=temperature,
         request_limit=request_limit,
@@ -246,7 +246,7 @@ async def run_text(
     llm: LLM,
     prompt: str,
     system_prompt: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_id: int | None,
     temperature: float,
     request_limit: int | None,
@@ -266,7 +266,7 @@ async def run_text(
         from .inference_execution import run_text as run_durable_text
 
         return await run_durable_text(TextInferenceRequest(
-            llm_id=llm.id, task_id=task_id, agent_id=agent_id,
+            llm_id=llm.id, work_id=work_id, agent_id=agent_id,
             agent_run_id=agent_run_id, conversation_round_id=conversation_round_id,
             prompt=prompt, system_prompt=system_prompt,
             parameters={"temperature": temperature, **capture.parameters},
@@ -277,7 +277,7 @@ async def run_text(
 
     model: Model = await build_model_for_llm(
         llm,
-        task_id=task_id,
+        work_id=work_id,
         agent_id=agent_id,
         agent_run_id=agent_run_id,
         conversation_round_id=conversation_round_id,
@@ -289,7 +289,7 @@ async def run_text(
         from .text_inference import RecordedTextModel
 
         request = TextInferenceRequest(
-            llm_id=llm.id, task_id=task_id, agent_id=agent_id,
+            llm_id=llm.id, work_id=work_id, agent_id=agent_id,
             agent_run_id=agent_run_id, conversation_round_id=conversation_round_id,
             prompt=prompt, system_prompt=system_prompt,
             parameters={"temperature": temperature, **capture.parameters},
@@ -346,7 +346,7 @@ async def run_text_with_tools(
 
     model = await build_model_for_llm(
         llm,
-        task_id=None,
+        work_id=None,
         agent_id=None,
         purpose=purpose,
         reasoning_effort=await resolve_reasoning_effort(model_field, None),

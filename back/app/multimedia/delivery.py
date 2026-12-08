@@ -71,7 +71,7 @@ async def repair_delivery(
     if request.decision == "attach":
         reference = parse_resource_uri(request.uri)
         frozen = data["input"]
-        ctx = ResourceContext(data["agent_id"], frozen["runtime"], data.get("task_id"))
+        ctx = ResourceContext(data["agent_id"], frozen["runtime"], data.get("work_id"))
         with TemporaryDirectory(prefix="galaris-delivery-proof-") as directory:
             path = Path(directory) / "proof"
             await materialize_resource(ctx, reference, path, max_bytes=100_000_000)

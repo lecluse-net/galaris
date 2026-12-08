@@ -1,28 +1,31 @@
 """Observable model inputs, with only the resource/provider boundaries replaced."""
 
+from io import BytesIO
 from pathlib import Path
+import wave
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import uuid4
 from unittest.mock import AsyncMock
 
+import av
 import pytest
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RequestUsage
 
-from app.agent.contracts import TaskMessage, TaskMessageAttachment
+from app.agent.contracts import WorkMessage, WorkMessageAttachment
 from app.file_share import MaterializedResource, ResourceDescriptor
 from app.harness import runtime
 from app.llm import LLM
 from app.llm.provider_models import LLMProvider
 
 
-def attached_message(mime: str = "image/png", *, text: str = "Inspect this") -> TaskMessage:
-    return TaskMessage(
+def attached_message(mime: str = "image/png", *, text: str = "Inspect this") -> WorkMessage:
+    return WorkMessage(
         text=text,
-        attachments=[TaskMessageAttachment(
+        attachments=[WorkMessageAttachment(
             id=uuid4(), uri=f"chat://synthetic-room/{uuid4()}",
             name="sample", mime=mime, size=4,
         )],
@@ -43,7 +46,7 @@ async def test_exhausted_context_reports_document_unseen_without_downloading_or_
     monkeypatch.setattr(file_share, 'prepared_resource', prepare)
     monkeypatch.setattr(file_share, 'materialize_resource', materialize)
     result = await prepare_native_inputs(LLM(context_length=4096), ResourceContext(7, 'internal'),
-        [TaskMessage(resource_uris=[uri])], [], prompt='Synthetic full context. ' * 2000)
+        [WorkMessage(resource_uris=[uri])], [], prompt='Synthetic full context. ' * 2000)
     assert 'document input budget exhausted' in result[uri].reason
     assert result[uri].content is None and not result[uri].prepared_parts
     prepare.assert_not_called()
@@ -51,7 +54,7 @@ async def test_exhausted_context_reports_document_unseen_without_downloading_or_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mime", ["image/png", "audio/ogg", "video/mp4", "application/pdf"])
+@pytest.mark.parametrize("mime", ["image/png", "audio/wav", "video/mp4", "application/pdf"])
 @pytest.mark.parametrize("source", ["uploaded", "internal"])
 @pytest.mark.parametrize("native", [True, False])
 async def test_current_and_previous_media_reach_model_without_analysis_tool(db, monkeypatch, mime, source, native):
@@ -67,23 +70,41 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(db, 
     uris = [message.attachments[0].uri for message in (current, previous)]
     if source == "internal":
         uris = ["console://synthetic-current", "console://synthetic-earlier"]
-        current, previous = [TaskMessage.model_validate({"text": message.text, "resource_uris": [uri]})
+        current, previous = [WorkMessage.model_validate({"text": message.text, "resource_uris": [uri]})
                              for message, uri in zip((current, previous), uris, strict=True)]
     reads = []
     paths = []
     analyses = []
+    is_audio = mime.startswith("audio/")
+    input_bytes = b"test"
+    if is_audio:
+        with BytesIO() as data:
+            with wave.open(data, "wb") as recording:
+                recording.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
+                recording.writeframes(b"\x00\x00" * 16_000)
+            input_bytes = data.getvalue()
 
     async def info(ctx, uri):
         assert ctx.agent_id == owner.id
-        return ResourceDescriptor(uri=uri, name="sample", media_type=mime, size=4, capabilities=["read"])
+        return ResourceDescriptor(uri=uri, name="sample", media_type=mime, size=len(input_bytes), capabilities=["read"])
 
     async def materialize(ctx, uri, path: Path, **kwargs):
         reads.append(uri)
         paths.append(path)
-        path.write_bytes(b"test")
-        return MaterializedResource(uri, "sample", mime, 4)
+        path.write_bytes(input_bytes)
+        return MaterializedResource(uri, "sample", mime, len(input_bytes))
+
+    def check_mp3(data):
+        assert len(data) < len(input_bytes)
+        with av.open(BytesIO(data)) as container:
+            assert container.format.name == "mp3"
+            assert container.streams.audio[0].bit_rate == 96_000
 
     async def analyze(*args, **kwargs):
+        if is_audio:
+            assert kwargs["mime_type"] == "audio/mpeg"
+            assert kwargs["filename"] == "sample.mp3"
+            check_mp3(args[0].read_bytes())
         analyses.append(mime)
         return "Synthetic media transcript"
 
@@ -136,11 +157,18 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(db, 
     user_parts = [part for message in captured[0] if isinstance(message, ModelRequest)
                   for part in message.parts if isinstance(part, UserPromptPart)]
     assert len(user_parts) == 2
+    native_parts = []
     for part, uri in zip(user_parts, reversed(uris), strict=True):
         assert not isinstance(part.content, str)
         binary = [item for item in part.content if isinstance(item, BinaryContent)]
         if native:
-            assert len(binary) == 1 and binary[0].data == b"test"
+            [content] = binary
+            native_parts.append((content.data, content.media_type, content.identifier))
+            if is_audio:
+                assert content.media_type == "audio/mpeg"
+                check_mp3(content.data)
+            else:
+                assert content.data == input_bytes and content.media_type == mime
         else:
             assert not binary
             assert "Synthetic media transcript" in str(part.content)
@@ -150,7 +178,7 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(db, 
     assert analyses == ([] if native else [mime, mime])
 
     # A durable resume must retain the media already supplied, without downloading or
-    # appending it again when the triggering message is still present in the Task.
+    # appending it again when the triggering message is still present in the work item.
     from app.harness.checkpoint import HarnessRunCheckpoint
     from .test_checkpoint import _request
 
@@ -166,8 +194,7 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(db, 
                     for part in message.parts if isinstance(part, UserPromptPart)
                     and not isinstance(part.content, str)
                     for item in part.content if isinstance(item, BinaryContent)]
-    assert len(binary_parts) == (2 if native else 0)
-    assert all(item.data == b"test" and item.media_type == mime for item in binary_parts)
+    assert [(item.data, item.media_type, item.identifier) for item in binary_parts] == native_parts
     assert len(reads) == 2
     assert analyses == ([] if native else [mime, mime])
 
@@ -191,7 +218,7 @@ async def test_native_chat_attachment_uses_real_resource_access_and_storage(comm
         room = await create_internal_room(actor_user_id=owner.id, agent_id=agent.id)
         messenger = await get_messenger(room.connection_id)
         sent = await messenger.upload_file(room.id, b"synthetic image bytes", name="sample.png")
-        message = TaskMessage.from_messenger(sent)
+        message = WorkMessage.from_messenger(sent)
     uri = message.attachments[0].uri
     llm = LLM(input_image=True)
     async with get_db_session():
@@ -249,7 +276,7 @@ async def test_pdf_without_file_or_vision_support_supplies_text_and_visual_trans
         uri=uri, name="report.pdf", media_type="application/pdf", size=10, capabilities=["read"])))
     monkeypatch.setattr(file_share, "prepared_resource", prepared)
     monkeypatch.setattr(agent_facade, "describe_input_image", analyze)
-    message = TaskMessage(resource_uris=[uri])
+    message = WorkMessage(resource_uris=[uri])
     for _ in range(2):
         inputs = await prepare_native_inputs(LLM(input_image=False, input_file=False), ResourceContext(agent.id, "internal"), [message], [])
         parts = message_native_parts(message, inputs)

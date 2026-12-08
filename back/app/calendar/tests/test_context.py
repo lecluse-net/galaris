@@ -80,7 +80,7 @@ async def test_repeated_round_agenda_cost_is_bounded_by_selected_context(db, age
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("conversation_only", [False, True])
-async def test_personal_agenda_tools_are_available_in_tasks_and_conversations_with_live_permissions(
+async def test_personal_agenda_tools_are_available_in_work_items_and_conversations_with_live_permissions(
     db, agent, personal, conversation_only,
 ):
     from app.services.mcp_loader import list_enabled_native_mcp_definitions
@@ -111,7 +111,7 @@ class Clock(datetime):
 
 
 def request(agent, **kwargs):
-    return AgentContextRequest(task_id=None, agent=AgentSnapshot(id=agent.id, code=agent.code,
+    return AgentContextRequest(work_id=None, agent=AgentSnapshot(id=agent.id, code=agent.code,
         first_name="Synthetic", last_name="Agenda", driver_code="internal"), objective="Synthetic work", **kwargs)
 
 
@@ -214,7 +214,7 @@ async def test_readable_calendar_does_not_claim_write_access_and_inventory_match
     async with measured_reads(db, f"conversation-inventory-before-{state}") as before_reads:
         server = await build_agent_mcp(agent.id, conversation_only=True, resources={}, allowed_tool_names=allowed)
         previous_inventory = await build_agent_tool_advertisement(
-            agent.id, runtime="internal", conversation_only=True, include_task_only_tools=True,
+            agent.id, runtime="internal", conversation_only=True, include_work_only_tools=True,
             resources={}, allowed_tool_names=allowed,
         )
     async with measured_reads(db, f"conversation-inventory-after-{state}") as after_reads:

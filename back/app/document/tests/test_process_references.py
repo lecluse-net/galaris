@@ -22,7 +22,7 @@ async def test_internal_attachment_batches_preserve_sources_and_legacy_membershi
     definition = await create(actor_agent_id=owner.id, title="Synthetic internal attachment", graph=graph("Synthetic work"))
     uri = f"galaris://processes/{definition.code}"
     document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic attachment picker",
-        content="<p>Synthetic content.</p>", task_id=None)
+        content="<p>Synthetic content.</p>", work_id=None)
     revision = document.revision
     with pytest.raises((FileNotFoundError, service.DocumentNotFoundError)):
         await change_references(document.id, owner.id, owner.id, uris=[uri, "file://00000000-0000-4000-8000-000000000001"], expected_lock_version=document.lock_version)
@@ -70,7 +70,7 @@ async def test_internal_attachment_batches_preserve_sources_and_legacy_membershi
 @pytest.mark.asyncio
 async def test_documents_reference_live_processes_and_frozen_runs_with_independent_access(db, native):
     owner, reader = native
-    definition = await create(actor_agent_id=owner.id, title="Synthetic cited workflow", graph=graph("Original task"))
+    definition = await create(actor_agent_id=owner.id, title="Synthetic cited workflow", graph=graph("Original work"))
     launched = await process_service.start_process(agent_id=owner.id, workflow_id=definition.code, input_data={})
     process_uri = f"galaris://processes/{definition.code}"
     run_uri = f"galaris://processes/runs/{launched.run_id}"
@@ -86,7 +86,7 @@ async def test_documents_reference_live_processes_and_frozen_runs_with_independe
     assert [hit.resource.uri for hit in found.hits] == [run_uri]
     assert not (await resource_list(ResourceContext(agent_id=reader.id, runtime="internal"), "galaris://processes/runs/")).entries
     document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic process guide",
-        content="<p>Entirely synthetic guide.</p>", task_id=None)
+        content="<p>Entirely synthetic guide.</p>", work_id=None)
     original_revision = document.revision
     first = await change_reference(document.id, owner.id, owner.id, uri=process_uri, expected_lock_version=document.lock_version)
     assert await change_reference(document.id, owner.id, owner.id, uri=process_uri, expected_lock_version=1) == first
@@ -109,12 +109,12 @@ async def test_documents_reference_live_processes_and_frozen_runs_with_independe
     assert {item["uri"] for item in await process_resource_options("Synthetic cited", reader.id)} == {process_uri, run_uri}
     listed = await resource_list(ResourceContext(agent_id=reader.id, runtime="internal"), f"document://{document.id}/attachments/")
     assert listed.entries == []
-    await update(definition.code, owner.id, expected_revision=1, graph=graph("Revised task"))
+    await update(definition.code, owner.id, expected_revision=1, graph=graph("Revised work"))
     current = await process_resource_preview(process_uri, reader.id)
     frozen = await process_resource_preview(run_uri, reader.id)
     thumbnail = await process_resource_preview(run_uri, reader.id, thumbnail=True)
-    assert current["graph"]["nodes"][1]["config"]["prompt"] == "Revised task"
-    assert frozen["graph"]["nodes"][1]["config"]["prompt"] == "Original task"
+    assert current["graph"]["nodes"][1]["config"]["prompt"] == "Revised work"
+    assert frozen["graph"]["nodes"][1]["config"]["prompt"] == "Original work"
     assert thumbnail["graph"] == current["graph"] and thumbnail["process_uri"] == process_uri
     html = f'<blockquote class="galaris-link-card galaris-process-diagram"><p><a href="{run_uri}">Synthetic execution</a></p></blockquote>'
     assert "galaris-process-diagram" in normalize_html(html, profile="document")
@@ -134,7 +134,7 @@ async def test_documents_reference_live_processes_and_frozen_runs_with_independe
 @pytest.mark.parametrize("manifest", [None, ["galaris://processes/synthetic"] * 51, ["galaris://processes/synthetic/data"]])
 async def test_document_process_reference_manifests_are_bounded_and_validated(db, native, manifest):
     owner, _ = native
-    document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic invalid references", content="<p>Guide</p>", task_id=None)
+    document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic invalid references", content="<p>Guide</p>", work_id=None)
     document.metadata_ = {**document.metadata_, "process_attachments": manifest}
     await db.flush()
     with pytest.raises(service.DocumentConflictError):

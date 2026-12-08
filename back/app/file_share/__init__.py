@@ -78,7 +78,7 @@ from .resource_service import (
     resource_append,
     resource_copy,
     resource_create,
-    read_bound_console_text,
+    read_bound_console_text as read_bound_console_text,
     recover_native_file_creation,
     resource_delete,
     resource_info,

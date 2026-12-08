@@ -211,9 +211,9 @@ def test_regression_links_require_executed_tests_and_detected_faults(tmp_path, f
 
     manifest = tmp_path / "regressions.json"
     manifest.write_text(json.dumps([{"id": "incident", "guarantee": "No duplicate effect", "evidence": "audit.md",
-                                    "test": "app/task/tests/test_budget.py::test_budget", "mutation": "budget"}]))
+                                    "test": "app/work/tests/test_budget.py::test_budget", "mutation": "budget"}]))
     junit = tmp_path / "junit.xml"
-    case = '<testcase classname="app.task.tests.test_budget" name="test_budget" time="0.1">'
+    case = '<testcase classname="app.work.tests.test_budget" name="test_budget" time="0.1">'
     if fault == "skipped_test":
         case += "<skipped/>"
     case += "</testcase>"
@@ -235,9 +235,9 @@ def test_regression_links_require_executed_tests_and_detected_faults(tmp_path, f
 def test_changed_branch_gate_checks_new_lines_without_flagging_untouched_debt():
     from scripts.check_critical_coverage import changed_branches
 
-    diff = '''diff --git a/back/app/task/budget.py b/back/app/task/budget.py
---- a/back/app/task/budget.py
-+++ b/back/app/task/budget.py
+    diff = '''diff --git a/back/app/work/budget.py b/back/app/work/budget.py
+--- a/back/app/work/budget.py
++++ b/back/app/work/budget.py
 @@ -9,0 +10,2 @@
 +if guarded:
 +    return False
@@ -245,10 +245,10 @@ def test_changed_branch_gate_checks_new_lines_without_flagging_untouched_debt():
 -old()
 +new()
 '''
-    assert changed_branches(diff, {"app/task/budget.py": {2, 10, 31, 90}}) == [
-        "back/app/task/budget.py:10", "back/app/task/budget.py:31",
+    assert changed_branches(diff, {"app/work/budget.py": {2, 10, 31, 90}}) == [
+        "back/app/work/budget.py:10", "back/app/work/budget.py:31",
     ]
-    assert changed_branches(diff, {"app/task/budget.py": {2, 90}}) == []
+    assert changed_branches(diff, {"app/work/budget.py": {2, 90}}) == []
 
 
 def test_full_coverage_reports_unexecuted_bridges_and_separates_lines_from_branches(tmp_path):

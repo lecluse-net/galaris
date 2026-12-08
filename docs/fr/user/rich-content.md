@@ -6,7 +6,7 @@ Les textes des documents, souvenirs et versions historiques sont enregistrés en
 de données. Les pièces jointes restent des fichiers distincts ; l’enregistrement,
 la restauration et les droits d’accès gardent le même fonctionnement.
 
-Les mémoires, documents, descriptions et suivis d’objectifs, consignes de tâches, fiches de
+Les mémoires, documents, descriptions et suivis d’objectifs, consignes de travaux, fiches de
 poste et personnalités utilisent Tiptap et une interface Quasar, sans badge d’éditeur. La mise en forme est conservée à
 l’enregistrement : titres, listes, soulignement, surlignage, citations, code et tableaux.
 Le menu Tableau permet d’ajouter des lignes/colonnes, de fusionner ou séparer les cellules et
@@ -177,7 +177,7 @@ ou la page reste affichée pendant le changement de document. L’historique du 
 zéro à la fermeture du panneau ou au changement de conversation ; celui d’une modale repart
 de zéro à sa réouverture. Les flèches ont une bordure
 bleue arrondie et des infobulles. Les URL de documents
-copiées depuis cette installation utilisent aussi cette navigation. Les agents, tâches, objectifs,
+copiées depuis cette installation utilisent aussi cette navigation. Les agents, travaux, objectifs,
 processus, runs, Datasets et mémoires s'ouvrent dans leur modale sans quitter le document. Collez
 une adresse `data://` ou un lien Dataset de cette installation pour retrouver son titre, puis
 choisissez **Afficher une carte** pour créer une référence cliquable vers la modale Dataset.
@@ -217,14 +217,14 @@ Le titre inséré est conservé dans votre texte : un renommage ultérieur ne le
 
 ### Citer des objets métier
 
-**Lien Galaris → Objets Galaris** recherche les tâches, objectifs, sujets, discussions,
+**Lien Galaris → Objets Galaris** recherche les travaux, objectifs, sujets, discussions,
 rounds texte, appels et tours vocaux. Leurs fiches et menus proposent **Copier la référence**.
 Collez cette référence avec **Ctrl+V** ou le menu **Coller** pour insérer un lien titré
 dans le document, puis choisissez
 **Afficher une carte** dans son menu contextuel en édition. **Afficher l'URL**
 restaure le lien.
 
-Les cartes de tâches et d'échanges gardent les informations essentielles au moment de
+Les cartes de travaux et d'échanges gardent les informations essentielles au moment de
 l'insertion, sans copier le contenu de l'exécution. Le lien ou le titre ouvre les détails
 actuels en modale, avec les droits du lecteur. En édition, **Ouvrir** ou **Alt+Entrée**
 ouvrent aussi la cible. En lecture seule, utilisez le clic gauche ; les menus au clic droit
@@ -383,7 +383,7 @@ Deux pièces jointes peuvent avoir le même nom source. Pour les distinguer, l'a
 leurs URI complètes et leurs clés de navigation `entry_name`, uniques dans leur parent.
 Une copie conserve le nom source ; elle n'écrase pas un fichier existant sans demande explicite.
 
-Les images ne sont pas autorisées dans les autres mémoires, profils, tâches, descriptions ou
+Les images ne sont pas autorisées dans les autres mémoires, profils, travaux, descriptions ou
 suivis de Goals. Le document de suivi conserve cette restriction dans la bibliothèque.
 Les images distantes par URL et les SVG ne sont pas acceptés.
 

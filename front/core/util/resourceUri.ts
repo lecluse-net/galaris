@@ -1,5 +1,5 @@
 /** Validate stored references without resolving providers or granting access. */
-const protocols = new Set('about blob cid coap coaps dav dns ftp ftps git http https imap ipfs ipns javascript ldap ldaps magnet mailto nfs nntp pop rtmp rtsp sftp smb smtp ssh svn tel telnet urn ws wss workspace processus agent connection conversation goal process round task tool'.split(' '))
+const protocols = new Set('about blob cid coap coaps dav dns ftp ftps git http https imap ipfs ipns javascript ldap ldaps magnet mailto nfs nntp pop rtmp rtsp sftp smb smtp ssh svn tel telnet urn ws wss workspace processus agent connection conversation goal process round work tool'.split(' '))
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 const identity = new RegExp(`^${uuid}$`)
 const document = new RegExp(`^(?:${uuid}(?:/attachments/(?:${uuid})?)?|folders/(?:${uuid}/?)?)$`)

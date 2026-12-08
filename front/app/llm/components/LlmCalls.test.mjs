@@ -25,8 +25,8 @@ function setup(t) {
     '@/core/util': { showConfirmationDialog: () => assert.fail('No confirmation is expected while loading calls') },
     '@/core/authorize': { usePrivilegeStore: () => ({ hasPrivilege: () => true, hasAnyPrivilege: () => access.allowed }), privileges: {} },
     '@/core/websocket': { websocket: { createWebsocket() {}, onEvent() {}, offEvent() {} } },
-    './LlmCallTaskDetail.vue': {},
-    '../services/llmCallService': { llmCallService: { getByTask(id) { const r = deferred(); requests.set(id, r); return r.promise } } },
+    './LlmCallWorkDetail.vue': {},
+    '../services/llmCallService': { llmCallService: { getByWork(id) { const r = deferred(); requests.set(id, r); return r.promise } } },
   }
   dependencies['../useLlmCallProgress'] = loadTypescript(new URL('../useLlmCallProgress.ts', import.meta.url), {
     vue: dependencies.vue,
@@ -42,7 +42,7 @@ function setup(t) {
     return dependencies[name]
   }, exports)
   const scope = vue.effectScope()
-  const props = vue.reactive({ taskId: 'first', externalCalls: [], loading: false, error: '' })
+  const props = vue.reactive({ workId: 'first', externalCalls: [], loading: false, error: '' })
   const state = scope.run(() => exports.default.setup(props, { expose() {} }))
   t.after(() => { cleanup(); scope.stop() })
   return { state, props, requests, notices, access, close: () => cleanup(), switchSession: () => { session = 'B' } }
@@ -50,17 +50,17 @@ function setup(t) {
 
 test('LLM calls reject old success/error after selection, session change and closure', async t => {
   const c = setup(t)
-  c.props.taskId = 'second'; await vue.nextTick()
+  c.props.workId = 'second'; await vue.nextTick()
   c.requests.get('second').resolve([{ id: 'second' }]); await vue.nextTick(); await vue.nextTick()
   c.requests.get('first').reject(new Error('old')); await vue.nextTick(); await vue.nextTick()
   assert.equal(c.state.calls.value[0].id, 'second')
   assert.equal(c.state.internalLoading.value, false)
   assert.deepEqual(c.notices, [])
-  c.props.taskId = 'third'; await vue.nextTick()
+  c.props.workId = 'third'; await vue.nextTick()
   c.switchSession()
   c.requests.get('third').resolve([{ id: 'wrong-account' }]); await vue.nextTick(); await vue.nextTick()
   assert.deepEqual([...c.state.calls.value], [])
-  c.props.taskId = 'fourth'; await vue.nextTick()
+  c.props.workId = 'fourth'; await vue.nextTick()
   c.close()
   c.requests.get('fourth').reject(new Error('closed')); await vue.nextTick(); await vue.nextTick()
   assert.deepEqual(c.notices, [])

@@ -11,7 +11,7 @@ from app.document.schemas import DocumentGrantUpdate
 @pytest.mark.asyncio
 async def test_attached_dataset_remains_independent_live_and_does_not_inherit_document_sharing(db, agents, memory_storage):
     owner, reader = agents
-    document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic report", content="<p>Report</p>", task_id=None)
+    document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic report", content="<p>Report</p>", work_id=None)
     dataset = await datasets.create(owner.id, title="Synthetic live budget", content='{"amount":100}')
     assert (await db.get(Document, dataset.id)).document_format == "data"
     before = document.revision
@@ -61,7 +61,7 @@ async def test_attached_dataset_remains_independent_live_and_does_not_inherit_do
 @pytest.mark.parametrize("invalid_manifest", [None, ["data://00000000-0000-4000-8000-000000000001"] * 51])
 async def test_attaching_dataset_requires_both_document_edit_and_independent_dataset_read(agents, memory_storage, invalid_manifest):
     owner, other = agents
-    document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic private report", content="<p>Report</p>", task_id=None)
+    document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic private report", content="<p>Report</p>", work_id=None)
     dataset = await datasets.create(other.id, title="Synthetic private data", content="null")
     with pytest.raises(service.DocumentNotFoundError):
         await dataset_attachments.change_reference(document.id, dataset.id, owner.id,

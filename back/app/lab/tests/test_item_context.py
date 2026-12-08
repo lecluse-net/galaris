@@ -15,7 +15,7 @@ def test_item_context_cannot_override_shared_settings(mechanism):
     # Missing overrides inherit shared defaults; other experiment settings stay isolated.
     overrides = {
         "tool_responses", "tool_response_arguments", "available_tools",
-        "task_only_services", "available_processes", "resources",
+        "work_only_services", "available_processes", "resources",
     } if mechanism.endswith("_executor") else set()
     assert not (
         descriptor["context_schema"]["properties"].keys()
@@ -36,7 +36,7 @@ def test_item_context_cannot_override_shared_settings(mechanism):
         ("dispatcher", "messages"),
         ("planner", "history"),
         ("planner", "clarifications"),
-        ("task_executor", "history"),
+        ("work_executor", "history"),
         ("conversation_executor", "history"),
         ("voice_executor", "history"),
     ],

@@ -1,4 +1,4 @@
-"""Process-local driver ownership; durable Task leases remain the authority across workers."""
+"""Process-local driver ownership; durable Work leases remain the authority across workers."""
 
 import asyncio
 from collections import OrderedDict

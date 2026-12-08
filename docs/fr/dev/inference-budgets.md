@@ -72,7 +72,7 @@ le dernier appel admis peut dépasser le solde. Les appels suivants sont refusé
 l’épuisement est établi. Une conversation partagée sans demandeur unique est refusée
 si l’une de ses entrées appartient à un compte plafonné.
 
-Les cycles de Goal, leur jugement, les tâches automatiques attribuées, les activités LLM
+Les cycles de Goal, leur jugement, les travaux automatiques attribuées, les activités LLM
 natives, Dream et certains travaux différés vérifient aussi le budget avant de démarrer.
 La file conserve le travail en attente. Un renouvellement ou un octroi le rend à nouveau
 éligible sans nouvelle demande. Le contrôle central couvre les départs fournisseurs qui

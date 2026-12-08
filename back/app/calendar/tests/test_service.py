@@ -202,12 +202,12 @@ async def test_caldav_continuation_collects_all_changes_before_advancing_the_cur
 
 
 @pytest.mark.asyncio
-async def test_synchronized_calendars_launch_tasks_by_default_and_preserve_explicit_disabling(db, agent, external, dav, monkeypatch):
-    from app.agent.task_port import task_port
+async def test_synchronized_calendars_launch_work_items_by_default_and_preserve_explicit_disabling(db, agent, external, dav, monkeypatch):
+    from app.agent.work_port import work_port
     from app.calendar import dispatch
     from app.calendar.contracts import caldav_transport, RemoteCalendar
-    from app.task.models import Task
-    monkeypatch.setattr(task_port, "schedule", lambda _: None)
+    from app.work.models import Work
+    monkeypatch.setattr(work_port, "schedule", lambda _: None)
     provider = caldav_transport()
     original = provider.discover
     async def discover(*args, **kwargs):
@@ -220,9 +220,9 @@ async def test_synchronized_calendars_launch_tasks_by_default_and_preserve_expli
     assert len(calendars) == 2 and all(feed.actions_enabled for feed in calendars)
     assert next(feed for feed in calendars if feed.id == external.id).label == 'Synthetic agenda'
     assert await dispatch.dispatch_due(now=NOW) == 1
-    task = (await db.scalars(select(Task))).one()
-    assert task.data['event']['description'] == 'Prepare a synthetic answer and deliver it to the requester.'
-    assert task.data['event']['description'] in task.objective
+    work = (await db.scalars(select(Work))).one()
+    assert work.data['event']['description'] == 'Prepare a synthetic answer and deliver it to the requester.'
+    assert work.data['event']['description'] in work.objective
     await service.update_feed(external.id, CalendarFeedUpdate(actions_enabled=False))
     await synchronize_calendar(external.id, agent_id=agent.id)
     assert not (await service.get_feed(external.id)).actions_enabled
@@ -619,12 +619,12 @@ async def test_failed_automatic_sync_waits_for_the_calendar_interval(db, agent, 
 @pytest.mark.asyncio
 async def test_interrupted_sync_keeps_its_hourly_deadline_after_the_lease_expires(db, agent, external, dav):
     dav.report_started, dav.report_release = asyncio.Event(), asyncio.Event()
-    task = asyncio.create_task(synchronize_calendar(external.id, agent_id=agent.id))
+    work = asyncio.create_task(synchronize_calendar(external.id, agent_id=agent.id))
     await asyncio.wait_for(dav.report_started.wait(), 3)
     assert (await service.sync_runs(external.id))[0].progress.steps
-    task.cancel()
+    work.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await work
     await db.refresh(external)
     assert external.lease_token is not None
     interrupted = (await db.scalars(select(CalendarSyncRun).where(CalendarSyncRun.calendar_id == external.id))).one()

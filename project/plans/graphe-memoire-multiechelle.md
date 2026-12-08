@@ -113,7 +113,7 @@ testables sans WebGL ; Three.js ne possède ni ACL, ni règles de classement.
 Réutiliser les contrôles et utilitaires 3D réellement génériques après inventaire des
 consommateurs ; ne pas transformer le lecteur de fichiers 3D en composant métier Memory.
 
-Ne pas ajouter un domaine, une Task agentique, un outil MCP ou un Process métier pour un
+Ne pas ajouter un domaine, une Work agentique, un outil MCP ou un Process métier pour un
 calcul technique de placement. Utiliser la persistance de travaux du domaine et un exécutant
 CPU isolé, à concurrence bornée, enregistré dans le cycle de vie existant.
 Les futurs modèles restent SQLAlchemy/DbAdmin ; pas d'Alembic ni de migration SQL manuelle.
@@ -517,7 +517,7 @@ objectifs est motivée avant de développer le mécanisme concerné.
 | Changement de niveau avec données en cache | p95 ≤ 100 ms pour engager la transition, sans déplacement involontaire des ancres. |
 | Région hors cache | p95 ≤ 500 ms sur LAN de référence, groupe parent conservé pendant l'attente. |
 | Ajout immédiat localisable | p95 ≤ 500 ms après validation de la mutation sur stack de référence ; comptabiliser séparément l'attente du websocket et le placement détaillé. |
-| Fluidité | Temps de frame p95 ≤ 16,7 ms desktop et ≤ 33,3 ms mobile pendant les gestes ; mesurer les longues tâches et le GPU séparément. |
+| Fluidité | Temps de frame p95 ≤ 16,7 ms desktop et ≤ 33,3 ms mobile pendant les gestes ; mesurer les longues travaux et le GPU séparément. |
 | Première vue | Au plus 1 Mio de données de carte et 8 requêtes applicatives de carte pour un périmètre préparé ; indépendant du total, scripts/miniatures exclus et mesurés séparément. |
 | Exploration longue | Plateau des caches et de la scène après échauffement sur un parcours fixe de 30 minutes ; RSS client, textures et disque serveur mesurés séparément. |
 | Maintenance | Concurrence et mémoire bornées ; mesurer temps par région/build et retard des deltas, et impact p95 des API existantes. Aucun objectif de build complet inventé avant baseline. |

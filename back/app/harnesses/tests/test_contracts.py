@@ -44,7 +44,7 @@ def test_internal_harness_is_not_a_persisted_provider() -> None:
 
     assert provider.containerized is False
     assert provider.driver_code == "openai_messages"
-    assert provider.max_parallel_tasks == 1
+    assert provider.max_parallel_work_items == 1
     assert "execute" in provider.capabilities()
 
 
@@ -71,17 +71,17 @@ def test_provider_advertises_only_implemented_dispatch_choices(provider_code, hi
     )
 
 
-def test_internal_harness_has_no_parallel_task_limit() -> None:
-    assert service.internal_read(7).max_parallel_tasks is None
+def test_internal_harness_has_no_parallel_work_limit() -> None:
+    assert service.internal_read(7).max_parallel_work_items is None
 
 
 @pytest.mark.parametrize("limit", [0, -1, True])
-def test_provider_registry_rejects_invalid_external_task_limits(limit: int) -> None:
+def test_provider_registry_rejects_invalid_external_work_limits(limit: int) -> None:
     invalid = cast(
         Any,
-        SimpleNamespace(code="invalid-limit", max_parallel_tasks=limit),
+        SimpleNamespace(code="invalid-limit", max_parallel_work_items=limit),
     )
-    with pytest.raises(ValueError, match="positive task limit"):
+    with pytest.raises(ValueError, match="positive work limit"):
         register_provider(invalid)
 
 
@@ -138,7 +138,7 @@ def test_envelope_projection_is_deterministic_and_keeps_resources_as_uris() -> N
         agent_id=7,
         agent_code="alice",
         effort="standard",
-        objective="Finish the current task",
+        objective="Finish the current work",
         model_id=3,
         model_code="fallback-model",
         model_name="fallback-model",
@@ -148,7 +148,7 @@ def test_envelope_projection_is_deterministic_and_keeps_resources_as_uris() -> N
             {"role": "user", "content": "Earlier request"},
             {"role": "assistant", "content": "Earlier answer"},
         ),
-        resource_uris=("galaris://task/123",),
+        resource_uris=("galaris://work/123",),
         limits=AgentRunLimitsV1(),
     )
 
@@ -157,10 +157,10 @@ def test_envelope_projection_is_deterministic_and_keeps_resources_as_uris() -> N
             "role": "system",
             "content": (
                 "Follow Galaris policy.\n\nMemory brief.\n\n"
-                "Canonical resources:\n- galaris://task/123"
+                "Canonical resources:\n- galaris://work/123"
             ),
         },
         {"role": "user", "content": "Earlier request"},
         {"role": "assistant", "content": "Earlier answer"},
-        {"role": "user", "content": "Finish the current task"},
+        {"role": "user", "content": "Finish the current work"},
     ]

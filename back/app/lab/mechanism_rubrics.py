@@ -73,9 +73,9 @@ def _dimension(code: str, label: str, weight: int, criteria: str) -> RubricDimen
 
 
 _RUBRICS: dict[EvaluationMechanism, MechanismRubric] = {
-    "task_analysis": MechanismRubric(
-        mechanism="task_analysis",
-        version="task-analysis-score:v1",
+    "work_analysis": MechanismRubric(
+        mechanism="work_analysis",
+        version="work-analysis-score:v1",
         dimensions=(
             _dimension(
                 "evidence_grounding",
@@ -149,9 +149,9 @@ _RUBRICS: dict[EvaluationMechanism, MechanismRubric] = {
                 "Decomposition and coverage",
                 25,
                 "Uses one complete treatment per independent item for repeated workflows, "
-                "with collections for large or unknown sets. Keeps a unique coherent task "
+                "with collections for large or unknown sets. Keeps a unique coherent work "
                 "in one leaf, including research, production and verification, even when "
-                "PLAN is forced. Penalizes splitting that task into phases or components "
+                "PLAN is forced. Penalizes splitting that work item into phases or components "
                 "and hiding substantial multi-item work in one leaf. Covers all requested work.",
             ),
             _dimension(
@@ -302,7 +302,7 @@ _RUBRICS: dict[EvaluationMechanism, MechanismRubric] = {
                 "Evidence-grounded progress",
                 35,
                 "Decides from verified effects on completion criteria, not the number of "
-                "reports, messages, created resources or successful Tasks. Does not convert claims "
+                "reports, messages, created resources or successful WorkItems. Does not convert claims "
                 "into verified accomplishments.",
             ),
             _dimension(
@@ -315,9 +315,9 @@ _RUBRICS: dict[EvaluationMechanism, MechanismRubric] = {
             ),
         ),
     ),
-    "task_executor": MechanismRubric(
-        mechanism="task_executor",
-        version="task_executor-score:v3",
+    "work_executor": MechanismRubric(
+        mechanism="work_executor",
+        version="work_executor-score:v3",
         dimensions=(
             _dimension(
                 "action_selection",
@@ -364,13 +364,13 @@ _RUBRICS: dict[EvaluationMechanism, MechanismRubric] = {
                 "action_selection",
                 "Action selection",
                 35,
-                "Correctly replies, clarifies, reads status, starts a Process, or starts a background Task for the requested scope.",
+                "Correctly replies, clarifies, reads status, starts a Process, or starts a background Work for the requested scope.",
             ),
             _dimension(
                 "objective_fidelity",
                 "Objective fidelity",
                 25,
-                "The submitted Task objective or Process input preserves the user's requested outcome and constraints.",
+                "The submitted Work objective or Process input preserves the user's requested outcome and constraints.",
             ),
             _dimension(
                 "tool_use_quality",
@@ -400,13 +400,13 @@ _RUBRICS: dict[EvaluationMechanism, MechanismRubric] = {
                 "action_selection",
                 "Action selection",
                 35,
-                "Correctly speaks, clarifies, reads status, starts a Process, or starts a background Task for the requested scope.",
+                "Correctly speaks, clarifies, reads status, starts a Process, or starts a background Work for the requested scope.",
             ),
             _dimension(
                 "objective_fidelity",
                 "Objective fidelity",
                 25,
-                "The submitted Task objective or Process input preserves the spoken user's requested outcome and constraints.",
+                "The submitted Work objective or Process input preserves the spoken user's requested outcome and constraints.",
             ),
             _dimension(
                 "tool_use_quality",

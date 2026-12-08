@@ -23,7 +23,7 @@ from .schemas import (
     MechanismDatasetCreate,
     TopicMessageRangeImport,
     HumanReviewCreate,
-    TaskAnalysisRequest,
+    WorkAnalysisRequest,
     EvaluationRunAnalysisRequest,
     MechanismExpectedGenerate,
 )
@@ -701,19 +701,19 @@ async def lab_run_analyze(
 
 @mcp_tool("lab", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval",
 
-    name="lab_task_analyze",
-    description="Analyze a registered Task asynchronously using real evidence. Requires delegated execution inspection.",
+    name="lab_work_analyze",
+    description="Analyze a registered Work asynchronously using real evidence. Requires delegated execution inspection.",
     effect_policy="idempotent",
 )
 @lab_call(mutation=False, sources=True)
-async def lab_task_analyze(
-    ctx: McpToolContext, task_id: UUID, data: TaskAnalysisRequest, invocation_key: str
+async def lab_work_analyze(
+    ctx: McpToolContext, work_id: UUID, data: WorkAnalysisRequest, invocation_key: str
 ) -> dict[str, Any]:
     return await operations.start(
         ctx,
-        "lab_task_analyze",
-        "task_analysis",
-        {"task_id": str(task_id), "request": data.model_dump(mode="json")},
+        "lab_work_analyze",
+        "work_analysis",
+        {"work_id": str(work_id), "request": data.model_dump(mode="json")},
         invocation_key,
     )
 
@@ -744,67 +744,67 @@ async def lab_operation_cancel(ctx: McpToolContext, operation_id: UUID) -> dict[
 
 @mcp_tool("lab", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect",
 
-    name="lab_task_candidates",
-    description="Discover registered Lab Tasks or available Task evidence, with pagination.",
+    name="lab_work_candidates",
+    description="Discover registered Lab WorkItems or available Work evidence, with pagination.",
     effect_policy="read",
 )
 @lab_call(mutation=False, sources=True)
-async def lab_task_candidates(
+async def lab_work_candidates(
     ctx: McpToolContext, pagination: Page, search: str | None = None
 ) -> dict[str, Any]:
-    return await operations.tasks(pagination, search, registered=False)
+    return await operations.work_items(pagination, search, registered=False)
 
 
 @mcp_tool("lab", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect",
 
-    name="lab_task_list",
-    description="Discover registered Lab Tasks or available Task evidence, with pagination.",
+    name="lab_work_list",
+    description="Discover registered Lab WorkItems or available Work evidence, with pagination.",
     effect_policy="read",
 )
 @lab_call(mutation=False, sources=True)
-async def lab_task_list(
+async def lab_work_list(
     ctx: McpToolContext, pagination: Page, search: str | None = None
 ) -> dict[str, Any]:
-    return await operations.tasks(pagination, search, registered=True)
+    return await operations.work_items(pagination, search, registered=True)
 
 
 @mcp_tool("lab", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval",
 
-    name="lab_task_add",
-    description="Register an existing Task for diagnosis; does not execute the Task.",
+    name="lab_work_add",
+    description="Register an existing work item for diagnosis; does not execute the work item.",
     effect_policy="idempotent",
 )
 @lab_call(mutation=True, sources=True)
-async def lab_task_add(ctx: McpToolContext, task_id: UUID, invocation_key: str) -> dict[str, Any]:
-    result = service.dump(await evaluation_service.add_task(task_id))
-    return {**result, "task_uri": f"galaris://task/{task_id}"}
+async def lab_work_add(ctx: McpToolContext, work_id: UUID, invocation_key: str) -> dict[str, Any]:
+    result = service.dump(await evaluation_service.add_work(work_id))
+    return {**result, "work_uri": f"galaris://work/{work_id}"}
 
 
 @mcp_tool("lab", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval",
 
-    name="lab_task_remove",
-    description="Remove the Lab reference; retain the canonical Task and its diagnosis history.",
+    name="lab_work_remove",
+    description="Remove the Lab reference; retain the canonical Work and its diagnosis history.",
     effect_policy="idempotent",
 )
 @lab_call(mutation=True, sources=True)
-async def lab_task_remove(
-    ctx: McpToolContext, task_id: UUID, invocation_key: str
+async def lab_work_remove(
+    ctx: McpToolContext, work_id: UUID, invocation_key: str
 ) -> dict[str, Any]:
-    removed = await evaluation_service.remove_task(task_id)
-    return {"removed": removed, "task_uri": f"galaris://task/{task_id}"}
+    removed = await evaluation_service.remove_work(work_id)
+    return {"removed": removed, "work_uri": f"galaris://work/{work_id}"}
 
 
 @mcp_tool("lab", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval",
 
-    name="lab_task_diagnoses",
-    description="List immutable diagnoses for a real Task.",
+    name="lab_work_diagnoses",
+    description="List immutable diagnoses for a real Work.",
     effect_policy="read",
 )
 @lab_call(mutation=False, sources=True)
-async def lab_task_diagnoses(
-    ctx: McpToolContext, task_id: UUID, pagination: Page
+async def lab_work_diagnoses(
+    ctx: McpToolContext, work_id: UUID, pagination: Page
 ) -> dict[str, Any]:
-    return await operations.diagnoses(task_id, pagination)
+    return await operations.diagnoses(work_id, pagination)
 
 
 @mcp_tool("lab", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect",

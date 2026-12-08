@@ -29,12 +29,12 @@ permission to call `contact_list`, `contact_get`, `contact_create`, and `contact
 An address created for another agent enters the address book used by that agent's inbound
 Mail policy.
 
-In **Permissions → Documents** and **Permissions → Tasks**, each connection has its own
+In **Permissions → Documents** and **Permissions → Work**, each connection has its own
 setting and defaults to personal scope. Documents tools check native document ownership
 and the resource's read or write permissions. A delegated agent with write access can
 manage sharing for an agent-owned document within its scope.
-Tasks tools and agent-facing `galaris://task/` views use the Tasks scope. An agent can read
-Tasks it requested. Targeting another agent with `task_run` requires team or global scope.
+Work items tools and agent-facing `galaris://work/` views use the work items scope. An agent can read
+Work items it requested. Targeting another agent with `work_run` requires team or global scope.
 
 In **Services & connections → Services**, open **Conversation tools** on the Service
 card. This setting applies to all agents and requires the Service editing privilege.
@@ -94,7 +94,7 @@ override. Global changes require managing all agents; they return the current co
 to inheritance while preserving other connections’ overrides.
 
 The **Services** Service (`service`) starts active in `usage` mode for every agent and exposes
-`services_list` in Tasks. Catalogue, parameter and connection administration require explicit
+`services_list` in work items. Catalogue, parameter and connection administration require explicit
 delegation. The local `services.management_scope` and per-function permissions bound that access.
 The Galaris assistant proposed by installation receives global scope for Services at creation.
 The **Agent** Service applies its own delegation.
@@ -117,7 +117,7 @@ Human interface privileges and resource ACLs apply separately.
 | File sharing (`file_sharing`) | System | Source resource permissions | `file_*` functions and canonical URIs |
 | Agenda (`calendar`) | System | `personal` | Calendars, events, availability and actions |
 | Contact (`contact`) | System | `personal` | Address book search and management |
-| Tasks (`task`) | System | `personal` | Delegation, tracking and `task_*` commands |
+| work items (`work`) | System | `personal` | Delegation, tracking and `work_*` commands |
 | Agent (`agent`) | Active | `usage` | Directory, teams and agent administration |
 | Services (`service`) | Active | `usage` | Inventory, Service administration and scope for execution inspections |
 | Goals (`goal`), Processes (`process`), Skills (`skills`) | Active | `personal` | Commands for their respective domains |
@@ -138,7 +138,7 @@ Scope is local, without a global value or inheritance. Agent offers only `usage`
 and `all`, intersects delegation with its human manager's rights/scope and forbids modifying
 the caller. Services requires `all` for shared definitions, parameters and permissions;
 `personal` and `team` delegate connections and inspections for the covered agents.
-Goals follows the responsible agent and Processes its domain rules. Tasks applies its own scope.
+Goals follows the responsible agent and Processes its domain rules. work items applies its own scope.
 [Skills](../user/skills.md) retain their distinction between usage and administration.
 
 The MCP registry assigns each native tool to its Service. A permission stored on an
@@ -189,7 +189,7 @@ An unavailable impact must be reloaded before confirmation becomes available.
 
 Confirmed deletion is permanent and transactional. If the affected scope has changed since the
 impact was opened, the server rejects that confirmation; the interface refreshes the impact and
-requires another confirmation. Tasks, goals and other independent resources linked by optional
+requires another confirmation. work items, goals and other independent resources linked by optional
 references are retained without those references. Other services’ data is retained. This operation
 does not delete external service data or cancel actions already started there.
 
@@ -319,7 +319,7 @@ The protocol provides the `rest_request` MCP tool. In **Authorizations**, select
 Service and set the tool to **Enabled**, **Disabled** or **Ask** (the default). To use it
 directly in conversations, also enable it in the Service's conversation tools. The remote
 API enforces the account's permissions on each endpoint. The agent finds its connection in
-the tool description or in `services_list` during a Task, then supplies its `service_code` with the request. If several mailboxes share the Service, it also supplies `account_email`.
+the tool description or in `services_list` during a work item, then supplies its `service_code` with the request. If several mailboxes share the Service, it also supplies `account_email`.
 It receives the HTTP
 status, headers and JSON or text body, including HTTP error responses. Redirects are
 returned to the agent. A write may have taken effect after a transport error, and Galaris
@@ -535,11 +535,11 @@ Saving policies does not wait for remote MCP discovery.
 Each native function declares its software default. `chat_round_get`, `voice_turn_get`,
 `chat_screenshot`, `browser_open`, and `browser_navigate` default to **Ask**. Approval for
 `chat_screenshot` comes before choosing what to share and consenting on the originating desktop.
-Stopping a Task (`task_cancel`, formerly `task_stop`) defaults to **Enabled**.
-`task_run` defaults to **Ask**. One setting covers Chat submission and delegation.
-`task_resume` covers both releasing a user pause and retrying settled failures or eligible blocked work.
+Stopping a work item (`work_cancel`, formerly `work_stop`) defaults to **Enabled**.
+`work_run` defaults to **Ask**. One setting covers Chat submission and delegation.
+`work_resume` covers both releasing a user pause and retrying settled failures or eligible blocked work.
 On upgrade, DbAdmin retains the more restrictive permission for merged tools, transfers
-tracking settings to `task_update`, and invalidates pending approvals for retired names.
+tracking settings to `work_update`, and invalidates pending approvals for retired names.
 Third-party MCP capabilities default to **Enabled**.
 A global denial can therefore be overridden by an explicit local enable;
 `service_function_set` reports such overrides. `effective` describes resolved permission;
@@ -579,12 +579,12 @@ to its manager and current configuration.
 Only the authorized approver can answer; viewing or management privileges cannot answer on
 their behalf. If no private channel is available, the request stays accessible here and
 delivery failure is shown. Requests expire within 24 hours, also bounded by their context
-lifetime. Task releases its worker while waiting and retains the call for resumption.
+lifetime. Work releases its worker while waiting and retains the call for resumption.
 Duplicate, expired or stale-configuration answers cannot dispatch a second operation.
 **Unknown outcome** requires reconciliation, never automatic redispatch. Cancelling a request
 does not undo an effect already sent.
 
-Expiry releases the task's authorization wait, including when a late answer detects it.
+Expiry releases the work's authorization wait, including when a late answer detects it.
 A decision received before a voice turn enters its waiting state remains queued until
 the turn suspends. Interruption after dispatch leaves the action's outcome unknown;
 it does not permit automatic redispatch.
@@ -638,7 +638,7 @@ in `app.services` directly, with a 20-second budget and permission checks before
 Each agent's results are committed separately. Partial results identify `failed_agent_ids` and
 `remaining_agent_ids`. Pass those agents to `service_catalog_refresh(agent_ids=[...])` to resume the refresh.
 DbAdmin convergence removes obsolete technical `catalog_refresh` definitions and their runs,
-after resolving any waiting Tasks.
+after resolving any waiting work items.
 
 Old native and external sessions recheck permissions. Following external calls use rotated
 credentials. Revocation does not cancel a remote effect already sent. The search index never

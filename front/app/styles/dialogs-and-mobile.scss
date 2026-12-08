@@ -124,7 +124,7 @@
     }
 }
 
-/* Override Quasar's 560px cap for shared task and conversation detail dialogs. */
+/* Override Quasar's 560px cap for shared work and conversation detail dialogs. */
 .q-dialog__inner--minimized > .galaris-detail-dialog {
     width: min(90vw, calc(100vw - 48px));
     max-width: min(90vw, calc(100vw - 48px));

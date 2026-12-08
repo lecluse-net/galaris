@@ -8,7 +8,7 @@ from typing import Literal, cast
 
 
 ChatDirective = Literal[
-    "task",
+    "work",
     "exec",
     "plan",
     "standard",
@@ -16,7 +16,7 @@ ChatDirective = Literal[
     "effort",
     "approve",
 ]
-DirectTaskError = Literal[
+DirectWorkError = Literal[
     "missing_objective",
     "conflicting_route",
     "conflicting_effort",
@@ -25,7 +25,7 @@ ForcedRoute = Literal["EXEC", "PLAN"]
 ForcedEffort = Literal["standard", "high"]
 
 _DIRECTIVE_RE = re.compile(
-    r"(?<!\w)@(?P<tag>task|exec|plan|standard|high|effort|approve)\b",
+    r"(?<!\w)@(?P<tag>work|exec|plan|standard|high|effort|approve)\b",
     re.IGNORECASE,
 )
 _TOPIC_DIRECTIVE_RE = re.compile(r"(?<!\w)@topic(?!\w)[ \t]*", re.IGNORECASE)
@@ -42,21 +42,21 @@ def standard_composer_text(value: str, *, strip_topic: bool, has_attachments: bo
 
 
 @dataclass(frozen=True)
-class DirectTaskDirective:
-    """A direct Task request parsed without consulting a language model."""
+class DirectWorkDirective:
+    """A direct Work request parsed without consulting a language model."""
 
     objective: str
     forced_route: ForcedRoute | None = None
     forced_effort: ForcedEffort | None = None
     auto_approve: bool = False
-    error: DirectTaskError | None = None
+    error: DirectWorkError | None = None
 
 
 def available_chat_directives(agent_driver: str) -> tuple[ChatDirective, ...]:
-    """Expose only directives that make sense for the selected Task driver."""
+    """Expose only directives that make sense for the selected work item driver."""
 
     common: tuple[ChatDirective, ...] = (
-        "task",
+        "work",
         "standard",
         "high",
         "effort",
@@ -65,7 +65,7 @@ def available_chat_directives(agent_driver: str) -> tuple[ChatDirective, ...]:
     if agent_driver.strip().casefold() != "internal":
         return common
     return (
-        "task",
+        "work",
         "exec",
         "plan",
         "standard",
@@ -88,32 +88,32 @@ async def get_agent_chat_directives(
     return available_chat_directives(agent.agent_driver)
 
 
-def parse_direct_task_directive(
+def parse_direct_work_directive(
     value: str,
     *,
-    task_requested: bool = False,
-) -> DirectTaskDirective | None:
-    """Parse a direct Task requested by metadata, ``@task``, ``@plan`` or ``@effort``."""
+    work_requested: bool = False,
+) -> DirectWorkDirective | None:
+    """Parse a direct Work requested by metadata, ``@work``, ``@plan`` or ``@effort``."""
 
     tags = [
         cast(ChatDirective, match.group("tag").casefold())
         for match in _DIRECTIVE_RE.finditer(value)
     ]
 
-    if not ({"task", "plan", "effort"} & set(tags)) and not task_requested:
+    if not ({"work", "plan", "effort"} & set(tags)) and not work_requested:
         return None
 
     objective = re.sub(r"[ \t]+", " ", _DIRECTIVE_RE.sub("", value)).strip()
     routes = {tag for tag in tags if tag in {"exec", "plan"}}
     efforts = {tag for tag in tags if tag in {"standard", "high"}}
     if len(routes) > 1:
-        return DirectTaskDirective(objective=objective, error="conflicting_route")
+        return DirectWorkDirective(objective=objective, error="conflicting_route")
     if len(efforts) > 1:
-        return DirectTaskDirective(objective=objective, error="conflicting_effort")
+        return DirectWorkDirective(objective=objective, error="conflicting_effort")
     if routes & {"plan"} and "standard" in efforts:
-        return DirectTaskDirective(objective=objective, error="conflicting_effort")
+        return DirectWorkDirective(objective=objective, error="conflicting_effort")
     if not objective:
-        return DirectTaskDirective(objective="", error="missing_objective")
+        return DirectWorkDirective(objective="", error="missing_objective")
 
     route = next(iter(routes), None)
     effort = next(iter(efforts), None)
@@ -129,7 +129,7 @@ def parse_direct_task_directive(
         forced_effort = "high"
     if route in {"plan"}:
         forced_effort = "high"
-    return DirectTaskDirective(
+    return DirectWorkDirective(
         objective=objective,
         forced_route=forced_route,
         forced_effort=forced_effort,
@@ -139,8 +139,8 @@ def parse_direct_task_directive(
 
 __all__ = [
     "ChatDirective",
-    "DirectTaskDirective",
+    "DirectWorkDirective",
     "available_chat_directives",
     "get_agent_chat_directives",
-    "parse_direct_task_directive",
+    "parse_direct_work_directive",
 ]

@@ -2,22 +2,22 @@ import api from '@/core/api'
 import type { AxiosResponse } from 'axios'
 
 export type EvaluationMechanism =
-  | 'task_analysis'
+  | 'work_analysis'
   | 'planner'
   | 'topic_classification'
   | 'memory_extraction'
   | 'outcome_reflection'
   | 'goal_tracking'
-  | 'task_executor'
+  | 'work_executor'
   | 'conversation_executor'
   | 'voice_executor'
 export type EvaluationValueFormat = 'json' | 'text'
-export type ExecutorPromptKind = 'task' | 'conversation' | 'voice'
+export type ExecutorPromptKind = 'work' | 'conversation' | 'voice'
 export type LabCaptureTarget =
-  | 'task_analysis'
+  | 'work_analysis'
   | 'dispatcher'
   | 'planner'
-  | 'task_executor'
+  | 'work_executor'
   | 'conversation_executor'
   | 'voice_executor'
 export type EvaluationRunStatus = 'queued' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled'
@@ -150,8 +150,8 @@ export interface MechanismCase {
   revision: number
   dataset_id: string
   derived_from_case_id?: string | null
-  source_task_id?: string | null
-  source_task_revision?: number | null
+  source_work_id?: string | null
+  source_work_revision?: number | null
   name: string
   enabled: boolean
   readiness: 'draft' | 'ready'
@@ -165,16 +165,16 @@ export interface MechanismCase {
 
 export interface MechanismSourceCandidate {
   source_id: string
-  source_kind: 'llm_call' | 'messenger_message' | 'task' | 'conversation_round' | 'voice_turn'
+  source_kind: 'llm_call' | 'messenger_message' | 'work' | 'conversation_round' | 'voice_turn'
   call_id?: string | null
-  task_id?: string | null
+  work_id?: string | null
   label: string
   model: string
   created_at: string
   input_preview: string
 }
 
-export type MemoryExtractionSourceKind = 'task' | 'conversation_round' | 'voice_turn'
+export type MemoryExtractionSourceKind = 'work' | 'conversation_round' | 'voice_turn'
 
 export interface MemoryExtractionMessage {
   speaker_name: string
@@ -197,7 +197,7 @@ export interface MemoryExtractionInput {
   topic: Record<string, unknown>
   history: MemoryExtractionMessage[]
   current: MemoryExtractionMessage[]
-  task_trace: Record<string, unknown> | null
+  work_trace: Record<string, unknown> | null
   existing_memories: MemoryExtractionExistingMemory[]
 }
 
@@ -348,8 +348,8 @@ export const mechanismEvaluationService = {
   memoryExtractionPromptDefault(): Promise<AxiosResponse<{ configuration: MemoryExtractionDatasetConfiguration }>> {
     return api.get('/evaluation/memory_extraction/prompt-default')
   },
-  importTask(mechanism: EvaluationMechanism, datasetId: string, taskId: string, confirmation_token?: string): Promise<AxiosResponse<MechanismCase>> {
-    return api.post(`${base(mechanism)}/datasets/${datasetId}/cases/from-task`, { task_id: taskId, confirmation_token })
+  importWork(mechanism: EvaluationMechanism, datasetId: string, workId: string, confirmation_token?: string): Promise<AxiosResponse<MechanismCase>> {
+    return api.post(`${base(mechanism)}/datasets/${datasetId}/cases/from-work`, { work_id: workId, confirmation_token })
   },
   importExecution(mechanism: EvaluationMechanism, datasetId: string, sourceId: string, confirmation_token?: string): Promise<AxiosResponse<MechanismCase>> {
     return api.post(`${base(mechanism)}/datasets/${datasetId}/cases/from-execution`, { source_id: sourceId, confirmation_token })

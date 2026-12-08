@@ -170,7 +170,7 @@ def test_module_catalogs_have_complete_language_pairs() -> None:
 
 
 def test_aggregate_catalog_loads_lab_without_importing_domain_package() -> None:
-    """Pure catalog loading must not trigger the lab/task model import cycle."""
+    """Pure catalog loading must not trigger the lab/work model import cycle."""
     catalog.get_messages.cache_clear()
 
     messages = catalog.get_messages()

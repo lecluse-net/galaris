@@ -42,7 +42,7 @@ async def display_scope(db, agents, memory_storage, monkeypatch):
     turn = ConversationTurn(room_id=room.id, round_id=round_.id, agent_id=agent.id,
                             language="en", objective="Show the document", messages=())
     document = await document_service.create_document(
-        owner_agent_id=agent.id, title="Report", content="<p>Report body</p>", task_id=None,
+        owner_agent_id=agent.id, title="Report", content="<p>Report body</p>", work_id=None,
     )
     emit = AsyncMock()
     monkeypatch.setattr(events.websocket, "emit", emit)
@@ -51,7 +51,7 @@ async def display_scope(db, agents, memory_storage, monkeypatch):
 
 async def server_for(agent, turn, *, conversation_only=True):
     return await build_agent_galaris_fastmcp(
-        agent.id, task_id=None if conversation_only else uuid4(),
+        agent.id, work_id=None if conversation_only else uuid4(),
         resources={"conversation_turn": turn}, conversation_only=conversation_only,
     )
 
@@ -108,7 +108,7 @@ async def test_show_document_honors_function_policy_without_changing_content_or_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["no_context", "voice", "other_agent", "unknown_room", "external",
-                                 "task", "inactive", "function_disabled", "memory_only"])
+                                 "work", "inactive", "function_disabled", "memory_only"])
 async def test_show_document_is_absent_outside_its_authorized_context(display_scope, db, case):
     from app.messenger.models import Room
 
@@ -139,15 +139,15 @@ async def test_show_document_is_absent_outside_its_authorized_context(display_sc
     elif case == "function_disabled":
         db.add(ConnectionFunctionState(connection_id=connection.id, function_name="document_show", enabled=False))
     await db.flush()
-    async with Client(await server_for(agent, turn, conversation_only=case != "task")) as client:
+    async with Client(await server_for(agent, turn, conversation_only=case != "work")) as client:
         assert "document_show" not in {tool.name for tool in await client.list_tools()}
-        if case == "task":
+        if case == "work":
             result = await client.call_tool(
                 "document_show", {"document": str(uuid4())}, raise_on_error=False,
             )
             assert result.is_error
     advertisement = await build_agent_tool_advertisement(
-        agent.id, runtime="internal", conversation_only=case != "task", resources={"conversation_turn": turn},
+        agent.id, runtime="internal", conversation_only=case != "work", resources={"conversation_turn": turn},
     )
     assert "document_show" not in advertisement.tool_names
 
@@ -159,7 +159,7 @@ async def test_show_document_rejects_invalid_or_revoked_requests(display_scope, 
     reference = str(document.id)
     if case == "private":
         private = await document_service.create_document(
-            owner_agent_id=other.id, title="Private", content="<p>Secret</p>", task_id=None,
+            owner_agent_id=other.id, title="Private", content="<p>Secret</p>", work_id=None,
         )
         reference = str(private.id)
     elif case == "missing":
@@ -186,7 +186,7 @@ async def test_show_document_requires_both_local_scope_and_document_read_access(
 
     agent, owner, turn, _, connection, emit = display_scope
     document = await document_service.create_document(
-        owner_agent_id=owner.id, title="Synthetic shared report", content="<p>Report body</p>", task_id=None,
+        owner_agent_id=owner.id, title="Synthetic shared report", content="<p>Report body</p>", work_id=None,
     )
     team = TeamModel(name="Synthetic document presentation team")
     db.add(team)

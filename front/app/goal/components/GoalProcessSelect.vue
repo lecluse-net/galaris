@@ -37,12 +37,12 @@ const loading = ref(false)
 const loadError = ref(false)
 const retry = ref(0)
 const options = computed(() => [
-  { id: 'task', label: t('goal.cycleProcess.task') },
+  { id: 'work', label: t('goal.cycleProcess.work') },
   ...processes.value,
 ])
-const selection = computed<number | 'task'>({
-  get: () => processId.value ?? 'task',
-  set: value => { processId.value = value === 'task' ? null : value },
+const selection = computed<number | 'work'>({
+  get: () => processId.value ?? 'work',
+  set: value => { processId.value = value === 'work' ? null : value },
 })
 const displayValue = computed(() => {
   return options.value.find(option => option.id === selection.value)?.label

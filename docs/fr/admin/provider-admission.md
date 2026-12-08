@@ -5,7 +5,7 @@
 Dans **Configurer → Fournisseurs & modèles → Fournisseurs**, ouvrez la configuration
 d'un fournisseur et réglez **Appels simultanés maximum**. Cette limite est commune à
 tous ses modèles, profils, agents et utilisateurs. Elle porte sur les appels physiques
-tracés par Galaris, pas sur le nombre de tâches ou de conversations ouvertes.
+tracés par Galaris, pas sur le nombre de travaux ou de conversations ouvertes.
 
 ## Choisir une limite
 
@@ -33,9 +33,9 @@ autres travaux. Le vieillissement des attentes et la rotation entre contextes li
 la monopolisation de la file. Une priorité ne préempte pas un appel déjà engagé.
 
 La transcription d'un dialogue vocal est prioritaire dès l'entrée audio ; la
-transcription d'un fichier reste du fond. Une Task lancée depuis une conversation
-reste également du fond. Chaque Task possède son propre contexte de rotation,
-même si plusieurs Tasks proviennent du même round. Un appel direct sans Task
+transcription d'un fichier reste du fond. Une Work lancée depuis une conversation
+reste également du fond. Chaque Work possède son propre contexte de rotation,
+même si plusieurs WorkItems proviennent du même round. Un appel direct sans Work
 utilise son round ou, à défaut, son run agentique lorsque celui-ci est connu.
 Les autres travaux utilisent leur génération média, leur run Process ou leur source
 serveur lorsqu'ils en possèdent une, puis l'agent ou le demandeur en repli. Plusieurs

@@ -87,7 +87,7 @@ async def trial(output: Path, *, max_calls: int, llm_id: int | None = None) -> b
                 with reasoning_effort_scope("none"):
                     async with asyncio.timeout(45):
                         inference = await run_structured(llm=llm, output_type=cast(type[BaseModel], model), system_prompt=prompt,
-                            prompt=json.dumps(case["input"], ensure_ascii=False), task_id=None, agent_id=None,
+                            prompt=json.dumps(case["input"], ensure_ascii=False), work_id=None, agent_id=None,
                             temperature=0.0, request_limit=1, output_retries=0, count_tokens_before_request=False,
                             purpose=LLMCallPurpose.LAB_MECHANISM_RUN, model_field=model_usages.CONVERSATION)
                 actual = inference.output.model_dump(mode="json")

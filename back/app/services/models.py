@@ -25,14 +25,14 @@ from .contracts import FileIndexingMode
 from .desktop_relay_models import DesktopMcpRelay as DesktopMcpRelay, DesktopMcpRequest as DesktopMcpRequest
 
 
-class TaskMcpReceipt(Base):
+class WorkMcpReceipt(Base):
     """Proof of dispatch admission and, when available, acknowledgement."""
 
-    __tablename__ = "service_task_mcp_receipts"
-    __table_args__ = (UniqueConstraint("task_id", "operation_uuid"),)
+    __tablename__ = "service_work_mcp_receipts"
+    __table_args__ = (UniqueConstraint("work_id", "operation_uuid"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    task_id: Mapped[UUID] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"))
+    work_id: Mapped[UUID] = mapped_column(ForeignKey("work.id", ondelete="CASCADE"))
     agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
     operation_uuid: Mapped[UUID] = mapped_column()
     tool_name: Mapped[str] = mapped_column(Text)
@@ -73,7 +73,7 @@ class Service(Base):
     # separate from ``connection_schema`` because integrated Service synchronization replaces the
     # schema while configured values must survive upgrades and restarts.
     global_params: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
-    task_config: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    work_config: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     conversation_tools: Mapped[dict[str, list[str]]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=sql_text("'{}'::jsonb")
     )

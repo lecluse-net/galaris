@@ -24,14 +24,14 @@ Historical expirations remain visible. Reconciled outcomes stay terminal. Waitin
 `galaris.execution-result/v2` with `disposition=waiting_for_authorization` and exact request UUIDs.
 UUIDs are serialized as JSON strings before JSONB result persistence; their identities survive
 reloading.
-The Task attempt ends in `WAITING_APPROVAL`, releases its lease and retains its checkpoint;
-the Task returns to the resumable `DISPATCH` phase with an authorization pause reason.
+The work item attempt ends in `WAITING_APPROVAL`, releases its lease and retains its checkpoint;
+the work item returns to the resumable `DISPATCH` phase with an authorization pause reason.
 When resumed execution returns an outcome without an authorization wait, old
-`authorization_requests` are removed from current Task data; historical attempt states
+`authorization_requests` are removed from current work item data; historical attempt states
 and checkpoints retain the evidence of their wait.
 Agreement remains recorded, but the runtime still sees its call as pending until an attempt
 starts after the decision and its grant transfers to that active lease.
-Orphan recovery ignores suspended Tasks. An independent human pause
+Orphan recovery ignores suspended work items. An independent human pause
 still takes precedence on wake. Rounds and voice retain the same disposition.
 See [0153](../../../project/decisions/0153-common-action-authorizations.md).
 
@@ -79,12 +79,12 @@ Persisted states of `AgentHarness.lifecycle_status`: `absent`, `provisioning`, `
 
 A selection never provisions. Cleanup, restart, and update respond with
 `202` and then run in the background. `restart` and `update` destructively recreate the single
-stable container `<agent.code>-agent`; no non-terminal Task may overlap a transition.
+stable container `<agent.code>-agent`; no non-terminal Work may overlap a transition.
 
-## Tasks
+## Work items
 
 Phases: `CREATE`, `DISPATCH`, `EXEC`, `PLAN`, `SUCCESS`, `ERROR`. `PAUSE` is a
-historical PostgreSQL value; current suspension uses `Task.paused` while preserving
+historical PostgreSQL value; current suspension uses `Work.paused` while preserving
 the resume phase.
 
 A required milestone blocked at the end of normal execution yields the `SUCCESS` phase and
@@ -120,31 +120,31 @@ outcome is exposed through `outcome`. See [0299](../../../project/decisions/0299
 | `COORDINATION_FAILED` | CREATE, inherited PAUSE, DISPATCH | ERROR |
 
 Scheduler actions: `CREATE → dispatch`, `DISPATCH → execute`, `PLAN → advance_plan`.
-A paused task retains its phase without being executed.
+A paused work retains its phase without being executed.
 
-In the automatic queue, calendar Tasks and Goal-linked Tasks remain background work, behind
+In the automatic queue, calendar work items and Goal-linked work items remain background work, behind
 discussion-originated work. Their age and a messaging channel used for result delivery do not
-make them interactive. Fairness promotion does not apply to these Tasks. They retain the
+make them interactive. Fairness promotion does not apply to these work items. They retain the
 interactive capacity reservation; this queue ordering does not interrupt an ongoing execution.
-Fast resumptions of this work return to the background queue. New calendar subtasks and
+Fast resumptions of this work return to the background queue. New calendar delegated work items and
 delegations inherit their trigger provenance; Goal descendants retain their Goal association.
 
-A domain-owned input request suspends the existing Task for reason `input`, without a
+A domain-owned input request suspends the existing work item for reason `input`, without a
 technical child. At the end of the turn, `INTERRUPT_EXECUTION` keeps a `DISPATCH` resume point.
 An answer received during `EXEC` is folded at finalization; an answer received later releases
 only `input`. Independent user holds remain effective.
 The marker retains the turn that asked the question. Reconciling that turn after network
-loss does not complete the Task if a reply received since then has not been used yet:
+loss does not complete the work item if a reply received since then has not been used yet:
 a fresh `DISPATCH` turn handles the reply without sending the question again.
 
 An organization question suspends in `PLAN`. Its answer retains the clarification and
 applies `REASSESS_ORGANIZATION`; routing selects again with that answer. Another `clarify`
-choice opens a new `PLAN` wait on the same Task only after earlier rounds were answered.
+choice opens a new `PLAN` wait on the same Work only after earlier rounds were answered.
 Replies to older interactions are ignored. An unanswered deadline or unavailable question
-channel applies `FAIL`, ending the Task in `ERROR` without automatic retry, including when
+channel applies `FAIL`, ending the work item in `ERROR` without automatic retry, including when
 the failure is recorded during `CREATE`.
 
-Collections use existing phases: the group stays in `PLAN`, while discovery and item Tasks
+Collections use existing phases: the group stays in `PLAN`, while discovery and item work items
 follow `DISPATCH → EXEC → SUCCESS/ERROR`. Each new wave is persisted before activation.
 Retrying a fully terminal plan applies `RETRY_PLAN` to failed groups and `RETRY` to failed
 leaves, then activates only the cursor path. Successful items, frozen inventories and effect
@@ -152,7 +152,7 @@ journals are retained.
 
 A trailing `run_after_failure=true` closing action may execute after failure without
 resuming dependent work. Its parent stays in `PLAN`, retains the cause in
-`plan.failure_task_id`, then ends in `ERROR`. Only a manual retry rearms an already
+`plan.failure_work_id`, then ends in `ERROR`. Only a manual retry rearms an already
 successful closing action through `RETRY_CLOSING_ACTION`: the new report reads current
 state without reusing the completed run. Other successful outputs and evidence remain intact.
 
@@ -168,7 +168,7 @@ After lease replacement, recovery resumes a tracked MCP call without a dispatch 
 under its original identity. It reuses an approval request already persisted even when
 the checkpoint was interrupted before recording it. `ModelRetry` alone does not prove rejection. A console v2 receipt
 allows `outcome_unknown → completed` through reconciliation on the same target. Without a receipt
-or replay-safe policy the Task fails explicitly. Manual retry retains the journal, and replaced
+or replay-safe policy the work item fails explicitly. Manual retry retains the journal, and replaced
 or expired attempts cannot overwrite checkpoints.
 A console receipt can also resolve `error_reported → completed`. See
 [0103](../../../project/decisions/0103-tool-errors-return-to-agent.md).
@@ -183,19 +183,19 @@ Attempt statuses: `CLAIMED`, `SUCCESS`, `ERROR`, `RETRY`, `CANCELLED`,
 `WAITING_CHILDREN`.
 
 An explicit deletion is authoritative in all phases. The service first applies
-`FORCE_TERMINATE` to active Tasks in the eligible subtree, cancels their local action, closes any
+`FORCE_TERMINATE` to active work items in the eligible subtree, cancels their local action, closes any
 `CLAIMED` attempt, invalidates the durable lease, and then performs logical child-before-parent
-deletion. A late worker therefore cannot rewrite or resume a deleted Task.
+deletion. A late worker therefore cannot rewrite or resume a deleted Work.
 
 An accepted conversational instruction before the first execution uses `REVISE` to return to
-the dispatcher. With a compatible checkpoint, the Task resumes directly in `DISPATCH` once
+the dispatcher. With a compatible checkpoint, the work item resumes directly in `DISPATCH` once
 the previous execution stops. The internal harness gives the agent the revised instruction
-and a preview of recorded tool outcomes. The Task trace shows these calls after reopening by
-reading the retained attempts. A Task suspended on coordination retains its phase and correlation
+and a preview of recorded tool outcomes. The work item trace shows these calls after reopening by
+reading the retained attempts. A work item suspended on coordination retains its phase and correlation
 until fan-in. The states `QUEUED`, `RUNNING`, `WAITING`, `PAUSED`, and `TERMINAL` describe the
 operational state in read views.
 
-During active delegation, accepted amendments remain in `task_amendments` with a null `applied_at`,
+During active delegation, accepted amendments remain in `work_amendments` with a null `applied_at`,
 without interrupting colleagues or changing the parent's revision or lease. The parent lock
 serializes admission with fan-in. Once all contributions are available, instructions are applied
 in admission order, in the same transaction as parent resumption and consumed-contribution markers.
@@ -208,19 +208,19 @@ A conversational amendment tolerates a newer technical revision only when the se
 definition fingerprint for the requested revision still matches under the row lock. Changes
 to objective, plan, overrides, scope or terminal state remain conflicts; without a known
 fingerprint, revision checks stay strict. The amendment receipt preserves idempotency.
-An unavailable amendment returns `CONFLICT` without an implicit new Task, including generic
+An unavailable amendment returns `CONFLICT` without an implicit new work item, including generic
 live voice submission. Independent creation requires an explicit `CREATE_NEW` decision,
 which remains available after a conflict. See the
 September 19 addendum to decision 0029.
 Amendability also checks checkpoint rebasing with the driver, both on inspection and under
 the row lock before interruption. A lease or execution identity without a checkpoint, or an
-incompatible checkpoint, makes amendment unavailable without changing the Task. Independent
+incompatible checkpoint, makes amendment unavailable without changing the work item. Independent
 outcomes within one document use `CREATE_NEW`; the new objective retains only its scope and
 requires reading the current resource when execution starts. The existing per-agent external
-runtime limit keeps the second Task queued.
+runtime limit keeps the second Work queued.
 
 `REPLACE` is a separate explicit decision. The stop and paused successor are persisted
-together; `source_task_id` links the roots. Reconciliation requires lease release and stop
+together; `source_work_id` links the roots. Reconciliation requires lease release and stop
 evidence for the captured execution. `requested`/`unknown` cannot release the successor,
 and removing its pause cannot bypass the scheduler guard. Confirmation removes only the
 replacement pause. A scope change or predecessor restart causes a conflict. Active children,
@@ -230,21 +230,21 @@ active Process or logical cancellation with `remote_may_continue` still blocks r
 even after soft deletion. Independent work and terminal Processes without uncertainty remain
 available. See [0123](../../../project/decisions/0123-explicit-task-replacement.md).
 
-Task and round heartbeats only renew a still-valid lease: an expired owner cannot regain
+Work and round heartbeats only renew a still-valid lease: an expired owner cannot regain
 authority by sending a late heartbeat.
 
-In a conversation, `task_cancel` reads the Task under a row lock after freshness and scope
+In a conversation, `work_cancel` reads the work item under a row lock after freshness and scope
 checks. If it is already in `SUCCESS` or `ERROR`, it returns its state without another
-transition or changes to its revision, result, or termination cause. An active Task keeps
+transition or changes to its revision, result, or termination cause. An active Work keeps
 the existing `CANCEL` command. This does not change the HTTP expected-revision contract
 or prove that a worker still performing cleanup has physically stopped.
 
-In conversation, `task_resume` chooses under a row lock after freshness and scope checks.
-It releases a user pause, retries a settled failure or an eligible blocked Task, or returns
+In conversation, `work_resume` chooses under a row lock after freshness and scope checks.
+It releases a user pause, retries a settled failure or an eligible blocked Work, or returns
 the current state. Automatic waits keep their own resumption conditions. The receipt reports
 `resumed`, `retried`, or `unchanged`. HTTP commands use their existing transitions.
 
-Authority: `back/app/task/models.py` and `back/app/task/workflow.py`.
+Authority: `back/app/work/models.py` and `back/app/work/workflow.py`.
 
 ## Text Conversations
 
@@ -325,21 +325,21 @@ round and its text is derived from its language; the
 `LLMCall`s from the attempts remain separately queryable.
 
 Round and Process notifications use `PENDING → SENDING → DELIVERED`. Terminal
-results of Tasks launched by a conversation use on their link
+results of work items launched by a conversation use on their link
 `IDLE → SENDING → DELIVERED`, or `IDLE → SKIPPED` when their terminal result already carries
 proof of a successful Messenger delivery. The worker claims the notification only after the
-Task lease is released and a final durable attempt is in `SUCCESS` or `ERROR`; a
+Work lease is released and a final durable attempt is in `SUCCESS` or `ERROR`; a
 cancellation and an error that is still retryable therefore produce no message. A distinct
 progress message does not mask the terminal result. A transport exception after dispatch or
-expiration of a `SENDING` lease produces `UNKNOWN`, never a blind retry. The Task attempt
+expiration of a `SENDING` lease produces `UNKNOWN`, never a blind retry. The work item attempt
 number rearms a new notification after a subsequent human retry. The fallback state is carried
-by the round, and that of a Task or Process result by its link; there is no separate
-Conversation outbox anymore. Task links predating this contract retain a zero notified-attempt
+by the round, and that of a work item or Process result by its link; there is no separate
+Conversation outbox anymore. Work links predating this contract retain a zero notified-attempt
 counter and trigger no retroactive message.
 
 An authorized operator can resolve `UNKNOWN → DELIVERED` or `UNKNOWN → SKIPPED` from the round
-detail, including Task/Process links. This command records evidence per attempt, rejects active
-leases and stale or conflicting decisions, and replays neither a send nor a Task/Process
+detail, including Work/Process links. This command records evidence per attempt, rejects active
+leases and stale or conflicting decisions, and replays neither a send nor a Work/Process
 transition. Repeating the same decision with the same evidence is idempotent.
 
 Authority: `back/app/conversation/models.py`, `service.py`, and `scheduler.py`.
@@ -395,7 +395,7 @@ Authority: `back/app/voice/models.py` and `conversation_service.py`.
 
 ### Administrative force hangup / Raccrochage forcé administratif
 
-`POST /api/voice/conversations/turns/{id}/force-hangup` requires `VOICE_HISTORY_CONTROL` and the agent management scope. It retains canonical messages, rounds, tasks and process runs. With session-before-round locking, all active audio rounds (`FROZEN`, `CLAIMED`, `RUNNING`, `WAITING_APPROVAL`) become `INTERRUPTED`; leases, encrypted checkpoints and pending authorizations are revoked. An ACTIVE session becomes CANCELLED; an already terminal session keeps its status and timestamps but its orphan rounds are retired. Commit precedes bounded local cancellation. The durable session fence stops classic/realtime owners on other workers; `audio_stopped` (and its legacy alias `local_audio_stopped`) acknowledges owners across workers through PostgreSQL advisory locks held until transport cleanup completes. Transport teardown errors prevent acknowledgment. Repeating the action is safe. This does not undo effects dispatched before revocation.
+`POST /api/voice/conversations/turns/{id}/force-hangup` requires `VOICE_HISTORY_CONTROL` and the agent management scope. It retains canonical messages, rounds, work items and process runs. With session-before-round locking, all active audio rounds (`FROZEN`, `CLAIMED`, `RUNNING`, `WAITING_APPROVAL`) become `INTERRUPTED`; leases, encrypted checkpoints and pending authorizations are revoked. An ACTIVE session becomes CANCELLED; an already terminal session keeps its status and timestamps but its orphan rounds are retired. Commit precedes bounded local cancellation. The durable session fence stops classic/realtime owners on other workers; `audio_stopped` (and its legacy alias `local_audio_stopped`) acknowledges owners across workers through PostgreSQL advisory locks held until transport cleanup completes. Transport teardown errors prevent acknowledgment. Repeating the action is safe. This does not undo effects dispatched before revocation.
 
 ### Deferred audio round deletion
 
@@ -414,21 +414,21 @@ The schema adds the request table and `voice_sessions.teardown_error`: run the D
 
 Monitoring exclusively uses the Agent profile's **Decision** model for one closed
 `CONTINUE`/`STOP` choice, with at most one call and no text fallback. It generates no tracking
-synthesis, progress commentary or review Task. `STOP` requires evidence that all original
+synthesis, progress commentary or review Work. `STOP` requires evidence that all original
 criteria are satisfied; a blocker, unknown method or success claim is insufficient. Goal
 and tracking revisions invalidate stale decisions. Human pauses remain authoritative.
 Without a decision model, monitoring is disabled: the cycle records `CONTINUE` and ordinary
-Tasks continue on schedule. A provider failure retains its diagnostic and cost and also
-records `CONTINUE` without stopping the Goal. The complete Task result becomes context for
+Work items continue on schedule. A provider failure retains its diagnostic and cost and also
+records `CONTINUE` without stopping the Goal. The complete Work result becomes context for
 the next cycle without another model rewriting it. Authorized users and tools can still
 edit the tracking Document.
 The worker gradually resumes former `BLOCKED` and `REVIEW_UNAVAILABLE` pauses, preserving
 `MANUAL` and `REFERRER_NO_RESPONSE`. DbAdmin removes the cycle reference and obsolete control
-metadata. The corresponding Tasks remain ordinary Tasks: cleanup does not delete, cancel
+metadata. The corresponding work items remain ordinary work items: cleanup does not delete, cancel
 or wait for them, and their content, state and costs remain intact. See
 [decision 0296](../../../project/decisions/0296-decision-only-goal-monitoring.md).
 
-A cycle creates an ordinary Task, waits for its terminal state, moves to judgment, and then
+A cycle creates an ordinary Work, waits for its terminal state, moves to judgment, and then
 persists a verdict. `CONTINUE` schedules the next time-based cycle when a frequency exists; `STOP`
 closes the objective. A pause prevents the creation of new cycles without erasing history.
 
@@ -447,16 +447,16 @@ longer pause the Goal. The thread receives an acknowledgement and the observed o
 of the cycle that uses the answer when the transport is available.
 
 The system-assigned self-learning Goal uses a fixed-date recurrence that defaults to weekly.
-A terminal Task produces a locked `CONTINUE` verdict without model judgement. Each cycle reviews
+A terminal Work produces a locked `CONTINUE` verdict without model judgement. Each cycle reviews
 one interval of the cadence in force at its passage. Provisioning preserves the identity and pause
 state of any existing self-learning Goal.
 
 Each Goal chooses exactly one automatic trigger: delay after work, fixed-date recurrence
 or a parent Goal cycle. Fixed cadence retains versioned planning segments and durable
-passages, uniquely associated with their cycles and Tasks. Edits replace only the future;
+passages, uniquely associated with their cycles and work items. Edits replace only the future;
 elapsed passages and running cycles keep their planned time. Future passages are calculated
 on reads and materialized when due by the Goal worker. Expired passages are retained as
-skipped without a Task; cycles never overlap. Agenda creates no ordinary actions for these
+skipped without a work item; cycles never overlap. Agenda creates no ordinary actions for these
 passages. See [decision 0283](../../../project/decisions/0283-goal-agenda-passages.md).
 
 The delay-based mode requires a
@@ -471,7 +471,7 @@ in all three modes and does not constitute another configuration mode.
 A global weekly schedule bounds
 new cycles and reruns for all Goals. Each Goal may add an individual weekly restriction,
 without ever reactivating a slot closed globally. A manual cycle request is persisted until its
-Task is created and bypasses global and individual time restrictions. Pausing the **Goals** or
+Work is created and bypasses global and individual time restrictions. Pausing the **Goals** or
 **Self-learning** group blocks new cycles for that group, including manual requests.
 The persisted deadline retains the minimum delay after work finishes. Read projections
 announce the first instant compatible with both windows, in the application timezone,
@@ -479,10 +479,10 @@ without moving that deadline or consuming the pending cycle. A closure, schedule
 or restart therefore preserves its eligibility. The next automatic instant requires overlapping
 windows and an unpaused group.
 If “Run a cycle now” first needs to recover a failed evaluation, the manual request remains
-pending: `CONTINUE` allows a new Task to start without waiting for the schedule, while `STOP`
+pending: `CONTINUE` allows a new work item to start without waiting for the schedule, while `STOP`
 cancels the request. “Retry tracking” only retries the evaluation. Both commands preserve the
-previous Task and its result.
-Force-closing a Task ignores the expected revision, makes its attempt terminal, and releases
+previous work item and its result.
+Force-closing a work item ignores the expected revision, makes its attempt terminal, and releases
 its lease in an initial commit. Cycle cleanup, notifications, and the terminal lifecycle then
 run in separate transactions with a five-second wait per followup; failures are logged without
 failing the committed stop. A repeated command retries cleanup of a cycle still open.
@@ -507,7 +507,7 @@ Authority: `back/app/goal/models.py`, `goal_service.py`, and `runner.py`.
 | `running` with expired lease | reconciliation → `retry` or `error` |
 | `success` | terminal, except for explicit resumption of a missing derived projection |
 
-For `topic.classify_message` and `topic.classify_task`, a reuse decision is
+For `topic.classify_message` and `topic.classify_work`, a reuse decision is
 applied directly. A creation proposal follows the checkpointed policy: `forbid`
 terminates without assignment, `auto` creates and then assigns, and `propose` persists a Messenger
 `PENDING` interaction before the Dream receipt becomes `success`. The authorized response moves
@@ -524,19 +524,19 @@ During a database synchronization, the DbAdmin reconciler restores still-active 
 pass; the scheduler retains single-item resumption for checkpoints that cannot be resolved by
 this direct projection.
 
-A Task created by a conversational round directly receives the Topic and contact persisted
-by the round in the creation transaction. Creating a child Task likewise copies the scope of
-its parent or source Task. If classification of a message or Voice turn finishes after the Task
+A work item created by a conversational round directly receives the Topic and contact persisted
+by the round in the creation transaction. Creating a child work item likewise copies the scope of
+its parent or source Work. If classification of a message or Voice turn finishes after the work item
 is created, that same classification pass propagates its scope to derived items still without a Topic;
 no separate Dream inheritance mechanism is executed. Automatic memory extraction
 still waits for a non-null `topic_id`: before that, it creates neither a receipt, nor a reminder, nor
-an LLM call. This dependency is carried by the predicates of the Task, text-round, and Voice-turn
+an LLM call. This dependency is carried by the predicates of the work item, text-round, and Voice-turn
 extractors, not by the scheduler's rotation order. Conversational sources additionally require the
 exact contact that seals their memories; an ambiguous voice identity intentionally remains blocked.
 
 Link maintenance has no Dream state machine. A durable `link_reconcile` job converges
 directly from current provenances, projections, and vectors. Targeted jobs follow successful Dream
-operations; a daily global job is admitted and executed only when no Task or Voice conversation is
+operations; a daily global job is admitted and executed only when no Work or Voice conversation is
 active. Deferral due to foreground load returns the job to `pending` without consuming its attempt
 budget.
 
@@ -600,19 +600,19 @@ integration: an acquired external response goes through `returned` before `compl
 without resending the call after interruption. Acquiring a result and integrating it are
 separate steps; a run receipt makes integration idempotent. Contract failures prevent
 integration and successor admission. Before advancing, the engine reloads the occurrence
-context under the run lock. This includes any Task receipt submitted after batch selection.
+context under the run lock. This includes any Work receipt submitted after batch selection.
 Multi-predecessor activities wait for all arrivals
 of the same invocation. Code phases retain invocation keys and observations in their
 occurrence: `queued`/`running` wait, and `success` is usable only with `stopped=true`.
 A Python capability moves from `broker_ready` to `started` before dispatch. An acquired
-MCP reply is persisted as `broker_settling` before its Task completes or suspends.
-Recovery finishes only the Task and then publishes `broker_returned` or
-`broker_authorization`. Results without a context Task move directly to `broker_returned`.
+MCP reply is persisted as `broker_settling` before its work item completes or suspends.
+Recovery finishes only the work item and then publishes `broker_returned` or
+`broker_authorization`. Results without a context Work move directly to `broker_returned`.
 Cancellation also waits for physical stop; late output cannot reopen a terminal.
 The Monty adapter closes its isolated worker before confirming stop. Only this pure
 computation may repeat after a lost result; external effects are never replayed.
 A configured IF follows exactly one True/False output after validating its boolean.
-Human mode reuses `human_waiting` and Messenger choices, without an AI waiting Task or
+Human mode reuses `human_waiting` and Messenger choices, without an AI waiting Work or
 integrating the boolean into run data.
 A return to the test admits a new IF occurrence as `ready`, or as `waiting` with a
 persisted deadline when a pause is configured. At the deadline, it becomes `ready`
@@ -624,7 +624,7 @@ A parallel completion condition is evaluated when the final descendant of an
 instance finishes. At the threshold, the parent records the scopes to stop and
 marks remaining descendants as `cancelling` in the same transaction that
 completes the instance. Workers reject new admissions in those scopes. Once
-Tasks, runners and child processes confirm their stop, the descendants become
+Work items, runners and child processes confirm their stop, the descendants become
 `cancelled` and the parent activates the outgoing flow once. Recovery restores
 the same scopes.
 A Terminate End Event enters `waiting` and moves active occurrences in its
@@ -666,7 +666,7 @@ Within a BPMN scope, each arrival at an activity admits a separate occurrence.
 A returning sequence flow uses the same transition as other flows. A Timer
 on that path owns its deadline, and the engine resumes the same occurrence
 after a restart.
-Within AI processing, the `task` submode retains the agent Task; `llm` marks the attempt
+Within AI processing, the `work` submode retains the agent Work; `llm` marks the attempt
 `llm_waiting` and observes durable inference. Only a successful validated answer completes
 the attempt. Failure or interruption selects no branch. Process cancellation waits for
 inference to stop; engine recovery reuses an acquired answer without calling again.
@@ -679,7 +679,7 @@ receipt are persisted under the run lock. A manual pause keeps successors in `re
 until the run resumes.
 
 For internal processes, the first uncaught execution error stops admissions and requests cancellation
-of active tasks and child runs. The run goes through `cancelling` to `error` after confirmed
+of active work items and child runs. The run goes through `cancelling` to `error` after confirmed
 stops, preserving `error_code` and data. Cancelling a network harness that is waiting for MCP
 approval revokes its context and pending approval. The Process waits for that run to stop.
 A REST request rejected locally before sending fails
@@ -693,12 +693,12 @@ the tracker clears the active reconciliation blocker. A confirmed error recogniz
 error boundary can start its branch while the source occurrence remains in `error`.
 A retry requires an explicit action.
 For an approved local file creation, the Services journal receipt can close the
-context Task while stopping. The sandbox must still confirm its own stop.
+context Work while stopping. The sandbox must still confirm its own stop.
 A queued run without an external identity remains under the start worker's control.
 Reading it cannot move it to `unknown`.
 
-Waiting-task finalization is separate from run status: `await_resolved_at` remains null until
-the child Task is closed and its parent resumed. Callbacks, refresh and periodic reconciliation
+Waiting-work finalization is separate from run status: `await_resolved_at` remains null until
+the child work item is closed and its parent resumed. Callbacks, refresh and periodic reconciliation
 can replay this step. Runs in `cancelling` remain eligible for polling.
 
 | Current state | Allowed targets |
@@ -719,12 +719,12 @@ be logged as an event. `started_at` is set upon the first entry into `running` o
 Authority: `TERMINAL_STATUSES` and `TRANSITIONS` in
 `back/app/process/process_service.py`.
 
-A native `human_task` creates a `human_waiting` attempt and a `waiting` occurrence.
+A native `human_work` creates a `human_waiting` attempt and a `waiting` occurrence.
 Only a valid reply by its assigned user moves the attempt to `completed`; the next engine
 pass marks the occurrence `success` and continues the flow. An identical reply replays the
 receipt; a different reply after completion conflicts. Another user, an inactive user, or
 a cancelling/terminal Run cannot admit a new receipt. Cancellation closes the Run without
-admitting an AI Task for the human activity. These guarantees are exercised by
+admitting an AI Work for the human activity. These guarantees are exercised by
 `test_human_activity_waits_for_assignee_and_replays_one_receipt`.
 
 ## AI Lab Evaluations
@@ -742,7 +742,7 @@ The registry covers Dispatcher, Planner, topic classification, memory extraction
 learning, and objective tracking. Each mechanism declares the
 native format of its input and output (`text` or `json`), its production system prompt, and
 its output schema. Dispatcher workers and generic mechanisms have disjoint claims. They process
-only one case per pass and have a recoverable lease, without creating or transitioning a Task and
+only one case per pass and have a recoverable lease, without creating or transitioning a work item and
 without triggering a tool or message.
 
 Planner benchmarks have an editable copy of the decomposition system prompt, initialized

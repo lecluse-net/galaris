@@ -60,8 +60,8 @@ try {
   else
     await page.locator('.message-row').first().waitFor()
   if (stage === 'submit') {
-    // @task is the product's existing explicit Task directive.
-    await composer.fill(`@task ${manifest.mission}`)
+    // @work is the product's existing explicit Work directive.
+    await composer.fill(`@work ${manifest.mission}`)
     const sent = page.waitForResponse(res => res.url().endsWith(`/rooms/${manifest.room_id}/messages`) && res.request().method() === 'POST')
     await page.locator('.composer-send-button').click()
     const accepted = await sent

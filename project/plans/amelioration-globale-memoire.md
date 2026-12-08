@@ -53,7 +53,7 @@ Comparer au moteur courant sain, à modèle d'embeddings configuré constant :
 - apports propres des Topics et liens du graphe, avec ablations et placebos ; compter
   les pertinents ajoutés et ceux chassés, notamment les sources rares et anciennes ;
 - calendrier saturé versus demandes ordinaires, historique utile et budget réellement injecté ;
-- suffisance des extraits, puis qualité de la réponse finale et utilité dans une Task.
+- suffisance des extraits, puis qualité de la réponse finale et utilité dans une Work.
 
 La normalisation lexicale et le corpus synthétique ne sont plus à créer.
 La recherche finale reste sans seuil de pertinence ; un résultat présent ne prouve pas
@@ -73,7 +73,7 @@ au-delà de dix affectations, ancien document hors fenêtre récente, identité 
 contradictoire et capacités immédiates/de fond. Les mesures par section du prompt et le
 parcours complet restent coordonnés avec la
 [fiabilisation conversationnelle](fiabilisation-conversationnelle.md).
-Les sessions de Task conservent leur contrat propre.
+Les sessions de Work conservent leur contrat propre.
 
 Une expérience aval commence en shadow, puis A/A et canari borné : affectation stable
 des missions racines et descendants, horizon et succès préenregistrés, inconnues conservées
@@ -87,7 +87,7 @@ Compléter seulement les diagnostics manquants : couverture par contenu/version,
 retard, blocages et action de réparation ; puis observation détaillée de l'exécution.
 
 Distinguer candidats, admission, injection après troncature, lecture, citation, correction
-et résultat de Task. Une réussite ne crédite pas tous les souvenirs injectés ; une absence
+et résultat de Work. Une réussite ne crédite pas tous les souvenirs injectés ; une absence
 d'exposition ne prouve pas leur inutilité. Aucun renforcement automatique de popularité.
 
 Borner collecte, coût et cardinalité ; panne de télémétrie sans effet sur le classement.
@@ -157,7 +157,7 @@ Le [programme identité et qualité des contenus](fiabilisation-conversationnell
 coordonne la décision rechercher/enrichir/créer et la rédaction sans journal d'édition.
 Les lots MEM-002/003/004/005 ci-dessous portent son volet Memory/Dream :
 
-- Préserver l'auteur et le sujet de chaque fait, y compris citations, résultats de Tasks
+- Préserver l'auteur et le sujet de chaque fait, y compris citations, résultats de WorkItems
   et profils d'agents ; ne pas convertir une auto-description d'agent en fait humain.
 - Pour un fait déjà intégralement couvert, réutiliser la ressource et sa provenance selon
   les contrats existants. LINK n'enrichit pas le contenu : un complément important ou une

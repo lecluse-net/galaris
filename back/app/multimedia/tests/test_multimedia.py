@@ -91,6 +91,58 @@ async def test_live_mcp_catalog_and_execution_follow_profile_and_connection(db, 
 
 
 @pytest.mark.asyncio
+async def test_conversation_audio_catalog_tracks_each_configured_model(db, media_agent):
+    from app.services.contracts import EXECUTION_META_KEY
+
+    item = media_agent
+    item.connection.active = True
+    provider = LLMProvider(name=f"Audio {item.agent.code}", catalog_code="mammouth", provider_type="openai_compatible",
+                           base_url="https://mammouth.test/v1", api_key="synthetic", is_active=True, configuration={})
+    db.add(provider)
+    await db.flush()
+    listening = LLM(llm_provider_id=provider.id, code=f"listen-{item.agent.code}", llm_name="synthetic-listen",
+                    label="Listen", resource_type="model", primary_capability="audio_understanding",
+                    service_capabilities=["audio_understanding"], input_audio=True, output_text=True, pricing={})
+    transcription = LLM(llm_provider_id=item.provider.id, code=f"stt-{item.agent.code}", llm_name="scribe_v2",
+                        label="Transcript", resource_type="model", primary_capability="transcription",
+                        service_capabilities=["transcription"], input_audio=True, output_text=True, pricing={})
+    db.add_all([listening, transcription])
+    await db.commit()
+
+    async def conversation_server():
+        return await mcp_loader.build_agent_mcp(
+            item.agent.id, conversation_only=True, allowed_tool_names={"audio_listen", "audio_transcribe"},
+        )
+
+    async with Client(await conversation_server()) as client:
+        assert not await client.list_tools()
+    work_definitions = await mcp_loader.list_enabled_native_mcp_definitions(
+        item.agent.id, runtime="internal", allowed_tool_names={"audio_transcribe"},
+    )
+    assert [definition.name for definition in work_definitions] == ["audio_transcribe"]
+
+    item.profile.transcription_llm_id = transcription.id
+    await db.commit()
+    async with Client(await conversation_server()) as client:
+        assert {tool.name for tool in await client.list_tools()} == {"audio_transcribe"}
+
+    item.profile.audio_llm_id = listening.id
+    await db.commit()
+    async with Client(await conversation_server()) as client:
+        assert {tool.name for tool in await client.list_tools()} == {"audio_listen", "audio_transcribe"}
+
+        item.provider.api_key = None
+        await db.commit()
+        assert {tool.name for tool in await client.list_tools()} == {"audio_listen"}
+        denied = await client.call_tool("audio_transcribe", {"file": "file://synthetic.wav"}, raise_on_error=False)
+        assert denied.is_error and denied.meta[EXECUTION_META_KEY]["outcome"] == "rejected"
+
+        provider.is_active = False
+        await db.commit()
+        assert not await client.list_tools()
+
+
+@pytest.mark.asyncio
 async def test_resource_capability_and_provider_are_required(db, media_agent):
     from tests.sql_reads import measured_reads
 
@@ -100,8 +152,8 @@ async def test_resource_capability_and_provider_are_required(db, media_agent):
     async with measured_reads(db, "all-specialist-functions") as full_reads:
         full = await available_media_functions(item.agent.id)
     async with measured_reads(db, "requested-specialist-function") as targeted_reads:
-        assert await available_media_functions(item.agent.id, candidates={"audio_read"}) == full & {"audio_read"}
-    assert "audio_read" not in full
+        assert await available_media_functions(item.agent.id, candidates={"audio_listen"}) == full & {"audio_listen"}
+    assert "audio_listen" not in full
     assert len(targeted_reads) < len(full_reads)
     item.provider.is_active = False
     await db.commit()
@@ -472,11 +524,26 @@ async def test_provider_error_page_cannot_become_a_successful_audio_file(db, med
 
 @pytest.mark.asyncio
 async def test_analysis_probes_real_audio_and_rejects_it_as_video(media_agent, monkeypatch):
+    import av
     import wave
     from app import file_share
     from app.file_share import MaterializedResource, ResourceDescriptor
     from app.multimedia import service
-    provider = SimpleNamespace(validate=lambda _: None, analyze=AsyncMock(return_value=MediaResult("success", text="Quiet")))
+    encoded_paths = []
+
+    async def listen(_connection, _request, path, media_type):
+        assert media_type == "audio/mpeg"
+        assert path.stat().st_size < 192_000
+        with av.open(str(path)) as audio:
+            track = audio.streams.audio[0]
+            assert track.codec_context.name.startswith("mp3")
+            assert track.bit_rate == 96_000
+            assert track.layout.name == "stereo"
+            assert float(track.duration * track.time_base) == pytest.approx(1, abs=0.1)
+        encoded_paths.append(path)
+        return MediaResult("success", text="Quiet")
+
+    provider = SimpleNamespace(validate=lambda _: None, analyze=AsyncMock(side_effect=listen))
     selected = SimpleNamespace(model="gemini", connection=object(), provider=provider)
     monkeypatch.setattr(service, "authorize", AsyncMock())
     monkeypatch.setattr(service, "resolve_media_resource", AsyncMock(return_value=selected))
@@ -487,8 +554,8 @@ async def test_analysis_probes_real_audio_and_rejects_it_as_video(media_agent, m
         assert uri == "source://sound.wav"
         assert max_bytes == 32_000_000
         with wave.open(str(path), "wb") as audio:
-            audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-            audio.writeframes(b"\x00\x00" * 16000)
+            audio.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+            audio.writeframes(b"\x00\x00\x01\x00" * 48000)
         return MaterializedResource(uri, "sound.wav", "audio/wav", path.stat().st_size)
 
     async def info(_ctx, uri):
@@ -497,13 +564,14 @@ async def test_analysis_probes_real_audio_and_rejects_it_as_video(media_agent, m
     monkeypatch.setattr(service, "materialize_resource", materialize)
     monkeypatch.setattr(file_share, "resource_info", info)
     ctx = mcp_loader.McpToolContext(agent_id=media_agent.agent.id, runtime="internal")
-    result = await service.analyze(ctx, "audio_read", "source://sound.wav", "Describe")
+    result = await service.analyze(ctx, "audio_listen", "source://sound.wav", "Describe")
     assert result["analysis"] == "Quiet"
-    repeated = await service.analyze(ctx, "audio_read", "source://sound.wav", "Describe")
+    repeated = await service.analyze(ctx, "audio_listen", "source://sound.wav", "Describe")
     assert repeated["analysis"] == "Quiet" and repeated["cost"] == 0
     with pytest.raises(ValueError, match="expected track"):
         await service.analyze(ctx, "video_read", "source://sound.wav", "Describe")
     assert provider.analyze.await_count == 1
+    assert len(encoded_paths) == 1 and not encoded_paths[0].exists()
 
 
 @pytest.mark.asyncio

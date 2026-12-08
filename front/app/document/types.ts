@@ -286,7 +286,7 @@ export interface DocumentContentRevision {
   media_type?: string
   content_profile_version?: number | null
   revision: number
-  task_id: string | null
+  work_id: string | null
   content_hash: string
   author_agent_id: number | null
   author_user_id?: number | null

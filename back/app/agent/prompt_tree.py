@@ -6,7 +6,7 @@ from copy import deepcopy
 from typing import Literal, NotRequired, TypedDict
 
 
-ExecutorKind = Literal["task", "conversation", "voice"]
+ExecutorKind = Literal["work", "conversation", "voice"]
 PromptNodeType = Literal["section", "raw_markdown"]
 
 PROMPT_TREE_SCHEMA = "galaris.system-prompt/v1"

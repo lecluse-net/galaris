@@ -77,7 +77,7 @@ Une activité d’appel peut aussi réutiliser une tâche de script globale
 définie dans le XML ou dans un fichier importé. L’exécution se poursuit
 dans le même processus.
 Une tâche utilisateur globale apparaît dans la file de la personne désignée.
-La réponse utilise les noms des ports de la tâche, puis les associations BPMN
+La réponse utilise les noms des ports du travail, puis les associations BPMN
 transmettent le résultat au processus appelant.
 Une tâche globale de règles métier peut confier son calcul à une opération
 de Service. Les autorisations du Service s’appliquent à cet appel.
@@ -101,25 +101,25 @@ exécution active.
 [API des collaborations](../dev/native-processes.md#bpmn-model-projection)
 
 
-Le menu des poignées du diagramme regroupe les actions dans **Tâches**, **Choix**,
+Le menu des poignées du diagramme regroupe les actions dans **Travaux**, **Choix**,
 **Début et fin**, **Attentes**, **Boucles** et **Appels**. Il affiche les groupes disponibles à l’endroit
 où vous insérez le nœud. Le nœud **Début** est fourni à la création du diagramme.
-Insérez une **Tâche**, puis choisissez son **Traitement**. Pour un **Appel MCP**,
+Insérez une **Travail**, puis choisissez son **Traitement**. Pour un **Appel MCP**,
 renseignez l’opération et ses arguments. Pour un **Appel API**, indiquez le code du
-Service et la requête REST. Pour une tâche **Python**, donnez-lui un titre,
+Service et la requête REST. Pour un travail **Python**, donnez-lui un titre,
 sélectionnez ses variables d’entrée et de sortie, puis saisissez le programme dans
 le bloc de code. Le bouton **Traitement** dans l’en-tête permet de changer de mode.
 [Consulter la référence Python](../dev/native-processes.md#python-capabilities)
 
-Dans un nouveau processus, chaque lien qui arrive directement à une tâche
-la lance. Pour régler combien de branches doivent arriver avant de lancer la tâche, choisissez
+Dans un nouveau processus, chaque lien qui arrive directement à un travail
+la lance. Pour régler combien de branches doivent arriver avant de lancer le travail, choisissez
 **Choix → Synchronisation** sur sa poignée d’entrée. Reliez les nœuds précédents
-à la synchronisation et sa sortie à la tâche. Chaque antécédent compte une seule
+à la synchronisation et sa sortie au travail. Chaque antécédent compte une seule
 fois, même si deux de ses sorties arrivent au même endroit. Dans **Attendre**, choisissez la règle.
 
 - **La première arrivée** lance la suite dès qu’un des chemins atteint le nœud.
 - **Au moins…** déclenche la suite dès que le nombre d’entrées distinctes est
-  atteint. Avec un seuil de **2 sur 3**, la deuxième entrée distincte lance la tâche.
+  atteint. Avec un seuil de **2 sur 3**, la deuxième entrée distincte lance le travail.
   La troisième arrivée du même passage ne la relance pas.
 - **Tous les antécédents** attend une arrivée de chaque nœud précédent.
 
@@ -200,7 +200,7 @@ première itération** permet de passer directement à la suite si la condition
 est fausse. Sinon, le premier passage a lieu avant le test. Le **Nombre maximal
 d’itérations** est facultatif.
 
-Pour une tâche multi-instance, choisissez la **Source des instances** dans ses paramètres.
+Pour un travail multi-instance, choisissez la **Source des instances** dans ses paramètres.
 
 Avec **Variable entière**, sélectionnez la variable qui contient le nombre
 d’instances, par exemple `instance_count`. Le moteur lit sa valeur au démarrage
@@ -250,17 +250,17 @@ ouvre son chemin de traitement. Activez **Interrompre l’activité associée**
 pour arrêter les instances restantes avant ce traitement.
 
 Pour une tâche multi-instance existante en mode tableau, sélectionnez la variable
-d’élément courant dans les entrées de la tâche. Cette variable est en lecture seule
+d’élément courant dans les entrées du travail. Cette variable est en lecture seule
 pendant l’instance.
 
 Pour récupérer un résultat par instance, sélectionnez une sortie scalaire dans
-les **Variables de sortie** de la tâche. Choisissez ensuite un **Tableau de
+les **Variables de sortie** du travail. Choisissez ensuite un **Tableau de
 résultats** et associez-lui cette **Sortie par instance**. L’étape suivante reçoit
 le tableau des instances terminées dans l’ordre où elles ont été lancées.
 
 Pour un sous-processus, choisissez le **Tableau de résultats** et la **Sortie
 par instance** dans ses paramètres. Dans le corps, ajoutez cette variable aux
-sorties d’une tâche qui la renseigne. Les étapes de la même instance peuvent
+sorties d’un travail qui la renseigne. Les étapes de la même instance peuvent
 ensuite la lire et la modifier. Le tableau reçoit sa valeur à la fin de l’instance.
 
 Pour insérer une boucle qui traite les éléments un par un, cliquez sur un point
@@ -273,7 +273,7 @@ dans l’ordre de la liste. Il attend la fin du traitement avant de passer à l�
 suivant. Une liste vide emprunte directement **Liste terminée**. La variable
 de l’élément courant est en lecture seule dans le traitement.
 
-Si la configuration ou la requête REST est rejetée avant envoi, la tâche **Appel API** termine
+Si la configuration ou la requête REST est rejetée avant envoi, le travail **Appel API** termine
 en erreur. Dans **Python**, `call_service` signale ce refus au programme.
 
 Dans **Python**, `input_files` contient les références des fichiers du run.
@@ -338,7 +338,7 @@ directement. Si le partage échoue après la création, réessayer conserve le p
 les droits choisis sans créer un doublon.
 Le sélecteur d'agent de la première ligne utilise par défaut **Agent qui lance le
 processus** : aucun agent spécifique n'est imposé. Choisir un agent exécutant y impose cet
-agent aux tâches sans affectation spécifique ; sélectionner **Agent qui lance le processus**
+agent aux travaux sans affectation spécifique ; sélectionner **Agent qui lance le processus**
 rétablit le défaut.
 Le code créé est unique et immuable. Le diagramme commence avec un **Début** et une **Fin**
 déjà reliés. Cliquer sur
@@ -357,7 +357,7 @@ une activité ou un lien dans le diagramme et appuyez sur **Suppr** pour le supp
 diagrammes.
 Le bouton **Plein écran** du cartouche de navigation agrandit le diagramme et conserve
 ses menus d'édition. Le bouton de sortie ou Échap revient à la page.
-Les blocs se déplacent sur une grille invisible de 10 pixels. Sélectionnez une tâche
+Les blocs se déplacent sur une grille invisible de 10 pixels. Sélectionnez un travail
 puis tirez la poignée en bas à droite pour ajuster sa largeur par pas de 10 pixels.
 Les flèches gauche et droite sur cette poignée ajustent aussi la largeur.
 Glissez un segment d'une flèche pour déplacer son tracé par pas de 5 pixels. Dans les paramètres du lien,
@@ -374,11 +374,11 @@ qui lance le processus ou l’interlocuteur humain identifié, selon le type du 
 Une nouvelle activité humaine sélectionne **Humain en conversation avec l’agent**.
 Ce rôle correspond à l’interlocuteur identifié dans la conversation de lancement.
 Dans un objectif, il désigne le responsable humain de l’objectif. Le processus conserve
-cette affectation pour toute l’exécution. Pour une tâche hors objectif, il utilise
-le demandeur identifié de la tâche d’origine. Vous pouvez choisir un autre rôle dans
+cette affectation pour toute l’exécution. Pour un travail hors objectif, il utilise
+le demandeur identifié du travail d’origine. Vous pouvez choisir un autre rôle dans
 **Acteur responsable**.
 
-Choisissez **Acteur responsable** dans les paramètres d’un nœud. Une tâche agentique
+Choisissez **Acteur responsable** dans les paramètres d’un nœud. Un travail agentique
 attend un acteur agent et une tâche humaine un acteur humain. La couleur du rôle apparaît
 sur le nœud, avec son nom au survol. Les appels API ou MCP, les activités de code et les
 décisions en mode code s’exécutent automatiquement et n’ont pas d’acteur à choisir.
@@ -404,7 +404,7 @@ puis renseignez les réponses fictives demandées par les étapes rencontrées. 
 version enregistrée existe, le même cas affiche les chemins et les sorties des deux
 versions. Le premier écart indique l’étape concernée et, lorsqu’elles sont disponibles,
 les conditions évaluées et leurs valeurs. La simulation conserve le brouillon et ne
-lance ni service, ni tâche, ni message.
+lance ni service, ni travail, ni message.
 
 Après un premier passage, **Simuler un imprévu** propose des événements sur les étapes
 rencontrées. Un refus avant envoi, un HTTP 403, une absence de réponse humaine avant
@@ -439,7 +439,7 @@ retourne les sorties des Fin réellement atteintes.
 
 Les paramètres de chaque étape permettent de choisir ses variables selon son rôle.
 **Début** et **Décision** ont uniquement des **Variables d'entrée**,
-**Fin** uniquement des **Variables de sortie**, les tâches peuvent avoir les deux.
+**Fin** uniquement des **Variables de sortie**, les travaux peuvent avoir les deux.
 La colonne **Utilisée par** du registre
 présente les mêmes liens dans l'autre sens : ajouter ou retirer un élément dans **En entrée de**
 ou **En sortie de** met immédiatement à jour cette étape. Les étapes des boucles sont incluses.
@@ -451,7 +451,7 @@ nullable/notnull et valeur par défaut facultative. Toutes les activités, y com
 utilisent ces variables. Les noms doivent être uniques ; les défauts sont vérifiés à la sauvegarde.
 Les types sont affichés dans la langue courante : **Nombre entier**, **Nombre décimal**,
 **Chaîne de caractères**, **Booléen**, **Liste**, **Objet**, ainsi que les références aux agents,
-utilisateurs, équipes, documents, fichiers, tâches, objectifs, processus, contacts, compétences,
+utilisateurs, équipes, documents, fichiers, travaux, objectifs, processus, contacts, compétences,
 conversations, thèmes, espaces de code, outils, connexions et modèles IA.
 **Date** convient à une date de naissance : saisissez une chaîne JSON comme `"2000-02-29"`,
 sans heure ni fuseau. **Date et heure** utilise par exemple `"2026-11-08T14:30:00+01:00"` :
@@ -461,12 +461,12 @@ Pour **Document**, le type **Texte** ou **Données** est facultatif. Pour **Fich
 recherchable permet de choisir le format attendu, par exemple PDF ou Images ; un type MIME
 personnalisé peut aussi être saisi. Laissez ce champ vide pour accepter tout format.
 Le format est vérifié via les métadonnées et les droits de la ressource avant son intégration.
-Si vous fournissez un PDF pour un champ qui exige une image, une tâche autorisée peut utiliser
+Si vous fournissez un PDF pour un champ qui exige une image, un travail autorisée peut utiliser
 `image_from_pdf` du service **Multimédia** pour rendre la page concernée en PNG.
 Il réutilise l’URI de cette image pour le lancement ou la réponse humaine ; le PDF original
 reste intact. Cette conversion n’exige aucun modèle génératif ni console. Le Service doit être
 actif et autorisé dans le contexte utilisé ; une sélection de page ambiguë nécessite une précision.
-Dans l’autre sens, `file_to_pdf` permet à une tâche de fournir un PDF depuis une image, un document
+Dans l’autre sens, `file_to_pdf` permet à un travail de fournir un PDF depuis une image, un document
 Word/Excel/PowerPoint ou OpenDocument, du RTF, du HTML/SVG/Markdown ou un contenu textuel.
 Le service **Partage de fichiers** fournit cette conversion sans modèle IA ni console. L’original est conservé
 et le PDF reçoit sa propre URI. La conversion suit la mise en page imprimable ; le HTML est statique,
@@ -477,14 +477,14 @@ Les défauts s'appliquent au lancement de chaque run. Sans valeur, une variable 
 **Non renseignée** jusqu'à sa première écriture. Une activité peut modifier seulement une
 partie des variables ; les autres gardent leur valeur. Un null explicite exige nullable
 et n'est pas remplacé par le défaut. False et zéro
-restent des valeurs. Une erreur de contrat indique la tâche et la variable concernées.
+restent des valeurs. Une erreur de contrat indique le travail et la variable concernées.
 Les anciennes activités **Boucle sur une liste** et **Répéter tant que** s’ouvrent avec un fil d’Ariane.
 Une ancienne définition conserve son pool partagé ; **Configurer les variables du processus**
 prépare une conversion explicite à compléter avant sauvegarde. Les runs déjà
 lancés conservent leur profil d'origine.
 Une erreur d'exécution arrête le processus et ses branches actives. Le suivi renvoie
 le code d'erreur, avec son message ; les données du run et les fichiers sont conservés.
-Après avoir inséré une **Tâche**, choisissez son mode dans **Traitement**. **IA agentique** lance une tâche
+Après avoir inséré une **Travail**, choisissez son mode dans **Traitement**. **IA agentique** lance un travail
 confiée à un agent et **Humain** attend la réponse de la personne affectée dans sa messagerie.
 **Python** exécute un programme Python. Pour **IA appel LLM**, choisissez un niveau de texte,
 un profil principal et un profil de secours. Les choix hérités utilisent le profil courant et
@@ -496,21 +496,21 @@ ou **Humain** dans **Traitement**. **Python** retourne un booléen. **IA décisi
 utilise la colonne Décision des profils principal et de secours. **Humain** envoie une
 question à la personne affectée avec les options Oui et
 Non. Saisissez une question fixe ou sélectionnez comme source une entrée texte produite par
-une étape précédente, par exemple une tâche Python ou LLM. Les sorties du diagramme sont
+une étape précédente, par exemple un travail Python ou LLM. Les sorties du diagramme sont
 **Oui** et **Non**. Les nœuds historiques qui désignent directement un modèle peuvent être
 convertis aux profils depuis l’éditeur.
 Le code reçoit les variables du
 run directement. Utilisez `return variable_2 != "pas mon projet"` pour une décision, ou
-`return {"variable_1": variable_1 + 1}` pour mettre à jour une sortie déclarée d'une tâche.
+`return {"variable_1": variable_1 + 1}` pour mettre à jour une sortie déclarée d'un travail.
 Le champ est prérempli avec un exemple commenté ; seules les sorties valides sont intégrées.
-Relier la sortie d'une tâche à plusieurs tâches les lance en parallèle. Depuis sa poignée
-de sortie, **Ajouter une branche** conserve la liaison existante et ajoute une autre tâche.
+Relier la sortie d'un travail à plusieurs travaux les lance en parallèle. Depuis sa poignée
+de sortie, **Ajouter une branche** conserve la liaison existante et ajoute une autre travail.
 Pour relier deux activités déjà présentes, faites glisser la poignée de sortie de la première
 jusqu’à la poignée d’entrée de la seconde.
-Pour réunir les branches, reliez-les directement à la tâche suivante : elle attend la réussite
+Pour réunir les branches, reliez-les directement au travail suivant : elle attend la réussite
 des branches activées puis démarre une seule fois. Une branche de décision non choisie ne bloque pas
 cette attente. Aucun bloc de parallélisme dédié n'est à ajouter. Le harnais détermine combien
-de tâches peuvent réellement s'exécuter ensemble.
+de travaux peuvent réellement s'exécuter ensemble.
 
 Dans **Attentes**, **Attendre une échéance** reprend le même run après un délai, à une
 date fixe avec fuseau horaire, ou à la date fournie par une variable d’entrée. **Attendre
@@ -535,17 +535,17 @@ un flux direct depuis le fournisseur de secours réserve un démarrage à ce
 fournisseur, même si le fournisseur principal utilise le même Message.
 Dans un modèle importé, les références d’opération BPMN peuvent aussi
 distinguer deux démarrages qui partagent le même message et le même émetteur.
-Le même mécanisme relie les **Tâches d’envoi** et les **Tâches de réception**
+Le même mécanisme relie les **Travaux d’envoi** et les **Travaux de réception**
 importées. Une passerelle événementielle peut poursuivre à la réception ou
 après un délai, suivant ce qui arrive en premier.
-Lorsque les tâches importées déclarent une association de données, leur fiche
-affiche la variable liée. La tâche d’envoi lit sa valeur et la tâche de réception
+Lorsque les travaux importées déclarent une association de données, leur fiche
+affiche la variable liée. Le travail d’envoi lit sa valeur et le travail de réception
 la rend disponible dans les données de son exécution. Les associations directes
 acceptent le texte, les booléens, les entiers, les nombres à virgule flottante,
 les objets dont le type est déclaré par un schéma importé, et leurs collections.
 Une transformation XPath importée peut composer le message à partir de
 plusieurs propriétés ou extraire un champ à la réception. Par exemple,
-la tâche de réception peut écrire le seul numéro de commande dans sa variable.
+le travail de réception peut écrire le seul numéro de commande dans sa variable.
 Les affectations XPath importées peuvent aussi modifier des champs précis
 d’un objet. Elles s’appliquent dans l’ordre indiqué dans le BPMN.
 Un flux importé vers une attente existante peut aussi déclarer une clé de
@@ -566,7 +566,7 @@ définition appartiennent à une Conversation BPMN, une clé commune permet aux
 messages suivants d’ouvrir leur branche dans l’exécution déjà active.
 Une **Fin Message** émet son message
 lorsqu’un jeton atteint la fin. Les événements Message importés peuvent transmettre
-les mêmes types de valeurs que les tâches d’envoi et de réception par association directe.
+les mêmes types de valeurs que les travaux d’envoi et de réception par association directe.
 Une **Fin Multiple** importée peut envoyer plusieurs messages distincts pour
 chaque jeton qui l’atteint. Chaque message utilise les données de son port d’entrée.
 La même fin peut aussi diffuser un signal avec ses propres données.
@@ -665,7 +665,7 @@ une pièce jointe indisponible est signalée sans masquer les autres résultats.
 Dans l'ancien profil uniquement, les participants continuent à éditer le JSON partagé et
 les fichiers initiaux sont copiés dans ses pièces jointes, selon le contrat historique.
 
-Depuis le panneau **Processus** du Chat, la liste des exécutions d'un processus ou le suivi des processus dans Tâches,
+Depuis le panneau **Processus** du Chat, la liste des exécutions d'un processus ou le suivi des processus dans Travaux,
 ouvrir un run affiche une modale centrée sur son diagramme enregistré au lancement.
 Si vous annulez un processus dont une activité Claude Agent attend un accord MCP,
 l'accord est révoqué et le suivi reste en cours d'arrêt jusqu'à confirmation de l'arrêt de Claude.
@@ -676,7 +676,7 @@ Le code du diagramme est préparé en arrière-plan dès qu'un run interne est p
 et la modale ne charge les autres écrans de ressources que lorsqu'ils sont ouverts.
 Les activités en cours sont mises en évidence, y compris les branches parallèles.
 Cliquer un nœud ouvre sa fiche d'exécution en lecture seule : statut, dates,
-tentatives, instructions réellement exécutées, erreurs et liens vers les tâches ou
+tentatives, instructions réellement exécutées, erreurs et liens vers les travaux ou
 sous-processus disponibles. Les valeurs se consultent dans les cartes des variables du
 processus ; la fiche n'affiche plus les anciens blocs JSON d'entrée, de sortie ou de
 retour d'opération. Le sélecteur de la fiche permet de consulter les
@@ -691,7 +691,7 @@ sans perdre la sélection. Après une reconnexion, l'affichage rattrape les chan
 manqués ; un contrôle toutes les deux secondes reste actif tant que le run est en cours.
 Le graphe et les détails restent consultables pendant le chargement des coûts et
 statistiques, qui se mettent à jour séparément.
-Le Chat, le catalogue, le suivi dans Tâches et les liens de runs ouvrent la même modale.
+Le Chat, le catalogue, le suivi dans Travaux et les liens de runs ouvrent la même modale.
 Son titre regroupe l'état,
 la dernière activité, puis le temps écoulé et le coût total du processus avec ses
 sous-processus. L'UUID cliquable sur fond transparent se trouve à gauche du conseil de
@@ -710,9 +710,9 @@ en cours jusqu'à confirmation des arrêts nécessaires.
 
 Le cartouche **Avancement de l’exécution** indique les occurrences terminées, actives,
 prêtes et en échec, la dernière activité et les attentes précises : réponse dans la
-messagerie, autorisation, tâche ou sous-processus. **Reprendre** poursuit la même
+messagerie, autorisation, travail ou sous-processus. **Reprendre** poursuit la même
 exécution. **Arrêter l’exécution** demande confirmation, ferme les demandes humaines
-et interrompt les tâches et enfants. Une exécution arrêtée ne peut plus être reprise.
+et interrompt les travaux et enfants. Une exécution arrêtée ne peut plus être reprise.
 Un résultat d'opération incertain exige une réconciliation avant reprise ; une longue
 attente ne suffit pas à déclarer un blocage.
 
@@ -736,14 +736,14 @@ de réessayer avec les informations et fichiers déjà fournis. Les formats et d
 Toutes les interactions humaines passent par la messagerie : Chat interne ou messagerie
 externe. Une activité IA peut aussi poser une question en cours de travail : elle attend
 votre réponse dans la conversation, puis reprend avec les informations reçues, sans créer
-de tâche supplémentaire pour attendre. La réponse enregistrée est conservée lors de la reprise,
+de travail supplémentaire pour attendre. La réponse enregistrée est conservée lors de la reprise,
 même si l'agent reformule la même demande.
 Une activité
 sans variable de sortie peut simplement produire un message de résultat.
 
 Une activité affectée à un humain utilise une messagerie reliée au compte de cette personne.
 Une tâche humaine envoie ses consignes
-dans la conversation et attend durablement la réponse, sans lancer de tâche IA pour attendre.
+dans la conversation et attend durablement la réponse, sans lancer de travail IA pour attendre.
 Le suivi de l’exécution affiche le destinataire, la confirmation d’envoi et le lien vers
 la conversation lorsque vous y avez accès.
 Répondez naturellement ou joignez le fichier demandé, même sans texte. L'agent retrouve les
@@ -758,7 +758,7 @@ est remplacée par ces échanges dans la messagerie.
 
 Durées et coûts sont des mesures sans budget Process bloquant en v1. Un coût indisponible
 ou partiel n'est pas présenté comme nul. Le total inclusif ajoute les enfants accessibles
-et conserve la distinction des coûts estimés. Une reprise réattache les tâches/Runs admis ;
+et conserve la distinction des coûts estimés. Une reprise réattache les travaux/Runs admis ;
 un effet Service sans reçu certain n'est pas rejoué automatiquement.
 Le montant facturé et la valeur d'inférence sont séparés, notamment sous abonnement.
 La table détaille ces mesures pour chaque occurrence, y compris les boucles et retries.
@@ -784,7 +784,7 @@ Chaque cas utilise la version courante du processus à son lancement. Lors d’u
 exécution réelle, chaque sous-processus enregistré utilise la version courante au
 moment de l’appel. Le Lab affiche la révision utilisée par chaque cas. **Simulation**
 parcourt les étapes et les décisions avec les
-résultats saisis dans le champ `responses` de chaque cas, sans créer de tâche,
+résultats saisis dans le champ `responses` de chaque cas, sans créer de travail,
 contacter de participant ni appeler de Service. Les résultats sont un objet JSON indexé par
 identifiant d’étape, avec la forme `appel/étape` dans un sous-processus. La simulation
 couvre les parcours séquentiels et les décisions, et signale les structures qu’elle ne

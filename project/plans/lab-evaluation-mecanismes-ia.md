@@ -73,7 +73,7 @@ qualifier Jev réel séparément du transport simulé.
 | Usage | Mesure spécifique |
 |---|---|
 | Dispatcher / pairs IA | Route, effort, langue, escalades inutiles et délai jusqu'au début utile. |
-| Topics messages/Tasks | Continuité, frontières, réemploi et créations pertinentes. |
+| Topics messages/WorkItems | Continuité, frontières, réemploi et créations pertinentes. |
 | Rétention | Aucun fait durable perdu par ignore/link, surtout mêlé, nouveau ou contradictoire. |
 | Déduplication | Équivalence complète, faux rattachements et informations distinctes préservées. |
 | Classement parallèle | Topic disponible sans ralentir l'admission ni les traitements concurrents. |

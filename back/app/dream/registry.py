@@ -47,18 +47,18 @@ def register_default_mechanisms() -> None:
         message_topic_classification_mechanism,
     )
     from .mechanisms.topic_classification import (
-        task_topic_classification_mechanism,
+        work_topic_classification_mechanism,
     )
-    from .mechanisms.task_memory import task_memory_mechanism
+    from .mechanisms.work_memory import work_memory_mechanism
     from .mechanisms.conversation_memory import conversation_memory_mechanism
     from .mechanisms.process_memory import process_memory_mechanism
     from .mechanisms.memory_maintenance import memory_maintenance_mechanism
 
     register_mechanism(message_topic_classification_mechanism)
-    register_mechanism(task_topic_classification_mechanism)
+    register_mechanism(work_topic_classification_mechanism)
     register_mechanism(document_topic_classification_mechanism)
     register_mechanism(dataset_topic_classification_mechanism)
-    register_mechanism(task_memory_mechanism)
+    register_mechanism(work_memory_mechanism)
     register_mechanism(conversation_memory_mechanism)
     register_mechanism(process_memory_mechanism)
     register_mechanism(memory_maintenance_mechanism)

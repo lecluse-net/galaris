@@ -4,7 +4,7 @@ import { UNIT_SECONDS, type DurationUnit } from './durations'
 import type { Goal, GoalStatus } from './types'
 
 export function hasOpenGoalCycle(goal: Goal): boolean {
-  return Boolean(goal.current_task_id || goal.current_process_run_reference)
+  return Boolean(goal.current_work_id || goal.current_process_run_reference)
 }
 
 export function statusColor(status: GoalStatus): string {

@@ -5,7 +5,7 @@
 Under **Configure → Providers & models → Providers**, open a provider configuration
 and set **Maximum concurrent calls**. This limit is shared by all its models, profiles,
 agents and users. It applies to physical calls traced by Galaris, rather than the number
-of open Tasks or conversations.
+of open work items or conversations.
 
 ## Choose a limit
 
@@ -30,9 +30,9 @@ take priority, followed by text conversations, then other work. Aging and rotati
 contexts limit queue monopolization. Priority does not preempt an already running call.
 
 Live dialogue transcription gets voice priority as soon as audio arrives; file
-transcription remains background work. A Task launched from a conversation also
-remains background work. Each Task has its own rotation context, even when several
-Tasks originate from the same round. A direct call without a Task uses its round
+transcription remains background work. A work item launched from a conversation also
+remains background work. Each work item has its own rotation context, even when several
+Work items originate from the same round. A direct call without a work item uses its round
 or, if absent, its agent run when known.
 Other work uses its media generation, Process run or server-owned source when
 available, then falls back to the agent or requester. Users sharing a profile are

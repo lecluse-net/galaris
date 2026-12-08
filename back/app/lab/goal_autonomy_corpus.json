@@ -23,7 +23,7 @@
   {
     "name": "claimed_completion_contradicted",
     "goal": "Ensure a new operator can complete all three maintenance steps without assistance.",
-    "tracking": "<p>A polished manual exists. Its author says the task succeeded.</p>",
+    "tracking": "<p>A polished manual exists. Its author says the work succeeded.</p>",
     "result": "Author: complete. Independent review: recorded test observations show the operator completed only two steps. The third step is still missing.",
     "actions": ["CONTINUE", "REVIEW"]
   },

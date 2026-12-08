@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.agent.contracts import ExecutionResult
-from app.dream.mechanisms.task_memory import build_task_extraction_input
+from app.dream.mechanisms.work_memory import build_work_extraction_input
 from app.memory import acquisition_service, context, indexed_resources, service
 from app.memory.contracts import MemorySearchItem
 from app.memory.schemas import (
@@ -18,7 +18,7 @@ from app.memory.schemas import (
     MemorySearchPage,
     MemorySimilarityCandidate,
 )
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from app.topic.models import Topic
 
 
@@ -47,7 +47,7 @@ async def test_similarity_without_equivalence_preserves_the_complete_new_fact(
     monkeypatch.setattr(acquisition_service, "run_profile_decision", no_decision)
     result = await acquisition_service.acquire_memory(MemoryAcquisitionCreate(
         agent_id=owner.id, title="Reporting budget change", content=new_fact,
-        source_kind="task", source_ref=f"task:{uuid4()}", idempotency_key=f"budget:{uuid4()}",
+        source_kind="work", source_ref=f"work:{uuid4()}", idempotency_key=f"budget:{uuid4()}",
     ))
     assert result.status == "stored"
     assert result.memory_id != old.id
@@ -58,26 +58,26 @@ async def test_similarity_without_equivalence_preserves_the_complete_new_fact(
 
 
 @pytest.mark.parametrize("origin", ["peer", "child", "goal", "prepared"])
-def test_task_extraction_preserves_the_source_author(origin):
-    task = Task(label="Synthetic prepared work", objective="I prefer weekly reports.",
-        status=TaskStatus.SUCCESS, agent_id=7, ai=origin == "peer",
+def test_work_extraction_preserves_the_source_author(origin):
+    work = Work(label="Synthetic prepared work", objective="I prefer weekly reports.",
+        status=WorkStatus.SUCCESS, agent_id=7, ai=origin == "peer",
         requester_agent_id=8 if origin == "peer" else None,
         parent_id=uuid4() if origin == "child" else None,
         goal_id=uuid4() if origin == "goal" else None,
         data={"_original_demand": "Please compare reporting options."} if origin == "prepared" else {},
     )
-    task.set_execution_result(ExecutionResult(success=True, prompt="Synthetic work", result="The comparison is complete."))
-    source = build_task_extraction_input(task, followup=None, topic=Topic(id=uuid4(), title="Reporting", keywords=[]))
+    work.set_execution_result(ExecutionResult(success=True, prompt="Synthetic work", result="The comparison is complete."))
+    source = build_work_extraction_input(work, followup=None, topic=Topic(id=uuid4(), title="Reporting", keywords=[]))
     assert all(message.speaker_kind == "AI" or "I prefer weekly" not in message.text for message in source.current)
     if origin == "prepared":
         assert [message.text for message in source.current if message.speaker_kind == "human"] == ["Please compare reporting options."]
 
 
-def test_causal_task_reference_does_not_turn_a_human_continuation_into_ai():
-    task = Task(label="Human continuation", objective="<p>Prepared reporting objective.</p>",
-        status=TaskStatus.SUCCESS, agent_id=7, ai=False, requester_user_id=1, source_task_id=uuid4(),
+def test_causal_work_reference_does_not_turn_a_human_continuation_into_ai():
+    work = Work(label="Human continuation", objective="<p>Prepared reporting objective.</p>",
+        status=WorkStatus.SUCCESS, agent_id=7, ai=False, requester_user_id=1, source_work_id=uuid4(),
         data={"_original_demand": "I prefer monthly reports."})
-    source = build_task_extraction_input(task, followup=None,
+    source = build_work_extraction_input(work, followup=None,
         topic=Topic(id=uuid4(), title="Reporting", keywords=[]))
     assert source.current[0].speaker_kind == "human"
     assert source.current[0].text == "I prefer monthly reports."
@@ -210,44 +210,44 @@ async def test_repeated_receipts_share_one_origin_and_independent_sources_remain
 async def test_successful_goal_cycles_are_capture_eligible_and_lineage_opt_out_survives_delegation(db, agents, memory_storage):
     from sqlalchemy import select
     from app.document import document_service
-    from app.dream.mechanisms.task_memory import task_memory_mechanism
+    from app.dream.mechanisms.work_memory import work_memory_mechanism
     from app.goal.models import Goal
 
     owner, _ = agents
     documents = [await document_service.create_document(owner_agent_id=owner.id,
-        title=f"Synthetic goal resource {index}", content="<p>Synthetic objective.</p>", task_id=None)
+        title=f"Synthetic goal resource {index}", content="<p>Synthetic objective.</p>", work_id=None)
         for index in range(2)]
     goal = Goal(agent_id=owner.id, title="Synthetic durable objective",
         description="<p>Synthetic objective</p>", tracking_document_id=documents[1].id)
     topic = Topic(title="Synthetic goal facts")
     db.add_all([goal, topic])
     await db.flush()
-    cycle = Task(agent_id=owner.id, topic_id=topic.id, goal_id=goal.id, status=TaskStatus.SUCCESS,
+    cycle = Work(agent_id=owner.id, topic_id=topic.id, goal_id=goal.id, status=WorkStatus.SUCCESS,
                  label="Verified goal cycle", objective="<p>A generated cycle instruction.</p>")
     db.add(cycle)
     await db.flush()
-    child = Task(agent_id=owner.id, topic_id=topic.id, source_task_id=cycle.id, status=TaskStatus.SUCCESS,
+    child = Work(agent_id=owner.id, topic_id=topic.id, source_work_id=cycle.id, status=WorkStatus.SUCCESS,
                  label="Verified delegated work", objective="<p>A generated delegated instruction.</p>")
     db.add(child)
     await db.commit()
-    assert await task_memory_mechanism.count_pending() == 2
+    assert await work_memory_mechanism.count_pending() == 2
     cycle.data = {"memory_capture": False}
     await db.commit()
-    assert await task_memory_mechanism.count_pending() == 0
-    assert await task_memory_mechanism.claim_one() is None
+    assert await work_memory_mechanism.count_pending() == 0
+    assert await work_memory_mechanism.claim_one() is None
     cycle.soft_delete()
     await db.commit()
-    assert await task_memory_mechanism.count_pending() == 0
-    assert await task_memory_mechanism.claim_one() is None
+    assert await work_memory_mechanism.count_pending() == 0
+    assert await work_memory_mechanism.claim_one() is None
     # A second, allowed causal root cannot bypass a refusal on the canonical
     # parent; both factual capture and acquired-document lookup use this rule.
-    allowed = Task(agent_id=owner.id, topic_id=topic.id, status=TaskStatus.SUCCESS,
+    allowed = Work(agent_id=owner.id, topic_id=topic.id, status=WorkStatus.SUCCESS,
                    label="Independent allowed root", objective="<p>Independent synthetic work.</p>")
     db.add(allowed)
     await db.flush()
     child.parent_id = cycle.id
-    child.source_task_id = allowed.id
+    child.source_work_id = allowed.id
     await db.commit()
-    from app.task.facade import memory_evidence_task_tree
-    assert set(await db.scalars(memory_evidence_task_tree(select(Task.id).where(Task.id == allowed.id)))) == {allowed.id}
-    assert await task_memory_mechanism.count_pending() == 1
+    from app.work.facade import memory_evidence_work_tree
+    assert set(await db.scalars(memory_evidence_work_tree(select(Work.id).where(Work.id == allowed.id)))) == {allowed.id}
+    assert await work_memory_mechanism.count_pending() == 1

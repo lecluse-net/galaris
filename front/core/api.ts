@@ -4,7 +4,6 @@ import { i18n } from './i18n'
 // Use the Nginx API proxy. Requests go through /api in development and production.
 const API_URL = '/api'
 /** The selected instance backend determines which Work API contract is available. */
-export const usesNativeWork = import.meta.env?.VITE_BACK_MODE === 'rust'
 const ACCESS_TOKEN_KEY = 'access_token'
 const USER_KEY = 'user'
 const SESSION_GENERATION_KEY = 'galaris:session-generation'

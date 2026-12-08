@@ -3,23 +3,23 @@ import type { SettingField } from '@/core/params'
 export const plannerFields: SettingField[] = [
     {
         name: 'ai.planner-system-prompt',
-        labelKey: 'taskSettings.fields.plannerSystemPrompt',
-        descriptionKey: 'taskSettings.fields.plannerSystemPromptHint',
+        labelKey: 'workSettings.fields.plannerSystemPrompt',
+        descriptionKey: 'workSettings.fields.plannerSystemPromptHint',
         input: 'prompt',
         advanced: false,
     },
     {
-        name: 'TASK_PLAN_MAX_DEPTH',
-        labelKey: 'taskSettings.fields.planDepth',
-        descriptionKey: 'taskSettings.fields.planDepthHint',
+        name: 'WORK_PLAN_MAX_DEPTH',
+        labelKey: 'workSettings.fields.planDepth',
+        descriptionKey: 'workSettings.fields.planDepthHint',
         input: 'integer',
         min: 1,
         max: 10,
     },
     {
-        name: 'TASK_PLAN_MAX_LEAVES',
-        labelKey: 'taskSettings.fields.planLeaves',
-        descriptionKey: 'taskSettings.fields.planLeavesHint',
+        name: 'WORK_PLAN_MAX_LEAVES',
+        labelKey: 'workSettings.fields.planLeaves',
+        descriptionKey: 'workSettings.fields.planLeavesHint',
         input: 'integer',
         min: 1,
         max: 250,
@@ -29,15 +29,15 @@ export const plannerFields: SettingField[] = [
 
 export const executionLimitFields: SettingField[] = [
   {
-    name: 'TASK_AGENT_MAX_REQUESTS',
-    labelKey: 'taskSettings.fields.maxRequests',
-    descriptionKey: 'taskSettings.fields.maxRequestsHint',
+    name: 'WORK_AGENT_MAX_REQUESTS',
+    labelKey: 'workSettings.fields.maxRequests',
+    descriptionKey: 'workSettings.fields.maxRequestsHint',
     input: 'integer', min: 1, max: 500,
   },
   {
-    name: 'TASK_AGENT_MAX_TOOL_CALLS',
-    labelKey: 'taskSettings.fields.maxToolCalls',
-    descriptionKey: 'taskSettings.fields.maxToolCallsHint',
+    name: 'WORK_AGENT_MAX_TOOL_CALLS',
+    labelKey: 'workSettings.fields.maxToolCalls',
+    descriptionKey: 'workSettings.fields.maxToolCallsHint',
     input: 'integer', min: 1, max: 5000,
   },
 ]

@@ -20,10 +20,10 @@ def source_language(value: object) -> str:
     return normalize_language(value)
 
 
-def task_language(task: object) -> str:
-    """Return the language detected by the dispatcher for one durable Task."""
+def work_language(work: object) -> str:
+    """Return the language detected by the dispatcher for one durable Work."""
 
-    raw_data = getattr(task, "data", None)
+    raw_data = getattr(work, "data", None)
     data: Mapping[str, Any] = (
         cast(Mapping[str, Any], raw_data) if isinstance(raw_data, Mapping) else {}
     )
@@ -53,5 +53,5 @@ __all__ = [
     "language_metadata",
     "output_language_instruction",
     "source_language",
-    "task_language",
+    "work_language",
 ]

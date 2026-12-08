@@ -27,7 +27,7 @@ def test_runtime_maps_claude_model_families_to_galaris_text_tiers() -> None:
     assert '"ANTHROPIC_DEFAULT_FABLE_MODEL": "high"' in _RUNTIME_SOURCE
 
 
-def test_runtime_keeps_task_effort_separate_from_reasoning_effort() -> None:
+def test_runtime_keeps_work_effort_separate_from_reasoning_effort() -> None:
     assert 'request.headers.get("X-Galaris-Effort"' not in _RUNTIME_SOURCE
     assert '"X-Galaris-Reasoning-Effort", ""' in _RUNTIME_SOURCE
     assert "X-Galaris-Conversation-Round-Id" not in _RUNTIME_SOURCE

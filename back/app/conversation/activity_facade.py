@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import cast
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
+from app.messenger import chat_agents_with_active_rooms
 from core.database import get_db
 
 from .contracts import (
@@ -20,10 +21,29 @@ from .models import (
     ConversationProcessLink,
     ConversationRound,
     ConversationRoundMessage,
+    DeepSession,
+    DeepSubmission,
 )
 from .trace_projection import public_mapping, public_number, public_text
 from .runtime import room_runtime_snapshot
 from .control_service import available_round_actions
+
+
+async def active_chat_agent_ids(user_id: int, agent_ids: Collection[int] | None) -> list[int]:
+    """Project active personal text turns without exposing their execution data."""
+    rounds = select(ConversationRound.room_id).where(
+        ConversationRound.voice_session_id.is_(None),
+        ConversationRound.status.in_(("FROZEN", "CLAIMED", "RUNNING")),
+        ConversationRound.contact_authorization_pending.is_(False),
+        or_(ConversationRound.control_action.is_(None), ConversationRound.control_action == "respond"),
+    )
+    deep = select(DeepSession.room_id).join(DeepSubmission).where(
+        DeepSession.closed_at.is_(None),
+        DeepSubmission.state.in_(("queued", "running", "steering")),
+        DeepSubmission.stop_requested.is_(False),
+    )
+    rooms = rounds.union_all(deep).subquery()
+    return await chat_agents_with_active_rooms(user_id, agent_ids, select(rooms.c.room_id))
 
 
 def _tools(result: Mapping[str, object]) -> list[str]:

@@ -44,11 +44,11 @@ async def test_pdf_worker_runs_in_separate_process(monkeypatch):
         while True:
             progress += 1
             await asyncio.sleep(0.001)
-    task = asyncio.create_task(heartbeat())
+    work = asyncio.create_task(heartbeat())
     try:
         result = await ingest._extract_pdf(SimpleNamespace(), attachment, "en")
         assert result
         assert progress > 1
     finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        work.cancel()
+        await asyncio.gather(work, return_exceptions=True)

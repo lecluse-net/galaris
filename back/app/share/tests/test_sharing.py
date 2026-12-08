@@ -56,7 +56,7 @@ async def test_cross_type_policy_reuse_is_rejected_and_document_projection_has_o
     owner, _ = agents
     dataset = await datasets.create(owner.id, title="Synthetic JSON", content="{}")
     document = await document_service.create_document(owner_agent_id=owner.id,
-        title="Synthetic prose", content="<p>Synthetic</p>", task_id=None)
+        title="Synthetic prose", content="<p>Synthetic</p>", work_id=None)
     record = await db.get(Document, document.id)
     assert record.share_id == document.share_id
     async with db.begin_nested() as savepoint:
@@ -88,7 +88,7 @@ async def test_acl_upgrade_preserves_existing_access_tombstones_and_replays_with
         model, table, legacy, foreign = LegacyDataset, "datasets", "dataset_grants", "dataset_id"
     elif kind == "document":
         resource = await document_service.create_document(owner_agent_id=owner.id,
-            title="Synthetic old resource", content="<p>Synthetic preserved prose</p>", task_id=None)
+            title="Synthetic old resource", content="<p>Synthetic preserved prose</p>", work_id=None)
         model, table, legacy, foreign = Document, "documents", "memory_item_grants", "item_id"
         db.add(MemoryItem(id=resource.id, node_kind="document", owner_agent_id=owner.id,
             resource_id=str(resource.id), content_hash=resource.content_hash,

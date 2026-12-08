@@ -1641,7 +1641,7 @@ workflow. **Retour :** décision Python sur le même état durable, sans modific
 
 1. Comparer l'exécution CPU déportée depuis Python et un pont asyncio/Tokio maintenu.
    Choisir sur un prototype isolé ; ne pas imposer Tokio aux règles synchrones.
-2. Définir propriétaire et durée de vie des runtimes, threads, tâches, buffers et clients.
+2. Définir propriétaire et durée de vie des runtimes, threads, travaux, buffers et clients.
    Borner concurrence, files et volume d'octets, avec ralentissement des producteurs.
 3. Définir la propagation explicite des identités et échéances ; vérifier `ContextVar`,
    boucle d'origine et absence de session SQLAlchemy dans une branche native concurrente.
@@ -1707,7 +1707,7 @@ de vagues ; il couvre aussi les modules qui peuvent rester Python à la destinat
 | Ressources et référentiels | `incident`, `share`, `document`, `dataset`, `memory`, `contact`, `topic`, `storage`, `file_share` ; droits et formats de chaque propriétaire. |
 | Outils et intégrations techniques | `tools`, `connection`, `mcp`, `console`, `code`, `browser`, `skill`, `documentation`, `bridge.samba`, `bridge.code_server`, `bridge.harness` ; exécution et autorisations restent dans leurs domaines. |
 | Médias et fournisseurs | `multimedia`, `image`, `audio`, `llm` et toutes les entrées de `LLM_PROVIDER_MODULES`, avec profil, auth, transport et comptabilité qualifiés par capacité. |
-| Agent et tâches | `agent`, `task`, `goal`, `harness`, `harnesses`, `dream`, `process`, puis les bridges de harnais Hermes/Claude/Codex/DeepSeek et `bridge.n8n`. |
+| Agent et travaux | `agent`, `work`, `goal`, `harness`, `harnesses`, `dream`, `process`, puis les bridges de harnais Hermes/Claude/Codex/DeepSeek et `bridge.n8n`. |
 | Conversations et bridges | `messenger`, `conversation`, `chat`, `voice`, Mail/Calendar, Matrix/OneBot/Nextcloud/Telegram/WhatsApp ; journal canonique, médias et curseurs conservés. |
 | Composition et administration | `user`, `team`, `authorize`, `params`, `dbadmin`, API/websocket/runtime, `dashboard`, `lab`, `onboarding`, `main.py`, déclarations et surfaces historiques comme `webhook`. |
 
@@ -1732,7 +1732,7 @@ preuves et dépendances restantes. Aucun pourcentage fondé seulement sur les li
    Conserver le SDK en Python pour les éléments non encore qualifiés ; ajuster cet ordre
    aux dépendances démontrées, sans double boucle ni doubles retries.
 4. Exécuter la matrice de conformité ci-dessous sur chaque capacité, puis sur les parcours
-   Task, Goal, texte, voix par tours, Process et Lab qui la consomment.
+   Work, Goal, texte, voix par tours, Process et Lab qui la consomment.
 5. Qualifier l'ancien historique et les checkpoints dans les deux sens si un retour est
    annoncé possible. Garder les versions opaques et leurs lecteurs ; bloquer explicitement
    une reprise incompatible. Ne pas réinterpréter un checkpoint comme une nouvelle mission.
@@ -1827,10 +1827,10 @@ l'inventaire exhaustif de R01.
 | Historique et reprise | Messages SDK, `DeferredToolResults`, identités et versions 1 à 5 dans [checkpoint.py](../../back/app/harness/checkpoint.py). | Conserver l'existant, les parties opaques et les arguments approuvés ; rattacher les reçus au bon tour. Conversion à perte interdite. |
 | Compétences et découverte | Capabilities chargées à la demande ou eager dans [skills.py](../../back/app/harness/skills.py), outils MCP filtrés dans le runtime. | Préserver instructions, catalogue autorisé, chargement et révocation. Une liste dynamique d'outils ne démontre pas cette sémantique. |
 
-En revanche, Galaris possède déjà les contrats de driver, les droits, les tâches, les leases,
+En revanche, Galaris possède déjà les contrats de driver, les droits, les travaux, les leases,
 les décisions de routage et les journaux durables. Ces responsabilités restent dans leurs
 domaines ; les fonctionnalités « multi-agent », « mémoire » ou « workflows » d'un framework
-ne justifient pas de remplacer `app.task`, `app.memory` ou `app.process`.
+ne justifient pas de remplacer `app.work`, `app.memory` ou `app.process`.
 
 Deux dépendances restent séparées : Pydantic validation des API/modèles n'est pas Pydantic AI ;
 Monty n'est pas la boucle d'agent. Le [projet Monty](https://github.com/pydantic/monty) est
@@ -1896,10 +1896,10 @@ sans preuve d'équivalence, de meilleure qualité ou de maturité suffisante pou
 
 | Framework | Périmètre documenté | Intérêt et vérification prioritaire pour Galaris |
 |---|---|---|
-| [ADK-Rust](https://github.com/zavora-ai/adk-rust/blob/v2.3.0/README.md) | Agents, outils, modèles multiples, sessions, callbacks, graphes avec checkpoints/approbations et voix temps réel. | Candidat à examiner pour la couverture des contrats et la reprise. Vérifier les capacités de la version publiée, l'exécution des validateurs et le feedback des erreurs, sans remplacer les domaines Task/Process de Galaris. |
+| [ADK-Rust](https://github.com/zavora-ai/adk-rust/blob/v2.3.0/README.md) | Agents, outils, modèles multiples, sessions, callbacks, graphes avec checkpoints/approbations et voix temps réel. | Candidat à examiner pour la couverture des contrats et la reprise. Vérifier les capacités de la version publiée, l'exécution des validateurs et le feedback des erreurs, sans remplacer les domaines Work/Process de Galaris. |
 | [AutoAgents](https://github.com/liquidos-ai/AutoAgents) | Exécuteurs Basic/ReAct, outils et sorties structurées, streaming, mémoire, hooks, orchestration par acteurs et outils WASM ; bindings Python. | Candidat pour une boucle agentique native et une transition Python/Rust. Vérifier validation locale, correction après erreur, états durables, annulation et coût ; les capacités diffèrent selon le fournisseur. |
 | [Swiftide](https://github.com/bosun-ai/swiftide/blob/master/README.md) | Harnais agentique, historique, hooks, MCP, approbation humaine, suspension/reprise, graphes typés et pipelines RAG. | Candidat pour des composants adaptables à un hôte Galaris. Vérifier le contrat exact de validation/reprise et la frontière du contexte/exécuteur d'outils. Le projet annonce explicitement des API encore pré-1.0. |
-| [Distri](https://github.com/distrihub/distri) | Framework agents/skills/outils/MCP avec son serveur et son orchestration. | Garder dans l'inventaire ; examiner l'extraction des composants sans créer un second propriétaire des tâches, des droits ou des sessions. |
+| [Distri](https://github.com/distrihub/distri) | Framework agents/skills/outils/MCP avec son serveur et son orchestration. | Garder dans l'inventaire ; examiner l'extraction des composants sans créer un second propriétaire des travaux, des droits ou des sessions. |
 | [LangChain Rust](https://github.com/Abraxas-365/langchain-rust) | Implémentation Rust de l'approche LangChain. | Alternative existante, sans priorité proposée compte tenu du retour utilisateur sur la migration passée. Ce retour Python ne démontre pas à lui seul la qualité de cette implémentation Rust. |
 
 Les API publiées consultées affichent [ADK-Rust 2.3.0](https://docs.rs/adk-rust/2.3.0/adk_rust/),
@@ -2162,7 +2162,7 @@ ni bascule du harnais actuel ni campagne fournisseur payante.
 | R01-a — requêtes et validation | Figer Pydantic AI 2.61.0 et une version Rig ; utiliser vrais encodeurs/décodeurs avec transport externe simulé. Comparer Chat et Responses, noms de modèle opaques, effort retiré, outil, sortie structurée, 429, refus et flux tronqué. | Produire les différences sémantiques de requêtes/résultats et le nombre d'appels ; une bibliothèque qui répond « bonjour » ne passe pas cette porte. Conserver la route Python si un profil critique manque. |
 | R01-b — effet et accord | Même scénario synthétique : lecture, écriture soumise à accord, refus/révocation, redémarrage après effet avant reçu, identifiants réutilisés. Vrais journaux et transactions Galaris, seule frontière externe remplacée. | Zéro écriture non autorisée ou doublée ; arguments exacts à la reprise, issue incertaine bloquée. Choisir pilotage par étapes ou runner sur cette preuve. |
 | R01-c — contexte historique | Corpus de checkpoints versions 1 à 5, raisonnement signé synthétique, média seul, compaction et compétence eager/différée. Réouvrir conversation et run avec contexte/droits modifiés. | Chaque élément est conservé, transformé sans perte démontrée ou explicitement non reprenable ; aucun effacement silencieux. Mesurer la nécessité de conserver les lecteurs Python. |
-| R01-d — parcours et coût total | Relier le candidat au testkit de driver, puis Task, texte et consommateurs structurés ; étendre ensuite à Goal, Process, Lab et voix. Comparaison scriptée puis campagne réelle distincte. | Vérifier succès métier et droits avant CPU/RSS, p95 et coût par réussite ; publier la couverture restante et l'effort d'adaptation/upstream. Choisir A/B/C sur ces résultats. |
+| R01-d — parcours et coût total | Relier le candidat au testkit de driver, puis Work, texte et consommateurs structurés ; étendre ensuite à Goal, Process, Lab et voix. Comparaison scriptée puis campagne réelle distincte. | Vérifier succès métier et droits avant CPU/RSS, p95 et coût par réussite ; publier la couverture restante et l'effort d'adaptation/upstream. Choisir A/B/C sur ces résultats. |
 
 Réutiliser notamment `test_checkpoint.py` (effets, identités et concurrence),
 `test_runtime_cancellation.py` (reprise d'accord et interruption),
@@ -2228,7 +2228,7 @@ pas le journal, le moteur ou les transactions que l'expérience prétend qualifi
    ancien run ; reprise avec checkpoint historique et version inconnue.
 6. Tours réutilisant le même identifiant d'appel ; raisonnement opaque et média conservés ;
    découverte de compétence et d'outil sous droits différents.
-7. Conversation simultanée avec Task/Goal/Process ; tour vocal interrompu ; changement
+7. Conversation simultanée avec Work/Goal/Process ; tour vocal interrompu ; changement
    de contexte ou de droits ; saturation puis récupération des ressources.
 
 Comparer d'abord des réponses externes scriptées identiques pour isoler l'orchestration.

@@ -323,9 +323,9 @@
                           </template>
                         </q-banner>
                         <q-separator class="q-my-sm" />
-                        <div class="text-subtitle2 text-grey-7 q-mb-xs">{{ $t('services.taskTemplate') }}</div>
-                        <q-input v-model="form.task_config.label" :label="$t('services.labelVariables')" dense outlined />
-                        <q-input v-model="form.task_config.objective" :label="$t('services.objectiveVariables')" type="textarea" dense outlined autogrow />
+                        <div class="text-subtitle2 text-grey-7 q-mb-xs">{{ $t('services.workTemplate') }}</div>
+                        <q-input v-model="form.work_config.label" :label="$t('services.labelVariables')" dense outlined />
+                        <q-input v-model="form.work_config.objective" :label="$t('services.objectiveVariables')" type="textarea" dense outlined autogrow />
                       </div>
                     </q-tab-panel>
                   </q-tab-panels>
@@ -497,7 +497,7 @@ import type {
   ListenerConfig,
   ConnectionParamDef,
   ConnectionParamOption,
-  TaskConfig,
+  WorkConfig,
 } from '../services/serviceApi'
 import api from '@/core/api'
 import { isAxiosError } from 'axios'
@@ -520,7 +520,7 @@ const serviceRead = storeCatalogueReadState(serviceStore, 'services')
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => !serviceRead.accessDenied && privilegeStore.hasPrivilege(privileges.SERVICE_EDIT))
 const canGenerateSkill = computed(() => canEdit.value
-  && privilegeStore.hasPrivilege(privileges.TASK_EDIT)
+  && privilegeStore.hasPrivilege(privileges.WORK_EDIT)
   && privilegeStore.hasPrivilege(privileges.SKILL_EDIT)
   && privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL))
 const search = ref<string | null>('')
@@ -890,7 +890,7 @@ const emptyRestConfig = (): RestConfig => ({
   auth: { type: 'none', param: '', header_name: 'X-API-Key', query_name: 'api_key', login_param: '', password_param: '' },
   header_params: {}, timeout: 60, max_response_bytes: 2097152,
 })
-const emptyTaskConfig = (): TaskConfig => ({ label: '', objective: '' })
+const emptyWorkConfig = (): WorkConfig => ({ label: '', objective: '' })
 
 interface FormData {
   code: string; label: string; description: string
@@ -899,7 +899,7 @@ interface FormData {
   file_share_config: FileShareConfig
   messenger_config: MessengerConfig
   listener_config: ListenerConfig
-  task_config: TaskConfig
+  work_config: WorkConfig
 }
 
 const form = ref<FormData>({
@@ -909,7 +909,7 @@ const form = ref<FormData>({
   file_share_config: emptyFileShareConfig(),
   messenger_config: emptyMessengerConfig(),
   listener_config: emptyListenerConfig(),
-  task_config: emptyTaskConfig(),
+  work_config: emptyWorkConfig(),
 })
 
 function resetForm() {
@@ -925,7 +925,7 @@ function resetForm() {
     file_share_config: emptyFileShareConfig(),
     messenger_config: emptyMessengerConfig(),
     listener_config: emptyListenerConfig(),
-    task_config: emptyTaskConfig(),
+    work_config: emptyWorkConfig(),
   }
   hasMcp.value = false
   hasApi.value = false
@@ -993,10 +993,10 @@ function openDefinition(tool: ServiceCreate) {
     : emptyMessengerConfig()
   onMessengerServiceChange()
 
-  hasListener.value = !!tool.listener_config || !!tool.task_config
+  hasListener.value = !!tool.listener_config || !!tool.work_config
   form.value.listener_config = tool.listener_config ? JSON.parse(JSON.stringify(tool.listener_config)) : emptyListenerConfig()
 
-  form.value.task_config = tool.task_config ? JSON.parse(JSON.stringify(tool.task_config)) : emptyTaskConfig()
+  form.value.work_config = tool.work_config ? JSON.parse(JSON.stringify(tool.work_config)) : emptyWorkConfig()
 
   connParams.value = sortedConnectionParamEntries(tool.connection_schema?.params ?? {}).filter(([, def]) => !def.builtin).map(([name, def]) => ({
     ...def, name, label: def.label ?? '', options: (def.options ?? []).map(option => ({ ...option })), default: def.default ?? '',
@@ -1145,7 +1145,7 @@ function buildPayload() {
   } : null
   const listener_config = hasListener.value ? { ...form.value.listener_config } : null
   if (listener_config) delete listener_config.token_configured
-  const task_config = hasListener.value ? { ...form.value.task_config } : null
+  const work_config = hasListener.value ? { ...form.value.work_config } : null
   const params: Record<string, ConnectionParamDef> = {}
   for (const [order, p] of connParams.value.entries()) {
     if (p.name.trim() && ['string', 'integer'].includes(p.type) && p.options.length) {
@@ -1171,7 +1171,7 @@ function buildPayload() {
     file_share_config,
     messenger_config,
     listener_config,
-    task_config,
+    work_config,
     connection_schema: { params },
   }
 }

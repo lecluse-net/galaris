@@ -71,28 +71,28 @@ async def test_an_ai_exchange_can_end_and_still_return_its_new_coordinates(monke
 
 
 @pytest.mark.asyncio
-async def test_task_forced_route_keeps_contact_detection_without_an_inference(monkeypatch):
+async def test_work_forced_route_keeps_contact_detection_without_an_inference(monkeypatch):
     monkeypatch.setattr(runtime_settings, "LOCALIZATION", "Lyon, France")
-    task = module._EvaluationTaskContext.from_input({
+    work = module._EvaluationWorkContext.from_input({
         "objective": "Contact nina@example.org", "forced_route": "EXEC", "forced_effort": "standard",
         "messages": [{"text": "Earlier old@example.net"}],
     })
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
     assert result.success and (result.decision.route, result.decision.effort) == ("EXEC", "standard")
     assert [item.value for item in result.contact_infos] == ["nina@example.org"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["EXEC", "PLAN"])
-async def test_inferred_task_route_keeps_the_same_detection_and_durable_serialization(monkeypatch, route):
+async def test_inferred_work_route_keeps_the_same_detection_and_durable_serialization(monkeypatch, route):
     monkeypatch.setattr(runtime_settings, "LOCALIZATION", "Lyon, France")
-    task = module._EvaluationTaskContext.from_input({"objective": "Contact nina@example.org"})
+    work = module._EvaluationWorkContext.from_input({"objective": "Contact nina@example.org"})
     monkeypatch.setattr(module, "resolve_agent_decision_models", AsyncMock(return_value=(None, None, False)))
     monkeypatch.setattr(module, "has_agent_profile_model", AsyncMock(return_value=True))
     infer = AsyncMock(return_value=DispatchResult(prompt="synthetic", decision=DispatchDecision(
         route=route, effort="high" if route == "PLAN" else "standard")))
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", infer)
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
     assert result.decision.route == route
     assert [item.value for item in result.contact_infos] == ["nina@example.org"]
     assert DispatchResult.model_validate_json(result.model_dump_json()).contact_infos == result.contact_infos
@@ -115,13 +115,13 @@ def test_messaging_profiles_and_labeled_identities_share_a_key(text, platform, k
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("current, expected", [("Current nina@example.org", ["nina@example.org"]), ("", [])])
-async def test_task_scans_current_message_before_its_objective_and_history(current, expected):
-    task = module._EvaluationTaskContext.from_input({
+async def test_work_scans_current_message_before_its_objective_and_history(current, expected):
+    work = module._EvaluationWorkContext.from_input({
         "objective": "Old objective old@example.org", "forced_route": "EXEC", "forced_effort": "standard",
         "data": {"text": current},
         "messages": [{"text": "Earlier sam@example.net"}],
     })
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
     assert [item.value for item in result.contact_infos] == expected
 
 

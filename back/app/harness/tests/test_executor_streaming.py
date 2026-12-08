@@ -33,7 +33,7 @@ def _request(
 ) -> AgentRunRequest:
     return AgentRunRequest(
         run_id=uuid4(),
-        task_id=None if taskless else uuid4(),
+        work_id=None if taskless else uuid4(),
         agent=AgentSnapshot(
             id=3,
             code="alice",
@@ -51,7 +51,7 @@ def _request(
             label="Fast",
             requested_effort="standard",
         ),
-        task_data={
+        work_data={
             "language": "en",
             **({"conversation_only": True} if conversation_only else {}),
             **(
@@ -63,25 +63,25 @@ def _request(
     )
 
 
-def test_taskless_voice_correlation_does_not_promote_run_to_task() -> None:
+def test_taskless_voice_correlation_does_not_promote_run_to_work() -> None:
     conversation_round_id = uuid4()
     request = _request(taskless=True, conversation_round_id=conversation_round_id)
 
-    task_id, agent_run_id, correlated_round_id = executor._correlation_ids(
+    work_id, agent_run_id, correlated_round_id = executor._correlation_ids(
         request
     )
 
-    assert task_id is None
+    assert work_id is None
     assert agent_run_id == request.run_id
     assert correlated_round_id == conversation_round_id
 
 
-def test_task_correlation_preserves_both_task_and_run() -> None:
+def test_work_correlation_preserves_both_work_and_run() -> None:
     request = _request(taskless=False)
 
-    task_id, agent_run_id, conversation_round_id = executor._correlation_ids(request)
+    work_id, agent_run_id, conversation_round_id = executor._correlation_ids(request)
 
-    assert task_id == request.task_id
+    assert work_id == request.work_id
     assert agent_run_id == request.run_id
     assert conversation_round_id is None
 
@@ -109,7 +109,7 @@ async def test_internal_turn_uses_the_prompt_for_its_mode(monkeypatch, committed
 
     mcp_tools, skills = object(), [object()]
     async def mount_tools(*args, **kwargs):
-        # A task waiting to mount must have returned its setup connection.
+        # A work item waiting to mount must have returned its setup connection.
         assert not get_db().in_transaction()
         return mcp_tools
 
@@ -117,13 +117,13 @@ async def test_internal_turn_uses_the_prompt_for_its_mode(monkeypatch, committed
     monkeypatch.setattr(executor, "build_internal_skill_capabilities", AsyncMock(return_value=skills))
     monkeypatch.setattr(executor.llm_service, "get_llm", AsyncMock(return_value=object()))
     monkeypatch.setattr(console, "resolve_ssh_connection", AsyncMock(return_value=None))
-    monkeypatch.setattr(messenger, "resolve_task_messaging", AsyncMock(return_value=(None, "alice")))
-    monkeypatch.setattr(executor_service, "build_task_prompt", AsyncMock(return_value="Task request"))
-    monkeypatch.setattr(executor, "build_tool_context_instructions", AsyncMock(return_value="Task tool guide"))
+    monkeypatch.setattr(messenger, "resolve_work_messaging", AsyncMock(return_value=(None, "alice")))
+    monkeypatch.setattr(executor_service, "build_work_prompt", AsyncMock(return_value="Work request"))
+    monkeypatch.setattr(executor, "build_tool_context_instructions", AsyncMock(return_value="Work tool guide"))
     monkeypatch.setattr(executor, "build_agent_tool_advertisement", AsyncMock(return_value=SimpleNamespace(
         text="Tool catalog", tool_names=[])))
     monkeypatch.setattr(executor, "build_agent_process_advertisement", AsyncMock(return_value="Process catalog"))
-    monkeypatch.setattr(executor, "build_harness_system_prompt", AsyncMock(return_value="Task instructions"))
+    monkeypatch.setattr(executor, "build_harness_system_prompt", AsyncMock(return_value="Work instructions"))
     boundary = AsyncMock(return_value=ModelBoundary())
     monkeypatch.setattr(executor, "create_agent", boundary)
 
@@ -136,8 +136,8 @@ async def test_internal_turn_uses_the_prompt_for_its_mode(monkeypatch, committed
         assert result.failure is not None and result.failure.retry == "never"
         assert "offset=54" in result.failure.message
     assert captured["prompt"] == (request.objective if deep else
-        "Task request\n\n<tool_instructions>\nTask tool guide\n</tool_instructions>")
-    assert boundary.await_args.kwargs["system_prompt"] == ("Synthetic profile" if deep else "Task instructions")
+        "Work request\n\n<tool_instructions>\nWork tool guide\n</tool_instructions>")
+    assert boundary.await_args.kwargs["system_prompt"] == ("Synthetic profile" if deep else "Work instructions")
     assert boundary.await_args.kwargs["mcp_servers"] == [mcp_tools]
     assert boundary.await_args.kwargs["capabilities"] == skills
     assert executor.build_agent_tool_advertisement.await_count == int(not deep)
@@ -204,11 +204,11 @@ async def test_voice_conversation_releases_context_locks_and_keeps_audio_trace(
     request = replace(
         request,
         agent=replace(request.agent, id=agent_id),
-        task_data={
-            **request.task_data,
+        work_data={
+            **request.work_data,
             "linked_work": (
                 {
-                    "task_id": "voice-task",
+                    "work_id": "voice-work",
                     "revision": 2,
                     "label": "Voice work",
                     "objective": "Keep the same projection",
@@ -268,7 +268,7 @@ async def test_voice_conversation_releases_context_locks_and_keeps_audio_trace(
     )
     monkeypatch.setattr(conversation, "create_agent", fake_create_agent)
     monkeypatch.setattr("app.conversation.facade.active_work_snapshot",
-                        AsyncMock(return_value=request.task_data["linked_work"]))
+                        AsyncMock(return_value=request.work_data["linked_work"]))
     from app.skill import skill_service
 
     assigned_skills = AsyncMock(return_value=["galaris-lab"])
@@ -287,15 +287,15 @@ async def test_voice_conversation_releases_context_locks_and_keeps_audio_trace(
     assigned_skills.assert_any_await(request.agent_id)  # Resource reads revalidate after construction.
     assert [capability.id for capability in captured["capabilities"]] == ["galaris-lab"]
     assert captured["capabilities"][0].defer_loading is True
-    assert "task=galaris://task/voice-task" in str(captured["system_prompt"])
+    assert "work=galaris://work/voice-work" in str(captured["system_prompt"])
     mounted_tools.assert_awaited_once_with(
         request.agent_id,
         resources={"conversation_turn": ANY},
     )
     turn = mounted_tools.await_args.kwargs["resources"]["conversation_turn"]
     assert turn.origin == "voice"
-    assert str(turn.round_id) == request.task_data["conversation_round_id"]
-    assert turn.linked_work == request.task_data["linked_work"]
+    assert str(turn.round_id) == request.work_data["conversation_round_id"]
+    assert turn.linked_work == request.work_data["linked_work"]
     assert events[-1].result is not None
     assert events[-1].result.success, events[-1].result.metadata.get("error")
     assert events[-1].result.result == "Spoken answer"
@@ -320,7 +320,7 @@ async def test_internal_stream_publishes_initial_and_tool_progress(
     streamed_content = "Searching" if fragment_count == 9 else "a" * fragment_count
     request = AgentRunRequest(
         run_id=uuid4(),
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent=AgentSnapshot(
             id=3,
             code="alice",
@@ -338,7 +338,7 @@ async def test_internal_stream_publishes_initial_and_tool_progress(
             label="Fast",
             requested_effort="standard",
         ),
-        task_data={"language": "en"},
+        work_data={"language": "en"},
         dispatch_result=DispatchResult.model_validate({
             "prompt": "Find the answer",
             "decision": {"route": "EXEC", "requires_action": True},
@@ -377,7 +377,7 @@ async def test_internal_stream_publishes_initial_and_tool_progress(
 
     monkeypatch.setattr(
         executor_service,
-        "build_task_prompt",
+        "build_work_prompt",
         AsyncMock(return_value="Find the answer"),
     )
     monkeypatch.setattr(
@@ -433,7 +433,7 @@ async def test_internal_runtime_never_falls_back_to_terminal_messenger_delivery(
 ) -> None:
     request = AgentRunRequest(
         run_id=uuid4(),
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent=AgentSnapshot(
             id=3,
             code="alice",
@@ -454,7 +454,7 @@ async def test_internal_runtime_never_falls_back_to_terminal_messenger_delivery(
         messenger_connection_id=9,
         message_platform="nextcloud_talk",
         message_group_id="room-1",
-        task_data={"language": "en"},
+        work_data={"language": "en"},
     )
 
     class FakeRuntime:
@@ -480,7 +480,7 @@ async def test_internal_runtime_never_falls_back_to_terminal_messenger_delivery(
     )
     monkeypatch.setattr(
         executor_service,
-        "build_task_prompt",
+        "build_work_prompt",
         AsyncMock(return_value="Implement the fix"),
     )
     monkeypatch.setattr(
@@ -503,7 +503,7 @@ async def test_internal_runtime_never_falls_back_to_terminal_messenger_delivery(
 
     monkeypatch.setattr(
         messenger_module,
-        "resolve_task_messaging",
+        "resolve_work_messaging",
         AsyncMock(return_value=(messenger, "galaris-bot")),
     )
     monkeypatch.setattr(console, "resolve_ssh_connection", AsyncMock(return_value=None))
@@ -517,13 +517,13 @@ async def test_internal_runtime_never_falls_back_to_terminal_messenger_delivery(
     assert terminal.tools_used == ["messenger_room_send_message"]
 
 @pytest.mark.asyncio
-async def test_exact_explicit_task_message_suppresses_only_terminal_fallback(
+async def test_exact_explicit_work_message_suppresses_only_terminal_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     final_text = "The fix is complete and pushed."
     request = AgentRunRequest(
         run_id=uuid4(),
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent=AgentSnapshot(
             id=3,
             code="alice",
@@ -544,7 +544,7 @@ async def test_exact_explicit_task_message_suppresses_only_terminal_fallback(
         messenger_connection_id=9,
         message_platform="nextcloud_talk",
         message_group_id="room-1",
-        task_data={"language": "en"},
+        work_data={"language": "en"},
     )
 
     class FakeRuntime:
@@ -565,7 +565,7 @@ async def test_exact_explicit_task_message_suppresses_only_terminal_fallback(
     messenger = SimpleNamespace(send_to_room=AsyncMock())
     monkeypatch.setattr(
         executor_service,
-        "build_task_prompt",
+        "build_work_prompt",
         AsyncMock(return_value="Implement the fix"),
     )
     monkeypatch.setattr(
@@ -588,7 +588,7 @@ async def test_exact_explicit_task_message_suppresses_only_terminal_fallback(
 
     monkeypatch.setattr(
         messenger_module,
-        "resolve_task_messaging",
+        "resolve_work_messaging",
         AsyncMock(return_value=(messenger, "galaris-bot")),
     )
     monkeypatch.setattr(console, "resolve_ssh_connection", AsyncMock(return_value=None))

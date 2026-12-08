@@ -24,7 +24,7 @@ from app.memory.schemas import (
     MemoryPayload,
     MemorySimilarityCandidate,
 )
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from core.params import runtime_settings
 from core.util.rich_text import visible_text
 
@@ -126,8 +126,8 @@ async def test_explicit_forget_blocks_same_source_content_but_allows_correction(
         agent_id=owner.id,
         title="Obsolete preference",
         content="The user prefers weekly reports.",
-        source_kind="conversation_round" if conversation_revision else "task",
-        source_ref=f"conversation_round:{round_id}" if conversation_revision else "task:forget-regression",
+        source_kind="conversation_round" if conversation_revision else "work",
+        source_ref=f"conversation_round:{round_id}" if conversation_revision else "work:forget-regression",
     )
     acquired = await acquisition_service.acquire_memory(original)
     assert acquired.memory_id is not None
@@ -183,8 +183,8 @@ async def test_new_acquisition_reports_merge_without_losing_its_idempotency_stat
         agent_id=owner.id,
         title="Stable preference",
         content="Always answer in French.",
-        source_kind="task",
-        source_ref="task:deduplicated",
+        source_kind="work",
+        source_ref="work:deduplicated",
     )
 
     first = await acquisition_service.acquire_memory(data)
@@ -256,8 +256,8 @@ async def test_acquisition_uses_global_threshold_then_requires_verified_equivale
             agent_id=owner.id,
             title="Monthly reports",
             content="A report must be produced every month.",
-            source_kind="task",
-            source_ref="task:threshold-link",
+            source_kind="work",
+            source_ref="work:threshold-link",
         )
     )
 
@@ -265,7 +265,7 @@ async def test_acquisition_uses_global_threshold_then_requires_verified_equivale
     assert result.memory_id == existing.id
     assert observed_thresholds == [0.99]
     assert await db.scalar(select(func.count(MemoryItem.id))) == 1
-    assert await service.source_refs(existing.id) == ["task:threshold-link"]
+    assert await service.source_refs(existing.id) == ["work:threshold-link"]
 
 
 @pytest.mark.asyncio
@@ -358,8 +358,8 @@ async def test_acquisition_creates_when_no_candidate_reaches_global_threshold(
             agent_id=owner.id,
             title="Distinct fact",
             content="This fact remains below the configured merge correlation.",
-            source_kind="task",
-            source_ref="task:threshold-create",
+            source_kind="work",
+            source_ref="work:threshold-create",
         )
     )
 
@@ -422,8 +422,8 @@ async def test_semantic_merge_keeps_existing_content_and_adds_provenance(
             target_item_id=existing.id,
             title="Monthly reporting",
             content="A report should be sent once every month.",
-            source_kind="task",
-            source_ref="task:semantic-duplicate",
+            source_kind="work",
+            source_ref="work:semantic-duplicate",
             metadata={
                 "deduplication_decision": "merge",
                 "semantic_similarity": 0.97,
@@ -440,7 +440,7 @@ async def test_semantic_merge_keeps_existing_content_and_adds_provenance(
     )
     assert item.revision == 1
     assert visible_text(content.decode()) == "The user wants a monthly report."
-    assert await service.source_refs(existing.id) == ["task:semantic-duplicate"]
+    assert await service.source_refs(existing.id) == ["work:semantic-duplicate"]
 
 
 @pytest.mark.asyncio
@@ -476,8 +476,8 @@ async def test_semantic_merge_can_link_a_source_managed_node_without_rewriting_i
             target_item_id=profile.id,
             title="Small changes",
             content="The agent prefers small, verifiable changes.",
-            source_kind="task",
-            source_ref="task:source-managed-link",
+            source_kind="work",
+            source_ref="work:source-managed-link",
             metadata={"deduplication_decision": "merge"},
         ),
         memory_created_at=datetime(2020, 1, 1, tzinfo=timezone.utc),
@@ -494,7 +494,7 @@ async def test_semantic_merge_can_link_a_source_managed_node_without_rewriting_i
     assert visible_text(content.decode()) == "The agent owns platform reliability and prefers small, verifiable changes."
     assert await service.source_refs(profile.id) == [
         f"agent:{owner.id}",
-        "task:source-managed-link",
+        "work:source-managed-link",
     ]
 
 
@@ -529,8 +529,8 @@ async def test_document_observation_keeps_the_source_without_copying_the_fact_or
             target_item_id=document.id,
             title="Release schedule",
             content="Production releases happen every Tuesday.",
-            source_kind="task",
-            source_ref="task:document-link",
+            source_kind="work",
+            source_ref="work:document-link",
             metadata={"deduplication_decision": "merge", **scope},
         )
     )
@@ -564,17 +564,17 @@ async def test_acquisition_preserves_earliest_source_date_when_merging(
             payload=MemoryPayload(text="Use metric units in every report."),
         )
     )
-    task_date = datetime(2026, 5, 12, 9, 30, tzinfo=timezone.utc)
+    work_date = datetime(2026, 5, 12, 9, 30, tzinfo=timezone.utc)
 
     result = await acquisition_service.acquire_memory(
         MemoryAcquisitionCreate(
             agent_id=owner.id,
             title="Metric units",
             content="Use metric units in every report.",
-            source_kind="task",
-            source_ref="task:historical",
+            source_kind="work",
+            source_ref="work:historical",
         ),
-        memory_created_at=task_date,
+        memory_created_at=work_date,
     )
 
     assert result.status == "merged"
@@ -583,7 +583,7 @@ async def test_acquisition_preserves_earliest_source_date_when_merging(
         existing.id,
         agent_id=owner.id,
     )
-    assert item.created_at == task_date
+    assert item.created_at == work_date
 
 
 @pytest.mark.asyncio
@@ -627,7 +627,7 @@ async def test_skip_acquisition_is_rejected_automatically(
             action="skip",
             title="Temporary output",
             content="This content is not durable.",
-            source_ref="task:temporary",
+            source_ref="work:temporary",
         )
     )
 
@@ -646,15 +646,15 @@ async def test_terminal_capture_is_durable_idempotent_and_redacts_secrets(
     owner, _peer = agents
     monkeypatch.setattr(automation.runtime_settings, "MEMORY_CAPTURE_ENABLED", True)
     monkeypatch.setattr(automation.runtime_settings, "MEMORY_CAPTURE_MIN_CHARS", 20)
-    task = Task(
+    work = Work(
         id=uuid4(),
         label="Configure integration",
         objective="Remember the durable integration rule.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
         data={"language": "fr"},
     )
-    task.set_execution_result(
+    work.set_execution_result(
         ExecutionResult(
             prompt="configure",
             result="The endpoint is stable and password=super-secret must never leak.",
@@ -663,13 +663,13 @@ async def test_terminal_capture_is_durable_idempotent_and_redacts_secrets(
         )
     )
 
-    await automation.enqueue_terminal_capture(task)
-    await automation.enqueue_terminal_capture(task)
+    await automation.enqueue_terminal_capture(work)
+    await automation.enqueue_terminal_capture(work)
 
     assert await db.scalar(select(func.count(MemoryAutomationJob.id))) == 1
     job = await db.scalar(select(MemoryAutomationJob))
     assert job is not None
-    await automation._process_task_capture(job.payload)  # pyright: ignore[reportPrivateUsage]
+    await automation._process_work_capture(job.payload)  # pyright: ignore[reportPrivateUsage]
     candidate = await db.scalar(select(MemoryAcquisition))
     assert candidate is not None
     assert candidate.status == "accepted"
@@ -677,7 +677,7 @@ async def test_terminal_capture_is_durable_idempotent_and_redacts_secrets(
     assert "super-secret" not in candidate.content
     assert "super-secret" not in capture_writer["prompts"][0]
     assert "password=[redacted]" in capture_writer["prompts"][0]
-    assert candidate.source_ref == f"task:{task.id}"
+    assert candidate.source_ref == f"work:{work.id}"
     assert candidate.metadata_["language"] == "fr"
     _item, content, _access, _content_type, _media_type = await service.get_item(
         candidate.target_item_id,
@@ -686,7 +686,7 @@ async def test_terminal_capture_is_durable_idempotent_and_redacts_secrets(
     assert b"endpoint_stable" in content
     assert b"Demande utilisateur" not in content
     assert b"R\xc3\xa9sultat" not in content
-    await automation._process_task_capture(job.payload)
+    await automation._process_work_capture(job.payload)
     assert len(capture_writer["prompts"]) == 1
 
 
@@ -707,24 +707,24 @@ async def test_embedding_provider_failure_defers_only_semantic_jobs(
         payload={},
         available_at=now,
     )
-    task_capture = MemoryAutomationJob(
-        kind="task_capture",
-        idempotency_key=f"task-capture-{uuid4()}",
+    work_capture = MemoryAutomationJob(
+        kind="work_capture",
+        idempotency_key=f"work-capture-{uuid4()}",
         payload={},
         available_at=now,
     )
-    db.add_all([semantic_index, semantic_reconcile, task_capture])
+    db.add_all([semantic_index, semantic_reconcile, work_capture])
     await db.commit()
 
     await automation._defer_embedding_jobs_after_provider_failure()  # pyright: ignore[reportPrivateUsage]
 
     await db.refresh(semantic_index)
     await db.refresh(semantic_reconcile)
-    await db.refresh(task_capture)
+    await db.refresh(work_capture)
     minimum_retry_at = now + timedelta(minutes=4, seconds=55)
     assert semantic_index.available_at >= minimum_retry_at
     assert semantic_reconcile.available_at >= minimum_retry_at
-    assert task_capture.available_at == now
+    assert work_capture.available_at == now
 
     from app.memory.embedding import MemoryEmbeddingProviderUnavailableError
     claimed = automation._ClaimedJob(
@@ -741,7 +741,7 @@ async def test_embedding_provider_failure_defers_only_semantic_jobs(
 
 
 @pytest.mark.asyncio
-async def test_terminal_capture_skips_ordinary_messenger_tasks_unless_opted_in(
+async def test_terminal_capture_skips_ordinary_messenger_work_items_unless_opted_in(
     db: AsyncSession,
     agents: tuple[Agent, Agent],
     monkeypatch: pytest.MonkeyPatch,
@@ -749,17 +749,17 @@ async def test_terminal_capture_skips_ordinary_messenger_tasks_unless_opted_in(
     owner, _peer = agents
     monkeypatch.setattr(automation.runtime_settings, "MEMORY_CAPTURE_ENABLED", True)
     monkeypatch.setattr(automation.runtime_settings, "MEMORY_CAPTURE_MIN_CHARS", 20)
-    task = Task(
+    work = Work(
         id=uuid4(),
         label="Incoming Nextcloud message",
         objective="Can you explain this ordinary conversation in detail?",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
         message_platform="nextcloud",
         message_group_id="room-42",
         data={"connection_id": 7, "message_id": "message-42"},
     )
-    task.set_execution_result(
+    work.set_execution_result(
         ExecutionResult(
             prompt="explain",
             result="This is a sufficiently long answer, but it is still only session history.",
@@ -767,12 +767,12 @@ async def test_terminal_capture_skips_ordinary_messenger_tasks_unless_opted_in(
         )
     )
 
-    await automation.enqueue_terminal_capture(task)
+    await automation.enqueue_terminal_capture(work)
 
     assert await db.scalar(select(func.count(MemoryAutomationJob.id))) == 0
 
-    task.data = {**(task.data or {}), "memory_capture": True}
-    await automation.enqueue_terminal_capture(task)
+    work.data = {**(work.data or {}), "memory_capture": True}
+    await automation.enqueue_terminal_capture(work)
 
     assert await db.scalar(select(func.count(MemoryAutomationJob.id))) == 1
 
@@ -786,15 +786,15 @@ async def test_terminal_capture_does_not_duplicate_explicit_memory_tools(
     owner, _peer = agents
     monkeypatch.setattr(automation.runtime_settings, "MEMORY_CAPTURE_ENABLED", True)
     monkeypatch.setattr(automation.runtime_settings, "MEMORY_CAPTURE_MIN_CHARS", 20)
-    task = Task(
+    work = Work(
         id=uuid4(),
         label="Explicit memory acquisition",
         objective="Remember this durable preference for future conversations.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
         data={},
     )
-    task.set_execution_result(
+    work.set_execution_result(
         ExecutionResult(
             prompt="remember",
             result="The preference was already stored through the governed memory tool.",
@@ -803,13 +803,13 @@ async def test_terminal_capture_does_not_duplicate_explicit_memory_tools(
         )
     )
 
-    await automation.enqueue_terminal_capture(task)
+    await automation.enqueue_terminal_capture(work)
 
     assert await db.scalar(select(func.count(MemoryAutomationJob.id))) == 0
 
 
 @pytest.mark.asyncio
-async def test_terminal_capture_skips_goal_tasks_owned_by_source_projection(
+async def test_terminal_capture_skips_goal_work_items_owned_by_source_projection(
     db: AsyncSession,
     agents: tuple[Agent, Agent],
     monkeypatch: pytest.MonkeyPatch,
@@ -817,16 +817,16 @@ async def test_terminal_capture_skips_goal_tasks_owned_by_source_projection(
     owner, _peer = agents
     monkeypatch.setattr(automation.runtime_settings, "MEMORY_CAPTURE_ENABLED", True)
     monkeypatch.setattr(automation.runtime_settings, "MEMORY_CAPTURE_MIN_CHARS", 20)
-    task = Task(
+    work = Work(
         id=uuid4(),
-        label="Goal cycle task",
+        label="Goal cycle work",
         objective="Advance the durable Goal with a sufficiently detailed action.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
         goal_id=uuid4(),
         data={},
     )
-    task.set_execution_result(
+    work.set_execution_result(
         ExecutionResult(
             prompt="advance",
             result="The cycle result belongs exclusively to the GoalCycle projection.",
@@ -834,7 +834,7 @@ async def test_terminal_capture_skips_goal_tasks_owned_by_source_projection(
         )
     )
 
-    await automation.enqueue_terminal_capture(task)
+    await automation.enqueue_terminal_capture(work)
 
     assert await db.scalar(select(func.count(MemoryAutomationJob.id))) == 0
 
@@ -903,11 +903,11 @@ async def test_capture_preserves_explicit_atomic_corrections_as_linked_items(
         metadata=initial_scope, source_ref="synthetic:deployment-policy"))
     existing = await service.item_record(first.memory_id)
     capture_writer["facts"] = [AtomicMemoryFact(subject_ref=f"galaris://agent/{owner.id}", predicate="deployment_day", value="friday", negated=True)]
-    task_id = uuid4()
-    await automation._process_task_capture(  # pyright: ignore[reportPrivateUsage]
+    work_id = uuid4()
+    await automation._process_work_capture(  # pyright: ignore[reportPrivateUsage]
         {
             **capture_scope,
-            "task_id": str(task_id),
+            "work_id": str(work_id),
             "agent_id": owner.id,
             "label": "Deployment policy",
             "objective": "Correction to the deployment policy",
@@ -917,7 +917,7 @@ async def test_capture_preserves_explicit_atomic_corrections_as_linked_items(
     )
     candidate = await db.scalar(
         select(MemoryAcquisition).where(
-            MemoryAcquisition.source_ref == f"task:{task_id}"
+            MemoryAcquisition.source_ref == f"work:{work_id}"
         )
     )
     assert candidate is not None
@@ -948,20 +948,20 @@ async def test_capture_keeps_complementary_properties_in_separate_items(
     first = await acquisition_service.acquire_memory(MemoryAcquisitionCreate(agent_id=owner.id,
         fact=AtomicMemoryFact(predicate="deployment_day", value="friday"), source_ref="synthetic:initial-rule"))
     existing = await service.item_record(first.memory_id)
-    task_id = uuid4()
-    await automation._process_task_capture(  # pyright: ignore[reportPrivateUsage]
+    work_id = uuid4()
+    await automation._process_work_capture(  # pyright: ignore[reportPrivateUsage]
         {
-            "task_id": str(task_id),
+            "work_id": str(work_id),
             "agent_id": owner.id,
             "label": existing.title,
             "objective": "Clarify the operational rule",
-            "answer": "Updated rule proposed by the completed task.",
+            "answer": "Updated rule proposed by the completed work.",
             "tools_used": [],
         }
     )
     candidate = await db.scalar(
         select(MemoryAcquisition).where(
-            MemoryAcquisition.source_ref == f"task:{task_id}"
+            MemoryAcquisition.source_ref == f"work:{work_id}"
         )
     )
     assert candidate is not None
@@ -977,7 +977,7 @@ async def test_capture_keeps_complementary_properties_in_separate_items(
 
 
 @pytest.mark.asyncio
-async def test_task_capture_never_targets_a_source_managed_title_collision(
+async def test_work_capture_never_targets_a_source_managed_title_collision(
     db: AsyncSession,
     agents: tuple[Agent, Agent],
     memory_storage: Path,
@@ -999,10 +999,10 @@ async def test_task_capture_never_targets_a_source_managed_title_collision(
         )
     )
 
-    task_id = uuid4()
-    await automation._process_task_capture(  # pyright: ignore[reportPrivateUsage]
+    work_id = uuid4()
+    await automation._process_work_capture(  # pyright: ignore[reportPrivateUsage]
         {
-            "task_id": str(task_id),
+            "work_id": str(work_id),
             "agent_id": owner.id,
             "label": generated.title,
             "objective": "Remember a separate operational observation.",
@@ -1013,7 +1013,7 @@ async def test_task_capture_never_targets_a_source_managed_title_collision(
 
     candidate = await db.scalar(
         select(MemoryAcquisition).where(
-            MemoryAcquisition.source_ref == f"task:{task_id}"
+            MemoryAcquisition.source_ref == f"work:{work_id}"
         )
     )
     assert candidate is not None

@@ -1,4 +1,4 @@
-"""Execute Galaris EXEC tasks through an agent's configured Hermes API server."""
+"""Execute Galaris EXEC work_items through an agent's configured Hermes API server."""
 
 from __future__ import annotations
 
@@ -188,8 +188,8 @@ async def _run_lifecycle_events(
         await asyncio.sleep(_RUN_POLL_INTERVAL)
 
 
-def _task_language(task: AgentRunRequest) -> str:
-    data = task.data if isinstance(task.data, dict) else {}
+def _work_language(work: AgentRunRequest) -> str:
+    data = work.data if isinstance(work.data, dict) else {}
     language = str(data.get("language") or "").strip().lower()
     return language if is_supported(language) else "en"
 
@@ -355,7 +355,7 @@ def _resolve_run_error(
 
 
 async def sync_llm_tool_messages(
-    task_id: UUID,
+    work_id: UUID,
     ai_result: AIResult,
     tool_messages_by_id: dict[str, AIMessage],
     *,
@@ -368,7 +368,7 @@ async def sync_llm_tool_messages(
 
     from app.llm import llm_call_service
 
-    for call in await llm_call_service.list_calls(task_id=task_id, limit=500):
+    for call in await llm_call_service.list_calls(work_id=work_id, limit=500):
         call_id = str(getattr(call, "id", "") or "")
         if call_id in (excluded_call_ids or set()):
             continue
@@ -568,24 +568,24 @@ def _conversation_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     return history
 
 
-def _request_conversation_history(task: AgentRunRequest) -> list[dict[str, Any]]:
+def _request_conversation_history(work: AgentRunRequest) -> list[dict[str, Any]]:
     """Project the common Messenger snapshot into Hermes run history."""
 
     history: list[dict[str, Any]] = []
-    for raw in task.conversation_history:
-        role = message_history_role(raw, self_agent_id=task.agent.id) or "user"
-        content = message_prompt(raw, fallback_text=str(raw.get("content") or ""), self_agent_id=task.agent.id).strip()
+    for raw in work.conversation_history:
+        role = message_history_role(raw, self_agent_id=work.agent.id) or "user"
+        content = message_prompt(raw, fallback_text=str(raw.get("content") or ""), self_agent_id=work.agent.id).strip()
         if content:
             history.append({"role": role, "content": content})
     return history
 
 
 def _merged_conversation_history(
-    task: AgentRunRequest, session_messages: list[dict[str, Any]]
+    work: AgentRunRequest, session_messages: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Use the canonical Galaris snapshot; Hermes persistence is only a fallback."""
 
-    canonical = _request_conversation_history(task)
+    canonical = _request_conversation_history(work)
     if not canonical:
         return _conversation_history(session_messages)[
             -runtime_settings.MESSENGER_SESSION_MAX_MESSAGES :
@@ -594,41 +594,41 @@ def _merged_conversation_history(
 
 
 
-async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
+async def _stream(work: AgentRunRequest) -> AsyncIterator[AgentEvent]:
     """Consume a Hermes SSE run, stream visible events, and return a terminal result."""
     start_time = time.time()
-    language = _task_language(task)
+    language = _work_language(work)
 
     # Resolve room messaging through the shared facade.
-    from app.messenger import resolve_task_messaging
+    from app.messenger import resolve_work_messaging
 
-    messenger, _self_id = await resolve_task_messaging(task)
+    messenger, _self_id = await resolve_work_messaging(work)
 
-    # Merge Hermes transport context into the shared task prompt.
+    # Merge Hermes transport context into the shared work prompt.
     from app.agent import executor_service
 
-    memory_context = str(task.metadata.get("memory_context_rendered") or "")
-    prompt_shared_context = task.shared_context
+    memory_context = str(work.metadata.get("memory_context_rendered") or "")
+    prompt_shared_context = work.shared_context
     if memory_context:
         if prompt_shared_context == memory_context:
             prompt_shared_context = ""
         elif prompt_shared_context.endswith(f"\n\n{memory_context}"):
             prompt_shared_context = prompt_shared_context[: -(len(memory_context) + 2)]
-    prompt_task = replace(task, shared_context=prompt_shared_context)
-    human_prompt = await executor_service.build_task_prompt(
-        prompt_task, extra_context=hermes_context_values(task)
+    prompt_work = replace(work, shared_context=prompt_shared_context)
+    human_prompt = await executor_service.build_work_prompt(
+        prompt_work, extra_context=hermes_context_values(work)
     )
 
     # Decrypt and validate the immutable driver configuration snapshot.
     try:
-        configuration = task.agent.driver_config
-        if task.resume_checkpoint is not None and task.resume_checkpoint.driver_code == task.driver_code:
-            saved_target = task.resume_checkpoint.data.get("cancellation_target")
+        configuration = work.agent.driver_config
+        if work.resume_checkpoint is not None and work.resume_checkpoint.driver_code == work.driver_code:
+            saved_target = work.resume_checkpoint.data.get("cancellation_target")
             if isinstance(saved_target, dict):
                 configuration = as_dict(saved_target)
         target = HermesTarget.from_config(
             configuration,
-            agent_code=task.agent.code,
+            agent_code=work.agent.code,
         )
     except ValueError as e:
         result = ExecutionResult(
@@ -643,34 +643,34 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
         return
 
     logger.info(
-        "Hermes executor: task={} agent={} url={} model={}",
-        task.id, task.agent_id, target.url, target.model,
+        "Hermes executor: work={} agent={} url={} model={}",
+        work.id, work.agent_id, target.url, target.model,
     )
 
-    # Keep the ephemeral system prompt static for provider caching; task correlation remains
+    # Keep the ephemeral system prompt static for provider caching; work correlation remains
     # in the shared message context.
     # The common conversation snapshot is sent as actual role history below.
     # Keep the current objective as the sole user message to avoid prompt duplication.
     final_prompt = human_prompt
     context_instructions = await build_context_instructions(
-        task.agent,
-        run_context_instructions=task.system_instructions,
+        work.agent,
+        run_context_instructions=work.system_instructions,
     )
     # Current content may contain model-supported OpenAI multimodal parts.
-    current_message_content = await current_content(task, messenger, final_prompt)
+    current_message_content = await current_content(work, messenger, final_prompt)
 
     # The binding points at the current transcript tip. The Hermes session key identifies
     # the logical channel and intentionally remains stable when that transcript rotates.
-    binding_session_id = await session_binding.get_or_create_session_id(task)
-    hermes_session_key = session_binding.stable_session_key(task)
+    binding_session_id = await session_binding.get_or_create_session_id(work)
+    hermes_session_key = session_binding.stable_session_key(work)
     checkpoint = (
-        task.resume_checkpoint
-        if task.resume_checkpoint is not None
-        and task.resume_checkpoint.driver_code == task.driver_code
+        work.resume_checkpoint
+        if work.resume_checkpoint is not None
+        and work.resume_checkpoint.driver_code == work.driver_code
         else None
     )
     checkpoint_data = dict(checkpoint.data) if checkpoint is not None else {}
-    managed = task.target is not None and task.target.target_ref.startswith("harness:")
+    managed = work.target is not None and work.target.target_ref.startswith("harness:")
     run_context: str | None = None
     if managed:
         await client.verify_authorization_control(target)
@@ -680,7 +680,7 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
         if not isinstance(encrypted_context, str) or not encrypted_context:
             raise PermissionError("The Hermes continuation has no server-issued runtime context")
         run_context = get_encryption_service().decrypt(encrypted_context)
-        await renew_runtime_run_grant(run_context, task)
+        await renew_runtime_run_grant(run_context, work)
     checkpoint_session_id = str(checkpoint_data.get("session_id") or "").strip()
     session_id = checkpoint_session_id or binding_session_id
     checkpoint_effective_session_id = str(
@@ -713,7 +713,7 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
 
     current_call_ids = {
         str(call.id)
-        for call in await llm_call_service.list_calls(task_id=task.id, limit=500)
+        for call in await llm_call_service.list_calls(work_id=work.id, limit=500)
     }
     raw_prior_call_ids = checkpoint_data.get("prior_llm_call_ids")
     prior_llm_call_ids = (
@@ -798,16 +798,16 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
         )
 
     if checkpoint is None:
-        history = _merged_conversation_history(task, session_messages)
+        history = _merged_conversation_history(work, session_messages)
         if managed:
             import hashlib
             from app.services.facade import issue_runtime_run_grant
-            run_context = await issue_runtime_run_grant(task)
+            run_context = await issue_runtime_run_grant(work)
             checkpoint_data["runtime_run_context"] = get_encryption_service().encrypt(run_context)
             # A lost start reply cannot prove that the runtime did not execute effects.
             # Persist that boundary before contacting the SDK, and never restart it.
-            if task.save_checkpoint:
-                await task.save_checkpoint(AgentRunCheckpoint(driver_code=task.driver_code,
+            if work.save_checkpoint:
+                await work.save_checkpoint(AgentRunCheckpoint(driver_code=work.driver_code,
                     runtime_run_id=hashlib.sha256(run_context.encode()).hexdigest(), status="admitting",
                     data={**checkpoint_data, "execution_strategy": "direct",
                         "cancellation_target": _cancellation_target(target), "session_id": session_id,
@@ -839,7 +839,7 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
             yield AgentEvent.from_result(result)
             return
 
-    await _register_active_run(task, target, run_id)
+    await _register_active_run(work, target, run_id)
     cancellation_target = _cancellation_target(target)
 
     # Convert structured SSE events into the same trace contract as the internal harness.
@@ -906,7 +906,7 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
             if not message.stream_id:
                 message.stream_id = f"hermes:{run_id}:{uuid4().hex}"
             message.stream_mode = "snapshot"
-        if task.save_checkpoint is None:
+        if work.save_checkpoint is None:
             return
         tool_indexes = {
             tool_call_id: ai_result.messages.index(message)
@@ -922,8 +922,8 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
             "runtime_run_id": run_id,
             "runtime_status": runtime_status,
         }
-        await task.save_checkpoint(AgentRunCheckpoint(
-            driver_code=task.driver_code,
+        await work.save_checkpoint(AgentRunCheckpoint(
+            driver_code=work.driver_code,
             runtime_run_id=run_id,
             status=runtime_status,
             result=partial_result,
@@ -1066,7 +1066,7 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
             terminal_llm_call_ids = {
                 str(call.id)
                 for call in _current_llm_calls(
-                    await llm_call_service.list_calls(task_id=task.id, limit=500),
+                    await llm_call_service.list_calls(work_id=work.id, limit=500),
                     prior_llm_call_ids,
                 )
             }
@@ -1107,13 +1107,13 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
                 or current_approval.get("request_id") != request_key
                 or current_approval.get("action_digest") != action_digest):
                 continue
-            agent = await get_agent_record(task.agent_id)
+            agent = await get_agent_record(work.agent_id)
             if agent is None:
                 raise PermissionError("The runtime agent is no longer available")
             live_target = HermesTarget.from_config(await execution_snapshot(agent), agent_code=agent.code)
             action = AuthorizationAction(
-                agent_id=task.agent_id, runtime="hermes", source="runtime",
-                context_key=f"task:{task.task_id}" if task.task_id else f"principal:hermes:{run_id}",
+                agent_id=work.agent_id, runtime="hermes", source="runtime",
+                context_key=f"work:{work.work_id}" if work.work_id else f"principal:hermes:{run_id}",
                 callback_key=f"{run_id}:{request_key}", name=str(data.get("tool") or "runtime_action"),
                 arguments={"action_digest": action_digest, "command": data.get("command"),
                     "arguments": data.get("arguments"), "arguments_fingerprint": data.get("arguments_fingerprint"),
@@ -1158,7 +1158,7 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
             terminal_llm_call_ids = {
                 str(call.id)
                 for call in _current_llm_calls(
-                    await llm_call_service.list_calls(task_id=task.id, limit=500),
+                    await llm_call_service.list_calls(work_id=work.id, limit=500),
                     prior_llm_call_ids,
                 )
             }
@@ -1168,7 +1168,7 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
         # run.started, message.started, and done carry nothing useful for the trace.
 
     all_current_llm_calls = _current_llm_calls(
-        await llm_call_service.list_calls(task_id=task.id, limit=500),
+        await llm_call_service.list_calls(work_id=work.id, limit=500),
         prior_llm_call_ids,
     )
     current_llm_calls = (
@@ -1195,7 +1195,7 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
     for semantic_message in _semantic_updates():
         yield AgentEvent.from_message(semantic_message)
     await session_binding.follow_rotation(
-        task, session_id, effective_session_id
+        work, session_id, effective_session_id
     )
 
     # ``assistant.completed`` is authoritative; deltas may contain intermediate text.
@@ -1226,13 +1226,13 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
     cost_after = client.session_cost(
         await client.get_session(target, effective_session_id)
     )
-    traced_task_cost = sum(float(call.cost or 0.0) for call in current_llm_calls)
-    task_cost = (
-        traced_task_cost
+    traced_work_cost = sum(float(call.cost or 0.0) for call in current_llm_calls)
+    work_cost = (
+        traced_work_cost
         if current_llm_calls
         else max(0.0, cost_after - cost_before)
     )
-    ai_result.cost = task_cost
+    ai_result.cost = work_cost
     if current_llm_calls:
         completed_statuses = {"success", "completed"}
         ai_result.usage = AgentUsage(
@@ -1248,7 +1248,7 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
                 max(0, int(call.reasoning_tokens or 0)) for call in current_llm_calls
             ),
             requests=len(current_llm_calls),
-            cost=task_cost,
+            cost=work_cost,
             token_quality=(
                 "exact"
                 if all(str(call.status or "").lower() in completed_statuses for call in current_llm_calls)
@@ -1262,9 +1262,9 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
         )
     else:
         ai_result.usage = AgentUsage(
-            cost=task_cost,
+            cost=work_cost,
             token_quality="unknown",
-            cost_quality="partial" if task_cost > 0 else "unknown",
+            cost_quality="partial" if work_cost > 0 else "unknown",
         )
 
     ai_result.success = success
@@ -1285,41 +1285,41 @@ async def _stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
     yield AgentEvent.from_result(result)
 
 
-async def stream(task: AgentRunRequest) -> AsyncIterator[AgentEvent]:
+async def stream(work: AgentRunRequest) -> AsyncIterator[AgentEvent]:
     """Stream one run and stop its Hermes process if local execution is cancelled."""
     from .memory_provider import bind_memory_context, clear_memory_context
 
-    memory_context = str(task.metadata.get("memory_context_rendered") or "")
+    memory_context = str(work.metadata.get("memory_context_rendered") or "")
     if memory_context:
         bind_memory_context(
-            agent_id=task.agent_id,
-            task_id=task.id,
+            agent_id=work.agent_id,
+            work_id=work.id,
             context=memory_context,
         )
     suspended = False
     try:
-        async for event in _stream(task):
+        async for event in _stream(work):
             if event.result is not None:
                 suspended = event.result.disposition == "waiting_for_authorization"
                 event.result.metadata.setdefault("execution_stopped", False)
             yield event
     except (asyncio.CancelledError, GeneratorExit):
         if not suspended:
-            await asyncio.shield(_cancel_if_active(task))
+            await asyncio.shield(_cancel_if_active(work))
         raise
     finally:
-        clear_memory_context(agent_id=task.agent_id, task_id=task.id)
-        await asyncio.shield(_unregister_active_run(task))
+        clear_memory_context(agent_id=work.agent_id, work_id=work.id)
+        await asyncio.shield(_unregister_active_run(work))
 
 
-async def run(task: AgentRunRequest) -> ExecutionResult:
+async def run(work: AgentRunRequest) -> ExecutionResult:
     """Consume a non-streaming Hermes run and return its terminal result."""
     terminal: ExecutionResult | None = None
-    async for event in stream(task):
+    async for event in stream(work):
         if event.kind == "result":
             terminal = event.result
     if terminal is None:
         raise RuntimeError(
-            t("hermes.errors.terminal_result_missing", _task_language(task))
+            t("hermes.errors.terminal_result_missing", _work_language(work))
         )
     return terminal

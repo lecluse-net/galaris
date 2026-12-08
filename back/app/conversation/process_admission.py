@@ -156,7 +156,7 @@ async def _infer_plan(turn: ConversationTurn, proposed: ProcessLaunch) -> Proces
     # about a retry without ever returning its launch plan.
     with reasoning_effort_scope("none"):
         inference = await run_structured(llm=llm, output_type=ProcessLaunchPlan, prompt=prompt,
-            system_prompt=_SYSTEM_PROMPT, task_id=None, agent_id=turn.agent_id, temperature=0.0,
+            system_prompt=_SYSTEM_PROMPT, work_id=None, agent_id=turn.agent_id, temperature=0.0,
             request_limit=2, output_retries=1, count_tokens_before_request=False,
             agent_run_id=turn.round_id, conversation_round_id=turn.round_id,
             purpose=LLMCallPurpose.CONVERSATION_PROCESS_ADMISSION, model_field=model_usages.CONVERSATION)

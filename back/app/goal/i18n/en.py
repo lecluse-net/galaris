@@ -20,14 +20,14 @@ default: dict[str, object] = {
     "goal_referrer": {
         "question_required": "The question for the referrer cannot be empty.",
         "question_too_long": "The question cannot exceed ${maximum} characters.",
-        "goal_task_required": "This action requires an active Task belonging to a Goal.",
+        "goal_work_required": "This action requires an active Work belonging to a Goal.",
         "goal_not_active": "The Goal must be active before asking its referrer.",
         "human_required": "This Goal has no human Messenger referrer.",
         "already_waiting": "This Goal is already waiting for an answer from ${referrer}.",
         "wait_label": "Waiting for ${referrer}",
         "question_title": "Question about Goal “${goal}”",
         "question_sent": (
-            "Question sent to ${referrer}. This Task is now waiting for the answer; reminders "
+            "Question sent to ${referrer}. This work item is now waiting for the answer; reminders "
             "and any Goal pause are handled automatically."
         ),
         "answer_received": (

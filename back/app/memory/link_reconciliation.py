@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.conversation import ConversationRound
 from app.goal import Goal, GoalCycle
 from app.process import ProcessRun
-from app.task import Task
+from app.work import Work
 from app.topic import Topic
 from core.database import get_db
 
@@ -120,7 +120,7 @@ def _managed_metadata(kind: str) -> dict[str, object]:
     }
 
 
-async def _task_scopes(item_id: UUID | None) -> list[_SourceScope]:
+async def _work_scopes(item_id: UUID | None) -> list[_SourceScope]:
     query = (
         select(
             MemorySource.item_id,
@@ -128,17 +128,17 @@ async def _task_scopes(item_id: UUID | None) -> list[_SourceScope]:
             MemorySource.source_kind,
             MemorySource.source_ref,
             Topic.memory_item_id,
-            Task.contact_memory_item_id,
-            Task.topic_id,
-            Task.messenger_connection_id,
-            Task.ai,
+            Work.contact_memory_item_id,
+            Work.topic_id,
+            Work.messenger_connection_id,
+            Work.ai,
         )
         .select_from(MemorySource)
         .join(MemoryItem, MemoryItem.id == MemorySource.item_id)
-        .join(Task, Task.id == MemorySource.task_id)
-        .outerjoin(Topic, Topic.id == Task.topic_id)
+        .join(Work, Work.id == MemorySource.work_id)
+        .outerjoin(Topic, Topic.id == Work.topic_id)
         .where(
-            MemorySource.source_kind.in_(("task", "task_outcome")),
+            MemorySource.source_kind.in_(("work", "work_outcome")),
             MemoryItem.source_managed.is_(False),
         )
         .execution_options(include_historized=True)
@@ -148,7 +148,7 @@ async def _task_scopes(item_id: UUID | None) -> list[_SourceScope]:
             or_(
                 MemorySource.item_id == item_id,
                 Topic.memory_item_id == item_id,
-                Task.contact_memory_item_id == item_id,
+                Work.contact_memory_item_id == item_id,
             )
         )
     rows = (await get_db().execute(query)).all()
@@ -247,7 +247,7 @@ async def _conversation_scopes(item_id: UUID | None) -> list[_SourceScope]:
 
 async def _source_scopes(item_id: UUID | None) -> list[_SourceScope]:
     scopes = [
-        *(await _task_scopes(item_id)),
+        *(await _work_scopes(item_id)),
         *(await _conversation_scopes(item_id)),
     ]
     return list(

@@ -55,16 +55,16 @@ async def test_mcp_sharing_conflict_preserves_content_and_safe_retry(
         owner_agent_id=owner.id, title="Sharing after editing", node_kind="document",
         media_type="text/html", payload=DocumentPayload(text="<p>Original</p>"),
     ))
-    from app.task.models import Task
+    from app.work.models import Work
     from app.connection import facade as connections
     from app.connection.models import Connection
     from app.services.models import Service
-    task = Task(agent_id=owner.id, label="Synthetic sharing", objective="<p>Check conflict recovery.</p>")
-    db.add(task)
+    work = Work(agent_id=owner.id, label="Synthetic sharing", objective="<p>Check conflict recovery.</p>")
+    db.add(work)
     await db.flush()
     connection = await db.scalar(select(Connection).join(Service).where(Connection.agent_id == owner.id, Service.code == "document"))
     await connections.set_connection_function_state(connection.id, f"{node_kind}_share", "enabled")
-    ctx = McpToolContext(agent_id=owner.id, runtime="internal", task_id=task.id)
+    ctx = McpToolContext(agent_id=owner.id, runtime="internal", work_id=work.id)
     previous = json.loads(await mcp.document_sharing(ctx, str(item.id)))
     item = await service.update_item(item.id, DocumentUpdate(
         expected_revision=item.revision, payload=DocumentPayload(text="<p>Updated dossier</p>"),
@@ -111,7 +111,7 @@ async def test_mcp_sharing_conflict_preserves_content_and_safe_retry(
     if not after_commit:
         assert record.lock_version == current_version
         refreshed = json.loads(await mcp.document_sharing(ctx, str(item.id)))
-        # No Task resource projection is needed for this independent sharing call.
+        # No Work resource projection is needed for this independent sharing call.
         retry_ctx = McpToolContext(agent_id=owner.id, runtime="internal")
         await function(retry_ctx, **{**args, "expected_lock_version": refreshed["lock_version"]})
         assert (await effective_access(await service.item_record(item.id), peer.id)).can_read
@@ -127,17 +127,17 @@ async def test_mcp_share_to_current_human_requester_is_explicit_and_read_only(db
     from app.document import mcp
     from app.services.contracts import ToolCallRejectedError
     from app.services import McpToolContext
-    from app.task import Task, TaskStatus
+    from app.work import Work, WorkStatus
 
     owner, peer = document_tool_agents
     human = await user(db)
-    task = Task(label="Return a synthetic report", status=TaskStatus.EXEC, agent_id=owner.id,
+    work = Work(label="Return a synthetic report", status=WorkStatus.EXEC, agent_id=owner.id,
                 requester_user_id=human.id)
-    db.add(task)
+    db.add(work)
     await db.flush()
     item, _ = await service.create_item(DocumentItemCreate(owner_agent_id=owner.id,
         title="Synthetic report", payload=DocumentPayload(text="<p>Report</p>")))
-    ctx = McpToolContext(agent_id=owner.id, runtime="internal", task_id=task.id)
+    ctx = McpToolContext(agent_id=owner.id, runtime="internal", work_id=work.id)
     uri = f"document://{item.id}"
     version = item.lock_version
 
@@ -145,9 +145,9 @@ async def test_mcp_share_to_current_human_requester_is_explicit_and_read_only(db
         await mcp.document_share(ctx, uri, expected_lock_version=version)
     with pytest.raises(ToolCallRejectedError, match="exactly one"):
         await mcp.document_share(ctx, uri, recipient="requester", agent_id=peer.id)
-    with pytest.raises(ToolCallRejectedError, match="current root Task"):
+    with pytest.raises(ToolCallRejectedError, match="current root Work"):
         await mcp.document_share(McpToolContext(agent_id=peer.id, runtime="internal",
-            task_id=task.id), uri, recipient="requester")
+            work_id=work.id), uri, recipient="requester")
     assert not (await effective_access(item, HumanActor(human.id))).can_read
 
     granted = json.loads(await mcp.document_share(
@@ -385,8 +385,8 @@ async def level(item, scope, value, can_write=False, grants=None):
 @pytest.mark.asyncio
 async def test_delegation_checks_recipient_access_without_granting_it(db, agents, memory_storage):
     from app.agent import Agent
-    from app.task import mcp as tasks
-    from app.task.models import Task
+    from app.work import mcp as work_items
+    from app.work.models import Work
     owner, sender = agents
     recipient = Agent(title_id=owner.title_id, code=f"budget-{uuid4().hex}", first_name="Budget", last_name="Peer")
     db.add(recipient)
@@ -399,17 +399,17 @@ async def test_delegation_checks_recipient_access_without_granting_it(db, agents
     objective = f'<p>Prepare the budget in <a href="document://{item.id}">the shared document</a>.</p>'
     for access in ["read", "write"]:
         with pytest.raises(ValueError, match=f"{recipient.id}.*{access}.*document://{item.id}"):
-            await tasks.create_task(sender.id, recipient.id, "Synthetic budget", objective, document_access=access)
-    assert not list((await db.scalars(select(Task).where(Task.agent_id == recipient.id))).all())
+            await work_items.create_work(sender.id, recipient.id, "Synthetic budget", objective, document_access=access)
+    assert not list((await db.scalars(select(Work).where(Work.agent_id == recipient.id))).all())
     grants.append({"kind": "agent", "id": recipient.id, "can_write": False})
     await level(item, scope, "private", grants=grants)
     with pytest.raises(ValueError, match="write"):
-        await tasks.create_task(sender.id, recipient.id, "Synthetic budget", objective, document_access="write")
+        await work_items.create_work(sender.id, recipient.id, "Synthetic budget", objective, document_access="write")
     grants[-1]["can_write"] = True
     await level(item, scope, "private", grants=grants)
-    child_id = await tasks.create_task(sender.id, recipient.id, "Synthetic budget", objective, document_access="write")
+    child_id = await work_items.create_work(sender.id, recipient.id, "Synthetic budget", objective, document_access="write")
     await db.flush()
-    assert (await db.get(Task, child_id)).agent_id == recipient.id
+    assert (await db.get(Work, child_id)).agent_id == recipient.id
 
 
 @pytest.mark.asyncio

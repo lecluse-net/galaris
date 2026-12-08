@@ -56,7 +56,7 @@ _ACTIVE_RUNS: dict[UUID, _ActiveKanbanRun] = {}
 
 
 def _language(request: AgentRunRequest) -> str:
-    value = str(request.task_data.get("language") or "en").strip().lower()
+    value = str(request.work_data.get("language") or "en").strip().lower()
     return value if is_supported(value) else "en"
 
 
@@ -128,7 +128,7 @@ def _card(detail: Mapping[str, Any]) -> dict[str, Any]:
 def _card_id(detail: Mapping[str, Any]) -> str:
     identifier = str(_card(detail).get("id") or "").strip().lower()
     if not identifier:
-        raise RuntimeError("Hermes Kanban returned no task id.")
+        raise RuntimeError("Hermes Kanban returned no work id.")
     return identifier
 
 
@@ -149,13 +149,13 @@ async def cancel_if_active(run_id: UUID) -> bool:
     if active is None:
         return False
     if active.card_id is None:
-        created = await manager.create_kanban_task(
+        created = await manager.create_kanban_work(
             active.agent_code,
             transport=active.transport,
             payload=active.create_payload,
         )
         active.card_id = _card_id(created)
-    await manager.cancel_kanban_task(
+    await manager.cancel_kanban_work(
         active.agent_code,
         active.card_id,
         transport=active.transport,
@@ -168,7 +168,7 @@ async def _cancel_if_active(request: AgentRunRequest) -> None:
     try:
         await cancel_if_active(request.id)
     except Exception:
-        logger.exception("Hermes Kanban cancellation failed for task={}", request.id)
+        logger.exception("Hermes Kanban cancellation failed for work={}", request.id)
 
 
 async def _build_card_body(
@@ -186,7 +186,7 @@ async def _build_card_body(
         elif prompt_shared_context.endswith(f"\n\n{memory_context}"):
             prompt_shared_context = prompt_shared_context[: -(len(memory_context) + 2)]
     prompt_request = replace(request, shared_context=prompt_shared_context)
-    human_prompt = await executor_service.build_task_prompt(
+    human_prompt = await executor_service.build_work_prompt(
         prompt_request,
         extra_context=hermes_context_values(request),
     )
@@ -196,7 +196,7 @@ async def _build_card_body(
     )
 
     correlation = {
-        "task_id": str(request.id),
+        "work_id": str(request.id),
         "run_id": str(request.run_id),
         "driver_code": request.driver_code,
         "execution_strategy": request.execution_strategy,
@@ -206,7 +206,7 @@ async def _build_card_body(
     }
     sections = [
         (
-            "This card is a subordinate execution handle for the Galaris Task identified "
+            "This card is a subordinate execution handle for the Galaris Work identified "
             "below. Galaris remains the source of truth for scheduling and final state."
         ),
         "<galaris-run-context>\n"
@@ -224,12 +224,12 @@ async def _build_card_body(
             )
             + "\n</galaris-conversation-history>"
         )
-    sections.append(f"<galaris-task>\n{human_prompt}\n</galaris-task>")
+    sections.append(f"<galaris-work>\n{human_prompt}\n</galaris-work>")
     return human_prompt, system_prompt, "\n\n".join(sections)
 
 
 def _title(request: AgentRunRequest) -> str:
-    raw = request.label.strip() or request.objective.strip() or f"Task {request.id}"
+    raw = request.label.strip() or request.objective.strip() or f"Work {request.id}"
     compact = " ".join(raw.split())[:220]
     return f"Galaris — {compact}"
 
@@ -356,7 +356,7 @@ async def _provisional_result(
         )
     calls = [
         call
-        for call in await llm_call_service.list_calls(task_id=request.id, limit=500)
+        for call in await llm_call_service.list_calls(work_id=request.id, limit=500)
         if str(getattr(call, "id", "") or "") not in prior_call_ids
     ]
 
@@ -413,7 +413,7 @@ async def _provisional_result(
                 type="tool",
                 tool_name="hermes_kanban",
                 tool_arguments={
-                    "task_id": str(card.get("id") or ""),
+                    "work_id": str(card.get("id") or ""),
                     "status": status,
                     "run_id": card.get("current_run_id"),
                 },
@@ -481,7 +481,7 @@ async def _canonical_session_trace(
             await asyncio.sleep(_TERMINAL_TRACE_RETRY_INTERVAL)
     except Exception:
         logger.exception(
-            "Hermes Kanban terminal trace recovery failed for task={} session={}",
+            "Hermes Kanban terminal trace recovery failed for work={} session={}",
             request.id,
             session_id,
         )
@@ -560,7 +560,7 @@ async def _terminal_result(
                 type="tool",
                 tool_name=lifecycle_tool,
                 tool_arguments={
-                    "task_id": str(card.get("id") or ""),
+                    "work_id": str(card.get("id") or ""),
                     "status": status,
                     "run_id": card.get("current_run_id") or _latest_run(detail).get("id"),
                 },
@@ -569,7 +569,7 @@ async def _terminal_result(
             )
         )
     result.add_message(AIMessage(type="text", content=text, success=success))
-    calls = await llm_call_service.list_calls(task_id=request.id, limit=500)
+    calls = await llm_call_service.list_calls(work_id=request.id, limit=500)
     result.cost = sum(
         float(getattr(call, "cost", 0.0) or 0.0)
         for call in calls
@@ -611,7 +611,7 @@ async def _stream(request: AgentRunRequest) -> AsyncIterator[AgentEvent]:
     else:
         prior_call_ids = {
             str(call.id)
-            for call in await llm_call_service.list_calls(task_id=request.id, limit=500)
+            for call in await llm_call_service.list_calls(work_id=request.id, limit=500)
         }
 
     idempotency_key = str(checkpoint_data.get("idempotency_key") or "").strip()
@@ -647,7 +647,7 @@ async def _stream(request: AgentRunRequest) -> AsyncIterator[AgentEvent]:
     _register_active(request, active)
 
     if not card_id:
-        created = await manager.create_kanban_task(
+        created = await manager.create_kanban_work(
             request.agent.code,
             transport=config.transport,
             payload=create_payload,
@@ -676,7 +676,7 @@ async def _stream(request: AgentRunRequest) -> AsyncIterator[AgentEvent]:
     provisional = ExecutionResult(prompt=human_prompt, system_prompt=system_prompt)
     detail: dict[str, Any]
     while True:
-        detail = await manager.get_kanban_task(
+        detail = await manager.get_kanban_work(
             request.agent.code,
             card_id,
             transport=config.transport,
@@ -767,7 +767,7 @@ async def stream(request: AgentRunRequest) -> AsyncIterator[AgentEvent]:
     if memory_context:
         bind_memory_context(
             agent_id=request.agent_id,
-            task_id=request.id,
+            work_id=request.id,
             context=memory_context,
         )
     try:
@@ -777,7 +777,7 @@ async def stream(request: AgentRunRequest) -> AsyncIterator[AgentEvent]:
         await asyncio.shield(_cancel_if_active(request))
         raise
     finally:
-        clear_memory_context(agent_id=request.agent_id, task_id=request.id)
+        clear_memory_context(agent_id=request.agent_id, work_id=request.id)
         _unregister_active(request)
 
 

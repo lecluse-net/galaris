@@ -1,6 +1,6 @@
 ---
 name: galaris-agent-execution
-description: Architecture d’exécution agentique propre à Galaris — app.agent, app.harness, app.task, goals, drivers, dispatcher, planner, streaming, leases et reprise. À utiliser pour tracer, diagnostiquer ou modifier une tâche, un driver, une politique d’effort, une transition ou un résultat agentique.
+description: Architecture d’exécution agentique propre à Galaris — app.agent, app.harness, app.work, goals, drivers, dispatcher, planner, streaming, leases et reprise. À utiliser pour tracer, diagnostiquer ou modifier un travail, un driver, une politique d’effort, une transition ou un résultat agentique.
 ---
 
 # Maîtriser l’exécution agentique Galaris
@@ -23,33 +23,33 @@ mais vérifier toute règle métier dans le code.
 |---|---|
 | `app.agent` | Contrats, registre, politique, dispatcher, planner, résolution du modèle, façade, streaming et application du résultat |
 | `app.harness` | Harnais interne concret Pydantic AI, historique, toolsets, médias et adaptation de stream |
-| `app.task` | Modèles durables, transitions, leases, tentatives, commandes et scheduler |
+| `app.work` | Modèles durables, transitions, leases, tentatives, commandes et scheduler |
 | `app.goal` | Objectif durable, cycles de jugement et décision de continuation |
 | `bridge.hermes` | Adaptation du runtime Hermès au contrat `AgentDriver` |
 
-`app.agent` ne dépend jamais de `app.task`. Utiliser le port de tâche enregistré par
-`app.task.agent_adapter`. Un driver ne sélectionne pas silencieusement un second modèle et
+`app.agent` ne dépend jamais de `app.work`. Utiliser le port de travail enregistré par
+`app.work.agent_adapter`. Un driver ne sélectionne pas silencieusement un second modèle et
 ne décide pas à nouveau du planner.
 
 ## Tracer un run
 
 Suivre cette séquence sans sauter de couche :
 
-1. La tâche durable est convertie en contrat `AgentTask`.
+1. Le travail durable est converti en contrat `AgentWork`.
 2. Le workflow et le dispatcher choisissent la route autorisée par la politique du driver.
 3. Le planner s’exécute uniquement si la route PLAN est autorisée et retenue.
 4. Le modèle est résolu une fois et incorporé à l’`AgentRunRequest`.
 5. La façade invoque le driver enregistré.
 6. Le driver produit des messages puis un unique résultat terminal.
-7. `app.agent` applique le résultat ; le port `app.task` le persiste et reprend le workflow.
+7. `app.agent` applique le résultat ; le port `app.work` le persiste et reprend le workflow.
 
-Lors d’un diagnostic, relever l’identifiant de tâche, le driver, l’effort, la phase, la
+Lors d’un diagnostic, relever l’identifiant de travail, le driver, l’effort, la phase, la
 tentative, le lease, la décision du dispatcher et l’événement terminal avant de conclure.
 
 ## Préserver le contrat de stream
 
 Les champs éditoriaux du run suivent `docs/fr/dev/editorial-html.md` : l'agent lit et rédige
-du HTML pour les objectifs Task, les descriptions/suivis Goal, sa personnalité/fiche de poste,
+du HTML pour les objectifs Work, les descriptions/suivis Goal, sa personnalité/fiche de poste,
 les contenus Memory et les documents HTML. Les Datasets sont des ressources JSON indépendantes
 `data://`, créées avec `file_create(path="data://", content=..., name=...)`, sans normalisation HTML.
 Le planner utilise cette URI pour les nouveaux inventaires ; seuls les anciens alias documentaires
@@ -65,12 +65,12 @@ Les tests vérifient la sémantique HTML et les profils, sans réintroduire une 
 
 Quand le résultat appelle un contenu rédigé durable à conserver, réviser ou partager, et que
 Memory et les opérations nécessaires sont disponibles, privilégier un document `document://`
-pertinent existant. Une Task ne nécessite pas à elle seule un document ; ne pas en ajouter pour
+pertinent existant. Un travail ne nécessite pas à lui seul un document ; ne pas en ajouter pour
 attester une action ou remplacer une ressource métier. Réutiliser son URI entre
 recherche, rédaction, revue, délégation et conversation ; conserver les sources et liens dans
 le document. Les messages portent la discussion et le renvoi au contenu. Ne pas remplacer ce
 document par un fichier `.md` ou `.html` à cause d'une erreur temporaire. Préserver la politique
-conversation/Task et le partage explicite avant transmission à un collaborateur. Memory et
+conversation/Work et le partage explicite avant transmission à un collaborateur. Memory et
 File Sharing sont des services système obligatoires, comme Galaris et Chat ; les ACL
 des ressources et les restrictions de contexte restent prioritaires.
 Voir `docs/fr/dev/editorial-html.md`, section « Documents comme pivot de l'information ».
@@ -105,21 +105,21 @@ transfert temporaire borné requis par la bibliothèque ou le bridge. Le planner
 une étape de copie locale uniquement pour rendre le fichier consommable. Il planifie
 `file_copy` seulement lorsqu'une copie persistante dans un autre provider fait partie du résultat.
 
-L'inspection agentique ordinaire des Tasks et des rounds passe par `file_list`, `file_search` et
-`file_read` sur `galaris://task/`, `galaris://text/` et `galaris://voice/`. `task_get` reste la vue
-opérationnelle compacte d'une Task (progression, attentes, pause et amendabilité), tandis que
-`file_read` fournit son snapshot complet. `task_update` enregistre les jalons de la tâche
-courante. `task_run` admet du travail en conversation sans `agent_id` et délègue à un
-collègue en cours d'exécution avec `agent_id`. En conversation, `task_resume` choisit sous
+L'inspection agentique ordinaire des travaux et des rounds passe par `file_list`, `file_search` et
+`file_read` sur `galaris://work/`, `galaris://text/` et `galaris://voice/`. `work_get` reste la vue
+opérationnelle compacte d’un travail (progression, attentes, pause et amendabilité), tandis que
+`file_read` fournit son snapshot complet. `work_update` enregistre les jalons du travail
+courant. `work_run` admet du travail en conversation sans `agent_id` et délègue à un
+collègue en cours d'exécution avec `agent_id`. En conversation, `work_resume` choisit sous
 verrou entre lever une pause utilisateur et relancer un échec ou un blocage relançable.
 Son reçu indique `resumed`, `retried` ou `unchanged`. Les attentes automatiques conservent
-leurs conditions de reprise. `task_cancel` applique les contrôles d'arrêt propres au contexte.
-La projection de tâche et ses commandes lisent la portée de la connexion `task`. Les
+leurs conditions de reprise. `work_cancel` applique les contrôles d'arrêt propres au contexte.
+La projection de travail et ses commandes lisent la portée de la connexion `work`. Les
 inspections enrichies des tours et appels lisent la portée de la connexion `service`
 en plus des permissions de fonction sur Chat ou Galaris.
 
-Une Task présentée à un humain ou à un modèle est toujours référencée par son URI canonique
-complète `galaris://task/<uuid>`. L'UUID nu reste réservé aux champs techniques internes, aux clés
+Un travail présenté à un humain ou à un modèle est toujours référencé par son URI canonique
+complète `galaris://work/<uuid>`. L'UUID nu reste réservé aux champs techniques internes, aux clés
 étrangères et aux contrats de persistance. Les sorties copiables, prompts, skills et résultats
 d'outils doivent exposer ou privilégier l'URI complète.
 

@@ -13,8 +13,8 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.messenger import ChoiceRequest, create_choice, register_choice_handler
 from app.messenger.models import Interaction
-from app.task import TaskCreate, collab, task_service
-from app.task.models import Task, TaskStatus
+from app.work import WorkCreate, collab, work_service
+from app.work.models import Work, WorkStatus
 from core.database import get_db
 from core.i18n import default_language, is_supported, render_prompt, t
 
@@ -41,24 +41,24 @@ def _failed_cycle_answers() -> Select[tuple[Interaction]]:
     """Find captured answers still needed after failure, scoped to the current referrer."""
 
     recovery_cycle = aliased(GoalCycle)
-    recovery_task = aliased(Task)
+    recovery_work = aliased(Work)
     recovery_id = Interaction.metadata_[RECOVERY_CYCLE_KEY].as_string()
-    # A successful recovery Task may have been purged since its cycle finished.
+    # A successful recovery Work may have been purged since its cycle finished.
     applied = (
         select(recovery_cycle.id)
-        .outerjoin(recovery_task, recovery_task.id == recovery_cycle.task_id)
+        .outerjoin(recovery_work, recovery_work.id == recovery_cycle.work_id)
         .where(
             recovery_cycle.goal_id == Goal.id,
             cast(recovery_cycle.id, String) == recovery_id,
-            or_(recovery_task.status == TaskStatus.SUCCESS, recovery_cycle.task_id.is_(None)),
+            or_(recovery_work.status == WorkStatus.SUCCESS, recovery_cycle.work_id.is_(None)),
         )
         .correlate(Goal, Interaction)
         .exists()
     )
     return (
         select(Interaction)
-        .join(GoalCycle, cast(GoalCycle.task_id, String) == Interaction.metadata_["task_id"].as_string())
-        .join(Task, Task.id == GoalCycle.task_id)
+        .join(GoalCycle, cast(GoalCycle.work_id, String) == Interaction.metadata_["work_id"].as_string())
+        .join(Work, Work.id == GoalCycle.work_id)
         .where(
             GoalCycle.goal_id == Goal.id,
             Goal.referrer_type == GoalReferrerType.MESSENGER,
@@ -69,9 +69,9 @@ def _failed_cycle_answers() -> Select[tuple[Interaction]]:
             Interaction.user_id == Goal.referrer_user_id,
             Interaction.metadata_["goal_id"].as_string() == cast(Goal.id, String),
             Interaction.resolution["text"].as_string().is_not(None),
-            Task.status == TaskStatus.ERROR,
-            Task.lease_token.is_(None),
-            Task.deleted_at.is_(None),
+            Work.status == WorkStatus.ERROR,
+            Work.lease_token.is_(None),
+            Work.deleted_at.is_(None),
             ~applied,
         )
         .correlate(Goal)
@@ -91,23 +91,23 @@ async def failed_cycle_answers(goal_id: UUID) -> list[Interaction]:
     )).all())
 
 
-def _task_data(task: Task) -> dict[str, Any]:
-    return task.data if isinstance(task.data, dict) else {}
+def _work_data(work: Work) -> dict[str, Any]:
+    return work.data if isinstance(work.data, dict) else {}
 
 
-def _wait_marker(task: Task) -> dict[str, Any] | None:
-    marker = collab.await_marker(task)
+def _wait_marker(work: Work) -> dict[str, Any] | None:
+    marker = collab.await_marker(work)
     if marker is None or marker.get("kind") != REFERRER_WAIT_KIND:
         return None
     return marker
 
 
-def _set_wait_marker(task: Task, marker: dict[str, Any]) -> None:
-    task.data = {**_task_data(task), collab.AWAIT_KEY: marker}
+def _set_wait_marker(work: Work, marker: dict[str, Any]) -> None:
+    work.data = {**_work_data(work), collab.AWAIT_KEY: marker}
 
 
-def _language(task: Task) -> str:
-    raw = str(_task_data(task).get("language") or "").strip().lower()
+def _language(work: Work) -> str:
+    raw = str(_work_data(work).get("language") or "").strip().lower()
     return raw if is_supported(raw) else default_language()
 
 
@@ -142,26 +142,26 @@ async def _send_feedback(goal: Goal, interaction: PendingChoice | Interaction, k
         logger.exception("Could not send Goal feedback for referrer interaction {}", interaction.id)
 
 
-def _outcome_feedback_key(goal: Goal, task: Task) -> str:
+def _outcome_feedback_key(goal: Goal, work: Work) -> str:
     if goal.status == GoalStatus.COMPLETED:
         return "answer_completed"
-    if task.status == TaskStatus.ERROR:
+    if work.status == WorkStatus.ERROR:
         return "answer_cycle_error"
     if goal.status == GoalStatus.PAUSED:
         return "answer_paused"
     return "answer_processed"
 
 
-async def notify_cycle_answer_outcome(goal: Goal, task: Task) -> None:
+async def notify_cycle_answer_outcome(goal: Goal, work: Work) -> None:
     """Report the outcome of a cycle that resumed normally after the answer."""
-    if goal.referrer_type != GoalReferrerType.MESSENGER or task.status != TaskStatus.SUCCESS:
+    if goal.referrer_type != GoalReferrerType.MESSENGER or work.status != WorkStatus.SUCCESS:
         return
     # Fan-in can finish before Messenger closes the interaction, especially
     # when the model completes immediately after receiving the answer.
-    folded_answer = select(Task.id).where(
-        Task.parent_id == task.id,
-        cast(Task.id, String) == Interaction.metadata_["await_task_id"].as_string(),
-        Task.data[collab.FANNED_IN_KEY].as_boolean().is_(True),
+    folded_answer = select(Work.id).where(
+        Work.parent_id == work.id,
+        cast(Work.id, String) == Interaction.metadata_["await_work_id"].as_string(),
+        Work.data[collab.FANNED_IN_KEY].as_boolean().is_(True),
     ).correlate(Interaction).exists()
     records = (await get_db().scalars(select(Interaction).where(
         Interaction.kind == REFERRER_INTERACTION_KIND,
@@ -173,7 +173,7 @@ async def notify_cycle_answer_outcome(goal: Goal, task: Task) -> None:
         folded_answer,
     ))).all()
     for record in records:
-        await _send_feedback(goal, record, _outcome_feedback_key(goal, task))
+        await _send_feedback(goal, record, _outcome_feedback_key(goal, work))
 
 
 async def process_recovered_cycle_feedback() -> bool:
@@ -182,10 +182,10 @@ async def process_recovered_cycle_feedback() -> bool:
     cycle_id = Interaction.metadata_[RECOVERY_CYCLE_KEY].as_string()
     attempted_id = Interaction.metadata_[_RECOVERY_FEEDBACK_ATTEMPT_KEY].as_string()
     row = (await db.execute(
-        select(Interaction, Goal, GoalCycle, Task)
+        select(Interaction, Goal, GoalCycle, Work)
         .join(GoalCycle, cast(GoalCycle.id, String) == cycle_id)
         .join(Goal, Goal.id == GoalCycle.goal_id)
-        .join(Task, Task.id == GoalCycle.task_id)
+        .join(Work, Work.id == GoalCycle.work_id)
         .where(
             Interaction.kind == REFERRER_INTERACTION_KIND,
             Interaction.status == "RESOLVED",
@@ -204,13 +204,13 @@ async def process_recovered_cycle_feedback() -> bool:
     )).one_or_none()
     if row is None:
         return False
-    interaction, goal, cycle, task = row
+    interaction, goal, cycle, work = row
     interaction.metadata_ = {
         **interaction.metadata_, _RECOVERY_FEEDBACK_ATTEMPT_KEY: str(cycle.id),
     }
     # A transport without an idempotency key cannot safely replay an uncertain send.
     await db.commit()
-    await _send_feedback(goal, interaction, _outcome_feedback_key(goal, task))
+    await _send_feedback(goal, interaction, _outcome_feedback_key(goal, work))
     return True
 
 
@@ -233,32 +233,32 @@ def _integer(value: Any, default: int = 0) -> int:
         return default
 
 
-async def _goal_waits(goal_id: UUID) -> list[Task]:
+async def _goal_waits(goal_id: UUID) -> list[Work]:
     query = (
-        select(Task)
+        select(Work)
         .where(
-            Task.goal_id == goal_id,
-            Task.parent_id.is_not(None),
+            Work.goal_id == goal_id,
+            Work.parent_id.is_not(None),
         )
-        .order_by(Task.created_at.desc())
+        .order_by(Work.created_at.desc())
         .limit(50)
     )
-    rows = list((await get_db().scalars(Task.histo_filter(query))).all())
+    rows = list((await get_db().scalars(Work.histo_filter(query))).all())
     return [
-        task
-        for task in rows
-        if _wait_marker(task) is not None
-        and not bool(_task_data(task).get(collab.FANNED_IN_KEY))
+        work
+        for work in rows
+        if _wait_marker(work) is not None
+        and not bool(_work_data(work).get(collab.FANNED_IN_KEY))
     ]
 
 
-async def _current_goal_wait(goal_id: UUID) -> Task | None:
+async def _current_goal_wait(goal_id: UUID) -> Work | None:
     waits = await _goal_waits(goal_id)
     return waits[0] if waits else None
 
 
 async def _interaction_for_wait(
-    wait: Task, marker: dict[str, Any]
+    wait: Work, marker: dict[str, Any]
 ) -> Interaction | None:
     raw_id = marker.get("interaction_id")
     if raw_id:
@@ -283,7 +283,7 @@ async def _interaction_for_wait(
         (
             record
             for record in records
-            if str((record.metadata_ or {}).get("await_task_id") or "") == str(wait.id)
+            if str((record.metadata_ or {}).get("await_work_id") or "") == str(wait.id)
         ),
         None,
     )
@@ -305,12 +305,12 @@ def register_referrer_interaction_handler() -> None:
 
 async def ask_human_referrer(
     *,
-    task_id: UUID,
+    work_id: UUID,
     agent_id: int,
     question: str,
     language: str,
 ) -> str:
-    """Send one correlated question and create an awaited child below the current Goal Task."""
+    """Send one correlated question and create an awaited child below the current Goal Work."""
 
     clean_question = question.strip()
     if not clean_question:
@@ -320,17 +320,17 @@ async def ask_human_referrer(
             _message(language, "question_too_long", maximum=_MAX_QUESTION_CHARS)
         )
 
-    parent = await task_service.get_by_id(task_id)
+    parent = await work_service.get_by_id(work_id)
     if parent is None or parent.goal_id is None:
-        raise ValueError(_message(language, "goal_task_required"))
-    if parent.agent_id != agent_id or parent.status in (TaskStatus.SUCCESS, TaskStatus.ERROR):
-        raise ValueError(_message(language, "goal_task_required"))
+        raise ValueError(_message(language, "goal_work_required"))
+    if parent.agent_id != agent_id or parent.status in (WorkStatus.SUCCESS, WorkStatus.ERROR):
+        raise ValueError(_message(language, "goal_work_required"))
 
     from . import goal_service
 
     goal = await goal_service.get_by_id(parent.goal_id)
     if goal is None or goal.agent_id != agent_id:
-        raise ValueError(_message(language, "goal_task_required"))
+        raise ValueError(_message(language, "goal_work_required"))
     if goal.status != GoalStatus.ACTIVE:
         raise ValueError(_message(language, "goal_not_active"))
     if (
@@ -342,7 +342,7 @@ async def ask_human_referrer(
 
     existing = next(
         (wait for wait in await _goal_waits(goal.id)
-         if not task_service.has_terminal_outcome(wait)),
+         if not work_service.has_terminal_outcome(wait)),
         None,
     )
     if existing is not None:
@@ -375,15 +375,15 @@ async def ask_human_referrer(
         ).isoformat(),
         "asked_at": now.isoformat(),
     }
-    wait = await task_service.create(
-        TaskCreate(
+    wait = await work_service.create(
+        WorkCreate(
             label=_message(language, "wait_label", referrer=peer_display),
             objective=clean_question,
             agent_id=agent_id,
             goal_id=goal.id,
             parent_id=parent.id,
-            source_task_id=parent.id,
-            status=TaskStatus.DISPATCH,
+            source_work_id=parent.id,
+            status=WorkStatus.DISPATCH,
             paused=True,
             ai=False,
             messenger_connection_id=goal.referrer_connection_id,
@@ -391,7 +391,7 @@ async def ask_human_referrer(
             message_group_id=str(room.id),
             data={
                 "language": language,
-                "pause_reasons": [task_service.PAUSE_AWAIT],
+                "pause_reasons": [work_service.PAUSE_AWAIT],
                 collab.AWAIT_KEY: marker,
             },
         )
@@ -411,19 +411,19 @@ async def ask_human_referrer(
                 free_text=True,
                 metadata={
                     "goal_id": str(goal.id),
-                    "task_id": str(parent.id),
-                    "await_task_id": str(wait.id),
+                    "work_id": str(parent.id),
+                    "await_work_id": str(wait.id),
                 },
                 timeout_seconds=_INTERACTION_TIMEOUT_SECONDS,
                 language=language,
             ),
         )
     except Exception:
-        await task_service.delete(wait.id)
+        await work_service.delete(wait.id)
         raise
 
-    fresh_wait = await task_service.get_by_id(wait.id)
-    if fresh_wait is not None and fresh_wait.status not in (TaskStatus.SUCCESS, TaskStatus.ERROR):
+    fresh_wait = await work_service.get_by_id(wait.id)
+    if fresh_wait is not None and fresh_wait.status not in (WorkStatus.SUCCESS, WorkStatus.ERROR):
         fresh_marker = _wait_marker(fresh_wait) or marker
         fresh_marker = {
             **fresh_marker,
@@ -431,10 +431,10 @@ async def ask_human_referrer(
             "interaction_reference": interaction.reference,
         }
         _set_wait_marker(fresh_wait, fresh_marker)
-        await task_service.save(fresh_wait)
+        await work_service.save(fresh_wait)
 
     logger.info(
-        "Goal {} is waiting for human referrer {} (Task {}, await {})",
+        "Goal {} is waiting for human referrer {} (Work {}, await {})",
         goal.id,
         goal.referrer_user_id,
         parent.id,
@@ -446,10 +446,10 @@ async def ask_human_referrer(
 async def _handle_referrer_answer(
     interaction: "PendingChoice", resolution: "ChoiceResolution"
 ) -> None:
-    """Inject the human answer into the waiting Task and resume its Goal safely."""
+    """Inject the human answer into the waiting Work and resume its Goal safely."""
 
     answer = (resolution.text or "").strip()
-    raw_wait_id = str(interaction.metadata.get("await_task_id") or "")
+    raw_wait_id = str(interaction.metadata.get("await_work_id") or "")
     if not answer or not raw_wait_id:
         logger.warning("Goal referrer interaction {} has no usable answer", interaction.id)
         return
@@ -459,14 +459,14 @@ async def _handle_referrer_answer(
         logger.warning("Goal referrer interaction {} has an invalid await id", interaction.id)
         return
 
-    wait = await task_service.get_by_id(wait_id)
+    wait = await work_service.get_by_id(wait_id)
     marker = _wait_marker(wait) if wait is not None else None
     if wait is None or marker is None:
         logger.warning("Goal referrer await {} is unavailable", wait_id)
         return
 
     goal_id = wait.goal_id
-    parent = await task_service.get_by_id(wait.parent_id) if wait.parent_id else None
+    parent = await work_service.get_by_id(wait.parent_id) if wait.parent_id else None
     goal: Goal | None = None
     auto_resumed = False
     if goal_id is not None:
@@ -483,8 +483,8 @@ async def _handle_referrer_answer(
             goal.pause_reason = None
             goal.last_error = None
             await goal_calendar.sync_plan(goal)
-            if parent is not None and not task_service.has_terminal_outcome(parent):
-                task_service.release(parent, task_service.PAUSE_USER)
+            if parent is not None and not work_service.has_terminal_outcome(parent):
+                work_service.release(parent, work_service.PAUSE_USER)
             auto_resumed = True
 
     _set_wait_marker(
@@ -495,9 +495,9 @@ async def _handle_referrer_answer(
             "next_action_at": None,
         },
     )
-    await task_service.save(wait)
-    if auto_resumed and parent is not None and not task_service.has_terminal_outcome(parent):
-        await task_service.save(parent)
+    await work_service.save(wait)
+    if auto_resumed and parent is not None and not work_service.has_terminal_outcome(parent):
+        await work_service.save(parent)
 
     resolved = await collab.resolve_external_await(wait.id, answer)
     if goal_id is not None:
@@ -511,7 +511,7 @@ async def _handle_referrer_answer(
 
 async def _pause_for_no_response(
     goal: Goal,
-    wait: Task,
+    wait: Work,
     marker: dict[str, Any],
     now: datetime,
 ) -> None:
@@ -528,13 +528,13 @@ async def _pause_for_no_response(
     goal.pause_reason = REFERRER_NO_RESPONSE_PAUSE_REASON
     goal.next_cycle_at = None
     await goal_calendar.sync_plan(goal, now=now)
-    parent = await task_service.get_by_id(wait.parent_id) if wait.parent_id else None
+    parent = await work_service.get_by_id(wait.parent_id) if wait.parent_id else None
     if parent is not None:
-        task_service.suspend(parent, task_service.PAUSE_USER)
+        work_service.suspend(parent, work_service.PAUSE_USER)
 
-    await task_service.save(wait)
+    await work_service.save(wait)
     if parent is not None:
-        await task_service.save(parent)
+        await work_service.save(parent)
     from . import goal_service
 
     await goal_service.emit_updated(goal.id)
@@ -554,15 +554,15 @@ async def process_due_referrer_wait(now: datetime | None = None) -> bool:
         return False
     register_referrer_interaction_handler()
     current = now or datetime.now(timezone.utc)
-    wait_kind = Task.data[collab.AWAIT_KEY]["kind"].as_string()
-    next_action_at = Task.data[collab.AWAIT_KEY]["next_action_at"].as_string()
+    wait_kind = Work.data[collab.AWAIT_KEY]["kind"].as_string()
+    next_action_at = Work.data[collab.AWAIT_KEY]["next_action_at"].as_string()
     query = (
-        select(Task.id, Task.goal_id, next_action_at)
-        .join(Goal, Goal.id == Task.goal_id)
+        select(Work.id, Work.goal_id, next_action_at)
+        .join(Goal, Goal.id == Work.goal_id)
         .where(
-            Task.paused.is_(True),
-            Task.deleted_at.is_(None),
-            Task.parent_id.is_not(None),
+            Work.paused.is_(True),
+            Work.deleted_at.is_(None),
+            Work.parent_id.is_not(None),
             Goal.deleted_at.is_(None),
             wait_kind == REFERRER_WAIT_KIND,
             next_action_at.is_not(None),
@@ -585,8 +585,8 @@ async def process_due_referrer_wait(now: datetime | None = None) -> bool:
             await get_db().rollback()
             continue
         wait = await get_db().scalar(
-            select(Task).where(Task.id == wait_id, Task.goal_id == goal.id, Task.paused.is_(True),
-                Task.deleted_at.is_(None)).with_for_update(skip_locked=True)
+            select(Work).where(Work.id == wait_id, Work.goal_id == goal.id, Work.paused.is_(True),
+                Work.deleted_at.is_(None)).with_for_update(skip_locked=True)
             .execution_options(populate_existing=True)
         )
         marker = _wait_marker(wait) if wait is not None else None
@@ -605,15 +605,15 @@ async def process_due_referrer_wait(now: datetime | None = None) -> bool:
                 ),
             }
             _set_wait_marker(wait, marker)
-            await task_service.save(wait)
+            await work_service.save(wait)
             return True
 
         if not settings_service.is_goal_processing_allowed(goal, now=current):
             await get_db().rollback()
             continue
 
-        parent = await task_service.get_by_id(wait.parent_id) if wait.parent_id else None
-        parent_can_resume = parent is not None and not task_service.has_terminal_outcome(parent)
+        parent = await work_service.get_by_id(wait.parent_id) if wait.parent_id else None
+        parent_can_resume = parent is not None and not work_service.has_terminal_outcome(parent)
         reminders_sent = _integer(marker.get("reminders_sent"))
         if reminders_sent >= goal.referrer_max_reminders:
             if parent_can_resume:
@@ -621,7 +621,7 @@ async def process_due_referrer_wait(now: datetime | None = None) -> bool:
             else:
                 # A reminder for a finished cycle must not pause subsequent cycles.
                 _set_wait_marker(wait, {**marker, "next_action_at": None})
-                await task_service.save(wait)
+                await work_service.save(wait)
             return True
 
         interaction = await _interaction_for_wait(wait, marker)
@@ -633,7 +633,7 @@ async def process_due_referrer_wait(now: datetime | None = None) -> bool:
                 ).isoformat(),
             }
             _set_wait_marker(wait, marker)
-            await task_service.save(wait)
+            await work_service.save(wait)
             return True
 
         if interaction is None or interaction.status != "PENDING":
@@ -648,7 +648,7 @@ async def process_due_referrer_wait(now: datetime | None = None) -> bool:
                 goal.next_cycle_at = None
                 goal.last_error = _message(_language(wait), "interaction_unavailable")
                 await goal_calendar.sync_plan(goal, now=current)
-            await task_service.save(wait)
+            await work_service.save(wait)
             from . import goal_service
 
             await goal_service.emit_updated(goal.id)
@@ -686,7 +686,7 @@ async def process_due_referrer_wait(now: datetime | None = None) -> bool:
                 "send_failures": _integer(marker.get("send_failures")) + 1,
             }
             _set_wait_marker(wait, marker)
-            await task_service.save(wait)
+            await work_service.save(wait)
             logger.exception("Goal {} referrer reminder failed: {}", goal.id, exc)
             return True
 
@@ -700,7 +700,7 @@ async def process_due_referrer_wait(now: datetime | None = None) -> bool:
             "send_failures": 0,
         }
         _set_wait_marker(wait, marker)
-        await task_service.save(wait)
+        await work_service.save(wait)
         logger.info(
             "Goal {} sent human-referrer reminder {}/{}",
             goal.id,
@@ -720,13 +720,13 @@ async def resume_wait_for_goal(goal: Goal) -> bool:
     marker = _wait_marker(wait)
     if marker is None:
         return False
-    parent = await task_service.get_by_id(wait.parent_id) if wait.parent_id else None
+    parent = await work_service.get_by_id(wait.parent_id) if wait.parent_id else None
     if parent is not None:
-        task_service.release(parent, task_service.PAUSE_USER)
+        work_service.release(parent, work_service.PAUSE_USER)
 
-    if wait.status in (TaskStatus.SUCCESS, TaskStatus.ERROR):
+    if wait.status in (WorkStatus.SUCCESS, WorkStatus.ERROR):
         if parent is not None:
-            await task_service.save(parent)
+            await work_service.save(parent)
             await collab.maybe_fan_in(parent.id)
         return True
 
@@ -739,9 +739,9 @@ async def resume_wait_for_goal(goal: Goal) -> bool:
             "next_action_at": datetime.now(timezone.utc).isoformat(),
         }
         _set_wait_marker(wait, marker)
-        await task_service.save(wait)
+        await work_service.save(wait)
         if parent is not None:
-            await task_service.save(parent)
+            await work_service.save(parent)
         return True
 
     if bool(marker.get("exhausted")):
@@ -755,9 +755,9 @@ async def resume_wait_for_goal(goal: Goal) -> bool:
                 "resumed_without_answer_at": datetime.now(timezone.utc).isoformat(),
             },
         )
-        await task_service.save(wait)
+        await work_service.save(wait)
         if parent is not None:
-            await task_service.save(parent)
+            await work_service.save(parent)
         return await collab.resolve_external_await(
             wait.id,
             _message(
@@ -778,7 +778,7 @@ async def resume_wait_for_goal(goal: Goal) -> bool:
             ).isoformat(),
         }
         _set_wait_marker(wait, marker)
-        await task_service.save(wait)
+        await work_service.save(wait)
     if parent is not None:
-        await task_service.save(parent)
+        await work_service.save(parent)
     return True

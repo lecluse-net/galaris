@@ -50,7 +50,7 @@ async def test_large_document_classification_reads_indexed_text_without_parsing_
     from app.document import document_service
 
     item = await document_service.create_document(owner_agent_id=agents[0].id,
-        title="Synthetic long garden notes", content="<p>" + "Garden observations. " * 5000 + "</p>", task_id=None)
+        title="Synthetic long garden notes", content="<p>" + "Garden observations. " * 5000 + "</p>", work_id=None)
     await revision_clock.settle()
     inference = AsyncMock(return_value=(TopicClassification(action="create", title="Gardening"), 0.01))
     monkeypatch.setattr(classification, "classify", inference)

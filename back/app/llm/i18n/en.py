@@ -54,7 +54,11 @@ default: dict[str, object] = {
             "subscription_confirmation_required": "Explicit confirmation of personal ChatGPT subscription use is required before using or connecting this provider",
             "subscription_owner_required": "Select the Galaris user who owns the ChatGPT subscription before enabling or connecting this provider",
             "subscription_owner_invalid": "The ChatGPT subscription owner must be an active Galaris user",
+            "subscription_owner_already_configured": "This owner already has a ChatGPT connection",
+            "subscription_assignment_only": "Save the owner change separately from the account settings",
             "subscription_owner_unsupported": "A subscription owner can only be set for the ChatGPT provider",
+            "subscription_connection_missing": "Connect your ChatGPT account in My profile to use a ChatGPT model",
+            "subscription_connection_inactive": "Your personal ChatGPT connection is disabled",
             "subscription_user_mismatch": "This ChatGPT subscription is reserved for its Galaris owner. Use an OpenAI API provider for other users",
             "subscription_messenger_unlinked": "This Messenger identity is not linked to the ChatGPT subscription owner in My profile",
             "subscription_mail_background": "Automatic mail processing requires a model outside the ChatGPT subscription. Configure the same usage in the applicable fallback profile with an active API provider.",
@@ -70,7 +74,7 @@ default: dict[str, object] = {
             "install_failed": "Could not install the model: ${error}",
             "delete_failed": "Could not delete the model: ${error}",
             "call_not_found": "LLM call not found",
-            "call_stop_unavailable": "This call has no stop command. Use the controls of its associated task or process.",
+            "call_stop_unavailable": "This call has no stop command. Use the controls of its associated work or process.",
             "inference_call_protected": "This call is running or its trace is still in use.",
             "invalid_llm_token": "Invalid or missing LLM token",
             "code_in_use": "LLM code '${code}' is already in use",
@@ -81,14 +85,14 @@ default: dict[str, object] = {
             "invalid_proxy_model": (
                 "The model must be a Galaris identifier in the form 'llm-<id>'"
             ),
-            "task_not_found": "Task ${task_id} not found",
+            "work_not_found": "Work ${work_id} not found",
             "runtime_run_context_required": "This harness must provide its run context for LLM requests.",
             "runtime_run_context_invalid": "The harness run context is invalid, expired, or inconsistent.",
-            "managed_runtime_task_required": (
-                "A managed runtime LLM call must be attached to a Galaris Task"
+            "managed_runtime_work_required": (
+                "A managed runtime LLM call must be attached to a Galaris Work"
             ),
-            "task_wrong_runtime_agent": (
-                "Task ${task_id} is not assigned to runtime agent ${agent_id}"
+            "work_wrong_runtime_agent": (
+                "Work ${work_id} is not assigned to runtime agent ${agent_id}"
             ),
             "provider_connection_error": "Provider connection error: ${error}",
             "profile_not_found": "Profile ${profile_id} not found",

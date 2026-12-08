@@ -1,6 +1,6 @@
 """Unit tests for pure planner orchestration without a database or live LLM.
 
-The suite mocks task persistence, LLM planning, and scheduler wake-up to verify materialization,
+The suite mocks work persistence, LLM planning, and scheduler wake-up to verify materialization,
 sequential execution, finalization, aggregation, failure handling, and parent resumption.
 """
 
@@ -16,10 +16,10 @@ from pydantic import ValidationError
 from datetime import datetime, timedelta, timezone
 
 from app.agent import planner_service
-from app.task import task_service
-from app.task import runner as task_runner
-from app.task import TaskMessage
-from app.task.models import Task, TaskStatus
+from app.work import work_service
+from app.work import runner as work_runner
+from app.work import WorkMessage
+from app.work.models import Work, WorkStatus
 from app.agent.planner_service import (
     Plan,
     PlanBrief,
@@ -29,16 +29,16 @@ from app.agent.planner_service import (
 )
 from app.agent.contracts import AgentRunContext, ExecutionResult, WorkingResource, WorkingSet
 from app.services.catalog import catalog_entry_from_definition, catalog_from_entries
-from app.task.schemas import TaskCreate
+from app.work.schemas import WorkCreate
 from core.params import Params
 
 
-def _task(**kw: Any) -> Task:
+def _work(**kw: Any) -> Work:
     defaults = dict(
         id=uuid4(),
-        label="Task",
+        label="Work",
         objective="Objective",
-        status=TaskStatus.PLAN,
+        status=WorkStatus.PLAN,
         plan=None,
         data=None,
         cost=0.0,
@@ -48,11 +48,11 @@ def _task(**kw: Any) -> Task:
         execution_result=None,
     )
     defaults.update(kw)
-    return Task(**defaults)
+    return Work(**defaults)
 
 
-def _message(message_id: str, text: str, sender_id: str = "alice") -> TaskMessage:
-    return TaskMessage(
+def _message(message_id: str, text: str, sender_id: str = "alice") -> WorkMessage:
+    return WorkMessage(
         external_message_id=message_id,
         text=text,
         sender_external_id=sender_id,
@@ -73,7 +73,7 @@ def test_plan_rejects_tree_above_configured_leaf_budget(
 ) -> None:
     monkeypatch.setattr(
         planner_service.runtime_settings,
-        "TASK_PLAN_MAX_LEAVES",
+        "WORK_PLAN_MAX_LEAVES",
         2,
     )
 
@@ -87,8 +87,8 @@ def test_plan_rejects_tree_above_configured_leaf_budget(
 
 
 def test_plan_accepts_parents_beyond_former_node_limit(monkeypatch) -> None:
-    monkeypatch.setattr(planner_service.runtime_settings, "TASK_PLAN_MAX_DEPTH", 3)
-    monkeypatch.setattr(planner_service.runtime_settings, "TASK_PLAN_MAX_LEAVES", 12)
+    monkeypatch.setattr(planner_service.runtime_settings, "WORK_PLAN_MAX_DEPTH", 3)
+    monkeypatch.setattr(planner_service.runtime_settings, "WORK_PLAN_MAX_LEAVES", 12)
     steps = [
         PlanStep(label=f"Group {index}", objective="Execute", steps=[
             PlanStep(label="Subgroup", objective="Execute", steps=[
@@ -193,7 +193,7 @@ def test_unadvertised_plan_policies_still_reject_unsupported_effects(
 
 
 def test_plan_cannot_narrow_file_delivery_objective_to_file_read() -> None:
-    task = _task(
+    work = _work(
         objective=(
             "Générer une page HTML puis livrer le fichier final dans la conversation."
         ),
@@ -216,12 +216,12 @@ def test_plan_cannot_narrow_file_delivery_objective_to_file_read() -> None:
 
     with pytest.raises(ValueError, match="file-production"):
         planner_service._validate_plan_result_contract(  # pyright: ignore[reportPrivateUsage]
-            task, plan
+            work, plan
         )
 
 
 def test_plan_cannot_replace_file_generation_with_delivery_only() -> None:
-    task = _task(
+    work = _work(
         objective=(
             "Générer une page HTML puis livrer le fichier final dans la conversation."
         ),
@@ -240,12 +240,12 @@ def test_plan_cannot_replace_file_generation_with_delivery_only() -> None:
 
     with pytest.raises(ValueError, match="file-production"):
         planner_service._validate_plan_result_contract(  # pyright: ignore[reportPrivateUsage]
-            task, plan
+            work, plan
         )
 
 
 def test_conversation_controller_removes_model_side_file_delivery_requirement() -> None:
-    task = _task(
+    work = _work(
         objective="Générer une page HTML et la joindre dans la conversation.",
         message_platform="internal",
         message_group_id="room-1",
@@ -262,10 +262,10 @@ def test_conversation_controller_removes_model_side_file_delivery_requirement() 
     )
 
     planner_service._validate_plan_result_contract(  # pyright: ignore[reportPrivateUsage]
-        task, plan
+        work, plan
     )
     contract = planner_service._derived_result_contract(  # pyright: ignore[reportPrivateUsage]
-        task
+        work
     )
     assert contract["requires_file"] is True
     assert contract["requires_delivery"] is False
@@ -293,7 +293,7 @@ async def test_planner_prompt_uses_the_configured_runtime_value(
     resolver = AsyncMock(return_value=configured)
     monkeypatch.setattr(planner_service.params_service, "get_or_default", resolver)
 
-    prompt = await planner_service.planner_system_prompt(_task(objective="Build it"))
+    prompt = await planner_service.planner_system_prompt(_work(objective="Build it"))
 
     assert prompt.startswith(configured)
     assert "Hard size limits" in prompt
@@ -306,7 +306,7 @@ async def test_planner_prompt_uses_the_configured_runtime_value(
 
 
 def test_plan_prompt_includes_compact_history_without_code_blocks():
-    task = _task(
+    work = _work(
         objective="OK",
         data={"id": "current", "text": "OK", "sender.display_name": "Alice"},
         messages=[
@@ -316,7 +316,7 @@ def test_plan_prompt_includes_compact_history_without_code_blocks():
         message_platform="talk",
     )
 
-    prompt = planner_service._make_plan_prompt(task)
+    prompt = planner_service._make_plan_prompt(work)
 
     assert "<conversation_context>" in prompt
     assert "Do you want me to update the spec?" in prompt
@@ -326,26 +326,26 @@ def test_plan_prompt_includes_compact_history_without_code_blocks():
 
 
 def test_plan_prompt_uses_canonical_history_override_once() -> None:
-    task = _task(
+    work = _work(
         objective="[Nicolas] Build the Eiffel Tower",
         data={
             "message_id": "current",
             "text": "Build the Eiffel Tower",
             "sender.display_name": "Nicolas",
         },
-        messages=[_message("current", "stale task-local history")],
+        messages=[_message("current", "stale work-local history")],
         message_platform="talk",
     )
 
     prompt = planner_service._make_plan_prompt(
-        task,
+        work,
         conversation_history=(
             _message("older", "It must be an interactive 3D HTML scene"),
         ),
     )
 
     assert "It must be an interactive 3D HTML scene" in prompt
-    assert "stale task-local history" not in prompt
+    assert "stale work-local history" not in prompt
     assert prompt.count("Build the Eiffel Tower") == 2  # Objective plus current message.
 
 
@@ -355,20 +355,20 @@ async def test_build_plan_passes_canonical_history_to_prompt(
 ) -> None:
     from app.agent import facade
 
-    task = _task(
+    work = _work(
         objective="[Nicolas] Build the Eiffel Tower",
         data={
             "message_id": "current",
             "text": "Build the Eiffel Tower",
             "sender.display_name": "Nicolas",
         },
-        messages=[_message("current", "task-local current message")],
+        messages=[_message("current", "work-local current message")],
         message_platform="talk",
         agent=SimpleNamespace(),
     )
     monkeypatch.setattr(
         facade,
-        "build_task_context",
+        "build_work_context",
         AsyncMock(
             return_value=AgentRunContext(
                 conversation_history=(
@@ -403,11 +403,11 @@ async def test_build_plan_passes_canonical_history_to_prompt(
     )
     monkeypatch.setattr(planner_service, "run_structured", structured)
 
-    await planner_service._build_plan(task)  # pyright: ignore[reportPrivateUsage]
+    await planner_service._build_plan(work)  # pyright: ignore[reportPrivateUsage]
 
     prompt = structured.await_args.kwargs["prompt"]
     assert "Continue the interactive 3D HTML scene" in prompt
-    assert "task-local current message" not in prompt
+    assert "work-local current message" not in prompt
 
 
 @pytest.mark.asyncio
@@ -431,7 +431,7 @@ async def test_tool_catalog_keeps_every_authorized_tool(
     )
 
     catalog = await planner_service._tool_catalog_block(  # pyright: ignore[reportPrivateUsage]
-        _task()
+        _work()
     )
 
     rendered_names = {
@@ -463,7 +463,7 @@ async def test_tool_catalog_failure_does_not_run_planner_blind(
 
     with pytest.raises(RuntimeError, match="catalog unavailable"):
         await planner_service._tool_catalog_block(  # pyright: ignore[reportPrivateUsage]
-            _task()
+            _work()
         )
 
 
@@ -523,34 +523,34 @@ def test_plan_tool_names_are_validated_against_catalog_snapshot() -> None:
 def mocks(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"created": []}
 
-    async def _create(task_create: TaskCreate) -> Task:
-        child = _task(
+    async def _create(work_create: WorkCreate) -> Work:
+        child = _work(
             id=uuid4(),
-            label=task_create.label,
-            objective=task_create.objective,
-            status=task_create.status,
-            paused=task_create.paused,
-            parent_id=task_create.parent_id,
-            data=task_create.data,
-            messages=task_create.messages,
-            plan=task_create.plan,
-            agent_id=task_create.agent_id,
-            effort=task_create.effort,
+            label=work_create.label,
+            objective=work_create.objective,
+            status=work_create.status,
+            paused=work_create.paused,
+            parent_id=work_create.parent_id,
+            data=work_create.data,
+            messages=work_create.messages,
+            plan=work_create.plan,
+            agent_id=work_create.agent_id,
+            effort=work_create.effort,
             cost=0.0,
         )
-        state["created"].append((task_create, child))
+        state["created"].append((work_create, child))
         return child
 
     state["update"] = AsyncMock()
     state["get_children"] = AsyncMock(return_value=[])
     state["get_by_id"] = AsyncMock(return_value=None)
-    monkeypatch.setattr(task_service, "create", _create)
-    monkeypatch.setattr(task_service, "update", state["update"])
-    monkeypatch.setattr(task_service, "get_children", state["get_children"])
-    monkeypatch.setattr(task_service, "get_by_id", state["get_by_id"])
-    monkeypatch.setattr(task_runner, "go_next", MagicMock())
+    monkeypatch.setattr(work_service, "create", _create)
+    monkeypatch.setattr(work_service, "update", state["update"])
+    monkeypatch.setattr(work_service, "get_children", state["get_children"])
+    monkeypatch.setattr(work_service, "get_by_id", state["get_by_id"])
+    monkeypatch.setattr(work_runner, "go_next", MagicMock())
     monkeypatch.setattr(
-        planner_service.task_port,
+        planner_service.work_port,
         "get_working_set",
         AsyncMock(return_value=WorkingSet()),
     )
@@ -561,7 +561,7 @@ def mocks(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_decomposition_transport_failure_is_left_to_scheduler_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    parent = _task(objective="Build a durable deliverable", plan=None)
+    parent = _work(objective="Build a durable deliverable", plan=None)
     save = AsyncMock()
     legacy_failure = AsyncMock()
     resume = AsyncMock()
@@ -575,13 +575,13 @@ async def test_decomposition_transport_failure_is_left_to_scheduler_retry(
             )
         ),
     )
-    monkeypatch.setattr(task_service, "save", save)
+    monkeypatch.setattr(work_service, "save", save)
     monkeypatch.setattr(planner_service, "_notify_legacy_failure", legacy_failure)
     monkeypatch.setattr(planner_service, "resume_parent", resume)
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.ERROR
+    assert parent.status == WorkStatus.ERROR
     assert parent.get_execution_result() is None
     assert "incomplete chunked read" in (parent.feedback or "")
     save.assert_awaited_once_with(parent)
@@ -591,7 +591,7 @@ async def test_decomposition_transport_failure_is_left_to_scheduler_retry(
 
 @pytest.mark.asyncio
 async def test_start_plan_creates_all_children_and_activates_first(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    parent = _task(objective="Do X", plan=None)
+    parent = _work(objective="Do X", plan=None)
     plan = Plan(steps=[PlanStep(objective="o1", label="l1"), PlanStep(objective="o2", label="l2")])
     monkeypatch.setattr(planner_service, "_build_plan", AsyncMock(return_value=(plan, 0.02, "dump")))
     notify_step = AsyncMock()
@@ -619,18 +619,18 @@ async def test_start_plan_creates_all_children_and_activates_first(mocks: dict[s
         "artifact_policy": "none",
         "delivery_policy": "forbidden",
     }
-    assert first_child.status == TaskStatus.DISPATCH
+    assert first_child.status == WorkStatus.DISPATCH
     assert first_child.paused is False       # First step activated.
     assert second_child.paused is True       # Materialized but not yet activated.
     notify_step.assert_awaited_once_with(parent, 0)
-    task_runner.go_next.assert_called_once_with(first_child.id)
+    work_runner.go_next.assert_called_once_with(first_child.id)
 
 
 @pytest.mark.asyncio
 async def test_plan_leaf_propagates_minimal_tool_scope(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(objective="Do X", plan=None)
+    parent = _work(objective="Do X", plan=None)
     plan = Plan(
         steps=[
             PlanStep(
@@ -648,8 +648,8 @@ async def test_plan_leaf_propagates_minimal_tool_scope(
 
     await advance(parent)
 
-    task_create, _child = mocks["created"][0]
-    assert task_create.data["plan_tools"] == ["search_web"]
+    work_create, _child = mocks["created"][0]
+    assert work_create.data["plan_tools"] == ["search_web"]
 
 
 @pytest.mark.asyncio
@@ -657,7 +657,7 @@ async def test_plan_leaf_propagates_catalog_version(
     mocks: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    parent = _task(objective="Do X", plan=None)
+    parent = _work(objective="Do X", plan=None)
     plan = Plan(
         tool_catalog_version="catalog-v1",
         steps=[PlanStep(objective="Research X", label="Research")],
@@ -670,16 +670,16 @@ async def test_plan_leaf_propagates_catalog_version(
 
     await advance(parent)
 
-    task_create, _child = mocks["created"][0]
+    work_create, _child = mocks["created"][0]
     assert parent.plan["tool_catalog_version"] == "catalog-v1"
-    assert task_create.data["tool_catalog_version"] == "catalog-v1"
+    assert work_create.data["tool_catalog_version"] == "catalog-v1"
 
 
 @pytest.mark.asyncio
 async def test_plan_child_inherits_exact_messaging_address(
     mocks: dict[str, Any],
 ) -> None:
-    parent = _task(
+    parent = _work(
         plan={"steps": [{"objective": "Reply", "label": "Reply"}]},
         messenger_connection_id=73,
         message_platform="matrix",
@@ -688,20 +688,20 @@ async def test_plan_child_inherits_exact_messaging_address(
 
     await planner_service._create_child(parent, 0)  # pyright: ignore[reportPrivateUsage]
 
-    task_create, _child = mocks["created"][0]
-    assert task_create.messenger_connection_id == 73
-    assert task_create.message_platform == "matrix"
-    assert task_create.message_group_id == "!room:example.test"
-    assert task_create.data["messenger_connection_id"] == 73
-    assert task_create.data["message_platform"] == "matrix"
-    assert task_create.data["message_group_id"] == "!room:example.test"
+    work_create, _child = mocks["created"][0]
+    assert work_create.messenger_connection_id == 73
+    assert work_create.message_platform == "matrix"
+    assert work_create.message_group_id == "!room:example.test"
+    assert work_create.data["messenger_connection_id"] == 73
+    assert work_create.data["message_platform"] == "matrix"
+    assert work_create.data["message_group_id"] == "!room:example.test"
 
 
 @pytest.mark.asyncio
 async def test_plan_child_inherits_frozen_conversation_snapshot(
     mocks: dict[str, Any],
 ) -> None:
-    parent = _task(
+    parent = _work(
         plan={"steps": [{"objective": "Reply", "label": "Reply"}]},
         messenger_connection_id=73,
         message_platform="matrix",
@@ -719,20 +719,20 @@ async def test_plan_child_inherits_frozen_conversation_snapshot(
 
     await planner_service._create_child(parent, 0)  # pyright: ignore[reportPrivateUsage]
 
-    task_create, _child = mocks["created"][0]
-    assert task_create.messages is not None
-    assert task_create.messages[0].external_message_id == "prior"
-    assert task_create.data["origin"] == "conversation"
-    assert task_create.data["message_id"] == "current"
-    assert task_create.data["conversation_history_message_count"] == 12
-    assert task_create.data["conversation_history_cursor"] == "cursor-1"
+    work_create, _child = mocks["created"][0]
+    assert work_create.messages is not None
+    assert work_create.messages[0].external_message_id == "prior"
+    assert work_create.data["origin"] == "conversation"
+    assert work_create.data["message_id"] == "current"
+    assert work_create.data["conversation_history_message_count"] == 12
+    assert work_create.data["conversation_history_cursor"] == "cursor-1"
 
 
 @pytest.mark.asyncio
 async def test_high_plan_leaf_executes_directly_without_preparation(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(objective="Do X", plan=None)
+    parent = _work(objective="Do X", plan=None)
     plan = Plan(steps=[PlanStep(objective="o1", label="l1", effort="high")])
     monkeypatch.setattr(
         planner_service,
@@ -744,15 +744,15 @@ async def test_high_plan_leaf_executes_directly_without_preparation(
 
     _created, child = mocks["created"][0]
     assert child.effort == "high"
-    assert child.status == TaskStatus.DISPATCH
+    assert child.status == WorkStatus.DISPATCH
 
 
 @pytest.mark.asyncio
 async def test_advance_activates_next_child_with_previous_result(mocks: dict[str, Any]) -> None:
-    parent = _task(
+    parent = _work(
         plan={"steps": [{"objective": "o1", "label": "l1"}, {"objective": "o2", "label": "l2"}], "cursor": 0},
     )
-    child0 = _task(status=TaskStatus.SUCCESS, data={"plan_step": 0}, cost=0.1, feedback="r0")
+    child0 = _work(status=WorkStatus.SUCCESS, data={"plan_step": 0}, cost=0.1, feedback="r0")
     mocks["get_children"].return_value = [child0]
 
     await advance(parent)
@@ -772,7 +772,7 @@ async def test_advance_activates_next_child_with_previous_result(mocks: dict[str
         "delivery_policy": "forbidden",
     }
     activated = mocks["created"][0][1]
-    assert activated.status == TaskStatus.DISPATCH
+    assert activated.status == WorkStatus.DISPATCH
     assert "r0" in activated.data["plan_context"]
     # Leaf execution contract: scope plus the BLOCKED marker.
     assert "do not redo work" in activated.data["plan_context"]
@@ -794,25 +794,25 @@ async def test_flat_text_plan_context_and_terminal_suffix(mocks: dict[str, Any],
             PlanStep(label="Review", objective="<p>Verify.</p>"),
         ],
     ).model_dump(mode="json")
-    root = _task(
+    root = _work(
         id=UUID("00000000-0000-4000-8000-000000000100"), paused=False,
         plan={**plan, "cursor": 0}, data={"language": "fr"}, cost=0.02,
     )
-    first = _task(
+    first = _work(
         id=UUID("00000000-0000-4000-8000-000000000101"), parent_id=root.id,
-        status=TaskStatus.SUCCESS if succeeded else TaskStatus.ERROR,
+        status=WorkStatus.SUCCESS if succeeded else WorkStatus.ERROR,
         label="Answer", objective="<p>o1</p>", data={"plan_step": 0}, cost=0.10,
         feedback="  Résumé vérifié 🧪\n第二行  " if succeeded else "Échec synthétique",
     )
     first.set_execution_result(ExecutionResult(prompt="o1", result="Alternate result", success=succeeded))
-    second = _task(
+    second = _work(
         id=UUID("00000000-0000-4000-8000-000000000102"), parent_id=root.id,
-        status=TaskStatus.DISPATCH, paused=True, label="Review", objective="<p>Verify.</p>",
+        status=WorkStatus.DISPATCH, paused=True, label="Review", objective="<p>Verify.</p>",
         data={"plan_step": 1, "pause_reasons": ["plan"]},
     )
 
-    async def children_of(task_id: UUID) -> list[Task]:
-        return [second, first] if task_id == root.id else []
+    async def children_of(work_id: UUID) -> list[Work]:
+        return [second, first] if work_id == root.id else []
 
     mocks["get_children"].side_effect = children_of
 
@@ -823,26 +823,26 @@ async def test_flat_text_plan_context_and_terminal_suffix(mocks: dict[str, Any],
     assert "pause_reasons" not in second.data
     if succeeded:
         assert root.plan["cursor"] == 1 and root.paused
-        assert second.status == TaskStatus.DISPATCH
+        assert second.status == WorkStatus.DISPATCH
         assert second.data["plan_path"] == [1]
         assert second.data["plan_root_steps"] == plan["steps"]
         assert second.data["language"] == "fr"
         assert second.data["plan_results"] == (
-            "### Answer (galaris://task/00000000-0000-4000-8000-000000000101; SUCCESS)\n"
+            "### Answer (galaris://work/00000000-0000-4000-8000-000000000101; SUCCESS)\n"
             "Résumé vérifié 🧪\n第二行"
         )
         # Compare the exact UTF-8 bytes consumed by the executor and the Rust reference test.
         context = second.data["plan_context"]
         assert second.data["plan_mission"] == context.split("\n\n", 1)[0]
-        assert sha256(context.encode()).hexdigest() == "3627edced9abe31350208f1ed334e9cb70bf38e2a70edaa1e431eb85d00cf32d"
-        task_runner.go_next.assert_called_once_with(second.id)
+        assert sha256(context.encode()).hexdigest() == "80682b63b366abd7f560a2fa7b9b963f11c9be3777ea079f83cde0b56be7e1ce"
+        work_runner.go_next.assert_called_once_with(second.id)
     else:
-        assert root.status == TaskStatus.ERROR
-        assert root.plan["failure_task_id"] == str(first.id)
+        assert root.status == WorkStatus.ERROR
+        assert root.plan["failure_work_id"] == str(first.id)
         assert root.cost == pytest.approx(0.12)
-        assert second.status == TaskStatus.ERROR
+        assert second.status == WorkStatus.ERROR
         assert second.data["plan_skipped"] is True
-        assert second.data["plan_skipped_after_task_id"] == str(first.id)
+        assert second.data["plan_skipped_after_work_id"] == str(first.id)
         assert "plan_context" not in second.data
         skipped = second.get_execution_result()
         assert skipped is not None and not skipped.success and skipped.cost == 0
@@ -850,17 +850,17 @@ async def test_flat_text_plan_context_and_terminal_suffix(mocks: dict[str, Any],
             "IGNORÉE : cette étape n'a pas été exécutée, car l'étape précédente « Answer » "
             "a échoué ou signalé un blocage."
         )
-        task_runner.go_next.assert_not_called()
+        work_runner.go_next.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_finalize_synthesizes_on_success(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    parent = _task(
+    parent = _work(
         plan={"steps": [{"objective": "o1", "label": "l1"}, {"objective": "o2", "label": "l2"}], "cursor": 1},
         cost=0.05,
     )
-    child0 = _task(status=TaskStatus.SUCCESS, data={"plan_step": 0}, cost=0.1, feedback="r0", label="l1")
-    child1 = _task(status=TaskStatus.SUCCESS, data={"plan_step": 1}, cost=0.2, feedback="r1", label="l2")
+    child0 = _work(status=WorkStatus.SUCCESS, data={"plan_step": 0}, cost=0.1, feedback="r0", label="l1")
+    child1 = _work(status=WorkStatus.SUCCESS, data={"plan_step": 1}, cost=0.2, feedback="r1", label="l2")
     mocks["get_children"].return_value = [child0, child1]
     monkeypatch.setattr(
         planner_service,
@@ -870,7 +870,7 @@ async def test_finalize_synthesizes_on_success(mocks: dict[str, Any], monkeypatc
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.SUCCESS
+    assert parent.status == WorkStatus.SUCCESS
     # LLM synthesis replaces concatenation.
     assert parent.feedback == "GLOBAL SYNTHESIS"
     # Parent cost (0.05) + child costs (0.30) + synthesis (0.03).
@@ -880,14 +880,14 @@ async def test_finalize_synthesizes_on_success(mocks: dict[str, Any], monkeypatc
 
 @pytest.mark.asyncio
 async def test_finalize_synthesis_failure_falls_back_to_concat(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    parent = _task(plan={"steps": [{"objective": "o1", "label": "l1"}], "cursor": 0})
-    child0 = _task(status=TaskStatus.SUCCESS, data={"plan_step": 0}, cost=0.1, feedback="r0", label="l1")
+    parent = _work(plan={"steps": [{"objective": "o1", "label": "l1"}], "cursor": 0})
+    child0 = _work(status=WorkStatus.SUCCESS, data={"plan_step": 0}, cost=0.1, feedback="r0", label="l1")
     mocks["get_children"].return_value = [child0]
     monkeypatch.setattr(planner_service, "_synthesize", AsyncMock(side_effect=RuntimeError("no llm")))
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.SUCCESS
+    assert parent.status == WorkStatus.SUCCESS
     # Fall back to concatenating step results.
     assert "r0" in (parent.feedback or "")
 
@@ -896,7 +896,7 @@ async def test_finalize_synthesis_failure_falls_back_to_concat(mocks: dict[str, 
 async def test_finalize_does_not_infer_document_contract_from_planner_wording(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(
+    parent = _work(
         objective="Clone two repositories and report the findings.",
         plan={
             "brief": {"deliverables": ["Document de synthèse des dépôts"]},
@@ -904,8 +904,8 @@ async def test_finalize_does_not_infer_document_contract_from_planner_wording(
             "cursor": 0,
         },
     )
-    child = _task(
-        status=TaskStatus.SUCCESS,
+    child = _work(
+        status=WorkStatus.SUCCESS,
         data={"plan_step": 0},
         feedback="Both repositories were inspected.",
         label="Inspect",
@@ -919,7 +919,7 @@ async def test_finalize_does_not_infer_document_contract_from_planner_wording(
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.SUCCESS
+    assert parent.status == WorkStatus.SUCCESS
     assert parent.feedback == "Final repository report"
 
 
@@ -927,7 +927,7 @@ async def test_finalize_does_not_infer_document_contract_from_planner_wording(
 async def test_finalize_posts_synthesized_fallback_when_children_sent_nothing(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(
+    parent = _work(
         objective="Inspect two repositories and report the findings.",
         plan={
             "steps": [{"objective": "Inspect", "label": "Inspect"}],
@@ -936,8 +936,8 @@ async def test_finalize_posts_synthesized_fallback_when_children_sent_nothing(
         message_platform="talk",
         message_group_id="room-1",
     )
-    child = _task(
-        status=TaskStatus.SUCCESS,
+    child = _work(
+        status=WorkStatus.SUCCESS,
         data={"plan_step": 0},
         feedback="Inspection facts",
         label="Inspect",
@@ -953,7 +953,7 @@ async def test_finalize_posts_synthesized_fallback_when_children_sent_nothing(
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.SUCCESS
+    assert parent.status == WorkStatus.SUCCESS
     notify.assert_awaited_once_with(parent, "Synthesized final answer")
 
 
@@ -961,7 +961,7 @@ async def test_finalize_posts_synthesized_fallback_when_children_sent_nothing(
 async def test_finalize_requires_document_only_from_original_objective(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(
+    parent = _work(
         objective="Créer un document de travail contenant la synthèse.",
         plan={
             "brief": {"deliverables": ["Synthèse"]},
@@ -969,8 +969,8 @@ async def test_finalize_requires_document_only_from_original_objective(
             "cursor": 0,
         },
     )
-    child = _task(
-        status=TaskStatus.SUCCESS,
+    child = _work(
+        status=WorkStatus.SUCCESS,
         data={"plan_step": 0},
         feedback="Summary drafted in free text only.",
         label="Summarize",
@@ -979,18 +979,18 @@ async def test_finalize_requires_document_only_from_original_objective(
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.ERROR
+    assert parent.status == WorkStatus.ERROR
     assert "original objective required a working Document" in (parent.feedback or "")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("evidence", ["missing", "other_file", "other_destination", "other_task", "stale", "matching"])
+@pytest.mark.parametrize("evidence", ["missing", "other_file", "other_destination", "other_work", "stale", "matching"])
 async def test_finalize_rejects_produced_file_without_delivery_receipt(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch, evidence: str,
 ) -> None:
-    parent = _task(
+    parent = _work(
         objective="Create final.html and send it to this conversation.",
-        # A delegated Task can have a parent while still owning its own result contract.
+        # A delegated Work can have a parent while still owning its own result contract.
         parent_id=uuid4(),
         plan={
             "brief": {"deliverables": ["Final HTML file"]},
@@ -1001,18 +1001,18 @@ async def test_finalize_rejects_produced_file_without_delivery_receipt(
         message_group_id="room-1",
         data={"room_id": "room-1"},
     )
-    child = _task(
-        status=TaskStatus.SUCCESS,
+    child = _work(
+        status=WorkStatus.SUCCESS,
         data={"plan_step": 0},
         feedback="written",
         label="Write",
     )
-    mocks["get_children"].side_effect = lambda task_id: (
-        [child] if task_id == parent.id else []
+    mocks["get_children"].side_effect = lambda work_id: (
+        [child] if work_id == parent.id else []
     )
     produced = WorkingResource(
         resource_type="artifact", role="file:console://final.html",
-        reference="console://final.html", producer_task_id=child.id,
+        reference="console://final.html", producer_work_id=child.id,
         state="stale" if evidence == "stale" else "active",
         metadata={"produced": True},
     )
@@ -1023,20 +1023,20 @@ async def test_finalize_rejects_produced_file_without_delivery_receipt(
         resources.extend([
             WorkingResource(
                 resource_type="artifact", role="final_artifact", reference=destination,
-                producer_task_id=child.id,
+                producer_work_id=child.id,
                 metadata={"source": source, "delivery_destination": "room-1", "delivered": True},
             ),
             WorkingResource(
                 resource_type="delivery_receipt", role=f"delivery_receipt:{source}",
                 reference=f"messenger_room_send_file:room-1:{source}",
-                producer_task_id=uuid4() if evidence == "other_task" else child.id,
+                producer_work_id=uuid4() if evidence == "other_work" else child.id,
                 metadata={"filename": source, "destination": "room-1",
                           "uri": "internal://other/final.html" if evidence == "other_destination" else destination,
                           "tool": "messenger_room_send_file"},
             ),
         ])
     monkeypatch.setattr(
-        planner_service.task_port,
+        planner_service.work_port,
         "get_working_set",
         AsyncMock(
             return_value=WorkingSet(
@@ -1049,9 +1049,9 @@ async def test_finalize_rejects_produced_file_without_delivery_receipt(
     await advance(parent)
 
     if evidence == "matching":
-        assert parent.status == TaskStatus.SUCCESS
+        assert parent.status == WorkStatus.SUCCESS
         return
-    assert parent.status == TaskStatus.ERROR
+    assert parent.status == WorkStatus.ERROR
     assert (parent.feedback or "").startswith("### Unmet delivery contract")
     if evidence == "missing":
         assert "no final_artifact" in (parent.feedback or "")
@@ -1065,7 +1065,7 @@ async def test_finalize_rejects_produced_file_without_delivery_receipt(
 async def test_conversation_controller_accepts_produced_file_without_model_receipt(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(
+    parent = _work(
         objective="Créer une page HTML.",
         plan={
             "brief": {"deliverables": ["Final HTML file"]},
@@ -1076,15 +1076,15 @@ async def test_conversation_controller_accepts_produced_file_without_model_recei
         message_group_id="room-1",
         data={"origin": "conversation"},
     )
-    child = _task(
-        status=TaskStatus.SUCCESS,
+    child = _work(
+        status=WorkStatus.SUCCESS,
         data={"plan_step": 0},
         feedback="Fichier prêt : console://index.html",
         label="Write",
     )
     mocks["get_children"].return_value = [child]
     monkeypatch.setattr(
-        planner_service.task_port,
+        planner_service.work_port,
         "get_working_set",
         AsyncMock(
             return_value=WorkingSet(
@@ -1107,7 +1107,7 @@ async def test_conversation_controller_accepts_produced_file_without_model_recei
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.SUCCESS
+    assert parent.status == WorkStatus.SUCCESS
     assert parent.feedback == "Fichier prêt : console://index.html"
 
 
@@ -1115,7 +1115,7 @@ async def test_conversation_controller_accepts_produced_file_without_model_recei
 async def test_nested_plan_group_does_not_require_delivery_of_intermediate_file(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(
+    parent = _work(
         parent_id=uuid4(),
         objective="Create and refine an HTML file",
         plan={
@@ -1131,9 +1131,9 @@ async def test_nested_plan_group_does_not_require_delivery_of_intermediate_file(
         message_platform="matrix",
         message_group_id="room-1",
     )
-    child = _task(
+    child = _work(
         parent_id=parent.id,
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         data={"plan_depth": 2, "plan_step": 0},
         feedback="written",
         label="Write",
@@ -1147,9 +1147,9 @@ async def test_nested_plan_group_does_not_require_delivery_of_intermediate_file(
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.SUCCESS
+    assert parent.status == WorkStatus.SUCCESS
     assert parent.feedback == "GROUP SYNTHESIS"
-    planner_service.task_port.get_working_set.assert_not_awaited()
+    planner_service.work_port.get_working_set.assert_not_awaited()
     result = parent.get_execution_result()
     assert result is not None
     assert "failure_code" not in result.metadata
@@ -1188,13 +1188,13 @@ async def test_completion_accepts_exact_durable_destination(
     monkeypatch: pytest.MonkeyPatch,
     objective: str, expected: bool,
 ) -> None:
-    task = _task(
+    work = _work(
         objective=objective,
         message_platform="matrix",
         message_group_id="room-1",
     )
     monkeypatch.setattr(
-        planner_service.task_port,
+        planner_service.work_port,
         "get_working_set",
         AsyncMock(
             return_value=WorkingSet(
@@ -1210,7 +1210,7 @@ async def test_completion_accepts_exact_durable_destination(
         ),
     )
 
-    error = await planner_service._working_set_completion_error(task)  # pyright: ignore[reportPrivateUsage]
+    error = await planner_service._working_set_completion_error(work)  # pyright: ignore[reportPrivateUsage]
     assert (error is None) is expected
 
 
@@ -1218,13 +1218,13 @@ async def test_completion_accepts_exact_durable_destination(
 async def test_completion_rejects_legacy_heuristic_git_receipt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task = _task(
+    work = _work(
         objective="Create the site pages, commit them and push the repositories.",
         message_platform="matrix",
         message_group_id="room-1",
     )
     monkeypatch.setattr(
-        planner_service.task_port,
+        planner_service.work_port,
         "get_working_set",
         AsyncMock(
             return_value=WorkingSet(
@@ -1250,37 +1250,37 @@ async def test_completion_rejects_legacy_heuristic_git_receipt(
         ),
     )
 
-    assert await planner_service._working_set_completion_error(task) is not None  # pyright: ignore[reportPrivateUsage]
+    assert await planner_service._working_set_completion_error(work) is not None  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.asyncio
 async def test_finalize_rejects_file_objective_when_plan_produced_nothing(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(
+    parent = _work(
         objective="Générer une page HTML et livrer le fichier final dans la conversation.",
         plan={"steps": [{"objective": "Read notes", "label": "Read"}], "cursor": 0},
         message_platform="matrix",
         message_group_id="room-1",
     )
-    child = _task(
-        status=TaskStatus.SUCCESS,
+    child = _work(
+        status=WorkStatus.SUCCESS,
         data={"plan_step": 0},
         feedback="Notes read",
         label="Read",
     )
-    mocks["get_children"].side_effect = lambda task_id: (
-        [child] if task_id == parent.id else []
+    mocks["get_children"].side_effect = lambda work_id: (
+        [child] if work_id == parent.id else []
     )
     monkeypatch.setattr(
-        planner_service.task_port,
+        planner_service.work_port,
         "get_working_set",
         AsyncMock(return_value=WorkingSet()),
     )
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.ERROR
+    assert parent.status == WorkStatus.ERROR
     assert "required a produced file" in (parent.feedback or "")
 
 
@@ -1288,17 +1288,17 @@ async def test_finalize_rejects_file_objective_when_plan_produced_nothing(
 @pytest.mark.parametrize("report_succeeds", [True, False])
 @pytest.mark.parametrize("synthesis_fails", [False, True])
 async def test_failure_runs_requested_report_without_resuming_work(mocks, monkeypatch, report_succeeds, synthesis_fails):
-    parent = _task(plan={"steps": [
+    parent = _work(plan={"steps": [
         {"label": "Work", "objective": "Process items"},
         {"label": "Dependent work", "objective": "Reconcile items"},
         {"label": "Report", "objective": "Update the requested report even after failure",
          "run_after_failure": True},
     ], "cursor": 0})
-    failed = _task(parent_id=parent.id, label="Work", status=TaskStatus.ERROR,
+    failed = _work(parent_id=parent.id, label="Work", status=WorkStatus.ERROR,
                    data={"plan_step": 0}, feedback="Synthetic model repetition")
-    dependent = _task(parent_id=parent.id, label="Dependent work", status=TaskStatus.DISPATCH,
+    dependent = _work(parent_id=parent.id, label="Dependent work", status=WorkStatus.DISPATCH,
                       data={"plan_step": 1, "pause_reasons": ["plan"]}, paused=True)
-    report = _task(parent_id=parent.id, label="Report", status=TaskStatus.DISPATCH,
+    report = _work(parent_id=parent.id, label="Report", status=WorkStatus.DISPATCH,
                   data={"plan_step": 2, "pause_reasons": ["plan"]}, paused=True)
     children = [failed, dependent, report]
     mocks["get_children"].side_effect = lambda identity: children if identity == parent.id else []
@@ -1310,19 +1310,19 @@ async def test_failure_runs_requested_report_without_resuming_work(mocks, monkey
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.PLAN
+    assert parent.status == WorkStatus.PLAN
     assert parent.plan["cursor"] == 2
     assert dependent.data["plan_skipped"] is True
-    assert report.status == TaskStatus.DISPATCH
+    assert report.status == WorkStatus.DISPATCH
     activate.assert_awaited_once_with(parent, 2, children)
     context = planner_service._shared_results(parent, children, 2)
     assert "Synthetic model repetition" in context
-    assert f"galaris://task/{failed.id}" in context
+    assert f"galaris://work/{failed.id}" in context
 
-    report.status = TaskStatus.SUCCESS if report_succeeds else TaskStatus.ERROR
+    report.status = WorkStatus.SUCCESS if report_succeeds else WorkStatus.ERROR
     report.feedback = "Report saved" if report_succeeds else "Report write failed"
     await advance(parent)
-    assert parent.status == TaskStatus.ERROR
+    assert parent.status == WorkStatus.ERROR
     assert "Synthetic model repetition" in parent.feedback
     assert report.feedback in parent.get_execution_result().result
     assert synthesis.await_count == int(report_succeeds)
@@ -1334,32 +1334,32 @@ async def test_failure_runs_requested_report_without_resuming_work(mocks, monkey
 
 
 def test_large_failure_context_keeps_closing_report_in_bounded_synthesis():
-    failed = _task(label="Failed work", status=TaskStatus.ERROR, data={"plan_step": 0},
+    failed = _work(label="Failed work", status=WorkStatus.ERROR, data={"plan_step": 0},
                    feedback="Synthetic failure cause. " + "Earlier diagnostic. " * 3000)
-    previous = _task(label="Earlier output", status=TaskStatus.SUCCESS, data={"plan_step": 1},
+    previous = _work(label="Earlier output", status=WorkStatus.SUCCESS, data={"plan_step": 1},
                      feedback="Earlier completed work. " * 3000)
-    report = _task(label="Closing report", status=TaskStatus.SUCCESS, data={"plan_step": 2},
+    report = _work(label="Closing report", status=WorkStatus.SUCCESS, data={"plan_step": 2},
                    feedback="Report saved at document://" + str(uuid4()) + "; ask whether to retry.")
-    parent = _task(plan={"steps": [{}, {}, {"run_after_failure": True}], "failure_task_id": str(failed.id)})
+    parent = _work(plan={"steps": [{}, {}, {"run_after_failure": True}], "failure_work_id": str(failed.id)})
     result = planner_service._closing_results_for_synthesis(parent, [failed, previous, report], max_chars=4000)
     assert len(result) <= 4000
     assert "Synthetic failure cause" in result
     assert report.feedback in result
-    assert f"galaris://task/{failed.id}" in result
+    assert f"galaris://work/{failed.id}" in result
 
 
 @pytest.mark.asyncio
 async def test_cursor_past_final_step_finalizes_without_creating_another_step(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(
+    parent = _work(
         plan={
             "steps": [{"objective": "o1", "label": "l1"}],
             "cursor": 1,
         },
         cost=0.05,
     )
-    child0 = _task(status=TaskStatus.SUCCESS, data={"plan_step": 0}, cost=0.1, feedback="r0", label="l1")
+    child0 = _work(status=WorkStatus.SUCCESS, data={"plan_step": 0}, cost=0.1, feedback="r0", label="l1")
     mocks["get_children"].return_value = [child0]
     synthesize = AsyncMock(return_value=("FINAL", 0.02))
     monkeypatch.setattr(
@@ -1370,7 +1370,7 @@ async def test_cursor_past_final_step_finalizes_without_creating_another_step(
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.SUCCESS
+    assert parent.status == WorkStatus.SUCCESS
     assert parent.feedback == "FINAL"
     assert parent.plan["steps"] == [{"objective": "o1", "label": "l1"}]
     assert parent.plan["cursor"] == 1
@@ -1380,15 +1380,15 @@ async def test_cursor_past_final_step_finalizes_without_creating_another_step(
 
 
 @pytest.mark.asyncio
-async def test_root_task_communicates_final_synthesis(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    parent = _task(
+async def test_root_work_communicates_final_synthesis(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = _work(
         plan={"steps": [{"objective": "o1", "label": "l1"}], "cursor": 0},
         message_group_id="room-1",
         message_platform="talk",
     )
-    child = _task(
+    child = _work(
         parent_id=parent.id,
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         data={"plan_step": 0},
         feedback="work result",
         label="l1",
@@ -1409,41 +1409,41 @@ async def test_root_task_communicates_final_synthesis(mocks: dict[str, Any], mon
 @pytest.mark.parametrize("completed_steps", [0, 2])
 async def test_abort_when_child_error(mocks: dict[str, Any], completed_steps: int) -> None:
     previous = [
-        _task(status=TaskStatus.SUCCESS, data={"plan_step": index},
+        _work(status=WorkStatus.SUCCESS, data={"plan_step": index},
               feedback="Verified earlier work. " * 180, label=f"Completed {index}")
         for index in range(completed_steps)
     ]
-    parent = _task(
+    parent = _work(
         plan={"steps": [{"objective": "Previous work", "label": item.label} for item in previous]
               + [{"objective": "o1", "label": "l1"}, {"objective": "o2", "label": "l2"}],
               "cursor": completed_steps},
         data={"language": "fr"},
     )
-    child0 = _task(status=TaskStatus.ERROR, data={"plan_step": completed_steps}, cost=0.1, feedback="boom", label="l1")
-    child1 = _task(
+    child0 = _work(status=WorkStatus.ERROR, data={"plan_step": completed_steps}, cost=0.1, feedback="boom", label="l1")
+    child1 = _work(
         parent_id=parent.id,
-        status=TaskStatus.DISPATCH,
+        status=WorkStatus.DISPATCH,
         paused=True,
         data={"plan_step": completed_steps + 1, "pause_reasons": ["plan"]},
         label="l2",
     )
 
-    async def children_of(task_id: UUID) -> list[Task]:
-        return [*previous, child0, child1] if task_id == parent.id else []
+    async def children_of(work_id: UUID) -> list[Work]:
+        return [*previous, child0, child1] if work_id == parent.id else []
 
     mocks["get_children"].side_effect = children_of
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.ERROR
+    assert parent.status == WorkStatus.ERROR
     assert "boom" in parent.feedback
-    assert f"galaris://task/{child0.id}" in parent.feedback
+    assert f"galaris://work/{child0.id}" in parent.feedback
     result = parent.get_execution_result()
     assert result is not None and "boom" in result.result
     for item in previous:
-        assert item.status == TaskStatus.SUCCESS
+        assert item.status == WorkStatus.SUCCESS
         assert item.feedback.strip() in result.result
-    assert child1.status == TaskStatus.ERROR
+    assert child1.status == WorkStatus.ERROR
     assert child1.paused is False
     assert "IGNORÉE" in (child1.feedback or "")
     assert child1.execution_result is not None
@@ -1458,7 +1458,7 @@ async def test_failed_final_step_exposes_delivery_only_recovery(
     monkeypatch: pytest.MonkeyPatch,
     prior_destination: str | None,
 ) -> None:
-    parent = _task(
+    parent = _work(
         plan={
             "steps": [
                 {
@@ -1475,9 +1475,9 @@ async def test_failed_final_step_exposes_delivery_only_recovery(
         message_platform="talk",
         message_group_id="room-1",
     )
-    child = _task(
+    child = _work(
         parent_id=parent.id,
-        status=TaskStatus.ERROR,
+        status=WorkStatus.ERROR,
         data={"plan_step": 0},
         label="Delivery",
         execution_result={
@@ -1487,34 +1487,34 @@ async def test_failed_final_step_exposes_delivery_only_recovery(
             "tools_used": ["file_write"],
         },
     )
-    mocks["get_children"].side_effect = lambda task_id: (
-        [child] if task_id == parent.id else []
+    mocks["get_children"].side_effect = lambda work_id: (
+        [child] if work_id == parent.id else []
     )
-    planner_service.task_port.get_working_set.return_value = WorkingSet(
+    planner_service.work_port.get_working_set.return_value = WorkingSet(
         version=1,
         resources=[
             WorkingResource(
                 resource_type="artifact",
                 role="file:console://final.html",
                 reference="console://final.html",
-                producer_task_id=child.id,
+                producer_work_id=child.id,
                 metadata={"produced": True},
             )
         ],
     )
     if prior_destination is not None:
         producer = uuid4()
-        planner_service.task_port.get_working_set.return_value.resources.extend([
+        planner_service.work_port.get_working_set.return_value.resources.extend([
             WorkingResource(
                 resource_type="artifact", role="final_artifact",
-                reference="internal://destination/final.html", producer_task_id=producer,
+                reference="internal://destination/final.html", producer_work_id=producer,
                 metadata={"source": "console://final.html", "delivered": True,
                           "delivery_destination": prior_destination},
             ),
             WorkingResource(
                 resource_type="delivery_receipt", role="delivery_receipt:console://final.html",
                 reference=f"messenger_room_send_file:{prior_destination}:console://final.html",
-                producer_task_id=producer,
+                producer_work_id=producer,
                 metadata={"filename": "console://final.html", "destination": prior_destination,
                           "uri": "internal://destination/final.html", "tool": "messenger_room_send_file"},
             ),
@@ -1524,7 +1524,7 @@ async def test_failed_final_step_exposes_delivery_only_recovery(
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.ERROR
+    assert parent.status == WorkStatus.ERROR
     assert parent.data is not None
     if prior_destination == "room-1":
         assert "delivery_recovery" not in parent.data
@@ -1532,7 +1532,7 @@ async def test_failed_final_step_exposes_delivery_only_recovery(
     recovery = parent.data["delivery_recovery"]
     assert recovery == {
         "status": "ready",
-        "child_task_id": str(child.id),
+        "child_work_id": str(child.id),
         "filename": "console://final.html",
         "destination": "room-1",
         "tool": "messenger_room_send_file",
@@ -1547,22 +1547,22 @@ async def test_failed_final_step_exposes_delivery_only_recovery(
 async def test_abort_closes_pending_descendants_of_failed_group(
     mocks: dict[str, Any],
 ) -> None:
-    parent = _task(data={"language": "fr"})
-    failed_group = _task(
+    parent = _work(data={"language": "fr"})
+    failed_group = _work(
         parent_id=parent.id,
-        status=TaskStatus.ERROR,
+        status=WorkStatus.ERROR,
         label="Failed group",
     )
-    pending_leaf = _task(
+    pending_leaf = _work(
         parent_id=failed_group.id,
-        status=TaskStatus.DISPATCH,
+        status=WorkStatus.DISPATCH,
         paused=True,
         data={"pause_reasons": ["plan"]},
         label="Remaining leaf",
     )
 
-    async def children_of(task_id: UUID) -> list[Task]:
-        if task_id == failed_group.id:
+    async def children_of(work_id: UUID) -> list[Work]:
+        if work_id == failed_group.id:
             return [pending_leaf]
         return []
 
@@ -1574,22 +1574,22 @@ async def test_abort_closes_pending_descendants_of_failed_group(
         failed_group,
     )
 
-    assert pending_leaf.status == TaskStatus.ERROR
+    assert pending_leaf.status == WorkStatus.ERROR
     assert pending_leaf.paused is False
     assert "Failed group" in (pending_leaf.feedback or "")
 
 
 @pytest.mark.asyncio
 async def test_advance_noop_when_current_child_not_terminal(mocks: dict[str, Any]) -> None:
-    parent = _task(
+    parent = _work(
         plan={"steps": [{"objective": "o1", "label": "l1"}], "cursor": 0},
     )
-    child0 = _task(status=TaskStatus.EXEC, data={"plan_step": 0})
+    child0 = _work(status=WorkStatus.EXEC, data={"plan_step": 0})
     mocks["get_children"].return_value = [child0]
 
     await advance(parent)
 
-    # A spurious wake-up leaves the task suspended without a new child or finalization.
+    # A spurious wake-up leaves the work item suspended without a new child or finalization.
     assert parent.paused is True
     assert len(mocks["created"]) == 0
 
@@ -1606,11 +1606,11 @@ async def test_notify_planning_start_gated_on_room(monkeypatch: pytest.MonkeyPat
     ]
 
     # Without a room, cron and autonomous objectives send no notification.
-    await planner_service._maybe_notify_planning_start(_task(), steps)
+    await planner_service._maybe_notify_planning_start(_work(), steps)
     notify.assert_not_awaited()
 
     # With a room, send the rationale, root-step count, and rendered plan.
-    task = _task(
+    work = _work(
         message_group_id="room1",
         message_platform="talk",
         data={"room_id": "room1", "language": "fr"},
@@ -1626,7 +1626,7 @@ async def test_notify_planning_start_gated_on_room(monkeypatch: pytest.MonkeyPat
         },
     )
     await planner_service._maybe_notify_planning_start(
-        task, steps
+        work, steps
     )
     notify.assert_awaited_once()
     sent = notify.await_args.args[1]
@@ -1647,7 +1647,7 @@ async def test_notify_planning_start_silent_for_single_step(monkeypatch: pytest.
     monkeypatch.setattr(planner_service, "_notify_room", notify)
 
     await planner_service._maybe_notify_planning_start(
-        _task(
+        _work(
             message_group_id="room1",
             message_platform="talk",
             data={"room_id": "room1"},
@@ -1664,7 +1664,7 @@ async def test_step_notifications_restore_numbered_progress(
 ) -> None:
     notify = AsyncMock()
     monkeypatch.setattr(planner_service, "_notify_room", notify)
-    parent = _task(
+    parent = _work(
         plan={
             "steps": [
                 {"label": "Clone Galaris"},
@@ -1690,46 +1690,46 @@ async def test_step_notifications_restore_numbered_progress(
 
 @pytest.mark.asyncio
 async def test_resume_parent_releases_plan_suspension(mocks: dict[str, Any]) -> None:
-    parent = _task(
-        status=TaskStatus.PLAN, paused=True, data={"pause_reasons": ["plan"]},
+    parent = _work(
+        status=WorkStatus.PLAN, paused=True, data={"pause_reasons": ["plan"]},
         plan={"steps": [], "cursor": 0},
     )
-    child = _task(parent_id=parent.id, status=TaskStatus.SUCCESS)
+    child = _work(parent_id=parent.id, status=WorkStatus.SUCCESS)
     mocks["get_by_id"].return_value = parent
 
     await resume_parent(child)
 
-    assert parent.status == TaskStatus.PLAN
-    assert parent.paused is False  # Plan suspension released; the task is runnable.
+    assert parent.status == WorkStatus.PLAN
+    assert parent.paused is False  # Plan suspension released; the work item is runnable.
     mocks["update"].assert_awaited()
 
 
 @pytest.mark.asyncio
 async def test_resume_parent_noop_without_parent(mocks: dict[str, Any]) -> None:
-    child = _task(parent_id=None, status=TaskStatus.SUCCESS)
+    child = _work(parent_id=None, status=WorkStatus.SUCCESS)
     await resume_parent(child)
     mocks["get_by_id"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_resume_parent_noop_when_parent_not_paused(mocks: dict[str, Any]) -> None:
-    parent = _task(status=TaskStatus.EXEC)
-    child = _task(parent_id=parent.id, status=TaskStatus.SUCCESS)
+    parent = _work(status=WorkStatus.EXEC)
+    child = _work(parent_id=parent.id, status=WorkStatus.SUCCESS)
     mocks["get_by_id"].return_value = parent
 
     await resume_parent(child)
 
-    assert parent.status == TaskStatus.EXEC
+    assert parent.status == WorkStatus.EXEC
 
 
 @pytest.mark.asyncio
 async def test_resume_parent_noop_when_parent_is_manually_paused(mocks: dict[str, Any]) -> None:
     # A plan parent also paused by a human must not be resumed by resume_parent.
-    parent = _task(
-        status=TaskStatus.PLAN, paused=True, data={"pause_reasons": ["plan", "user"]},
+    parent = _work(
+        status=WorkStatus.PLAN, paused=True, data={"pause_reasons": ["plan", "user"]},
         plan={"steps": [], "cursor": 0},
     )
-    child = _task(parent_id=parent.id, status=TaskStatus.SUCCESS)
+    child = _work(parent_id=parent.id, status=WorkStatus.SUCCESS)
     mocks["get_by_id"].return_value = parent
 
     await resume_parent(child)
@@ -1746,16 +1746,16 @@ async def test_resume_parent_noop_when_parent_is_manually_paused(mocks: dict[str
 @pytest.mark.asyncio
 async def test_leaf_child_created_in_dispatch_without_plan(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """A leaf step creates a DISPATCH child without a nested plan or dispatcher pass."""
-    parent = _task(objective="Do X", plan=None)
+    parent = _work(objective="Do X", plan=None)
     plan = Plan(steps=[PlanStep(objective="o1", label="l1")])
     monkeypatch.setattr(planner_service, "_build_plan", AsyncMock(return_value=(plan, 0.0, "d")))
 
     await advance(parent)
 
     tc, child = mocks["created"][0]
-    assert tc.status == TaskStatus.DISPATCH  # A leaf resumes at DISPATCH.
+    assert tc.status == WorkStatus.DISPATCH  # A leaf resumes at DISPATCH.
     assert tc.paused is True                 # Materialized but suspended by the plan.
-    assert child.status == TaskStatus.DISPATCH
+    assert child.status == WorkStatus.DISPATCH
     assert child.paused is False             # Activated and runnable.
     assert tc.plan is None
 
@@ -1763,11 +1763,11 @@ async def test_leaf_child_created_in_dispatch_without_plan(mocks: dict[str, Any]
 @pytest.mark.asyncio
 async def test_internal_subtree_is_fully_materialized_and_first_leaf_activated(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """The complete subtree is visible, but only its first leaf starts."""
-    async def _created_children(parent_id: UUID) -> list[Task]:
+    async def _created_children(parent_id: UUID) -> list[Work]:
         return [child for _create, child in mocks["created"] if child.parent_id == parent_id]
 
     mocks["get_children"].side_effect = _created_children
-    parent = _task(objective="Do X", plan=None)
+    parent = _work(objective="Do X", plan=None)
     plan = Plan(steps=[
         PlanStep(
             objective="o1", label="l1",
@@ -1780,9 +1780,9 @@ async def test_internal_subtree_is_fully_materialized_and_first_leaf_activated(m
 
     assert len(mocks["created"]) == 3
     tc, group = mocks["created"][0]
-    assert tc.status == TaskStatus.PLAN  # Internal node: PLAN resume point.
+    assert tc.status == WorkStatus.PLAN  # Internal node: PLAN resume point.
     assert tc.paused is True
-    assert group.paused is True          # Paused while its leaf tasks are running.
+    assert group.paused is True          # Paused while its leaf work_items are running.
     # Preserve work and order without freezing incidental serialized defaults.
     assert tc.plan["cursor"] == 0
     assert [(step["label"], step["objective"]) for step in tc.plan["steps"]] == [
@@ -1790,18 +1790,18 @@ async def test_internal_subtree_is_fully_materialized_and_first_leaf_activated(m
     ]
     first_leaf = mocks["created"][1][1]
     second_leaf = mocks["created"][2][1]
-    assert first_leaf.status == TaskStatus.DISPATCH
+    assert first_leaf.status == WorkStatus.DISPATCH
     assert first_leaf.paused is False
     assert second_leaf.paused is True
 
 
 @pytest.mark.asyncio
 async def test_nested_leaf_receives_global_plan_and_current_step(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _created_children(parent_id: UUID) -> list[Task]:
+    async def _created_children(parent_id: UUID) -> list[Work]:
         return [child for _create, child in mocks["created"] if child.parent_id == parent_id]
 
     mocks["get_children"].side_effect = _created_children
-    parent = _task(objective="Do X", plan=None)
+    parent = _work(objective="Do X", plan=None)
     plan = Plan(steps=[
         PlanStep(
             objective="Prepare",
@@ -1838,7 +1838,7 @@ def test_excess_depth_is_rejected_without_discarding_work(monkeypatch):
         {"label": "L2", "objective": "o", "steps": [
             {"label": "L3", "objective": "o", "steps": [
                 {"label": "L4", "objective": "o"}]}]}]}]
-    monkeypatch.setattr(planner_service.runtime_settings, "TASK_PLAN_MAX_DEPTH", 3)
+    monkeypatch.setattr(planner_service.runtime_settings, "WORK_PLAN_MAX_DEPTH", 3)
     with pytest.raises(ValidationError, match="maximum depth"):
         Plan.model_validate({"steps": steps})
     assert steps[0]["steps"][0]["steps"][0]["steps"][0]["label"] == "L4"
@@ -1855,8 +1855,8 @@ def test_count_leaves_counts_only_terminal_steps():
 @pytest.mark.asyncio
 async def test_get_progress_counts_leaves_and_reports_current(mocks: dict[str, Any]) -> None:
     root_id, childA_id = uuid4(), uuid4()
-    root = _task(
-        id=root_id, status=TaskStatus.PLAN, paused=True, parent_id=None,
+    root = _work(
+        id=root_id, status=WorkStatus.PLAN, paused=True, parent_id=None,
         plan={"steps": [
             {"label": "A", "objective": "oA", "steps": [
                 {"label": "A1", "objective": "oA1"},
@@ -1865,15 +1865,15 @@ async def test_get_progress_counts_leaves_and_reports_current(mocks: dict[str, A
             {"label": "B", "objective": "oB"},
         ], "cursor": 0},
     )
-    childA = _task(id=childA_id, parent_id=root_id, status=TaskStatus.PLAN, paused=True,
+    childA = _work(id=childA_id, parent_id=root_id, status=WorkStatus.PLAN, paused=True,
                    plan={"steps": [{"label": "A1"}, {"label": "A2"}], "cursor": 1})
-    a1 = _task(parent_id=childA_id, status=TaskStatus.SUCCESS, plan=None, label="A1")
-    a2 = _task(parent_id=childA_id, status=TaskStatus.EXEC, plan=None, label="A2")
+    a1 = _work(parent_id=childA_id, status=WorkStatus.SUCCESS, plan=None, label="A1")
+    a2 = _work(parent_id=childA_id, status=WorkStatus.EXEC, plan=None, label="A2")
 
-    async def _get_by_id(tid: UUID) -> Task | None:
+    async def _get_by_id(tid: UUID) -> Work | None:
         return {root_id: root, childA_id: childA}.get(tid)
 
-    async def _get_children(pid: UUID) -> list[Task]:
+    async def _get_children(pid: UUID) -> list[Work]:
         return {root_id: [childA], childA_id: [a1, a2]}.get(pid, [])
 
     mocks["get_by_id"].side_effect = _get_by_id
@@ -1892,17 +1892,17 @@ async def test_get_progress_reports_failed_step_instead_of_completed(
     mocks: dict[str, Any],
 ) -> None:
     root_id = uuid4()
-    root = _task(
+    root = _work(
         id=root_id,
-        status=TaskStatus.ERROR,
+        status=WorkStatus.ERROR,
         plan={"steps": [{"label": "Build"}, {"label": "Deliver"}], "cursor": 1},
         data={"language": "fr"},
     )
-    built = _task(parent_id=root_id, status=TaskStatus.SUCCESS, label="Build")
-    failed = _task(parent_id=root_id, status=TaskStatus.ERROR, label="Deliver")
+    built = _work(parent_id=root_id, status=WorkStatus.SUCCESS, label="Build")
+    failed = _work(parent_id=root_id, status=WorkStatus.ERROR, label="Deliver")
     mocks["get_by_id"].return_value = root
-    mocks["get_children"].side_effect = lambda task_id: (
-        [built, failed] if task_id == root_id else []
+    mocks["get_children"].side_effect = lambda work_id: (
+        [built, failed] if work_id == root_id else []
     )
 
     progress = await planner_service.get_progress(root_id)
@@ -1914,58 +1914,58 @@ async def test_get_progress_reports_failed_step_instead_of_completed(
 
 
 @pytest.mark.asyncio
-async def test_get_progress_none_for_unplanned_task(mocks: dict[str, Any]) -> None:
-    task = _task(plan=None, parent_id=None)
+async def test_get_progress_none_for_unplanned_work(mocks: dict[str, Any]) -> None:
+    work = _work(plan=None, parent_id=None)
 
-    async def _get_by_id(tid: UUID) -> Task | None:
-        return task if tid == task.id else None
+    async def _get_by_id(tid: UUID) -> Work | None:
+        return work if tid == work.id else None
 
     mocks["get_by_id"].side_effect = _get_by_id
-    assert await planner_service.get_progress(task.id) is None
+    assert await planner_service.get_progress(work.id) is None
 
 
 @pytest.mark.asyncio
-async def test_shared_context_is_injected_in_common_task_prompt():
-    # The shared plan context must appear in the common task prompt section.
+async def test_shared_context_is_injected_in_common_work_prompt():
+    # The shared plan context must appear in the common work prompt section.
     # i18n ``executor.section_shared_context``.
     from app.agent import executor_service
-    task = _task(
+    work = _work(
         objective="Produce part 2",
         data={"plan_step": 1, "plan_context": "STEP 1 RESULT"},
     )
 
-    prompt = await executor_service.build_task_prompt(task)
+    prompt = await executor_service.build_work_prompt(work)
     assert "STEP 1 RESULT" in prompt
     assert "# Plan Shared Context" in prompt
 
 
 @pytest.mark.asyncio
-async def test_empty_shared_context_section_is_omitted_from_common_task_prompt():
+async def test_empty_shared_context_section_is_omitted_from_common_work_prompt():
     from app.agent import executor_service
-    task = _task(
+    work = _work(
         objective="Execute without a plan",
         data={},
     )
 
-    prompt = await executor_service.build_task_prompt(task)
+    prompt = await executor_service.build_work_prompt(work)
     assert "# Plan Shared Context" not in prompt
 
 
 @pytest.mark.asyncio
-async def test_delegated_task_prompt_requires_direct_execution_by_target() -> None:
+async def test_delegated_work_prompt_requires_direct_execution_by_target() -> None:
     from app.agent import executor_service
 
-    task = _task(
-        status=TaskStatus.DISPATCH,
+    work = _work(
+        status=WorkStatus.DISPATCH,
         objective="Ask Vega to choose between two options.",
         data={"delegated": True, "language": "fr"},
     )
 
-    prompt = await executor_service.build_task_prompt(task)
+    prompt = await executor_service.build_work_prompt(work)
 
     assert "# Delegation Contract" in prompt
     assert "Execute the objective yourself" in prompt
-    assert "Never call `task_run` with your own agent ID" in prompt
+    assert "Never call `work_run` with your own agent ID" in prompt
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -2008,7 +2008,7 @@ def test_delivery_is_forbidden_towards_requester_but_allowed_to_third_parties():
 
 @pytest.mark.asyncio
 async def test_start_plan_persists_brief_and_propagates_effort(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    parent = _task(objective="Do X", plan=None)
+    parent = _work(objective="Do X", plan=None)
     plan = Plan(
         brief=PlanBrief(
             objective="Enriched objective",
@@ -2056,10 +2056,10 @@ async def test_start_plan_persists_brief_and_propagates_effort(mocks: dict[str, 
 
 
 def test_blocked_reason_detection():
-    assert planner_service._blocked_reason(_task(feedback="BLOCKED: access denied")) is not None
-    assert planner_service._blocked_reason(_task(feedback="  blocked: lowercase")) is not None
-    assert planner_service._blocked_reason(_task(feedback="Everything is fine, BLOCKED elsewhere")) is None
-    assert planner_service._blocked_reason(_task(feedback=None)) is None
+    assert planner_service._blocked_reason(_work(feedback="BLOCKED: access denied")) is not None
+    assert planner_service._blocked_reason(_work(feedback="  blocked: lowercase")) is not None
+    assert planner_service._blocked_reason(_work(feedback="Everything is fine, BLOCKED elsewhere")) is None
+    assert planner_service._blocked_reason(_work(feedback=None)) is None
 
 
 @pytest.mark.asyncio
@@ -2067,23 +2067,23 @@ def test_blocked_reason_detection():
 async def test_blocked_leaf_aborts_plan(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch, structured: bool,
 ) -> None:
-    parent = _task(
+    parent = _work(
         plan={"steps": [{"objective": "o1", "label": "l1"}, {"objective": "o2", "label": "l2"}], "cursor": 0},
     )
     reason = "The requested source does not exist."
-    child0 = _task(status=TaskStatus.SUCCESS, label="l1",
+    child0 = _work(status=WorkStatus.SUCCESS, label="l1",
                    data={"plan_step": 0, **({"objective_blocker": reason} if structured else {})},
                    feedback=reason if structured else f"BLOCKED: {reason}")
-    child1 = _task(
+    child1 = _work(
         parent_id=parent.id,
-        status=TaskStatus.DISPATCH,
+        status=WorkStatus.DISPATCH,
         paused=True,
         data={"plan_step": 1, "pause_reasons": ["plan"]},
         label="l2",
     )
 
-    async def children_of(task_id: UUID) -> list[Task]:
-        return [child0, child1] if task_id == parent.id else []
+    async def children_of(work_id: UUID) -> list[Work]:
+        return [child0, child1] if work_id == parent.id else []
 
     mocks["get_children"].side_effect = children_of
     recovery = AsyncMock(
@@ -2100,18 +2100,18 @@ async def test_blocked_leaf_aborts_plan(
 
     await advance(parent)
 
-    assert child1.status == TaskStatus.ERROR
+    assert child1.status == WorkStatus.ERROR
     assert child1.data and child1.data["plan_skipped"] is True
     assert child1.paused is False
     assert len(mocks["created"]) == 0
     assert parent.data is not None
     assert reason in (parent.feedback or "")
     if structured:
-        assert parent.status == TaskStatus.SUCCESS
+        assert parent.status == WorkStatus.SUCCESS
         assert parent.data["objective_blocker"] == reason
         recovery.assert_not_awaited()
     else:
-        assert parent.status == TaskStatus.ERROR
+        assert parent.status == WorkStatus.ERROR
         assert parent.data["blocked_recovery"]["status"] == "fail"
 
 
@@ -2119,7 +2119,7 @@ async def test_blocked_leaf_aborts_plan(
 async def test_blocked_leaf_inserts_one_recovery_before_later_steps(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(
+    parent = _work(
         plan={
             "steps": [
                 {"objective": "Clone with SSH", "label": "Clone", "tools": ["console_exec"]},
@@ -2130,23 +2130,23 @@ async def test_blocked_leaf_inserts_one_recovery_before_later_steps(
         data={"language": "fr"},
         cost=0.2,
     )
-    blocked = _task(
+    blocked = _work(
         parent_id=parent.id,
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         data={"plan_step": 0},
         feedback="BLOCKED: host key verification failed",
         label="Clone",
     )
-    later = _task(
+    later = _work(
         parent_id=parent.id,
-        status=TaskStatus.DISPATCH,
+        status=WorkStatus.DISPATCH,
         paused=True,
         data={"plan_step": 1, "pause_reasons": ["plan"]},
         label="Remember",
     )
 
-    async def children_of(task_id: UUID) -> list[Task]:
-        return [blocked, later] if task_id == parent.id else []
+    async def children_of(work_id: UUID) -> list[Work]:
+        return [blocked, later] if work_id == parent.id else []
 
     mocks["get_children"].side_effect = children_of
     monkeypatch.setattr(
@@ -2176,7 +2176,7 @@ async def test_blocked_leaf_inserts_one_recovery_before_later_steps(
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.PLAN
+    assert parent.status == WorkStatus.PLAN
     assert parent.paused is True
     assert parent.plan is not None
     assert parent.plan["cursor"] == 1
@@ -2200,25 +2200,25 @@ async def test_blocked_leaf_inserts_one_recovery_before_later_steps(
 async def test_blocked_recovery_is_attempted_only_once(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(
+    parent = _work(
         plan={"steps": [{"objective": "Retry safely", "label": "Recovery"}], "cursor": 0},
         data={
             "blocked_recovery": {
                 "status": "replan",
-                "blocked_task_id": str(uuid4()),
+                "blocked_work_id": str(uuid4()),
                 "blocked_label": "Initial operation",
             }
         },
     )
-    blocked_again = _task(
+    blocked_again = _work(
         parent_id=parent.id,
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         data={"plan_step": 0},
         feedback="BLOCKED: the safe alternative is unavailable",
         label="Recovery",
     )
-    mocks["get_children"].side_effect = lambda task_id: (
-        [blocked_again] if task_id == parent.id else []
+    mocks["get_children"].side_effect = lambda work_id: (
+        [blocked_again] if work_id == parent.id else []
     )
     recovery = AsyncMock()
     monkeypatch.setattr(planner_service, "_build_blocked_recovery", recovery)
@@ -2226,7 +2226,7 @@ async def test_blocked_recovery_is_attempted_only_once(
     await advance(parent)
 
     recovery.assert_not_awaited()
-    assert parent.status == TaskStatus.ERROR
+    assert parent.status == WorkStatus.ERROR
     assert parent.data is not None
     assert parent.data["blocked_recovery"]["terminal_blocked_label"] == "Recovery"
 
@@ -2235,20 +2235,20 @@ async def test_blocked_recovery_is_attempted_only_once(
 async def test_legacy_messenger_plan_failure_is_communicated(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parent = _task(
+    parent = _work(
         plan={"steps": [{"objective": "Clone", "label": "Clone"}], "cursor": 0},
         message_platform="talk",
         message_group_id="room-1",
     )
-    failed = _task(
+    failed = _work(
         parent_id=parent.id,
-        status=TaskStatus.ERROR,
+        status=WorkStatus.ERROR,
         data={"plan_step": 0},
         feedback="clone failed",
         label="Clone",
     )
-    mocks["get_children"].side_effect = lambda task_id: (
-        [failed] if task_id == parent.id else []
+    mocks["get_children"].side_effect = lambda work_id: (
+        [failed] if work_id == parent.id else []
     )
     notify = AsyncMock()
     monkeypatch.setattr(planner_service, "_notify_room", notify)
@@ -2269,14 +2269,14 @@ async def test_start_plan_asks_clarification_and_pauses(mocks: dict[str, Any], m
     import app.messenger as messenger_module
     from app.messenger import interactions as interactions_module
 
-    parent = _task(
+    parent = _work(
         objective="Write a report", plan=None,
         message_group_id="room1", message_platform="talk",
     )
     plan = Plan(clarification_questions=["Which time period?"])
     monkeypatch.setattr(planner_service, "_build_plan", AsyncMock(return_value=(plan, 0.01, "d")))
     monkeypatch.setattr(
-        messenger_module, "resolve_task_messaging",
+        messenger_module, "resolve_work_messaging",
         AsyncMock(return_value=(MagicMock(), "self")),
     )
     create_choice = AsyncMock()
@@ -2297,12 +2297,12 @@ async def test_start_plan_asks_clarification_and_pauses(mocks: dict[str, Any], m
     assert request.kind == "planner_clarification"
     assert request.free_text is True
     assert "Which time period?" in request.body
-    assert request.metadata["task_id"] == str(parent.id)
+    assert request.metadata["work_id"] == str(parent.id)
 
 
 @pytest.mark.asyncio
 async def test_clarification_impossible_without_room_falls_back_to_plan(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    parent = _task(objective="Ambiguous objective", plan=None)  # No room.
+    parent = _work(objective="Ambiguous objective", plan=None)  # No room.
     plan = Plan(clarification_questions=["Q ?"])
     monkeypatch.setattr(planner_service, "_build_plan", AsyncMock(return_value=(plan, 0.0, "d")))
 
@@ -2316,7 +2316,7 @@ async def test_clarification_impossible_without_room_falls_back_to_plan(mocks: d
 
 @pytest.mark.asyncio
 async def test_clarification_single_round_guard(mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    parent = _task(
+    parent = _work(
         objective="Ambiguous objective", plan=None,
         message_group_id="room1", message_platform="talk",
         data={"clarifications": [{"questions": ["Q ?"], "answer": "R"}]},
@@ -2335,8 +2335,8 @@ async def test_clarification_single_round_guard(mocks: dict[str, Any], monkeypat
 async def test_clarification_answer_resumes_planning(mocks: dict[str, Any]) -> None:
     from app.messenger.interactions import ChoiceResolution, PendingChoice
 
-    parent = _task(
-        status=TaskStatus.PLAN, paused=True, plan=None,
+    parent = _work(
+        status=WorkStatus.PLAN, paused=True, plan=None,
         data={
             "pause_reasons": ["clarify"],
             "clarification_questions": ["Q ?"],
@@ -2348,7 +2348,7 @@ async def test_clarification_answer_resumes_planning(mocks: dict[str, Any]) -> N
     interaction = PendingChoice(
         id=uuid4(), kind="planner_clarification", agent_id=7, service_id=None,
         room_id="room1", user_id=None, title="t", body="b", options=[],
-        metadata={"task_id": str(parent.id)},
+        metadata={"work_id": str(parent.id)},
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         free_text=True,
     )
@@ -2359,30 +2359,30 @@ async def test_clarification_answer_resumes_planning(mocks: dict[str, Any]) -> N
 
     await planner_service._handle_clarification_answer(interaction, resolution)
 
-    assert parent.status == TaskStatus.PLAN
+    assert parent.status == WorkStatus.PLAN
     assert parent.paused is False  # Clarification suspension released; plan again.
     assert parent.data is not None
     assert parent.data["clarifications"] == [{"questions": ["Q ?"], "answer": "June 2026"}]
     assert "clarification_deadline" not in parent.data
     assert "clarification_questions" not in parent.data
-    task_runner.go_next.assert_called_once_with(parent.id)
+    work_runner.go_next.assert_called_once_with(parent.id)
 
 
 def test_record_clarification_round_timeout_keeps_questions():
-    task = _task(data={"clarification_questions": ["Q ?"], "clarification_deadline": "x"})
+    work = _work(data={"clarification_questions": ["Q ?"], "clarification_deadline": "x"})
 
-    planner_service._record_clarification_round(task, None)
+    planner_service._record_clarification_round(work, None)
 
-    assert task.data is not None
-    assert task.data["clarifications"] == [{"questions": ["Q ?"], "answer": None}]
-    assert "clarification_deadline" not in task.data
-    assert "clarification_questions" not in task.data
+    assert work.data is not None
+    assert work.data["clarifications"] == [{"questions": ["Q ?"], "answer": None}]
+    assert "clarification_deadline" not in work.data
+    assert "clarification_questions" not in work.data
 
 
 def test_plan_prompt_includes_clarification_answers():
-    task = _task(data={"clarifications": [{"questions": ["Q1 ?"], "answer": "R1"}]})
+    work = _work(data={"clarifications": [{"questions": ["Q1 ?"], "answer": "R1"}]})
 
-    prompt = planner_service._make_plan_prompt(task)
+    prompt = planner_service._make_plan_prompt(work)
 
     assert "<clarification_answers>" in prompt
     assert "Q: Q1 ?" in prompt
@@ -2390,9 +2390,9 @@ def test_plan_prompt_includes_clarification_answers():
 
 
 def test_clarification_answers_block_marks_timeout():
-    task = _task(data={"clarifications": [{"questions": ["Q ?"], "answer": None}]})
+    work = _work(data={"clarifications": [{"questions": ["Q ?"], "answer": None}]})
 
-    block = planner_service._clarification_answers_block(task)
+    block = planner_service._clarification_answers_block(work)
 
     assert "no answer" in block
 
@@ -2403,20 +2403,20 @@ def test_clarification_answers_block_marks_timeout():
 
 
 @pytest.mark.asyncio
-async def test_notify_room_uses_root_origin_room_not_archived_task_room(
+async def test_notify_room_uses_root_origin_room_not_archived_work_room(
     mocks: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import app.messenger as messenger_mod
 
     root_id = uuid4()
-    root = _task(
+    root = _work(
         id=root_id,
         message_group_id="archived-room",
         message_platform="talk",
         data={"room_id": "origin-room"},
     )
-    child = _task(
+    child = _work(
         parent_id=root_id,
         message_group_id="child-room",
         message_platform="talk",
@@ -2424,8 +2424,8 @@ async def test_notify_room_uses_root_origin_room_not_archived_task_room(
     )
     fake = _FakeMessenger()
     resolver = AsyncMock(return_value=(fake, "bot-id"))
-    mocks["get_by_id"].side_effect = lambda task_id: root if task_id == root_id else None
-    monkeypatch.setattr(messenger_mod, "resolve_task_messaging", resolver)
+    mocks["get_by_id"].side_effect = lambda work_id: root if work_id == root_id else None
+    monkeypatch.setattr(messenger_mod, "resolve_work_messaging", resolver)
 
     await planner_service._notify_room(child, "Response")
 
@@ -2440,14 +2440,14 @@ async def test_notify_room_is_silent_for_non_messenger_origin(
     import app.messenger as messenger_mod
 
     resolver = AsyncMock()
-    monkeypatch.setattr(messenger_mod, "resolve_task_messaging", resolver)
-    task = _task(
+    monkeypatch.setattr(messenger_mod, "resolve_work_messaging", resolver)
+    work = _work(
         message_group_id="stale-room",
         message_platform="talk",
         data={"source": "cron"},
     )
 
-    await planner_service._notify_room(task, "Response")
+    await planner_service._notify_room(work, "Response")
 
     resolver.assert_not_awaited()
 
@@ -2460,8 +2460,8 @@ async def test_notify_room_keeps_conversation_origin_available_to_planner(
 
     fake = _FakeMessenger()
     resolver = AsyncMock(return_value=(fake, "bot-id"))
-    monkeypatch.setattr(messenger_mod, "resolve_task_messaging", resolver)
-    task = _task(
+    monkeypatch.setattr(messenger_mod, "resolve_work_messaging", resolver)
+    work = _work(
         message_group_id="room-1",
         message_platform="talk",
         data={
@@ -2470,30 +2470,30 @@ async def test_notify_room_keeps_conversation_origin_available_to_planner(
         },
     )
 
-    await planner_service._notify_room(task, "Response")
+    await planner_service._notify_room(work, "Response")
 
-    resolver.assert_awaited_once_with(task)
+    resolver.assert_awaited_once_with(work)
     assert fake.sent == [("room-1", "Response")]
 
 
 @pytest.mark.asyncio
-async def test_notify_room_falls_back_to_column_for_conversation_task_data(
+async def test_notify_room_falls_back_to_column_for_conversation_work_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import app.messenger as messenger_mod
 
     fake = _FakeMessenger()
     resolver = AsyncMock(return_value=(fake, "bot-id"))
-    monkeypatch.setattr(messenger_mod, "resolve_task_messaging", resolver)
-    task = _task(
+    monkeypatch.setattr(messenger_mod, "resolve_work_messaging", resolver)
+    work = _work(
         message_group_id="room-from-column",
         message_platform="talk",
         data={"origin": "conversation", "conversation_round_id": str(uuid4())},
     )
 
-    await planner_service._notify_room(task, "Failure notice")
+    await planner_service._notify_room(work, "Failure notice")
 
-    resolver.assert_awaited_once_with(task)
+    resolver.assert_awaited_once_with(work)
     assert fake.sent == [("room-from-column", "Failure notice")]
 
 
@@ -2503,7 +2503,7 @@ async def test_step_activation_emits_numbered_progress_message(
 ) -> None:
     notify = AsyncMock()
     monkeypatch.setattr(planner_service, "_notify_room", notify)
-    parent = _task(
+    parent = _work(
         plan={
             "steps": [
                 {"objective": "o1", "label": "l1"},
@@ -2514,8 +2514,8 @@ async def test_step_activation_emits_numbered_progress_message(
         message_group_id="room1",
         message_platform="talk",
     )
-    child0 = _task(
-        status=TaskStatus.SUCCESS,
+    child0 = _work(
+        status=WorkStatus.SUCCESS,
         data={"plan_step": 0},
         feedback="r0",
     )
@@ -2528,16 +2528,16 @@ async def test_step_activation_emits_numbered_progress_message(
 
 @pytest.mark.asyncio
 async def test_get_progress_exposes_brief_objective(mocks: dict[str, Any]) -> None:
-    root = _task(
-        status=TaskStatus.PLAN, paused=True,
+    root = _work(
+        status=WorkStatus.PLAN, paused=True,
         plan={"brief": {"objective": "Mission X"}, "steps": [{"label": "A", "objective": "oA"}], "cursor": 0},
     )
-    leaf = _task(parent_id=root.id, status=TaskStatus.EXEC, plan=None, label="A")
+    leaf = _work(parent_id=root.id, status=WorkStatus.EXEC, plan=None, label="A")
 
-    async def _get_by_id(tid: UUID) -> Task | None:
+    async def _get_by_id(tid: UUID) -> Work | None:
         return root if tid == root.id else None
 
-    async def _get_children(pid: UUID) -> list[Task]:
+    async def _get_children(pid: UUID) -> list[Work]:
         return [leaf] if pid == root.id else []
 
     mocks["get_by_id"].side_effect = _get_by_id

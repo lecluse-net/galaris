@@ -67,15 +67,15 @@ async def main() -> None:
         RING_ATTEMPTS if OUTGOING_CALL else 0,
         RING_INTERVAL_S,
     )
-    task = asyncio.create_task(session.run_echo())
+    work = asyncio.create_task(session.run_echo())
     try:
         await asyncio.sleep(DURATION_S)
     except asyncio.CancelledError:
         pass
     finally:
-        task.cancel()
+        work.cancel()
         try:
-            await task
+            await work
         except asyncio.CancelledError:
             pass
     logger.success("Echo POC complete")

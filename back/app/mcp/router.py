@@ -213,7 +213,7 @@ async def agent_mcp_endpoint(agent_code: str, request: Request) -> Response:
                 headers={"WWW-Authenticate": "Bearer"},
             )
         runtime = agent.agent_driver
-        task_id = None
+        work_id = None
         resources = {"mcp_principal": str(matched.id)}
         credential = request.headers.get("X-Galaris-Run-Context")
         if matched.hidden and not credential:
@@ -237,12 +237,12 @@ async def agent_mcp_endpoint(agent_code: str, request: Request) -> Response:
             # Grants retain the provider's authorization namespace; the tool
             # catalogue is built for the selected execution driver.
             runtime = selection.driver_code
-            task_id = UUID(grant.context_key.removeprefix("task:")) if grant.context_key.startswith("task:") else None
+            work_id = UUID(grant.context_key.removeprefix("work:")) if grant.context_key.startswith("work:") else None
             resources.update(runtime_grant_id=str(grant.id), authorization_context=grant.context_key)
         mcp_server = await build_agent_mcp(
             agent.id,
             runtime=runtime,
-            task_id=task_id,
+            work_id=work_id,
             resources=resources,
         )
 

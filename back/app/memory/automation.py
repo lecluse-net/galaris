@@ -1,4 +1,4 @@
-"""Durable, idempotent post-task memory capture and maintenance worker."""
+"""Durable, idempotent post-work memory capture and maintenance worker."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 from loguru import logger
 from sqlalchemy import case, false, func, or_, select, true, update
 
-from app.agent.contracts import AgentTask, ExecutionResult, normalize_tool_name
+from app.agent.contracts import AgentWork, ExecutionResult, normalize_tool_name
 from core.database import get_db, get_db_session
 from core.i18n import normalize_language, t
 from core.params import runtime_settings
@@ -75,20 +75,20 @@ class _ForegroundWorkActive(RuntimeError):
     """Daily graph maintenance must wait for foreground work to finish."""
 
 
-def _task_status(task: AgentTask) -> str:
-    raw = getattr(task.status, "value", task.status)
+def _work_status(work: AgentWork) -> str:
+    raw = getattr(work.status, "value", work.status)
     return str(raw).upper()
 
 
 _redact_secrets = redact_secrets
 
 
-def _is_conversational_task(task: AgentTask, data: Mapping[str, Any]) -> bool:
-    """Identify Tasks whose context belongs to a Messenger session by default."""
+def _is_conversational_work(work: AgentWork, data: Mapping[str, Any]) -> bool:
+    """Identify WorkItems whose context belongs to a Messenger session by default."""
 
     return bool(
-        task.message_platform
-        or task.message_group_id
+        work.message_platform
+        or work.message_group_id
         or data.get("connection_id")
         or data.get("message_id")
     )
@@ -103,34 +103,34 @@ def _capture_was_explicitly_handled(result: ExecutionResult) -> bool:
     )
 
 
-async def enqueue_terminal_capture(task: AgentTask) -> None:
+async def enqueue_terminal_capture(work: AgentWork) -> None:
     """Persist a small capture job; never perform extraction on the response path."""
 
     if not runtime_settings.MEMORY_CAPTURE_ENABLED:
         return
-    if _task_status(task) != "SUCCESS" or task.agent_id is None:
+    if _work_status(work) != "SUCCESS" or work.agent_id is None:
         return
-    if task.parent_id is not None:
+    if work.parent_id is not None:
         return
     # Goal and GoalCycle data have their own deterministic source projections.
-    # Capturing their Task again would create an unrelated duplicate memory.
-    if task.goal_id is not None:
+    # Capturing their Work again would create an unrelated duplicate memory.
+    if work.goal_id is not None:
         return
-    result = task.get_execution_result()
+    result = work.get_execution_result()
     if result is None or not result.success:
         return
-    data = dict(task.data or {})
+    data = dict(work.data or {})
     if data.get("memory_capture") is False:
         return
     if _capture_was_explicitly_handled(result):
         return
-    if _is_conversational_task(task, data) and data.get("memory_capture") is not True:
+    if _is_conversational_work(work, data) and data.get("memory_capture") is not True:
         return
-    objective = str(task.objective or "").strip()
+    objective = str(work.objective or "").strip()
     answer = str(result.result or "").strip()
     if len(objective) + len(answer) < runtime_settings.MEMORY_CAPTURE_MIN_CHARS:
         return
-    key = f"task_capture:{task.id}"
+    key = f"work_capture:{work.id}"
     db = get_db()
     existing = await db.scalar(
         select(MemoryAutomationJob.id).where(
@@ -141,19 +141,19 @@ async def enqueue_terminal_capture(task: AgentTask) -> None:
         return
     db.add(
         MemoryAutomationJob(
-            kind="task_capture",
+            kind="work_capture",
             idempotency_key=key,
             payload={
-                "task_id": str(task.id),
-                "agent_id": task.agent_id,
-                "label": str(task.label or "")[:500],
+                "work_id": str(work.id),
+                "agent_id": work.agent_id,
+                "label": str(work.label or "")[:500],
                 "objective": objective[:50_000],
                 "answer": answer[:100_000],
                 "tools_used": list(result.tools_used),
-                "message_platform": task.message_platform,
-                "message_group_id": task.message_group_id,
+                "message_platform": work.message_platform,
+                "message_group_id": work.message_group_id,
                 "language": normalize_language(data.get("language")),
-                "contact_item_id": str(task.contact_memory_item_id) if task.contact_memory_item_id is not None else None,
+                "contact_item_id": str(work.contact_memory_item_id) if work.contact_memory_item_id is not None else None,
             },
         )
     )
@@ -365,8 +365,8 @@ async def enqueue_dream_link_reconciliation(
         except ValueError:
             subject_uuid = None
         source_query = select(MemorySource.item_id)
-        if subject_uuid is not None and subject_kind in ("task", "task_outcome"):
-            source_query = source_query.where(MemorySource.task_id == subject_uuid)
+        if subject_uuid is not None and subject_kind in ("work", "work_outcome"):
+            source_query = source_query.where(MemorySource.work_id == subject_uuid)
         elif subject_uuid is not None and subject_kind == "conversation_round":
             source_query = source_query.where(
                 MemorySource.conversation_round_id == subject_uuid
@@ -446,15 +446,15 @@ def _payload_int(payload: Mapping[str, Any], key: str) -> int:
     return value
 
 
-async def _process_task_capture(payload: Mapping[str, Any]) -> None:
+async def _process_work_capture(payload: Mapping[str, Any]) -> None:
     agent_id = _payload_int(payload, "agent_id")
-    task_id = str(payload.get("task_id") or "").strip()
+    work_id = str(payload.get("work_id") or "").strip()
     objective = str(payload.get("objective") or "").strip()
     answer = str(payload.get("answer") or "").strip()
     safe_objective = _redact_secrets(objective)
     safe_answer = _redact_secrets(answer)
     if safe_objective is None or safe_answer is None:
-        logger.warning("Memory capture skipped private-key material task={}", task_id)
+        logger.warning("Memory capture skipped private-key material work={}", work_id)
         return
     language = normalize_language(payload.get("language"))
     combined = (
@@ -478,7 +478,7 @@ async def _process_task_capture(payload: Mapping[str, Any]) -> None:
 
         job = await get_db().scalar(
             select(MemoryAutomationJob).where(
-                MemoryAutomationJob.idempotency_key == f"task_capture:{task_id}"
+                MemoryAutomationJob.idempotency_key == f"work_capture:{work_id}"
             )
         )
         # A claimed worker has a payload snapshot. Always consult the durable
@@ -487,7 +487,7 @@ async def _process_task_capture(payload: Mapping[str, Any]) -> None:
         if isinstance(checkpoint, list):
             facts = [AtomicMemoryFact.model_validate(raw) for raw in cast(list[object], checkpoint)]
         else:
-            facts = await summarize_transcript(combined, agent_id=agent_id, task_id=UUID(task_id), language=language)
+            facts = await summarize_transcript(combined, agent_id=agent_id, work_id=UUID(work_id), language=language)
             if job is not None:
                 job.payload = {**job.payload, "atomic_facts": [fact.model_dump(mode="json") for fact in facts]}
                 await get_db().commit()
@@ -533,8 +533,8 @@ async def _process_task_capture(payload: Mapping[str, Any]) -> None:
                 action="contradict" if previous is not None else "create",
                 target_item_id=previous.id if previous is not None else None,
                 fact=fact,
-                source_kind="task",
-                source_ref=f"task:{task_id}",
+                source_kind="work",
+                source_ref=f"work:{work_id}",
                 metadata={
                     **scope,
                     "capture_label": title[:500],
@@ -548,7 +548,7 @@ async def _process_task_capture(payload: Mapping[str, Any]) -> None:
                     "capture_version": 2,
                 },
                 idempotency_key=hashlib.sha256(
-                    f"capture:{task_id}:{index}:{fact.model_dump_json()}".encode("utf-8")
+                    f"capture:{work_id}:{index}:{fact.model_dump_json()}".encode("utf-8")
                 ).hexdigest(),
             ))
 
@@ -590,10 +590,10 @@ async def _process_source_projection(payload: Mapping[str, Any]) -> None:
 
 
 async def _foreground_work_active() -> bool:
-    from app.task import has_active_task_work
+    from app.work import has_active_work
     from app.voice import has_active_voice_calls
 
-    return has_active_voice_calls() or await has_active_task_work()
+    return has_active_voice_calls() or await has_active_work()
 
 
 async def _process_link_reconciliation(payload: Mapping[str, Any]) -> None:
@@ -691,8 +691,8 @@ async def _process(job: _ClaimedJob) -> None:
             await refresh(UUID(str(job.payload["identity"])), folder=bool(job.payload.get("folder")))
         from .service import invalidate_memory_views
         await invalidate_memory_views()
-    elif job.kind == "task_capture":
-        await _process_task_capture(job.payload)
+    elif job.kind == "work_capture":
+        await _process_work_capture(job.payload)
     elif job.kind == "resource_cleanup":
         await _process_resource_cleanup(job.payload)
     elif job.kind == "consolidate":
@@ -776,7 +776,7 @@ async def _defer_for_foreground_work(job: _ClaimedJob) -> None:
         record.available_at = datetime.now(timezone.utc) + timedelta(minutes=5)
 
 
-_worker_task: asyncio.Task[None] | None = None
+_worker_work: asyncio.Task[None] | None = None
 _stopping = False
 
 
@@ -812,8 +812,8 @@ async def _worker() -> None:
 
 
 async def start_memory_automation() -> None:
-    global _worker_task, _stopping
-    if _worker_task is not None and not _worker_task.done():
+    global _worker_work, _stopping
+    if _worker_work is not None and not _worker_work.done():
         return
     async with get_db_session():
         # A process crash can leave claimed work in ``running``. Requeue it on
@@ -855,23 +855,23 @@ async def start_memory_automation() -> None:
         # DbAdmin reconciles existing generations. The periodic worker repairs
         # later drift; do not run a second full index scan in the lifespan.
     _stopping = False
-    _worker_task = asyncio.create_task(_worker(), name="memory_automation")
+    _worker_work = asyncio.create_task(_worker(), name="memory_automation")
 
 
 async def stop_memory_automation() -> None:
-    global _worker_task, _stopping
+    global _worker_work, _stopping
     _stopping = True
-    if _worker_task is not None:
-        _worker_task.cancel()
-        await asyncio.gather(_worker_task, return_exceptions=True)
-        _worker_task = None
+    if _worker_work is not None:
+        _worker_work.cancel()
+        await asyncio.gather(_worker_work, return_exceptions=True)
+        _worker_work = None
     from .topic_maintenance import stop_topic_maintenance
 
     stop_topic_maintenance()
 
 
 def memory_automation_running() -> bool:
-    return _worker_task is not None and not _worker_task.done()
+    return _worker_work is not None and not _worker_work.done()
 
 
 __all__ = [

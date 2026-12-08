@@ -52,7 +52,7 @@ async def advance(identifier: UUID) -> MediaGenerationSnapshot:
     cancelled = bool(row.checkpoint.get("cancel_requested"))
     provenance = LLMExecutionAuthority(**authority)
     if not cancelled and not row.checkpoint.get("submission") and await automatic_budget_blocked(
-        task_id=row.task_id, requester_user_id=provenance.requester_user_id,
+        work_id=row.work_id, requester_user_id=provenance.requester_user_id,
         source_kind=provenance.source_kind, source_id=provenance.source_id,
     ):
         await db.commit()

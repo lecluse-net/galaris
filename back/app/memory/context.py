@@ -11,7 +11,7 @@ from typing import Literal
 from uuid import UUID
 
 from core.params import runtime_settings
-from core.util import search_terms
+from core.util import PROTOCOL_SCHEMES, ResourceUriError, parse_resource_uri, search_terms
 
 from .contracts import MemoryBrief, MemoryContextItem, MemorySearchItem
 from .facade import search_memory_detailed
@@ -66,9 +66,9 @@ Use memory_remember sparingly: for an explicit request to remember, a correction
 memory, or a confirmed, especially important fact whose immediate retention would materially
 improve future decisions or prevent a significant recurring mistake. Spontaneous writes are
 allowed, but should be rare. Being durable or potentially useful is not sufficient on its own.
-Dream handles routine extraction from eligible conversations and tasks, checking for duplicates
-before creating memories. Leave everyday observations, ordinary preferences, task completions,
-and routine conclusions to Dream; do not turn memory writing into a per-turn or end-of-task step.
+Dream handles routine extraction from eligible conversations and work_items, checking for duplicates
+before creating memories. Leave everyday observations, ordinary preferences, work completions,
+and routine conclusions to Dream; do not turn memory writing into a per-turn or end-of-work step.
 Before a warranted write, check the injected memories and, if needed and available, make one
 targeted memory search. Skip an equivalent existing fact; do not store a paraphrase of it.
 Do not store transient status, secrets, raw transcripts, provisional drafts or notes, or facts
@@ -121,10 +121,10 @@ _CYCLE_SUFFIX_RE = re.compile(
 _GENERIC_LABELS = frozenset(
     {
         "conversation",
-        "new task",
-        "nouvelle tâche",
-        "task",
-        "tâche",
+        "new work",
+        "nouveau travail",
+        "work",
+        "travail",
         "untitled",
     }
 )
@@ -155,6 +155,8 @@ _ACKNOWLEDGEMENT_RE = re.compile(
     r"[\s.!?,;:…]*$", re.IGNORECASE,
 )
 _RETRY_RE = re.compile(r"\b(?:retry|again|réessayer|réessaie|recommence)\b", re.I)
+_ADDRESSEE_POSSESSIVE_RE = re.compile(r"\b(?:ton|ta|tes|votre|vos|your)\b", re.I)
+_FILE_URI_RE = re.compile(r"""(?<![\w:/])[a-z][a-z0-9+.-]*://[^\s<>"'`]+""", re.I)
 
 
 def _needs_history(subject: str) -> bool:
@@ -170,10 +172,10 @@ def memory_policy_instructions() -> str:
 
 
 def _context_source_reference(reference: str) -> str:
-    """Present native Tasks as readable URIs; retain opaque legacy receipts."""
-    if reference.startswith("task:"):
+    """Present native WorkItems as readable URIs; retain opaque legacy receipts."""
+    if reference.startswith("work:"):
         try:
-            return f"galaris://task/{UUID(reference.removeprefix('task:').split(':', 1)[0])}"
+            return f"galaris://work/{UUID(reference.removeprefix('work:').split(':', 1)[0])}"
         except ValueError:
             pass
     return reference
@@ -240,6 +242,26 @@ def _recent_history_text(
     return tuple(selected)
 
 
+def _file_name_hints(text: str) -> tuple[str, ...]:
+    """Use a named file as a lexical hint across providers, without trusting the URI."""
+    names: dict[str, None] = {}
+    for match in _FILE_URI_RE.finditer(text):
+        try:
+            reference = parse_resource_uri(match[0].rstrip(".,;!:?)]}"))
+        except ResourceUriError:
+            continue
+        parts = reference.segments
+        if reference.scheme in PROTOCOL_SCHEMES or reference.is_collection or not parts:
+            continue
+        stem, _, suffix = parts[-1].rpartition(".")
+        if (stem and len(stem) <= 100 and 1 <= len(suffix) <= 10
+                and suffix.isascii() and suffix.isalnum()):
+            names.setdefault(stem, None)
+            if len(names) == 2:
+                break
+    return tuple(names)
+
+
 def _continuity_subject(
     subject: str,
     conversation_history: Sequence[Mapping[str, object]],
@@ -250,7 +272,15 @@ def _continuity_subject(
     bounded scan avoids treating old conversations or assistant prose as the
     subject of the current human request.
     """
-    if not _needs_history(subject):
+    if _TOPIC_RESET_RE.search(subject):
+        return ""
+    ordinary_follow_up = _needs_history(subject)
+    # A short reference to the addressee's work can lead a longer turn. In that
+    # case only a named file in the preceding human subject justifies continuity.
+    opening = re.split(r"[.!?…]", subject, maxsplit=1)[0]
+    file_follow_up = (len(opening.split()) <= _MEMORY_QUERY_MAX_WORDS
+                      and _ADDRESSEE_POSSESSIVE_RE.search(opening) is not None)
+    if not ordinary_follow_up and not file_follow_up:
         return ""
     for message in reversed(conversation_history[-_LEXICAL_HISTORY_SCAN_MESSAGES:]):
         if str(message.get("role") or "").strip().casefold() not in {"user", "human"}:
@@ -261,7 +291,7 @@ def _continuity_subject(
         normalized = _without_speaker_prefixes(text)[:_SEMANTIC_HISTORY_MESSAGE_MAX_CHARS]
         if (normalized and normalized.casefold() != subject.casefold()
                 and not _ACKNOWLEDGEMENT_RE.fullmatch(normalized)):
-            return normalized
+            return normalized if ordinary_follow_up or _file_name_hints(normalized) else ""
     return ""
 
 
@@ -272,7 +302,7 @@ def memory_context_query(
     contact_terms: tuple[str, ...] = (),
     conversation_history: Sequence[Mapping[str, object]] = (),
 ) -> str:
-    """Derive a concise lexical query instead of AND-ing a complete task prompt."""
+    """Derive a concise lexical query instead of AND-ing a complete work prompt."""
 
     goal_title = _GOAL_TITLE_RE.search(objective)
     if goal_title is not None:
@@ -294,7 +324,9 @@ def memory_context_query(
                     subject = _bounded_query(question)
             prior_subject = _continuity_subject(current, conversation_history)
             if prior_subject:
-                subject = _bounded_query(f"{subject} {prior_subject}")
+                # Appending an exact name after the current prose can drop it
+                # entirely when the follow-up already fills the lexical budget.
+                subject = _bounded_query(" ".join((*_file_name_hints(prior_subject), subject, prior_subject)))
     contact = _bounded_query(" ".join(term for term in contact_terms if term))
     references = query_resource_references(objective)
     if references:
@@ -320,9 +352,11 @@ def memory_context_semantic_query(
         else " ".join(objective.split()).strip()
     )
     if generic_label:
+        use_history = (_needs_history(normalized_objective)
+                       or bool(_continuity_subject(normalized_objective, conversation_history)))
         parts = (
             normalized_objective,
-            *(_recent_history_text(conversation_history) if _needs_history(normalized_objective) else ()),
+            *(_recent_history_text(conversation_history) if use_history else ()),
         )
     else:
         parts = (normalized_label, normalized_objective)
@@ -397,7 +431,7 @@ async def build_memory_brief(
     agent_id: int,
     query: str,
     semantic_query: str | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     topic_item_id: UUID | None = None,
     contact_item_id: UUID | None = None,
     include_experience: bool = False,
@@ -423,7 +457,7 @@ async def build_memory_brief(
             semantic_query=semantic_query,
             limit=limit,
             exclude_temporal=chronology is None,
-            task_id=task_id,
+            work_id=work_id,
             memory_role="ordinary",
             topic_item_id=topic_item_id,
             contact_item_id=contact_item_id,
@@ -450,7 +484,7 @@ async def build_memory_brief(
             semantic_query=semantic_query,
             limit=min(runtime_settings.DREAM_EXPERIENCE_MAX_ITEMS, limit),
             exclude_temporal=True,
-            task_id=task_id,
+            work_id=work_id,
             memory_role="experience",
             topic_item_id=topic_item_id,
             contact_item_id=contact_item_id,
@@ -465,7 +499,7 @@ async def build_memory_brief(
     from .indexed_resources import resource_search
 
     if resource_search is not None and normalized and limit:
-        indexed = await resource_search(MemoryRecallRequest(agent_id=agent_id, query=normalized, task_id=task_id,
+        indexed = await resource_search(MemoryRecallRequest(agent_id=agent_id, query=normalized, work_id=work_id,
             limit=limit, topic_item_id=topic_item_id, contact_item_id=contact_item_id,
             strict_contact_scope=strict_contact_scope or personal_record_kind(normalized) is not None,
             contextual_resources=True), mode="text")
@@ -698,7 +732,7 @@ async def build_memory_brief(
         agent_id=agent_id,
         item_scores=general_consulted,
         query=normalized,
-        task_id=task_id,
+        work_id=work_id,
         access_kind="context",
     )
     if experience_consulted:
@@ -713,7 +747,7 @@ async def build_memory_brief(
             agent_id=agent_id,
             item_scores=experience_consulted,
             query=normalized,
-            task_id=task_id,
+            work_id=work_id,
             access_kind=experience_access_kind,
         )
     brief = MemoryBrief(

@@ -46,26 +46,26 @@ systems, recover from failures, and build governed knowledge from completed work
 | From | To |
 |---|---|
 | Isolated prompts | Named agents with stable identity, instructions, skills, tools and private workspaces |
-| Ephemeral chat | Text and voice conversations with durable history, live supervision and background-task handoff |
-| One-shot answers | Persisted tasks, multi-step plans, delegation, retries, cancellation, safe checkpoints and recovery |
+| Ephemeral chat | Text and voice conversations with durable history, live supervision and background-work handoff |
+| One-shot answers | Persisted work_items, multi-step plans, delegation, retries, cancellation, safe checkpoints and recovery |
 | Rebuilt context | Shared session context plus governed long-term memory, revisions, provenance, ACLs and hybrid recall |
 | Scattered notes | A living knowledge base built from documents coauthored by people and agents, organized into thematic dossiers |
-| Static agents | Dream consolidates memories. Periodic self-learning Goals turn evidence from completed Tasks into personal skills. |
+| Static agents | Dream consolidates memories. Periodic self-learning Goals turn evidence from completed WorkItems into personal skills. |
 | Opaque automation | Inspectable LLM/tool traces, process runs, costs, failures and reproducible AI Lab benchmarks |
-| One provider’s ecosystem | Internal or external task harnesses, provider bridges, MCP tools and processes such as n8n |
+| One provider’s ecosystem | Internal or external work harnesses, provider bridges, MCP tools and processes such as n8n |
 
 ### Under the hood
 
-1. **Two complementary agent loops** — keep talking with your agent while it manages tasks
+1. **Two complementary agent loops** — keep talking with your agent while it manages work_items
    and processes in the background.
-2. **Agents that collaborate** — delegate subtasks to other agents, track their progress
+2. **Agents that collaborate** — delegate child_work_items to other agents, track their progress
    and build on their results.
 3. **Documents coauthored by people and agents** — create, review and enrich documents
    together to build a lasting knowledge base.
 4. **Memory that maintains continuity** — recall context and consolidate knowledge through Dream. Agents review completed work in their self-learning Goals.
 5. **Specialized models for decisions** — combine generative LLMs with models such as Jev
-   to route tasks and organize knowledge.
-6. **Work that survives interruptions** — persist tasks, resume execution and track
+   to route work_items and organize knowledge.
+6. **Work that survives interruptions** — persist work_items, resume execution and track
    attempts through to the result.
 7. **Observable and evaluable AI** — inspect decisions, calls and costs; compare models
    and mechanisms in the Lab.
@@ -78,14 +78,14 @@ systems, recover from failures, and build governed knowledge from completed work
 
 Ask Galaris to compare proposals, research risks, verify totals, build a decision matrix and send
 the recommendation for approval. It can route the request to direct execution or a durable plan,
-delegate specialist steps, pause for missing information and resume after a restart. Tasks,
+delegate specialist steps, pause for missing information and resume after a restart. WorkItems,
 attempts, process runs and deliverables remain linked and inspectable.
 
 ### Make every conversation actionable
 
 Agents can respond through the web app, the Android/iOS PWA, Matrix, Nextcloud Talk, OneBot,
 Telegram and WhatsApp Business. The conversation loop aggregates bursts, prevents reply loops
-and maintains the thread of the discussion. It can hand tasks to execution harnesses or start
+and maintains the thread of the discussion. It can hand work_items to execution harnesses or start
 processes such as n8n workflows, then track their results without blocking the conversation.
 Live voice supports both a composable STT → agent → TTS pipeline and native speech-to-speech
 providers where configured.
@@ -95,18 +95,18 @@ providers where configured.
 Galaris combines recent conversation context with private, governed memory. Agents can search
 lexically or semantically, maintain collaborative working documents, preserve provenance and
 organize knowledge into thematic dossiers independent of a single room. Dream can use idle time to
-deduplicate and consolidate memories. Each agent’s self-learning Goal reviews its completed Tasks on a configurable schedule. [Personal skills and evidence](docs/en/user/skills.md)
+deduplicate and consolidate memories. Each agent’s self-learning Goal reviews its completed WorkItems on a configurable schedule. [Personal skills and evidence](docs/en/user/skills.md)
 
 ### Measure AI behavior before trusting it
 
-The AI Lab turns real Tasks, text rounds and voice turns into versioned datasets. Benchmark the
-Dispatcher, Planner, Task/Conversation/Voice executors and Dream/Goal mechanisms with
+The AI Lab turns real WorkItems, text rounds and voice turns into versioned datasets. Benchmark the
+Dispatcher, Planner, Work/Conversation/Voice executors and Dream/Goal mechanisms with
 semantic rubrics, frozen cases, resumable runs and explicit judge diagnostics.
 
 ## Specialized models for decisions
 
 Galaris combines generative LLMs with **decision models such as [Jev](https://openrouter.ai/blog/insights/what-is-jev/)**
-to route tasks, classify topics and select information worth remembering.
+to route work_items, classify topics and select information worth remembering.
 Choices are constrained, validated and traceable.
 
 ## Built-in action surface
@@ -144,10 +144,10 @@ updates, stopping and starting services, and uninstallation.
 Galaris connects two complementary agent loops:
 
 - **The conversation loop** talks with you, relies on memory to maintain context and recall
-  useful knowledge, uses authorized tools and follows ongoing work. It can hand a task to
+  useful knowledge, uses authorized tools and follows ongoing work. It can hand a work item to
   a harness or start a process such as an n8n workflow.
-- **The task execution loop** runs through the selected internal or external harness. The
-  agent reasons, acts, checks results and can **delegate subtasks to other agents**, then
+- **The work item execution loop** runs through the selected internal or external harness. The
+  agent reasons, acts, checks results and can **delegate child_work_items to other agents**, then
   use their results to continue its work.
 
 **People and agents coauthor documents**, review them and build on each other's work.
@@ -155,9 +155,9 @@ These documents form a **living knowledge base**, with sources, revisions and ac
 The conversation stays linked to this shared work, while memory provides continuity
 across exchanges.
 
-Task effort and work organization are separate choices. A bounded action can run directly;
-a complex deliverable can keep milestones in one Task. Plans coordinate work whose results
-can be checked and resumed independently. See [assigning and tracking Tasks](docs/en/user/tasks.md).
+Work effort and work organization are separate choices. A bounded action can run directly;
+a complex deliverable can keep milestones in one work item. Plans coordinate work whose results
+can be checked and resumed independently. See [assigning and tracking WorkItems](docs/en/user/work.md).
 
 ```mermaid
 flowchart TD
@@ -165,27 +165,27 @@ flowchart TD
     memory[("Long-term memory<br/>Context · Memories · Knowledge")] <--> conversation
 
     subgraph collaboration["Collaboration between people and agents"]
-        tasks["Agent responsible for the task<br/>Execution loop · Internal or external harness"]
+        work_items["Agent responsible for the work<br/>Execution loop · Internal or external harness"]
         peers["Other agents<br/>Subtasks · Execution harnesses"]
         documents["Shared documents · Knowledge base<br/>Coauthoring · Review · Revisions · Deliverables"]
         humans["People · Graphical interface"] <--> documents
-        tasks -->|Delegate subtasks| peers
-        peers -->|Results| tasks
-        tasks <--> documents
+        work_items -->|Delegate child_work_items| peers
+        peers -->|Results| work_items
+        work_items <--> documents
         peers <--> documents
     end
 
-    conversation -->|Assign a task| tasks
-    tasks -->|Progress and results| conversation
+    conversation -->|Assign a work| work_items
+    work_items -->|Progress and results| conversation
     conversation <--> documents
     conversation -->|Start a process| processes["Processes · n8n and other workflows"]
     processes -->|Results| conversation
     conversation <--> tools["Authorized tools · MCP · Web · Files"]
-    tasks <--> tools
+    work_items <--> tools
     peers <--> tools
 ```
 
-Tasks and processes run in the background while the conversation remains available.
+WorkItems and processes run in the background while the conversation remains available.
 Galaris preserves states, attempts, traces and recovery options. Each agent accesses memory,
 documents and tools according to its permissions; sharing enables collaboration.
 Harnesses provide the execution capability within this architecture.
@@ -201,7 +201,7 @@ architecture of your agents.
 - [Installation and operations](INSTALL.md)
 - [Documentation portal](docs/en/README.md)
 - [User guide](docs/en/user/README.md)
-- [Assigning and tracking Tasks](docs/en/user/tasks.md)
+- [Assigning and tracking WorkItems](docs/en/user/work.md)
 - [Administrator guide](docs/en/admin/README.md)
 - [Developer and architecture guide](docs/en/dev/README.md)
 - [Architecture maps and flows](docs/en/architecture/README.md)

@@ -20,7 +20,7 @@ test('the details of an expired LLM call show saved tools and durations', async 
     }],
   }
   await mount(page, 'app/llm/components/LlmCall.vue', { props: {
-    call: expired, taskColor: { name: 'primary', hex: '#087FF5' },
+    call: expired, workColor: { name: 'primary', hex: '#087FF5' },
   } })
   await page.getByRole('button', { name: 'Details', exact: true }).click()
   await expect(page.getByText('file_read', { exact: true })).toBeVisible()
@@ -32,7 +32,7 @@ test('call origin shows the API token and preserves unnamed, historical and agen
   await jsonRoute(page, '**/api/llm-providers/llms*', [])
   const tokenCall = { ...call, purpose: null, api_token_label: 'External coding client', response_text: 'A preserved response' }
   await mount(page, 'app/llm/components/LlmCall.vue', { props: {
-    call: tokenCall, taskColor: { name: 'primary', hex: '#087FF5' },
+    call: tokenCall, workColor: { name: 'primary', hex: '#087FF5' },
   } })
   const title = page.locator('.agent-title')
   await expect(title).toContainText('API token: External coding client')
@@ -43,19 +43,19 @@ test('call origin shows the API token and preserves unnamed, historical and agen
   await page.evaluate(data => window.testApp.setProps({ call: { ...data, api_token_label: null } }), tokenCall)
   await expect(title).toContainText('Galaris internal service')
   await page.evaluate(data => window.testApp.setProps({ call: {
-    ...data, api_token_label: null, agent_id: 7, agent_name: 'Alice Example', task_label: 'Review a document',
+    ...data, api_token_label: null, agent_id: 7, agent_name: 'Alice Example', work_label: 'Review a document',
   } }), tokenCall)
   await expect(title).toContainText('Alice Example')
   await expect(title).toContainText('Review a document')
   await expect(title).not.toContainText('API token')
   await page.evaluate(data => window.testApp.setProps({ call: {
-    ...data, agent_id: 7, agent_name: 'Alice Example', task_label: 'Review a document',
+    ...data, agent_id: 7, agent_name: 'Alice Example', work_label: 'Review a document',
   } }), tokenCall)
   await expect(title).toContainText('Alice Example')
   await expect(page.getByText('API token: External coding client', { exact: true })).toBeVisible()
 })
 
-for (const component of ['LlmCall', 'LlmCallTaskDetail']) {
+for (const component of ['LlmCall', 'LlmCallWorkDetail']) {
   test(`${component}: stopping a durable call keeps its trace and supports retry`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await jsonRoute(page, '**/api/llm-providers/llms*', [])
@@ -67,7 +67,7 @@ for (const component of ['LlmCall', 'LlmCallTaskDetail']) {
       await route.fulfill({ status: requests === 1 ? 503 : 202, json: null })
     })
     await mount(page, `app/llm/components/${component}.vue`, { props: {
-      call: running, deletable: true, taskColor: { name: 'primary', hex: '#087FF5' },
+      call: running, deletable: true, workColor: { name: 'primary', hex: '#087FF5' },
     }, privileges: ['LLM_CALL_ACCESS', 'LLM_CALL_PURGE'] })
     const stop = page.getByRole('button', { name: 'Stop this LLM call', exact: true })
     await expect(stop).toHaveCount(0)
@@ -96,17 +96,17 @@ for (const component of ['LlmCall', 'LlmCallTaskDetail']) {
   })
 }
 
-test('a call opens and reopens its task through the shared resource detail', async ({ page }) => {
-  const task = { id: 'synthetic-task', revision: 1, label: 'Synthetic call task', status: 'SUCCESS', paused: false,
-    objective: 'Saved task objective', agent_id: null, data: {}, plan: null, dispatcher_result: null, execution_result: null, llm_calls: [] }
-  await jsonRoute(page, '**/api/tasks/synthetic-task', task)
-  await jsonRoute(page, '**/api/tasks/synthetic-task/children?summary=true', [])
-  await jsonRoute(page, '**/api/tasks/activity', [])
+test('a call opens and reopens its work item through the shared resource detail', async ({ page }) => {
+  const work = { id: 'synthetic-work', revision: 1, label: 'Synthetic call work', status: 'SUCCESS', paused: false,
+    objective: 'Saved work objective', agent_id: null, data: {}, plan: null, dispatcher_result: null, execution_result: null, llm_calls: [] }
+  await jsonRoute(page, '**/api/work/synthetic-work', work)
+  await jsonRoute(page, '**/api/work/synthetic-work/children?summary=true', [])
+  await jsonRoute(page, '**/api/work/activity', [])
   await jsonRoute(page, '**/api/llm-providers/llms*', [])
-  await mount(page, 'app/llm/components/LlmCall.vue', { props: { call: { ...call, task_id: task.id, task_label: task.label }, taskColor: { name: 'primary', hex: '#087FF5' } } })
+  await mount(page, 'app/llm/components/LlmCall.vue', { props: { call: { ...call, work_id: work.id, work_label: work.label }, workColor: { name: 'primary', hex: '#087FF5' } } })
   for (let opening = 0; opening < 2; opening++) {
-    await page.locator('.task-uuid-link').click()
-    await expect(page.getByRole('dialog')).toContainText(task.label)
+    await page.locator('.work-uuid-link').click()
+    await expect(page.getByRole('dialog')).toContainText(work.label)
     await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
   }

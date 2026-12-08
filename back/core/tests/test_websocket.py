@@ -218,16 +218,16 @@ async def test_socket_authenticates_once_but_revocation_blocks_the_next_event(
     server = FakeSocketServer()
     monkeypatch.setattr(websocket, "_sio", server)
     if revocation == "role":
-        await grant_privileges(db, user.id, "TASK_ACCESS", "TASK_EDIT")
+        await grant_privileges(db, user.id, "WORK_ACCESS", "WORK_EDIT")
         await db.commit()
 
         async def audience(viewer, _action, _data):
-            return await websocket.check_privilege(viewer, "TASK_EDIT", get_db())
+            return await websocket.check_privilege(viewer, "WORK_EDIT", get_db())
 
-        monkeypatch.setitem(websocket._event_authorizations, "task", audience)
+        monkeypatch.setitem(websocket._event_authorizations, "work", audience)
     else:
         monkeypatch.setattr(websocket, "check_privilege", AsyncMock(return_value=True))
-        monkeypatch.setitem(websocket._event_authorizations, "task", AsyncMock(return_value=True))
+        monkeypatch.setitem(websocket._event_authorizations, "work", AsyncMock(return_value=True))
     assert await websocket._handle_connect("first", {}, {"token": token})
     assert await websocket._handle_connect("second", {}, {"token": token})
     assert authenticate.await_count == 2
@@ -236,7 +236,7 @@ async def test_socket_authenticates_once_but_revocation_blocks_the_next_event(
     server.events.clear()
     async with measured_reads(db, "WebSocket role reads") as reads:
         for _ in range(30):
-            await websocket.emit("task", "update", {"id": "task-1"})
+            await websocket.emit("work", "update", {"id": "work-1"})
     if revocation == "role":
         assert sum("role_privileges" in statement for statement in reads) == 30
     assert len(server.events) == 60
@@ -259,7 +259,7 @@ async def test_socket_authenticates_once_but_revocation_blocks_the_next_event(
         assert identity.access_claims is not None
         monkeypatch.setattr(websocket.time, "time", lambda: int(identity.access_claims["exp"]) + 1)
     server.events.clear()
-    await websocket.emit("task", "update", {"id": "task-1"})
+    await websocket.emit("work", "update", {"id": "work-1"})
     assert server.events == []
     assert set(server.disconnected) == (set() if revocation == "role" else {"first", "second"})
 
@@ -296,7 +296,7 @@ async def test_emit_only_targets_users_with_subject_privilege(
         db: object,
         role_id: int | None = None,
     ) -> bool:
-        assert privileges == ["TASK_ACCESS", "TASK_EDIT"]
+        assert privileges == ["WORK_ACCESS", "WORK_EDIT"]
         assert db is fake_db
         assert role_id in (7, 8)
         return user is not None and user.id == 41
@@ -310,7 +310,7 @@ async def test_emit_only_targets_users_with_subject_privilege(
     monkeypatch.setattr(websocket, "get_db", lambda: fake_db)
     monkeypatch.setattr(websocket, "check_privilege", privilege_check)
     monkeypatch.setattr(websocket, "_identity_is_valid", AsyncMock(return_value=True))
-    monkeypatch.setitem(websocket._event_authorizations, "task", project)
+    monkeypatch.setitem(websocket._event_authorizations, "work", project)
     websocket._connected_identities.update(  # pyright: ignore[reportPrivateUsage]
         {
             "sid-allowed": websocket._SocketIdentity(41, 7),  # pyright: ignore[reportPrivateUsage]
@@ -320,14 +320,14 @@ async def test_emit_only_targets_users_with_subject_privilege(
         }
     )
 
-    data = {"id": "task-1"}
-    await websocket.emit("task", "update", data)
+    data = {"id": "work-1"}
+    await websocket.emit("work", "update", data)
 
-    assert data == {"id": "task-1"}
+    assert data == {"id": "work-1"}
     assert fake_server.events == [
-        ("task.update", {"data": {"id": "task-1", "viewer_role": 7}}, "sid-allowed"),
-        ("task.update", {"data": {"id": "task-1", "viewer_role": 7}}, "sid-second-tab"),
-        ("task.update", {"data": {"id": "task-1", "viewer_role": 8}}, "sid-other-role"),
+        ("work.update", {"data": {"id": "work-1", "viewer_role": 7}}, "sid-allowed"),
+        ("work.update", {"data": {"id": "work-1", "viewer_role": 7}}, "sid-second-tab"),
+        ("work.update", {"data": {"id": "work-1", "viewer_role": 8}}, "sid-other-role"),
     ]
 
 
@@ -339,10 +339,10 @@ async def test_emit_rejects_unclassified_subject_and_resource_room(
 
     await websocket.emit("secret", "update", {"value": "hidden"})
     await websocket.emit(
-        "task",
+        "work",
         "update",
-        {"id": "task-1"},
-        websocket.BaseRoom("task-1"),
+        {"id": "work-1"},
+        websocket.BaseRoom("work-1"),
     )
 
     assert fake_server.events == []
@@ -365,7 +365,7 @@ async def test_memory_events_use_memory_privileges() -> None:
 async def test_client_room_join_is_rejected() -> None:
     accepted = await websocket._handle_room_join(  # pyright: ignore[reportPrivateUsage]
         "sid-1",
-        {"room": "Task:secret"},
+        {"room": "Work:secret"},
     )
 
     assert accepted is False
@@ -431,7 +431,7 @@ async def test_room_only_progress_does_not_open_sql_for_unrelated_subscribers(mo
     monkeypatch.setattr(websocket, "_sio", server)
     monkeypatch.setattr(websocket, "get_db_session", Mock(side_effect=AssertionError("Unexpected SQL")))
     websocket.register_resource_room(
-        "synthetic", ProgressRoom, required_privileges="TASK_ACCESS",
+        "synthetic", ProgressRoom, required_privileges="WORK_ACCESS",
         authorize=AsyncMock(return_value=True), joined_actions=frozenset({"progress"}),
     )
     websocket._connected_identities["unrelated"] = websocket._SocketIdentity(42, None)

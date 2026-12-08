@@ -1,16 +1,16 @@
 import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
-const totals = cost => ({ tasks: 0, successful_tasks: 0, task_errors: 0, llm_calls: 0,
+const totals = cost => ({ work_items: 0, successful_work_items: 0, work_errors: 0, llm_calls: 0,
   llm_errors: 0, incidents: 0, tokens: 0, cost, inference_cost: cost,
-  average_llm_duration: 0, task_success_rate: 0, llm_success_rate: 0 })
+  average_llm_duration: 0, work_success_rate: 0, llm_success_rate: 0 })
 
 const activityComponent = 'app/index/components/DashboardLiveActivity.vue'
-const activityPrivileges = ['TASK_ACCESS', 'LLM_CALL_ACCESS']
+const activityPrivileges = ['WORK_ACCESS', 'LLM_CALL_ACCESS']
 const avatar = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64')
 
 async function activityRoutes(page, agents = []) {
-  const reads = { tasks: 0, calls: 0, avatars: 0 }
-  await page.route('**/api/tasks/active?*', route => { reads.tasks++; return route.fulfill({ json: [] }) })
+  const reads = { work_items: 0, calls: 0, avatars: 0 }
+  await page.route('**/api/work/active?*', route => { reads.work_items++; return route.fulfill({ json: [] }) })
   await page.route('**/api/llm-calls/running?*', route => { reads.calls++; return route.fulfill({ json: [] }) })
   await jsonRoute(page, '**/api/agents/selection?scope=management', agents)
   await page.route('**/api/agents/*/avatar?*', route => {
@@ -38,8 +38,8 @@ test('activity preloads every avatar once and reopening reuses the shared image 
   await expect.poll(() => page.evaluate(() => window.avatarUrls.created)).toBe(12)
   expect(reads.avatars).toBe(12)
   await expect(page.locator('.activity-item')).toHaveCount(0)
-  await page.evaluate(() => window.testApp.emitSocket('task.restore', { data: {} }))
-  await expect.poll(() => reads.tasks).toBe(2)
+  await page.evaluate(() => window.testApp.emitSocket('work.restore', { data: {} }))
+  await expect.poll(() => reads.work_items).toBe(2)
   expect(reads.avatars).toBe(12)
   await page.clock.fastForward(120_000)
   await page.evaluate(component => window.testApp.mount({ component }), activityComponent)
@@ -54,19 +54,19 @@ test('activity discards a read from former privileges and reconciles restored ac
   let releaseOld, releaseCurrent, reads = 0
   const old = new Promise(resolve => { releaseOld = resolve })
   const current = new Promise(resolve => { releaseCurrent = resolve })
-  await page.route('**/api/tasks/active?*', async route => {
+  await page.route('**/api/work/active?*', async route => {
     const previous = ++reads === 1
     await (previous ? old : current)
-    await route.fulfill({ json: [{ id: previous ? 'old-task' : 'current-task',
+    await route.fulfill({ json: [{ id: previous ? 'old-work' : 'current-work',
       label: previous ? 'Obsolete activity' : 'Current activity', status: 'EXEC', paused: false,
       objective: '<p>Synthetic activity</p>', created_at: '2026-11-01T12:00:00Z', updated_at: '2026-11-01T12:00:00Z' }] }).catch(error => {
         if (!previous) throw error
       })
   })
-  await mount(page, activityComponent, { privileges: ['TASK_ACCESS'] })
+  await mount(page, activityComponent, { privileges: ['WORK_ACCESS'] })
   await expect.poll(() => reads).toBe(1)
   await setPrivileges(page, [])
-  await setPrivileges(page, ['TASK_ACCESS'])
+  await setPrivileges(page, ['WORK_ACCESS'])
   await expect.poll(() => reads).toBe(2)
   await expect(page.getByText('Obsolete activity', { exact: true })).toHaveCount(0)
   releaseOld()
@@ -86,7 +86,7 @@ test('activity coalesces call invalidations during an older read and shows the l
       return route.fulfill({ json: [] })
     }
     return route.fulfill({ json: [{
-      id: 'synthetic-current-call', status: 'running', task_label: 'New authorized call',
+      id: 'synthetic-current-call', status: 'running', work_label: 'New authorized call',
       requested_model: 'Fixture model', prompt: 'Synthetic call', started_at: '2026-11-01T12:00:00Z',
       response_text: '', reasoning: '', tool_calls: [],
       input_tokens: 0, output_tokens: 0, total_tokens: 0, cache_read_tokens: 0, cost: 0,
@@ -116,18 +116,18 @@ test('activity pauses periodic reads while hidden and reconciles immediately on 
   }, hidden)
   await visibility(true)
   await page.clock.runFor(60_000)
-  await info.attach('hidden-activity-reads', { body: JSON.stringify({ tasks: reads.tasks - before.tasks, calls: reads.calls - before.calls }), contentType: 'application/json' })
-  expect(reads.tasks).toBe(before.tasks)
+  await info.attach('hidden-activity-reads', { body: JSON.stringify({ work_items: reads.work_items - before.work_items, calls: reads.calls - before.calls }), contentType: 'application/json' })
+  expect(reads.work_items).toBe(before.work_items)
   expect(reads.calls).toBe(before.calls)
-  await page.evaluate(() => window.testApp.emitSocket('task.create', { data: {
-    id: 'synthetic-live-task', label: 'Synthetic live task', status: 'EXEC', paused: false,
+  await page.evaluate(() => window.testApp.emitSocket('work.create', { data: {
+    id: 'synthetic-live-work', label: 'Synthetic live work', status: 'EXEC', paused: false,
     objective: '<p>Preserved live progress</p>', created_at: '2026-11-01T12:00:00Z', updated_at: '2026-11-01T12:00:00Z',
   } }))
-  await expect(page.getByText('Synthetic live task', { exact: true })).toBeVisible()
+  await expect(page.getByText('Synthetic live work', { exact: true })).toBeVisible()
   await visibility(false)
-  await expect.poll(() => reads.tasks).toBe(before.tasks + 1)
+  await expect.poll(() => reads.work_items).toBe(before.work_items + 1)
   await expect.poll(() => reads.calls).toBe(before.calls + 1)
-  await expect(page.getByText('Synthetic live task', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Synthetic live work', { exact: true })).toHaveCount(0)
 })
 
 test('leaving activity cancels queued avatar reads and retains no late Blob URL', async ({ page }) => {
@@ -152,7 +152,7 @@ test('leaving activity cancels queued avatar reads and retains no late Blob URL'
 
 test('dashboard month navigation reuses data, refresh bypasses cache and revoked access clears it', async ({ page }) => {
   const requests = []
-  await jsonRoute(page, '**/api/tasks/active?*', [])
+  await jsonRoute(page, '**/api/work/active?*', [])
   await jsonRoute(page, '**/api/llm-calls/running?*', [])
   await jsonRoute(page, '**/api/agents?*', [])
   await page.route('**/api/dashboard?*', async route => {

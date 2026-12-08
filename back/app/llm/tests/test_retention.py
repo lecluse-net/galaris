@@ -9,7 +9,7 @@ from app.llm.inference_store import read_event_batch
 from app.llm.models import LLMCall, LLMCallEvent, LLMInference, LLMInferenceAttempt
 from app.llm.retention import prune_call_events, prune_traces
 from app.llm.timing import first_output_timestamp
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from core.params import runtime_settings
 
 
@@ -22,8 +22,8 @@ async def test_weekly_retention_preserves_cost_timings_and_final_results(db, mon
     old = now - timedelta(days=8)
     recent = now - timedelta(days=6)
     inference = LLMInference(request={}, status="running", generation=2)
-    task = Task(label="Archived task", objective="<p>Synthetic task objective</p>", status=TaskStatus.SUCCESS)
-    db.add_all([inference, task])
+    work = Work(label="Archived work", objective="<p>Synthetic work objective</p>", status=WorkStatus.SUCCESS)
+    db.add_all([inference, work])
     await db.flush()
     result = AIResult(prompt="Synthetic prompt", system_prompt="", success=True, result="Synthetic answer")
     finished = LLMInferenceAttempt(
@@ -35,7 +35,7 @@ async def test_weekly_retention_preserves_cost_timings_and_final_results(db, mon
     await db.flush()
     prompt_excerpt = "é" * 499 + "🧪"
     calls = [
-        LLMCall(status="completed", completed_at=old, inference_attempt_id=finished.id, cost=0.75, task_id=task.id,
+        LLMCall(status="completed", completed_at=old, inference_attempt_id=finished.id, cost=0.75, work_id=work.id,
                 purpose="agent.exec", started_at=old - timedelta(seconds=9), duration=9,
                 first_token_at=old - timedelta(seconds=7), total_tokens=123, prompt=prompt_excerpt + " trailing text",
                 request_messages=[{"content": "Request"}], reasoning="Reasoning", response_text="Answer",
@@ -97,7 +97,7 @@ async def test_weekly_retention_preserves_cost_timings_and_final_results(db, mon
     assert calls[0].tool_calls == summaries
     await llm_call_service.attach_tool_results(
         messages=[{"role": "tool", "tool_call_id": "tool-2", "content": "Late synthetic payload"}],
-        agent_id=None, task_id=task.id,
+        agent_id=None, work_id=work.id,
     )
     call_id = calls[0].id
     db.expunge(calls[0])
@@ -119,13 +119,13 @@ async def test_weekly_retention_preserves_cost_timings_and_final_results(db, mon
 @pytest.mark.asyncio
 async def test_retention_preserves_accounting_and_active_work(db, monkeypatch):
     old = datetime.now(timezone.utc) - timedelta(days=60)
-    task = Task(label="Active parent", status=TaskStatus.PLAN)
-    db.add(task)
+    work = Work(label="Active parent", status=WorkStatus.PLAN)
+    db.add(work)
     await db.flush()
     calls = [LLMCall(
         status=status, completed_at=old, updated_at=old,
         prompt="trace", response_text="response", total_tokens=1234, cost=0.75,
-        task_id=task.id if linked else None,
+        work_id=work.id if linked else None,
     ) for status, linked in [("completed", False), ("running", False), ("completed", True)]]
     db.add_all(calls)
     await db.flush()
@@ -187,17 +187,17 @@ async def test_retention_does_not_materialize_payloads_to_discard_them(db, monke
 @pytest.mark.asyncio
 async def test_retention_protects_causal_relatives_but_not_unrelated_completed_work(db, monkeypatch):
     old = datetime.now(timezone.utc) - timedelta(days=60)
-    active = Task(label="Active", status=TaskStatus.PLAN)
-    unrelated = Task(label="Unrelated", status=TaskStatus.SUCCESS)
+    active = Work(label="Active", status=WorkStatus.PLAN)
+    unrelated = Work(label="Unrelated", status=WorkStatus.SUCCESS)
     db.add_all([active, unrelated])
     await db.flush()
-    child = Task(label="Consumed later", status=TaskStatus.SUCCESS, parent_id=active.id)
-    source = Task(label="Causal source", status=TaskStatus.SUCCESS)
+    child = Work(label="Consumed later", status=WorkStatus.SUCCESS, parent_id=active.id)
+    source = Work(label="Causal source", status=WorkStatus.SUCCESS)
     db.add_all([child, source])
     await db.flush()
-    active.source_task_id = source.id
-    calls = [LLMCall(task_id=task.id, status="completed", completed_at=old, updated_at=old, prompt="n" * 501)
-             for task in (active, child, source, unrelated)]
+    active.source_work_id = source.id
+    calls = [LLMCall(work_id=work.id, status="completed", completed_at=old, updated_at=old, prompt="n" * 501)
+             for work in (active, child, source, unrelated)]
     db.add_all(calls)
     await db.flush()
     monkeypatch.setattr(runtime_settings, "LLM_TRACE_RETENTION_DAYS", 30)
@@ -235,18 +235,18 @@ async def test_conversation_release_requires_delivery_and_consumed_work(db, monk
 
 
 @pytest.mark.asyncio
-async def test_preview_obeys_management_scope_including_task_lineage(db, monkeypatch):
+async def test_preview_obeys_management_scope_including_work_lineage(db, monkeypatch):
     from unittest.mock import AsyncMock
     from app.agent import AgentManagementScope
     from app.conversation.tests.test_service import _scope
     from app.llm import call_router
 
     agent, _connection, _room = await _scope(db)
-    task = Task(label="Finished", agent_id=agent.id, status=TaskStatus.SUCCESS)
-    db.add(task)
+    work = Work(label="Finished", agent_id=agent.id, status=WorkStatus.SUCCESS)
+    db.add(work)
     await db.flush()
     old = datetime.now(timezone.utc) - timedelta(days=60)
-    calls = [LLMCall(task_id=task.id if linked else None, status="completed",
+    calls = [LLMCall(work_id=work.id if linked else None, status="completed",
                      completed_at=old, updated_at=old, prompt="private") for linked in (True, False)]
     db.add_all(calls)
     await db.flush()

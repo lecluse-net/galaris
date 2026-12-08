@@ -130,9 +130,9 @@ async def run_actor(
 ) -> dict[str, Any]:
     payload = dump(result)
     row = await run(mechanism, UUID(payload["id"]))
-    row.requester_agent_id, row.requester_task_id, row.requester_action = (
+    row.requester_agent_id, row.requester_work_id, row.requester_action = (
         ctx.agent_id,
-        ctx.task_id,
+        ctx.work_id,
         action,
     )
     await get_db().flush()
@@ -227,8 +227,8 @@ async def clone_dataset(
                 expected_output=deepcopy(row.expected_output),
                 reference=deepcopy(row.reference),
                 source_capture=deepcopy(row.source_capture),
-                source_task_id=row.source_task_id,
-                source_task_revision=row.source_task_revision,
+                source_work_id=row.source_work_id,
+                source_work_revision=row.source_work_revision,
             )
         )
     await get_db().flush()
@@ -363,7 +363,7 @@ def review_payload(row: LabAgentReview) -> dict[str, Any]:
         "id": str(row.id),
         "author_kind": "agent",
         "agent_id": row.agent_id,
-        "task_uri": f"galaris://task/{row.task_id}" if row.task_id else None,
+        "work_uri": f"galaris://work/{row.work_id}" if row.work_id else None,
         "result_id": str(row.result_id),
         "campaign_id": str(row.campaign_id),
         "assessment": row.assessment,
@@ -410,7 +410,7 @@ async def submit_review(
         score = min(score, rubric.critical_failure_cap_percent)
     row = LabAgentReview(
         agent_id=ctx.agent_id,
-        task_id=ctx.task_id,
+        work_id=ctx.work_id,
         result_id=result.id,
         campaign_id=judged.id,
         assessment=data.model_dump(mode="json", exclude={"result_id", "campaign_id"}),

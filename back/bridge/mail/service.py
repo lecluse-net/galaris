@@ -21,7 +21,7 @@ from sqlalchemy import Text, and_, cast as sql_cast, func, or_, select, union_al
 from sqlalchemy.dialects.postgresql import insert
 
 from app.agent.contracts import RuntimeName
-from app.services.facade import AuthorizationReview, TaskMcpEffect, authorization_reviews, pending_authorization_ids
+from app.services.facade import AuthorizationReview, WorkMcpEffect, authorization_reviews, pending_authorization_ids
 from app.file_share import ResourceContext, materialize_resource
 from core.database import get_db, get_db_session
 from core.user import UserModel
@@ -278,7 +278,7 @@ async def _attachments_from_uris(
     config: MailConnectionConfig,
     *,
     runtime: RuntimeName,
-    task_id: UUID | None,
+    work_id: UUID | None,
     uris: Sequence[str],
 ) -> tuple[OutgoingAttachment, ...]:
     if len(uris) > _MAX_ATTACHMENTS:
@@ -288,7 +288,7 @@ async def _attachments_from_uris(
     resource_context = ResourceContext(
         agent_id=config.agent_id,
         runtime=runtime,
-        task_id=task_id,
+        work_id=work_id,
     )
     with TemporaryDirectory(prefix="galaris_mail_") as directory:
         root = Path(directory)
@@ -373,7 +373,7 @@ async def _claim_delivery(
     mcp_recovery_binding = None
     if common_approval and prepared is not None:
         action = prepared.action
-        if action.name in MAIL_EFFECT_TOOLS and action.context_key.startswith("task:"):
+        if action.name in MAIL_EFFECT_TOOLS and action.context_key.startswith("work:"):
             mcp_recovery_binding = _mcp_recovery_binding(config, action.context_key, action.name, action.callback_key)
     statement = (
         insert(MailOutboundDelivery)
@@ -477,14 +477,14 @@ async def _sent_message_exists(config: MailConnectionConfig, message_id: str) ->
     return await _thread(lambda: ImapClient(config).message_id_exists(sent, message_id))
 
 
-async def _live_effect_mailbox(effect: TaskMcpEffect) -> MailConnectionConfig | None:
+async def _live_effect_mailbox(effect: WorkMcpEffect) -> MailConnectionConfig | None:
     from app.connection import facade as connections
-    from app.messenger import inbound_task_connection
+    from app.messenger import inbound_work_connection
     from app.services import resolve_protocol_connection
 
     service_code, account_email = effect.arguments.get("service_code"), effect.arguments.get("account_email")
     try:
-        requested = (await inbound_task_connection(effect.task_id, agent_id=effect.agent_id, platform="mail")
+        requested = (await inbound_work_connection(effect.work_id, agent_id=effect.agent_id, platform="mail")
                      if service_code is None else None)
         selected = await resolve_protocol_connection(effect.agent_id, "mail", requested,
             service_code=service_code if isinstance(service_code, str) else None,
@@ -499,13 +499,13 @@ async def _live_effect_mailbox(effect: TaskMcpEffect) -> MailConnectionConfig | 
         return None
 
 
-async def verify_mail_mcp_effect(effect: TaskMcpEffect) -> bool:
+async def verify_mail_mcp_effect(effect: WorkMcpEffect) -> bool:
     """Verify an exact journal entry and consult Sent only for unresolved delivery."""
     key = effect.arguments.get("idempotency_key")
     kind = MAIL_EFFECT_TOOLS.get(effect.tool_name)
     if kind is None or not isinstance(key, str) or not _IDEMPOTENCY_PATTERN.fullmatch(key):
         return False
-    context = f"task:{effect.task_id}"
+    context = f"work:{effect.work_id}"
     async with get_db_session():
         config = await _live_effect_mailbox(effect)
         if config is None:
@@ -766,7 +766,7 @@ async def send(
     agent_id: int,
     *,
     runtime: RuntimeName,
-    task_id: UUID | None,
+    work_id: UUID | None,
     to: Sequence[str],
     cc: Sequence[str],
     bcc: Sequence[str],
@@ -781,7 +781,7 @@ async def send(
     attachments = await _attachments_from_uris(
         config,
         runtime=runtime,
-        task_id=task_id,
+        work_id=work_id,
         uris=attachment_uris,
     )
     return await send_outgoing(
@@ -813,7 +813,7 @@ async def reply(
     agent_id: int,
     *,
     runtime: RuntimeName,
-    task_id: UUID | None,
+    work_id: UUID | None,
     message_ref: str,
     body: str,
     html_body: str | None,
@@ -824,7 +824,7 @@ async def reply(
 ) -> MailSendReceipt:
     config = await resolve_mail_connection(agent_id)
     original = await get_message(agent_id, message_ref, body_limit=50_000,
-        parent_context=f"task:{task_id}" if task_id else None)
+        parent_context=f"work:{work_id}" if work_id else None)
     primary = original.reply_to_addresses or ([original.from_address] if original.from_address else [])
     recipients = [*primary, *additional_to]
     cc = original.to_addresses + original.cc_addresses if reply_all else []
@@ -834,7 +834,7 @@ async def reply(
     attachments = await _attachments_from_uris(
         config,
         runtime=runtime,
-        task_id=task_id,
+        work_id=work_id,
         uris=attachment_uris,
     )
     reference_values: list[str] = list(original.references)
@@ -863,7 +863,7 @@ async def forward(
     agent_id: int,
     *,
     runtime: RuntimeName,
-    task_id: UUID | None,
+    work_id: UUID | None,
     message_ref: str,
     to: Sequence[str],
     cc: Sequence[str],
@@ -878,7 +878,7 @@ async def forward(
     config = await resolve_mail_connection(agent_id)
     ref = MailMessageRef.decode(message_ref)
     original = await get_message(agent_id, message_ref, body_limit=50_000,
-        parent_context=f"task:{task_id}" if task_id else None)
+        parent_context=f"work:{work_id}" if work_id else None)
     suffix = ""
     if include_original:
         suffix = (
@@ -893,7 +893,7 @@ async def forward(
         await _attachments_from_uris(
             config,
             runtime=runtime,
-            task_id=task_id,
+            work_id=work_id,
             uris=attachment_uris,
         )
     )

@@ -137,10 +137,10 @@ def test_defaults_and_audio_files_do_not_receive_voice_priority():
 
 
 @pytest.mark.parametrize("voice", [False, True])
-def test_task_ancestry_never_promotes_work_to_dialogue_capacity(voice):
+def test_work_ancestry_never_promotes_work_to_dialogue_capacity(voice):
     from uuid import uuid4
 
-    task, round_, run = uuid4(), uuid4(), uuid4()
+    work, round_, run = uuid4(), uuid4(), uuid4()
     direct = admission_context(
         "agent.dispatch", conversation_round_id=round_, agent_run_id=run, round_is_voice=voice,
     )
@@ -148,12 +148,12 @@ def test_task_ancestry_never_promotes_work_to_dialogue_capacity(voice):
     assert direct.priority == (AdmissionClass.VOICE if voice else AdmissionClass.TEXT)
     assert direct.owner == str(round_)
     derived = admission_context(
-        "agent.dispatch", task_id=task, conversation_round_id=round_, agent_run_id=run,
+        "agent.dispatch", work_id=work, conversation_round_id=round_, agent_run_id=run,
         round_is_voice=voice,
     )
-    assert derived.source == AdmissionSource.TASK
+    assert derived.source == AdmissionSource.WORK
     assert derived.priority == AdmissionClass.BACKGROUND
-    assert derived.owner == str(task)
+    assert derived.owner == str(work)
 
 
 @pytest.mark.parametrize("purpose", [None, "audio.transcription", "multimedia.video_generate", "external.operation"])
@@ -184,8 +184,8 @@ def test_background_work_uses_distinct_owners_without_promoting_its_origin():
     assert all(context.priority == AdmissionClass.BACKGROUND for context in contexts)
     assert all(context.owner is not None for context in contexts)
     assert len({context.owner for context in contexts}) == len(contexts)
-    task = admission_context("agent.exec", task_id=key, **identities[2])
-    assert task.owner == str(key) and task.source == AdmissionSource.TASK
+    work = admission_context("agent.exec", work_id=key, **identities[2])
+    assert work.owner == str(key) and work.source == AdmissionSource.WORK
     run = admission_context("external.operation", agent_run_id=key, **identities[0])
     assert run.owner == str(key)
 

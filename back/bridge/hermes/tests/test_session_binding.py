@@ -5,9 +5,9 @@ import pytest
 from bridge.hermes import session_binding
 
 
-def _task(**overrides):
+def _work(**overrides):
     values = {
-        "id": "task-id",
+        "id": "work-id",
         "agent_id": 7,
         "message_platform": "talk",
         "message_group_id": "room-42",
@@ -19,13 +19,13 @@ def _task(**overrides):
 
 
 def test_conversation_scope_distinguishes_platforms_and_supports_openai_id():
-    talk = session_binding.conversation_scope(_task())
+    talk = session_binding.conversation_scope(_work())
     other_connection = session_binding.conversation_scope(
-        _task(messenger_connection_id=22)
+        _work(messenger_connection_id=22)
     )
-    matrix = session_binding.conversation_scope(_task(message_platform="matrix"))
+    matrix = session_binding.conversation_scope(_work(message_platform="matrix"))
     openai = session_binding.conversation_scope(
-        _task(message_platform="openai", message_group_id=None, data={"conversation_id": "conv-1"})
+        _work(message_platform="openai", message_group_id=None, data={"conversation_id": "conv-1"})
     )
 
     assert talk is not None and talk.key == "connection:11:room:room-42"
@@ -35,17 +35,17 @@ def test_conversation_scope_distinguishes_platforms_and_supports_openai_id():
 
 
 def test_initial_id_is_opaque_and_stable_key_does_not_expose_room():
-    scope = session_binding.conversation_scope(_task())
+    scope = session_binding.conversation_scope(_work())
     assert scope is not None
     session_id = session_binding._initial_session_id(scope)
-    key = session_binding.stable_session_key(_task())
+    key = session_binding.stable_session_key(_work())
 
     assert session_id.startswith("galaris_")
     assert "room-42" not in session_id
     assert key.startswith("galaris_key_")
     assert "room-42" not in key
     assert key != session_binding.stable_session_key(
-        _task(messenger_connection_id=22)
+        _work(messenger_connection_id=22)
     )
 
 
@@ -63,7 +63,7 @@ async def test_get_or_create_returns_persisted_rotation_after_restart(monkeypatc
     db.commit = AsyncMock()
     monkeypatch.setattr(session_binding, "get_db", lambda: db)
 
-    session_id = await session_binding.get_or_create_session_id(_task())
+    session_id = await session_binding.get_or_create_session_id(_work())
 
     assert session_id == "hermes-compressed-tip"
     db.scalar.assert_awaited_once()
@@ -85,7 +85,7 @@ async def test_get_or_create_persists_new_binding(monkeypatch):
         AsyncMock(return_value=None),
     )
 
-    assert await session_binding.get_or_create_session_id(_task()) == "galaris_new"
+    assert await session_binding.get_or_create_session_id(_work()) == "galaris_new"
     db.commit.assert_awaited_once()
 
 
@@ -98,7 +98,7 @@ async def test_follow_rotation_uses_compare_and_swap(monkeypatch):
     db.commit = AsyncMock()
     monkeypatch.setattr(session_binding, "get_db", lambda: db)
 
-    changed = await session_binding.follow_rotation(_task(), "room-42", "compressed-tip")
+    changed = await session_binding.follow_rotation(_work(), "room-42", "compressed-tip")
 
     assert changed is True
     db.execute.assert_awaited_once()
@@ -106,13 +106,13 @@ async def test_follow_rotation_uses_compare_and_swap(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_background_task_keeps_isolated_session(monkeypatch):
+async def test_background_work_keeps_isolated_session(monkeypatch):
     monkeypatch.setattr(
         session_binding,
         "get_db",
-        lambda: pytest.fail("background task must not access a conversation binding"),
+        lambda: pytest.fail("background work must not access a conversation binding"),
     )
-    task = _task(message_group_id=None, data=None)
-    session_id = await session_binding.get_or_create_session_id(task)
-    assert session_id.startswith("galaris_task_")
-    assert session_id == await session_binding.get_or_create_session_id(task)
+    work = _work(message_group_id=None, data=None)
+    session_id = await session_binding.get_or_create_session_id(work)
+    assert session_id.startswith("galaris_work_")
+    assert session_id == await session_binding.get_or_create_session_id(work)

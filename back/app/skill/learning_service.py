@@ -84,8 +84,8 @@ async def apply_learning_decision(
                 SkillLearningEvidence.source_fingerprint == source_fingerprint,
             )) is not None:
                 continue
-            # A fresh correction of the same Task can revise the text, but cannot count as
-            # another independent confirming Task.
+            # A fresh correction of the same Work can revise the text, but cannot count as
+            # another independent confirming Work.
             independent = await db.scalar(select(SkillLearningEvidence.id).where(
                 SkillLearningEvidence.skill_id == target.id,
                 SkillLearningEvidence.source_ref == source_ref,

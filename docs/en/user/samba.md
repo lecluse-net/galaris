@@ -44,7 +44,7 @@ Reuse the exact returned URIs, including spaces, accents and encoded characters.
 Credentials are resolved on the server. Separate Services can target different servers
 or roots.
 
-A Service carrying only this file capability is not a Task-only function catalogue:
+A Service carrying only this file capability is not a Work-only function catalogue:
 its resources use the `file_*` functions authorized in the current context.
 
 ## Permissions and limits

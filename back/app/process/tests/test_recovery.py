@@ -12,14 +12,14 @@ from app.process import process_service as service
 from app.process.engine import ProcessEngineError
 from app.process.models import ProcessDefinition, ProcessRun, ProcessRunEvent, ProcessStartJob
 from app.process.schemas import EngineError, EngineRunSnapshot, ProcessCallbackEvent
-from app.task import collab, task_service
-from app.task.models import Task, TaskStatus
+from app.work import collab, work_service
+from app.work.models import Work, WorkStatus
 from app.services.models import Service
 
 
 @pytest_asyncio.fixture
 async def waiting_run(db, monkeypatch):
-    from app.task import runner
+    from app.work import runner
 
     monkeypatch.setattr(runner, "go_next", lambda *args, **kwargs: None)
     title = Title(label="Recovery", gender="X")
@@ -30,18 +30,18 @@ async def waiting_run(db, monkeypatch):
     db.add(agent)
     await db.flush()
     definition = ProcessDefinition(agent_id=agent.id, service_id=tool.id, engine_process_id="recovery", label="Recovery")
-    parent = Task(label="Parent", agent_id=agent.id, status=TaskStatus.DISPATCH, paused=True, data={"pause_reasons": ["await"]})
+    parent = Work(label="Parent", agent_id=agent.id, status=WorkStatus.DISPATCH, paused=True, data={"pause_reasons": ["await"]})
     db.add_all([definition, parent])
     await db.flush()
     run = ProcessRun(
         process_id=definition.id, launcher_agent_id=agent.id, engine_code="fake",
         correlation_id=uuid4().hex, callback_token="token", status="running",
-        engine_run_id="remote", launch_snapshot={"workflow_id": "recovery"}, task_id=parent.id,
+        engine_run_id="remote", launch_snapshot={"workflow_id": "recovery"}, work_id=parent.id,
     )
     db.add(run)
     await db.commit()
     child = await collab.dispatch_process_wait(parent=parent, run_id=run.id, process_label="Recovery", timeout_seconds=600)
-    run.await_task_id = child.id
+    run.await_work_id = child.id
     await db.commit()
     return run, parent, child
 
@@ -59,7 +59,7 @@ async def test_human_tool_deletion_releases_process_waiters(db, waiting_run):
     assert await db.get(ProcessRun, run_id) is None
     await db.refresh(parent)
     await db.refresh(child)
-    assert child.status == TaskStatus.ERROR and not child.paused
+    assert child.status == WorkStatus.ERROR and not child.paused
     assert not parent.paused
 
 
@@ -68,7 +68,7 @@ async def test_human_tool_deletion_releases_process_waiters(db, waiting_run):
 async def test_callback_completion_resumes_wait_once_and_survives_redelivery(
     db, waiting_run, terminal_status,
 ):
-    """The provider receipt, durable result and waiting Task agree after replay."""
+    """The provider receipt, durable result and waiting Work agree after replay."""
     run, parent, child = waiting_run
     event = ProcessCallbackEvent(
         event_id="completion", status=terminal_status, engine_run_id="remote",
@@ -98,7 +98,7 @@ async def test_callback_completion_resumes_wait_once_and_survives_redelivery(
     assert run.engine_run_id == "remote"
     assert run.error_code == ("provider_failure" if terminal_status == "error" else None)
     assert run.error_message == ("Provider failed" if terminal_status == "error" else None)
-    assert child.status == (TaskStatus.SUCCESS if terminal_status == "success" else TaskStatus.ERROR)
+    assert child.status == (WorkStatus.SUCCESS if terminal_status == "success" else WorkStatus.ERROR)
     assert not parent.paused
     resolved_at = run.await_resolved_at
     assert resolved_at is not None
@@ -155,7 +155,7 @@ async def test_every_cancel_path_resolves_wait(db, monkeypatch, waiting_run, mod
         await db.commit()
     await service.cancel_run(run.id)
     assert run.status == "cancelled"
-    assert child.status == TaskStatus.ERROR
+    assert child.status == WorkStatus.ERROR
     assert parent.paused is False
     assert run.await_resolved_at is not None
 
@@ -165,7 +165,7 @@ async def test_refresh_failure_does_not_invent_remote_failure(db, waiting_run):
     run, parent, child = waiting_run
     await service._record_refresh_failure(run.id, ProcessEngineError("gone", "Gone", retryable=False))
     assert run.status == "unknown"
-    assert child.status != TaskStatus.ERROR
+    assert child.status != WorkStatus.ERROR
     assert parent.paused
     assert run.await_resolved_at is None
 
@@ -201,7 +201,7 @@ async def test_success_can_be_recovered_after_long_observation_outage(db, monkey
     await service.refresh_run(run.id)
     assert run.status == "success"
     assert run.error_code is None
-    assert child.status == TaskStatus.SUCCESS
+    assert child.status == WorkStatus.SUCCESS
     assert not parent.paused
     assert engine.get_run.await_count == 1
 
@@ -224,7 +224,7 @@ async def test_terminal_commit_is_reconciled_without_reexecuting_engine(db, monk
         await service.refresh_active_runs()
     else:
         await service.refresh_run(run.id)
-    assert child.status == TaskStatus.SUCCESS
+    assert child.status == WorkStatus.SUCCESS
     assert not parent.paused
     assert run.await_resolved_at is not None
 
@@ -237,7 +237,7 @@ async def test_child_commit_before_fan_in_can_be_replayed(db, monkeypatch, waiti
     event = ProcessCallbackEvent(event_id="done", status="success")
     with pytest.raises(RuntimeError):
         await service.receive_callback(run.id, "token", event)
-    assert child.status == TaskStatus.SUCCESS and parent.paused
+    assert child.status == WorkStatus.SUCCESS and parent.paused
     monkeypatch.setattr(collab, "maybe_fan_in", original)
     await service.receive_callback(run.id, "token", event)
     assert not parent.paused
@@ -258,7 +258,7 @@ async def test_cancelling_run_is_still_polled(db, monkeypatch, waiting_run):
         await service.cancel_run(run.id)
     assert run.status == "cancelling"
     assert await service.refresh_active_runs() == 1
-    assert run.status == "cancelled" and child.status == TaskStatus.ERROR
+    assert run.status == "cancelled" and child.status == WorkStatus.ERROR
     assert not parent.paused
 
 
@@ -283,10 +283,10 @@ async def test_retention_protects_waiters_and_active_owners_before_preview_and_p
     await db.commit()
     assert not any((await service.purge_retention()).values())
     run.await_resolved_at = datetime.now(timezone.utc)
-    child.status = TaskStatus.SUCCESS
+    child.status = WorkStatus.SUCCESS
     await db.commit()
     assert not any((await service.purge_retention()).values())
-    parent.status = TaskStatus.SUCCESS
+    parent.status = WorkStatus.SUCCESS
     await db.commit()
     expected = {"raw_snapshot": 1, "events": 1, "output": 1, "runs": 1}
     assert await service.purge_retention(preview=True) == expected
@@ -306,7 +306,7 @@ async def test_retention_filters_consumers_before_batch_limit(db, monkeypatch, w
     run.status = "success"
     run.finished_at = datetime.now(timezone.utc) - timedelta(days=10)
     run.await_resolved_at = datetime.now(timezone.utc)
-    run.task_id = None
+    run.work_id = None
     run.output = {"protected": True}
     other = ProcessRun(process_id=run.process_id, launcher_agent_id=run.launcher_agent_id,
         engine_code="fake", correlation_id=uuid4().hex, callback_token="token",
@@ -342,7 +342,7 @@ async def test_llm_trace_waits_for_process_consumer_release(db, monkeypatch, wai
     monkeypatch.setattr(service.runtime_settings, "LLM_TRACE_RETENTION_DAYS", 30)
     assert await traces.prune_traces() == 0
     run.await_resolved_at = datetime.now(timezone.utc)
-    parent.status = child.status = TaskStatus.SUCCESS
+    parent.status = child.status = WorkStatus.SUCCESS
     await db.flush()
     assert await traces.prune_traces() == 0
     monkeypatch.setattr(retention, "_guards", {"released": lambda: select(ProcessRun.id).where(false())})
@@ -444,7 +444,7 @@ async def test_generated_callback_sequences_preserve_first_terminal_result(db, w
             if terminal is not None:
                 assert (run.status, run.output) == terminal, (seed, history)
                 assert run.await_resolved_at is not None and not parent.paused, (seed, history)
-                assert child.status == (TaskStatus.SUCCESS if terminal[0] == "success" else TaskStatus.ERROR)
+                assert child.status == (WorkStatus.SUCCESS if terminal[0] == "success" else WorkStatus.ERROR)
         persisted = list(await db.scalars(select(ProcessRunEvent.event_id).where(
             ProcessRunEvent.run_id == run.id, ProcessRunEvent.event_id.is_not(None))))
         assert len(persisted) == len(set(persisted)) == len(seen), (seed, history)

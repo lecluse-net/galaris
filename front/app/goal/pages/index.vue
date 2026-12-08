@@ -470,8 +470,8 @@
 
             <template v-else-if="col.name === 'next_cycle_at'">
               <div>{{ formatDate(props.row.next_cycle_at) }}</div>
-              <q-badge v-if="props.row.current_task_id" color="primary" outline>
-                {{ t('goal.currentTask') }}
+              <q-badge v-if="props.row.current_work_id" color="primary" outline>
+                {{ t('goal.currentWork') }}
               </q-badge>
               <q-badge v-else-if="props.row.current_process_run_reference" color="primary" outline>
                 {{ t('goal.cycleProcess.running') }}
@@ -787,9 +787,9 @@
           class="goal-detail-content"
         >
           <GoalCycleHistory :cycles="store.cycles" :loading="store.cyclesLoading" :error="store.cyclesError"
-            :total="store.cycleTotal" :page="store.cyclePage" :page-size="store.cyclePageSize" :timezone="store.settings?.timezone" :can-view-tasks="canViewTasks"
+            :total="store.cycleTotal" :page="store.cyclePage" :page-size="store.cyclePageSize" :timezone="store.settings?.timezone" :can-view-work-items="canViewWorkItems"
             @retry="retryCycles" @page="value => store.fetchCycles(store.currentGoal!.id, value).catch(() => undefined)" @page-size="setCyclePageSize"
-            @open-task="openTask" />
+            @open-work="openWork" />
         </q-tab-panel>
         <q-tab-panel v-if="canEdit && (!openingGoalId || store.currentGoal?.id === openingGoalId)" name="edit" class="goal-edit-tab q-pa-none">
           <q-form class="goal-form" @submit="submitForm">
@@ -1067,8 +1067,8 @@
         </q-tab-panels>
       </q-card>
     </q-dialog>
-    <ResourceDetailDialog v-if="goalDialogOpen && selectedCycleTaskTarget && canViewTasks"
-      :target="selectedCycleTaskTarget" @close="selectedCycleTaskId = null" />
+    <ResourceDetailDialog v-if="goalDialogOpen && selectedCycleWorkTarget && canViewWorkItems"
+      :target="selectedCycleWorkTarget" @close="selectedCycleWorkId = null" />
   </component>
 </template>
 
@@ -1163,7 +1163,7 @@ const { t } = useI18n()
 const $q = useQuasar()
 const { copy: copyReference, action: copyReferenceAction } = useResourceCopy()
 const route = useRoute()
-const { id: selectedCycleTaskId, target: selectedCycleTaskTarget } = useResourceDetail('task')
+const { id: selectedCycleWorkId, target: selectedCycleWorkTarget } = useResourceDetail('work')
 
 const { previewGoalId } = defineProps<{ previewGoalId?: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -1251,9 +1251,9 @@ const canViewLlm = computed(() => (
 const canConfigureTrackingLlm = computed(() => (
   canViewLlm.value && privilegeStore.hasPrivilege(privileges.LLM_PROFILE_EDIT)
 ))
-const canViewTasks = computed(() => (
-  privilegeStore.hasPrivilege(privileges.TASK_ACCESS)
-  || privilegeStore.hasPrivilege(privileges.TASK_EDIT)
+const canViewWorkItems = computed(() => (
+  privilegeStore.hasPrivilege(privileges.WORK_ACCESS)
+  || privilegeStore.hasPrivilege(privileges.WORK_EDIT)
 ))
 const { registerInterval: registerSettingsRefresh, removeInterval: removeSettingsRefresh } = useInterval()
 let disposed = false
@@ -1264,7 +1264,7 @@ const goalDialogOpen = ref(false)
 const openingGoalId = ref<string | null>(null)
 watch(goalDialogOpen, open => {
   if (open) return
-  selectedCycleTaskId.value = null
+  selectedCycleWorkId.value = null
   formGeneration++
   formSaving.value = false
   resetCategoryDraft()
@@ -2083,8 +2083,8 @@ function setCyclePageSize(value: number | null): void {
   void store.fetchCycles(store.currentGoal.id, 1).catch(() => undefined)
 }
 
-function openTask(taskId: string): void {
-  selectedCycleTaskId.value = taskId
+function openWork(workId: string): void {
+  selectedCycleWorkId.value = workId
 }
 
 onMounted(() => {

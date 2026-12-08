@@ -21,7 +21,7 @@ from .schemas import (
 _TOOL_CODE = "topic"
 _ITEM_TYPES = frozenset(
     {
-        "task",
+        "work",
         "message",
         "conversation_round",
         "voice_turn",
@@ -48,7 +48,7 @@ def _item_type(value: str | None) -> TopicItemKind | None:
     normalized = value.strip().lower()
     if normalized not in _ITEM_TYPES:
         raise ValueError(
-            "item_type must be task, message, conversation_round, voice_turn, memory, or document"
+            "item_type must be work, message, conversation_round, voice_turn, memory, or document"
         )
     return cast(TopicItemKind, normalized)
 
@@ -92,7 +92,7 @@ async def mcp_topic_list(
 
     name="topic_items_list",
     description=(
-        "List objects assigned or linked to one Topic. Optionally filter item_type to task, "
+        "List objects assigned or linked to one Topic. Optionally filter item_type to work, "
         "message, conversation_round, voice_turn, memory, or document. Returned item IDs can "
         "be passed unchanged to topic_item_move or topic_split."
     ),
@@ -174,7 +174,7 @@ async def mcp_topic_update(
 
     name="topic_item_move",
     description=(
-        "Move one exact task, message, conversation round, voice turn, memory, or document "
+        "Move one exact work, message, conversation round, voice turn, memory, or document "
         "from its current Topic to another Topic. Resolve both Topic UUIDs and the item with "
         "topic_list and topic_items_list first."
     ),

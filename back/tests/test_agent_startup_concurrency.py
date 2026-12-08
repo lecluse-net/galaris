@@ -17,7 +17,7 @@ from app.agent.models import Agent, Title
 from app.connection import Connection
 from app.harness.mcp_toolset import build_agent_mcp_toolset, build_conversation_toolset
 from app.services import ServiceModel, mcp_loader
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from core import settings
 from core.authorize import Assignment, Privilege, Role
 from core.database import get_db_session, middleware
@@ -47,7 +47,7 @@ async def test_first_text_and_durable_stop_during_parallel_toolset_starts(
         password_hash = encrypt_password(credentials["password"])
         owners = [UserModel(email=credentials["email"] if index == 0 else f"startup-{index}@example.com",
                             hashed_password=password_hash, is_active=True) for index in range(owner_count)]
-        privilege = await db.scalar(select(Privilege).where(Privilege.code == "TASK_EDIT"))
+        privilege = await db.scalar(select(Privilege).where(Privilege.code == "WORK_EDIT"))
         role = Role(code="startup-editor", privileges=[privilege])
         title = Title(label="Synthetic startup", gender="X")
         db.add_all([*owners, role, title])
@@ -62,15 +62,15 @@ async def test_first_text_and_durable_stop_during_parallel_toolset_starts(
         await db.flush()
         db.add_all(Connection(agent_id=agent.id, service_id=service, active=True)
                    for agent in agents for service in services)
-        tasks = [Task(label=f"Synthetic startup {i}", agent_id=agents[i % agent_count].id,
-            status=TaskStatus.EXEC) for i in range(max(8, agent_count))]
-        controls = [Task(label=f"Separate interactive stop {i}", agent_id=agents[0].id,
-            status=TaskStatus.EXEC) for i in range(3 * len(stop_offsets))]
-        db.add_all([*tasks, *controls])
+        work_items = [Work(label=f"Synthetic startup {i}", agent_id=agents[i % agent_count].id,
+            status=WorkStatus.EXEC) for i in range(max(8, agent_count))]
+        controls = [Work(label=f"Separate interactive stop {i}", agent_id=agents[0].id,
+            status=WorkStatus.EXEC) for i in range(3 * len(stop_offsets))]
+        db.add_all([*work_items, *controls])
         await db.flush()
 
-    start = asyncio.Barrier(len(tasks) + len(stop_offsets))
-    # The request's ASGI tasks inherit this marker. Measure acquisition
+    start = asyncio.Barrier(len(work_items) + len(stop_offsets))
+    # The request's ASGI work_items inherit this marker. Measure acquisition
     # locally on this test's pool, including time to open a new connection.
     stop_acquisitions = ContextVar("startup_probe_acquisitions", default=None)
     pool = committed_database.kw["bind"].sync_engine.pool
@@ -87,15 +87,15 @@ async def test_first_text_and_durable_stop_during_parallel_toolset_starts(
 
     monkeypatch.setattr(pool, "connect", measured_connect)
 
-    async def stream_task(task, conversation):
+    async def stream_work(work, conversation):
         await start.wait()
         since = perf_counter()
         async with get_db_session():
             if conversation:
-                tools, inventory = await build_conversation_toolset(task.agent_id, resources={})
+                tools, inventory = await build_conversation_toolset(work.agent_id, resources={})
                 assert "file_list" in inventory.tool_names
             else:
-                tools = await build_agent_mcp_toolset(task.agent_id, task_id=task.id)
+                tools = await build_agent_mcp_toolset(work.agent_id, work_id=work.id)
         mount_seconds = perf_counter() - since
 
         async def synthetic_stream(_messages, info):
@@ -130,7 +130,7 @@ async def test_first_text_and_durable_stop_during_parallel_toolset_starts(
             samples = []
             token = stop_acquisitions.set(samples)
             try:
-                response = await http.post(f"/api/tasks/{stop_target.id}/cancel", headers=headers,
+                response = await http.post(f"/api/work/{stop_target.id}/cancel", headers=headers,
                     json={"expected_revision": stop_target.revision})
             finally:
                 stop_acquisitions.reset(token)
@@ -167,8 +167,8 @@ async def test_first_text_and_durable_stop_during_parallel_toolset_starts(
             gc.callbacks.append(sample_gc)
             try:
                 async with asyncio.timeout(60), asyncio.TaskGroup() as group:
-                    streams = [group.create_task(stream_task(task, conversation_slots is not None and index % 2 == 0))
-                               for index, task in enumerate(tasks)]
+                    streams = [group.create_task(stream_work(work, conversation_slots is not None and index % 2 == 0))
+                               for index, work in enumerate(work_items)]
                     commands = [group.create_task(stop(controls[wave * len(stop_offsets) + i], offset))
                                 for i, offset in enumerate(stop_offsets)]
             finally:
@@ -196,7 +196,7 @@ async def test_first_text_and_durable_stop_during_parallel_toolset_starts(
                   f"first_text_max_ms={1000 * max(first_text):.1f} {' '.join(stop_timings)}")
     async with get_db_session() as db:
         for target in controls:
-            assert (await db.get(Task, target.id)).status == TaskStatus.ERROR
+            assert (await db.get(Work, target.id)).status == WorkStatus.ERROR
 
 
 @pytest.mark.asyncio

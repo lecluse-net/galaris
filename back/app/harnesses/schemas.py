@@ -103,7 +103,7 @@ class HarnessCatalogRead(BaseModel):
     revision: int = 1
     capabilities: list[HarnessCapability] = Field(default_factory=lambda: [])
     containerized: bool = False
-    max_parallel_tasks: int | None = 1
+    max_parallel_work_items: int | None = 1
     assigned_agents: int = 0
     last_error: str | None = None
 
@@ -142,7 +142,7 @@ class HarnessRead(BaseModel):
     revision: int = 1
     capabilities: list[HarnessCapability] = Field(default_factory=lambda: [])
     containerized: bool = False
-    max_parallel_tasks: int | None = 1
+    max_parallel_work_items: int | None = 1
     last_error: str | None = None
 
 
@@ -151,7 +151,7 @@ class HarnessProviderRead(BaseModel):
     label: str
     driver_code: str
     containerized: bool
-    max_parallel_tasks: int | None
+    max_parallel_work_items: int | None
     capabilities: list[HarnessCapability]
 
 
@@ -217,15 +217,15 @@ class HarnessRuntimeState(BaseModel):
         ]
 
 
-class HarnessTaskBlocker(BaseModel):
+class HarnessWorkBlocker(BaseModel):
     id: UUID
     label: str
 
 
-class HarnessTaskBlockers(BaseModel):
-    paused_tasks: list[HarnessTaskBlocker] = Field(default_factory=lambda: [])
+class HarnessWorkBlockers(BaseModel):
+    paused_work_items: list[HarnessWorkBlocker] = Field(default_factory=lambda: [])
     active_count: int = 0
-    active_tasks: list[HarnessTaskBlocker] = Field(default_factory=lambda: [])
+    active_work_items: list[HarnessWorkBlocker] = Field(default_factory=lambda: [])
 
 
 __all__ = [
@@ -242,6 +242,6 @@ __all__ = [
     "HarnessRead",
     "HarnessRuntimeState",
     "HarnessSelectionUpdate",
-    "HarnessTaskBlocker",
-    "HarnessTaskBlockers",
+    "HarnessWorkBlocker",
+    "HarnessWorkBlockers",
 ]

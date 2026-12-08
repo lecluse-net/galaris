@@ -41,7 +41,7 @@ _EVENT_PRIVILEGES: dict[str, tuple[str, ...]] = {
         Privileges.MEMORY_ADMIN,
     ),
     "process_run": (Privileges.PROCESS_READ, Privileges.PROCESS_ADMIN),
-    "task": (Privileges.TASK_ACCESS, Privileges.TASK_EDIT),
+    "work": (Privileges.WORK_ACCESS, Privileges.WORK_EDIT),
     "voice_conversation": (Privileges.VOICE_HISTORY_ACCESS, Privileges.VOICE_HISTORY_CONTROL),
 }
 
@@ -62,7 +62,7 @@ class BaseRoom:
 
     @property
     def name(self) -> str:
-        """Generate a technical name such as 'Task:123' or 'Global'."""
+        """Generate a technical name such as 'Work:123' or 'Global'."""
         if self.resource_id:
             return f"{self.__class__.__name__}:{self.resource_id}"
         return self.__class__.__name__
@@ -279,7 +279,7 @@ async def emit(
     Emit an event only to connected users with the subject's read privilege.
 
     Args:
-        subject: Event subject, for example ``task``.
+        subject: Event subject, for example ``work``.
         action: Action, for example ``created`` or ``updated``.
         data: Data to transmit.
         room: Optional resource room, authorized again for each recipient.
@@ -428,11 +428,15 @@ def _parse_event_subscriptions(raw: object) -> frozenset[str] | None:
         if not isinstance(event, str) or len(event) > 128:
             return None
         subject, separator, action = event.partition(".")
-        if subject not in _EVENT_PRIVILEGES or not separator or not action:
+        if not subject or not separator or not action:
             return None
-        if not action.isascii() or not action.replace("_", "").isalnum():
+        if any(not part.isascii() or not part.replace("_", "").isalnum() for part in (subject, action)):
             return None
-        events.add(event)
+        # A frontend built with other modules may request a well-formed event
+        # unavailable on this backend. Keep the known interests; an unknown
+        # subject must neither disable the socket nor be eligible for delivery.
+        if subject in _EVENT_PRIVILEGES:
+            events.add(event)
     return frozenset(events)
 
 

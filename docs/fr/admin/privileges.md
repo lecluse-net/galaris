@@ -44,7 +44,7 @@ et l’état en lecture seule.
 | Modèles configurés | `LLM_MODEL_ACCESS` | `LLM_MODEL_EDIT` |
 | Profils LLM | `LLM_PROFILE_ACCESS` | `LLM_PROFILE_EDIT` |
 | Appels LLM | `LLM_CALL_ACCESS` | `LLM_CALL_CONTROL`, purge `LLM_CALL_PURGE` |
-| Tâches | `TASK_ACCESS` | `TASK_EDIT`, purge `TASK_PURGE` |
+| Travaux | `WORK_ACCESS` | `WORK_EDIT`, purge `WORK_PURGE` |
 | Historique texte | `CONVERSATION_ACCESS` | `CONVERSATION_CONTROL` |
 | Historique vocal | `VOICE_HISTORY_ACCESS` | `VOICE_HISTORY_CONTROL` |
 | Configuration partagée des harnais | `HARNESS_CONFIG_ACCESS` | `HARNESS_CONFIG_EDIT` |
@@ -59,7 +59,7 @@ Oublier un contact avec ses souvenirs exige **à la fois** `CONTACT_EDIT` et `ME
 La supervision Dream exige aussi la gestion globale des agents ; régler Dream n'ouvre pas
 ses reçus. Les actions sur le runtime d'un agent utilisent les droits Agents et leur
 périmètre ; certaines opérations globales sur les harnais exigent aussi une gestion globale.
-Les commandes de déblocage d'une Task conservent leurs droits Tâches.
+Les commandes de déblocage d'une Work conservent leurs droits Travaux.
 
 Les onglets Fournisseurs, Modèles disponibles et Modèles utilisés suivent respectivement
 les droits fournisseur, modèle et profil. Les métadonnées nécessaires à un sélecteur sont
@@ -93,7 +93,7 @@ Pour chaque famille ci-dessous, le droit de modification permet aussi de consult
 | Voix | `VOICE_CONFIG_ACCESS` | `VOICE_CONFIG_EDIT` |
 | Audio | `AUDIO_CONFIG_ACCESS` | `AUDIO_CONFIG_EDIT` |
 | Processus | `PROCESS_CONFIG_ACCESS` | `PROCESS_CONFIG_EDIT` |
-| Tâches, planner et délai des appels LLM | `TASK_CONFIG_ACCESS` | `TASK_CONFIG_EDIT` |
+| Travaux, planner et délai des appels LLM | `WORK_CONFIG_ACCESS` | `WORK_CONFIG_EDIT` |
 | Harnais, manager et entrées binaires | `HARNESS_CONFIG_ACCESS` | `HARNESS_CONFIG_EDIT` |
 | Recherche web | `SEARCH_CONFIG_ACCESS` | `SEARCH_CONFIG_EDIT` |
 | Janus | `JANUS_CONFIG_ACCESS` | `JANUS_CONFIG_EDIT` |
@@ -115,7 +115,7 @@ Les Objectifs et Sujets ont leurs paires `GOAL_ACCESS`/`GOAL_EDIT` et `TOPIC_ACC
 Les Équipes distinguent consultation, modification et composition (`TEAM_ACCESS`, `TEAM_EDIT`,
 `TEAM_MEMBERS_EDIT`) ; modifier une équipe conserve aussi son droit de consultation.
 Chaque rubrique du Laboratoire possède sa propre paire lecture/écriture, indépendante des
-contenus Task, Process ou Conversation utilisés pour les évaluations. Les incidents
+contenus Work, Process ou Conversation utilisés pour les évaluations. Les incidents
 utilisent `INCIDENT_ACCESS`/`INCIDENT_EDIT`, avec `INCIDENT_PURGE` distinct.
 
 Le Chat distingue lecture, envoi, gestion, appel et changement de locuteur. Les utilisateurs
@@ -125,7 +125,7 @@ d’exécution ; ils ne promettent pas une interface de code en lecture seule. L
 du compte personnel restent réservées au propriétaire authentifié.
 
 Mail (`MAIL_ACCESS`/`MAIL_EDIT`) et calendriers (`CALENDAR_ACCESS`/`CALENDAR_EDIT`) sont
-indépendants des Connexions. Dans une vue Sujets, voir les objectifs Task, historiques,
+indépendants des Connexions. Dans une vue Sujets, voir les objectifs Work, historiques,
 souvenirs, Documents ou Datasets exige aussi les droits du domaine source. Les opérations
 globales de classement déplacent les liens de sujet sans ouvrir ni modifier leur contenu.
 

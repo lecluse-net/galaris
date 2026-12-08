@@ -13,11 +13,12 @@ creating another agent system or file management workflow.
    The default URL is `https://api.mammouth.ai/v1`.
 3. Test the connection and import models by capability. This test checks the key
    with an authenticated read, without generation; it does not guarantee sufficient credit.
-4. Assign models to LLM profile usages. For `audio_read` and `video_read`, use the
+4. Assign models to LLM profile usages. For `audio_listen` and `video_read`, use the
    **Multimedia** section and check the agent's Multimedia connection.
 
 Multimedia connections are created automatically and active by default. Previously saved
-deactivations are preserved. Multimedia tools are reserved for Tasks.
+deactivations are preserved. `audio_listen` is also available in conversation when a usable
+sound analysis model is configured and permissions allow it.
 Functions are exposed only when the profile has a compatible resource and both
 the provider and connection are active. See [Multimedia](multimedia.md).
 API credits are separate from Mammouth application quotas; the provider does not
@@ -37,7 +38,7 @@ not hardcode that list of 93 identifiers.
 | Vision | Existing image reading | Models declaring `supports_vision` |
 | Image generation, with references when supported by the model | Image | Chat Completions; base64 `message.images[].image_url.url` output |
 | Embeddings | Embeddings facade | `/v1/embeddings`; catalog filtered by capability |
-| Sound and music analysis | Multimedia `audio_read` | WAV or MP3 `input_audio`; requires `supports_audio_input=true` |
+| Sound and music analysis | Multimedia `audio_listen` | 96 kbit/s MP3 `input_audio`. The model must accept audio (`supports_audio_input=true`). |
 | Video analysis | Multimedia `video_read` | `video_url` input; requires `supports_video_input=true` |
 | Automatic model selection | `mammouth-recommended` preset | The alias is passed unchanged; Mammouth chooses the underlying model |
 
@@ -46,7 +47,7 @@ promise exact dimensions or send unpublished Images API parameters.
 Responses uses explicit history with `store=false` and does not reuse reasoning
 identifiers across models; compaction uses the existing Responses contract.
 Remote response storage, retrieval and cancellation operations do not replace
-Galaris's persisted tasks.
+Galaris's persisted work_items.
 
 ## Catalog and billing
 

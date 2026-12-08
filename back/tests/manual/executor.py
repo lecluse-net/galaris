@@ -7,27 +7,27 @@ Usage:
 import os
 from uuid import UUID
 from app.agent.executor_service import run as executor_run
-from app.task import task_service
+from app.work import work_service
 
 async def main():
-    task_id = UUID(os.environ["MANUAL_TASK_ID"])
+    work_id = UUID(os.environ["MANUAL_WORK_ID"])
 
     print("=" * 60)
-    print(f"🤖 Executor Test: {task_id}")
+    print(f"🤖 Executor Test: {work_id}")
     print("=" * 60)
 
-    task = await task_service.get_by_id(task_id)
+    work = await work_service.get_by_id(work_id)
 
-    if task is None:
+    if work is None:
         return
 
-    print(f"  - ID: {task.id}")
-    print(f"  - Label: {task.label}")
-    if task.objective is not None:
-        print(f"  - Objective: {task.objective.strip()}")
+    print(f"  - ID: {work.id}")
+    print(f"  - Label: {work.label}")
+    if work.objective is not None:
+        print(f"  - Objective: {work.objective.strip()}")
 
-    # Execute the task.
-    result = await executor_run(task, save_change=False)
+    # Execute the work item.
+    result = await executor_run(work, save_change=False)
     
     print("\n" + "=" * 60)
     print("📊 Execution result:")

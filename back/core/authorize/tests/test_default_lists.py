@@ -61,12 +61,12 @@ async def test_installation_assigns_defaults_and_repeated_sync_preserves_admin_c
 
     category = categories[DEFAULT_PRIVILEGE_LISTS[0].display_name]
     category.display_name = "Synthetic customized category"
-    await db.execute(update(Privilege).where(Privilege.code == "TASK_ACCESS").values(privilege_list_id=category.id))
+    await db.execute(update(Privilege).where(Privilege.code == "WORK_ACCESS").values(privilege_list_id=category.id))
     await db.execute(update(Privilege).where(Privilege.code == "GOAL_ACCESS").values(privilege_list_id=None))
     await db.flush()
     assert await reconcile_dataset(db, dataset) == DbAdminDatasetResult()
     assert category.display_name == "Synthetic customized category"
-    assert await db.scalar(select(Privilege.privilege_list_id).where(Privilege.code == "TASK_ACCESS")) == category.id
+    assert await db.scalar(select(Privilege.privilege_list_id).where(Privilege.code == "WORK_ACCESS")) == category.id
     assert await db.scalar(select(Privilege.privilege_list_id).where(Privilege.code == "GOAL_ACCESS")) is None
     assert {item.code: item.initialized_at for item in await db.scalars(select(PrivilegeListDefault))} == receipts
 
@@ -90,7 +90,7 @@ async def test_upgrade_groups_only_plugin_privileges_once(db, existing_plugins_c
     await db.execute(update(Privilege).where(Privilege.code == "PLUGIN_ACCESS").values(privilege_list_id=administration_id))
     await db.execute(update(Privilege).where(Privilege.code == "PLUGIN_EDIT").values(privilege_list_id=custom.id))
     if existing is not None:
-        await db.execute(update(Privilege).where(Privilege.code == "TASK_ACCESS").values(privilege_list_id=existing.id))
+        await db.execute(update(Privilege).where(Privilege.code == "WORK_ACCESS").values(privilege_list_id=existing.id))
     assignments_query = select(Privilege.code, Privilege.privilege_list_id)
     grants_query = select(RolePrivilege.role_id, RolePrivilege.privilege_id)
     before = dict((await db.execute(assignments_query)).all())

@@ -29,7 +29,7 @@ et PostgreSQL dans leurs conteneurs. Préférer les cibles réelles de `Makefile
 | `APP_ENV=dev make start` | Démarrer la stack de développement |
 | `make logs-back` / `make logs-front` | Diagnostiquer un service |
 | `make tests` | Exécuter les tests backend avec une base éphémère |
-| `make tests ARGS='app/task/tests/test_workflow.py -k transition'` | Cibler un test |
+| `make tests ARGS='app/work/tests/test_workflow.py -k transition'` | Cibler un test |
 | `make typecheck` | Pyright strict, vue-tsc et parité i18n |
 | `make architecture-check` | Vérifier frontières et documentation générée |
 | `make project-context` | Régénérer la cartographie déterministe |
@@ -70,7 +70,7 @@ configuration, de compose ou de dépendances qui l’exige.
 ## Respecter les formats éditoriaux
 
 Lire `docs/fr/dev/editorial-html.md` pour tout champ éditorial. Documents HTML, contenus Memory,
-objectifs Task, description/suivi Goal et personnalité/fiche de poste Agent utilisent des
+objectifs Work, description/suivi Goal et personnalité/fiche de poste Agent utilisent des
 fragments HTML et leur profil versionné. Les prompts, exemples d'outils et tests doivent porter
 ce contrat. Ne pas généraliser la conversion aux titres, messages de transport, JSON, code,
 fichiers Markdown ou `SKILL.md`. Pour les agents connectés, maintenir aussi
@@ -100,11 +100,11 @@ souvenir Memory. Les souvenirs personnels sont privés par agent, sans grants ; 
 natif ne conserve que des références facultatives soumises aux droits de leur source.
 
 Lorsqu'un résultat appelle un contenu rédigé durable à conserver, réviser ou partager,
-les documents Galaris en sont le support canonique. Une Task ne nécessite pas à elle seule
+les documents Galaris en sont le support canonique. Une Work ne nécessite pas à elle seule
 un document ; les échanges restent dans la conversation et l'état dans la ressource métier.
 Privilégier le document pertinent existant :
 une URI `document://` stable, enrichie au fil du travail, plutôt que des fichiers Markdown
-ou HTML concurrents. Galaris, Chat, Documents, Memory, Partage de fichiers, Agenda, Contact et Tâches sont des services système
+ou HTML concurrents. Galaris, Chat, Documents, Memory, Partage de fichiers, Agenda, Contact et Travaux sont des services système
 obligatoires dont les connexions restent actives. Leurs fonctions ont les mêmes modes
 Actif/Bloqué/Sur demande et héritage global/local que les autres Services ; seules leurs
 définitions sont protégées. Les ACL des ressources et les restrictions de contexte restent
@@ -133,7 +133,7 @@ lecture par le bénéficiaire après révocation, même si le diff touche unique
 
 Pour une régression de reprise ou de compatibilité, enrichir le scénario existant avec un
 état initial synthétique reproductible, l'interruption ou la transition en cause et l'effet
-durable attendu. Pour une tâche relancée après un effet externe, vérifier à la fois le nombre
+durable attendu. Pour un travail relancé après un effet externe, vérifier à la fois le nombre
 d'effets produits et le résultat finalement accessible à l'utilisateur.
 
 Lors d'une qualification de livraison, rattacher les résultats au bundle effectivement testé.

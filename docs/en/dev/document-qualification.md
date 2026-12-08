@@ -37,7 +37,7 @@ batches, calls and fallback reason. Source page counts do not prove semantic cov
 In development, `make qualify-document-rag` uses the configured conversation model,
 real MCP read functions and an isolated temporary filesystem provider. The corpus is
 entirely synthetic: two 20-page PDFs, including a scanned final page, questions about
-the tail, multiple files and an absent fact. No Agent, Task, Document or memory is
+the tail, multiple files and an absent fact. No Agent, Work, Document or memory is
 created; only technical traces of real model calls are recorded.
 
 ```bash
@@ -108,7 +108,7 @@ only aggregate measurements and technical findings.
 
 ## Current scope
 
-Chat/Tasks, Messenger/Hermes and Dream share local preparation. Inline contexts remain
+Chat/work items, Messenger/Hermes and Dream share local preparation. Inline contexts remain
 bounded; notices point to `document_analyze` for large sources. Responses falls back
 for inline files in messages; stateful items and provider-hosted file identifiers
 retain their native transport.

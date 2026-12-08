@@ -61,7 +61,7 @@ async def effective_capabilities(agent_id: int, runtime: str) -> frozenset[Harne
     agent = await agent_service.get(agent_id)
     selection = await harness_selection_port.resolve(agent)
     if selection is not None and selection.driver_code != spec.code:
-        # Conversation turns have an independent runtime selection from durable Tasks.
+        # Conversation turns have an independent runtime selection from durable WorkItems.
         selection = None
     policy, _ = await harness_selection_port.configuration(
         selection.provider_code if selection is not None else spec.code,

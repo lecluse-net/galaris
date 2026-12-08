@@ -39,7 +39,7 @@ def test_activity_conditions_and_the_default_round_trip_as_bpmn_attributes():
     graph.node("review").x, graph.node("review").y = 100, 20
     graph.node("chosen_end").x = graph.node("fallback_end").x = 400
     root = ET.fromstring(to_bpmn(graph))
-    assert next(root.iter(f"{{{BPMN}}}task")).get("default") == "fallback"
+    assert next(root.iter(f"{{{BPMN}}}work")).get("default") == "fallback"
     condition = next(root.iter(f"{{{BPMN}}}conditionExpression"))
     assert condition.get("language") == XPATH
     assert condition.text == "true()"

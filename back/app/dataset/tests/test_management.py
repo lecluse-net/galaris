@@ -104,7 +104,7 @@ async def test_dataset_usages_find_current_documents_processes_and_agent_traces_
     dataset = await service.create(owner.id, title="Synthetic dependency target")
     uri = f"data://{dataset.id}"
     for agent, label in [(owner, "Synthetic visible page"), (owner, "Synthetic other page"), (other, "Synthetic hidden page")]:
-        await document_service.create_document(owner_agent_id=agent.id, title=label, task_id=None,
+        await document_service.create_document(owner_agent_id=agent.id, title=label, work_id=None,
             content=f'<form data-dataset="{uri}"><p>Synthetic Dataset application</p></form>')
     tool = await db.scalar(select(ServiceModel).where(ServiceModel.code == "galaris"))
     definition = ProcessDefinition(agent_id=owner.id, code="synthetic_" + uuid4().hex, service_id=tool.id, engine_process_id=f"synthetic-{uuid4()}", label="Synthetic workflow")

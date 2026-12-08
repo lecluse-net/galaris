@@ -354,8 +354,8 @@ async def _admit_embedded_inference(
             raise PermissionError("The Deep submission lease was lost.")
         if prior is not None and any(prior.get(key) != value for key, value in snapshot.items()):
             raise PermissionError("The Deep submission already has a different admitted model.")
-        request_limit = inference_limit(prior, "request_limit") or runtime_settings.TASK_AGENT_MAX_REQUESTS
-        tool_call_limit = inference_limit(prior, "tool_call_limit") or runtime_settings.TASK_AGENT_MAX_TOOL_CALLS
+        request_limit = inference_limit(prior, "request_limit") or runtime_settings.WORK_AGENT_MAX_REQUESTS
+        tool_call_limit = inference_limit(prior, "tool_call_limit") or runtime_settings.WORK_AGENT_MAX_TOOL_CALLS
         item.inference_admission = {**snapshot, "claim": str(lease_token), "request_limit": request_limit,
                                     "tool_call_limit": tool_call_limit, "tool_calls_used": inference_tool_calls_used(prior)}
 
@@ -833,10 +833,10 @@ async def _history(session_id: UUID, agent_id: int, message: Message, *, include
     )).all()} if reply_ids else {})
     inputs: dict[UUID, dict[str, Any]] = {}
     if include_media and paired:
-        from app.agent.contracts import TaskMessage
+        from app.agent.contracts import WorkMessage
         from app.messenger import hydrate_messages
 
-        inputs = {item.id: TaskMessage.from_messenger(item).model_dump(mode="json")
+        inputs = {item.id: WorkMessage.from_messenger(item).model_dump(mode="json")
                   for item in await hydrate_messages([source for source, _ in paired])}
     history: list[dict[str, Any]] = []
     for source, reply_id in reversed(paired):
@@ -1006,8 +1006,8 @@ async def _send(
         redirected = False
         failure: DeepFailureInfo | None = None
         try:
-            async with asyncio.TaskGroup() as stream_tasks:
-                publisher = stream_tasks.create_task(_publish_events(submission_id, room_id, lease_token, incoming))
+            async with asyncio.TaskGroup() as stream_work_items:
+                publisher = stream_work_items.create_task(_publish_events(submission_id, room_id, lease_token, incoming))
                 try:
                     async for event in events:
                         if event.message is not None:
@@ -1122,9 +1122,9 @@ async def _steer_next(submission_id: UUID, room_id: UUID) -> None:
                 _wake()
 
 
-def _closed(task: asyncio.Task[None]) -> None:
-    _closing.discard(task)
-    if not task.cancelled() and (error := task.exception()) is not None:
+def _closed(work: asyncio.Task[None]) -> None:
+    _closing.discard(work)
+    if not work.cancelled() and (error := work.exception()) is not None:
         logger.warning("Deep action failed during shutdown ({})", type(error).__name__)
     _wake()
 
@@ -1236,9 +1236,9 @@ async def _loop() -> None:
         wakeup.clear()
         try:
             while len(_workers) + len(_closing) < _MAX_ACTIVE and (work := await _claim()) is not None:
-                task = asyncio.create_task(_run(*work), name=f"deep:{work[0]}")
-                _workers.add(task)
-                task.add_done_callback(_workers.discard)
+                work = asyncio.create_task(_run(*work), name=f"deep:{work[0]}")
+                _workers.add(work)
+                work.add_done_callback(_workers.discard)
         except Exception:
             logger.exception("Deep scheduler could not claim work")
         try:
@@ -1263,10 +1263,10 @@ async def start_deep() -> None:
 
 async def stop_deep() -> None:
     global _supervisor, _wakeup
-    tasks = [*_workers, *([_supervisor] if _supervisor is not None else [])]
-    for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+    work_items = [*_workers, *([_supervisor] if _supervisor is not None else [])]
+    for work in work_items:
+        work.cancel()
+    await asyncio.gather(*work_items, return_exceptions=True)
     if _closing:
         await asyncio.wait(set(_closing), timeout=_CANCEL_WAIT_SECONDS)
     _supervisor = None

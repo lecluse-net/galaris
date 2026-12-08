@@ -1,4 +1,4 @@
-"""Qualify the benchmark through the live Chat/Task APIs and bundled SDK."""
+"""Qualify the benchmark through the live Chat/Work APIs and bundled SDK."""
 
 import json
 import re
@@ -19,7 +19,7 @@ from app.harness.conversation import HarnessConversationController
 from app.llm import profile_service
 from app.llm.profile_models import LlmProfile
 from app.services import ServiceModel
-from app.task import scheduler as task_scheduler
+from app.work import scheduler as work_scheduler
 from core.authorize import Assignment, Role
 from core.database import middleware
 from core.user.auth_service import create_access_token_for_user
@@ -34,7 +34,7 @@ def test_changing_an_expected_answer_does_not_create_a_distinct_benchmark_input(
     prompt = "Return my synthetic parcel count."
     with pytest.raises(ValueError, match="distinct model input"):
         Case.model_validate({
-            "key": "same-input", "family": "task", "turns": [{"prompt": prompt, "expected": "4"}],
+            "key": "same-input", "family": "work", "turns": [{"prompt": prompt, "expected": "4"}],
             "variants": [{"turns": [{"prompt": prompt, "expected": answer}]} for answer in ("4", "5")],
         })
 
@@ -135,20 +135,20 @@ async def test_benchmark_pairs_real_harnesses_at_both_normal_entry_points(runtim
                 {"prompt": f"Synthetic {marker} first utterance", "expected": "Bonjour !"},
                 {"prompt": "Synthetic follow-up utterance", "expected": "Bonjour !"},
             ]} for marker in ("QUILL", "MAPLE")]},
-            {"key": "task-pilot", "family": "task", "turns": [
+            {"key": "work-pilot", "family": "work", "turns": [
                 {"prompt": "Synthetic direct objective", "expected": "Bonjour !"},
             ]},
-            {"key": "dataset-write", "family": "task", "expected_dataset": content, "turns": [
+            {"key": "dataset-write", "family": "work", "expected_dataset": content, "turns": [
                 {"prompt": "Create the synthetic Data document, then say Bonjour !", "expected": "Bonjour !"},
             ]},
-            {"key": "dataset-omitted", "family": "task", "expected_dataset": content, "turns": [
+            {"key": "dataset-omitted", "family": "work", "expected_dataset": content, "turns": [
                 {"prompt": "Create the other synthetic Data document, then say Bonjour !", "expected": "Bonjour !"},
             ]},
         ],
     })
     evidence = []
     round_scheduler.start()
-    task_scheduler.start()
+    work_scheduler.start()
     try:
         async with _http_server(app) as origin, AsyncClient(
             base_url=origin, headers={"Authorization": f"Bearer {token}", "X-Editorial-Profile-Version": "1"},
@@ -158,16 +158,16 @@ async def test_benchmark_pairs_real_harnesses_at_both_normal_entry_points(runtim
             await run(Benchmark(client, campaign, evidence.append), evidence.append)
     finally:
         await round_scheduler.stop()
-        await task_scheduler.stop()
+        await work_scheduler.stop()
 
     orders = [(row["pair"], row["driver"]) for row in evidence if row["event"] == "leg_started"]
     assert orders == [
         ("chat-pilot/1", "internal"), ("chat-pilot/1", "claude_embedded"),
-        ("task-pilot/1", "claude_embedded"), ("task-pilot/1", "internal"),
+        ("work-pilot/1", "claude_embedded"), ("work-pilot/1", "internal"),
         ("dataset-write/1", "internal"), ("dataset-write/1", "claude_embedded"),
         ("dataset-omitted/1", "claude_embedded"), ("dataset-omitted/1", "internal"),
         ("chat-pilot/2", "claude_embedded"), ("chat-pilot/2", "internal"),
-        ("task-pilot/2", "internal"), ("task-pilot/2", "claude_embedded"),
+        ("work-pilot/2", "internal"), ("work-pilot/2", "claude_embedded"),
         ("dataset-write/2", "claude_embedded"), ("dataset-write/2", "internal"),
         ("dataset-omitted/2", "internal"), ("dataset-omitted/2", "claude_embedded"),
     ]
@@ -205,7 +205,7 @@ async def test_benchmark_pairs_real_harnesses_at_both_normal_entry_points(runtim
             assert timing["first_output_median_seconds"] > timing["first_token_median_seconds"]
             assert timing["first_output_p95_seconds"] > timing["first_token_p95_seconds"]
     varied = families["conversation"]["scenarios"]["chat-pilot"]
-    repeated = families["task"]["scenarios"]["dataset-write"]
+    repeated = families["work"]["scenarios"]["dataset-write"]
     assert varied["distinct_inputs"] == 2 and varied["success_rate_interval_95"] is not None
     assert repeated["distinct_inputs"] == 1 and repeated["success_rate_interval_95"] is None
     assert repeated["success_noninferiority_supported"] is False

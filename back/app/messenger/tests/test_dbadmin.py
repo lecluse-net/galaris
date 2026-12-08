@@ -11,20 +11,20 @@ from app.conversation.models import (
     ConversationRound,
     ConversationRoundAttempt,
     ConversationRoundMessage,
-    ConversationTaskLink,
+    ConversationWorkLink,
 )
 from app.messenger.models import Message, MessengerUser, Room
 from app.messenger.user_service import reconcile_nextcloud_agent_identities
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from app.services.models import Service
 from core.dbadmin import SchemaTransitionSet
 
 
-def test_legacy_admission_action_is_tied_to_durable_task_key() -> None:
-    assert dbadmin_composition._adds_durable_messenger_task_key(  # pyright: ignore[reportPrivateUsage]
-        SchemaTransitionSet(added_columns=frozenset({"tasks.messenger_message_id"}))
+def test_legacy_admission_action_is_tied_to_durable_work_key() -> None:
+    assert dbadmin_composition._adds_durable_messenger_work_key(  # pyright: ignore[reportPrivateUsage]
+        SchemaTransitionSet(added_columns=frozenset({"work_items.messenger_message_id"}))
     )
-    assert not dbadmin_composition._adds_durable_messenger_task_key(  # pyright: ignore[reportPrivateUsage]
+    assert not dbadmin_composition._adds_durable_messenger_work_key(  # pyright: ignore[reportPrivateUsage]
         SchemaTransitionSet()
     )
 
@@ -76,21 +76,21 @@ async def test_legacy_admission_backfill_is_idempotent(db: AsyncSession) -> None
     )
     db.add(message)
     await db.flush()
-    first = Task(
+    first = Work(
         label="Original admission",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         data={"message_id": str(message.id)},
         created_at=now - timedelta(hours=2) + timedelta(minutes=1),
     )
-    duplicate = Task(
+    duplicate = Work(
         label="Replay admission",
-        status=TaskStatus.CREATE,
+        status=WorkStatus.CREATE,
         data={"message_id": str(message.id)},
         created_at=now,
     )
-    conversation_task = Task(
-        label="Conversation replay task",
-        status=TaskStatus.EXEC,
+    conversation_work = Work(
+        label="Conversation replay work",
+        status=WorkStatus.EXEC,
         created_at=now,
     )
     round_ = ConversationRound(
@@ -101,7 +101,7 @@ async def test_legacy_admission_backfill_is_idempotent(db: AsyncSession) -> None
         attempt_count=1,
         created_at=now,
     )
-    db.add_all([first, duplicate, conversation_task, round_])
+    db.add_all([first, duplicate, conversation_work, round_])
     await db.flush()
     db.add_all(
         [
@@ -118,16 +118,16 @@ async def test_legacy_admission_backfill_is_idempotent(db: AsyncSession) -> None
                 lease_token=uuid4(),
                 status="RUNNING",
             ),
-            ConversationTaskLink(
+            ConversationWorkLink(
                 round_id=round_.id,
-                task_id=conversation_task.id,
+                work_id=conversation_work.id,
                 action_key="legacy-replay",
             ),
         ]
     )
     await db.commit()
     transitions = SchemaTransitionSet(
-        added_columns=frozenset({"tasks.messenger_message_id"})
+        added_columns=frozenset({"work_items.messenger_message_id"})
     )
 
     await dbadmin_composition._backfill_messenger_admissions(  # pyright: ignore[reportPrivateUsage]
@@ -138,17 +138,17 @@ async def test_legacy_admission_backfill_is_idempotent(db: AsyncSession) -> None
     await db.refresh(message)
     await db.refresh(first)
     await db.refresh(duplicate)
-    await db.refresh(conversation_task)
+    await db.refresh(conversation_work)
     await db.refresh(round_)
 
     assert message.status == "admitted"
     assert first.messenger_message_id == message.id
     assert duplicate.messenger_message_id is None
-    assert duplicate.status is TaskStatus.ERROR
+    assert duplicate.status is WorkStatus.ERROR
     assert duplicate.cancel_requested is True
     assert (duplicate.data or {}).get("quarantined_messenger_replay") is True
-    assert conversation_task.status is TaskStatus.ERROR
-    assert conversation_task.cancel_requested is True
+    assert conversation_work.status is WorkStatus.ERROR
+    assert conversation_work.cancel_requested is True
     assert round_.status == "CANCELLED"
     assert round_.delivery_state == "SKIPPED"
     assert await dbadmin_composition._legacy_messenger_admissions_are_closed(  # pyright: ignore[reportPrivateUsage]

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
 
-test('Memory agenda uses live source content and shared temporal preferences without Task launches', async ({ page, request }, testInfo) => {
+test('Memory agenda uses live source content and shared temporal preferences without Work launches', async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
   const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
@@ -39,7 +39,7 @@ test('Memory agenda uses live source content and shared temporal preferences wit
   await page.getByRole('dialog').getByRole('tab', { name: 'Historique', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('button', { name: /^Version 1/ })).toBeVisible()
   await page.getByRole('dialog').getByRole('tab', { name: 'Mémoire', exact: true }).click()
-  await expect(page.getByRole('dialog').getByRole('button', { name: 'Ajouter un lancement de tâche', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Ajouter un lancement de travail', exact: true })).toHaveCount(0)
   await page.getByRole('dialog').getByRole('button', { name: 'Fermer', exact: true }).click()
   await page.screenshot({ path: testInfo.outputPath('memory-agenda-desktop.png'), fullPage: true })
   await page.getByRole('checkbox', { name: 'Mémoire', exact: true }).uncheck()
@@ -96,7 +96,7 @@ test('a Goal fixed series is visible in the assembled agenda and only its future
   await page.getByRole('button', { name: /Synthetic daily Goal agenda/ }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('Passage prévisionnel')
-  await expect(dialog.getByRole('button', { name: 'Ouvrir la tâche', exact: true })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Ouvrir le travail', exact: true })).toHaveCount(0)
   const agendaUrl = page.url()
   await dialog.getByRole('button', { name: 'Ouvrir l’objectif', exact: true }).click()
   const goalDialog = page.getByRole('dialog').last()
@@ -140,7 +140,7 @@ test('a Goal fixed series is visible in the assembled agenda and only its future
   expect(errors()).toEqual([])
 })
 
-test('a real agenda event and its scheduled Task survive editing, navigation and reopening', async ({ page, request }, testInfo) => {
+test('a real agenda event and its scheduled Work survive editing, navigation and reopening', async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
   const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
@@ -168,7 +168,7 @@ test('a real agenda event and its scheduled Task survive editing, navigation and
   await expect(editor.getByLabel('Heure de fin', { exact: true })).toHaveValue('11:00')
   await page.setViewportSize({ width: 1280, height: 600 })
   await editor.getByLabel('Description', { exact: true }).fill('Prepare a synthetic qualification report for this appointment.\n'.repeat(16))
-  await expect(editor.getByRole('checkbox', { name: 'Ajouter un lancement de tâche', exact: true })).toHaveCount(0)
+  await expect(editor.getByRole('checkbox', { name: 'Ajouter un lancement de travail', exact: true })).toHaveCount(0)
   await expect(editor.getByRole('button', { name: 'Enregistrer', exact: true })).toBeInViewport()
   await editor.getByRole('note').scrollIntoViewIfNeeded()
   await expect(editor.getByRole('note')).toBeInViewport()
@@ -191,7 +191,7 @@ test('a real agenda event and its scheduled Task survive editing, navigation and
   await page.getByRole('button', { name: /Synthetic agenda qualification/ }).click()
   await expect(page.getByRole('dialog').getByText('Synthetic room', { exact: true })).toBeVisible()
   await expect(page.getByRole('dialog').getByText('Planifiée', { exact: true })).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('agenda-event-task.png'), fullPage: true })
+  await page.screenshot({ path: testInfo.outputPath('agenda-event-work.png'), fullPage: true })
   await page.getByRole('dialog').getByRole('button', { name: 'Fermer', exact: true }).click()
   const calendarResource = await (await request.get(`/api/calendars/${receipt.calendar_id}`, { headers })).json()
   expect(calendarResource.resource_uri).toBe(`galaris://calendar/${receipt.calendar_id}`)

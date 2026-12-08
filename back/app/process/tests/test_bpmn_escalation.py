@@ -16,7 +16,7 @@ from app.process.native_runs import inspect_run
 from app.process.run_data import integrate_workflow_values
 from app.process.values import Variable
 from app.process.wait_events import BpmnEventReference
-from app.task import task_service
+from app.work import work_service
 
 from .test_bpmn_multi_instance import integer, subprocess_xml
 from .test_bpmn_terminate import stop_workflow
@@ -251,7 +251,7 @@ async def test_escalation_routes_once_after_restart_and_only_interrupts_when_con
 
 
 @pytest.mark.asyncio
-async def test_interrupting_escalation_waits_for_the_cancelled_task_and_preserves_other_work(db, native):
+async def test_interrupting_escalation_waits_for_the_cancelled_work_and_preserves_other_work(db, native):
     owner, _ = native
     owner_id = owner.id
     graph = stop_workflow(True)
@@ -266,13 +266,13 @@ async def test_interrupting_escalation_waits_for_the_cancelled_task_and_preserve
     for _ in range(15):
         await process_service.refresh_run(run_id)
         attempts = dict((await db.execute(select(ProcessNodeRun.node_key, ProcessNodeAttempt).join(ProcessNodeAttempt)
-            .where(ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.task_id.is_not(None)))).all())
+            .where(ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.work_id.is_not(None)))).all())
         if set(attempts) == {"left", "right", "unrelated"}:
             break
     else:
-        pytest.fail("All tasks must be admitted")
-    left, right = attempts["left"].id, attempts["right"].task_id
-    held = await task_service.get_by_id(right)
+        pytest.fail("All work items must be admitted")
+    left, right = attempts["left"].id, attempts["right"].work_id
+    held = await work_service.get_by_id(right)
     held.lease_token = uuid4()
     await db.commit()
     await tick_run(db, run_id, result={"a": integer(3)}, complete_attempt=lambda attempt: attempt.id == left)
@@ -284,7 +284,7 @@ async def test_interrupting_escalation_waits_for_the_cancelled_task_and_preserve
     assert pending["left_end"] == "success" and pending["right"] == "cancelling"
     assert pending["unrelated"] == "waiting" and "handled" not in pending
 
-    held = await task_service.get_by_id(right)
+    held = await work_service.get_by_id(right)
     held.lease_token = None
     await db.commit()
     finished = await finish_run(db, run_id, result={})

@@ -21,7 +21,7 @@ async def qualify(sender: Matrix, observer: Matrix, room: str, output: Path) -> 
     if output.exists():
         raise ValueError("Evidence already exists; inspect it before explicitly starting another qualification")
     evidence: dict[str, Any] = {"qualified": False, "room": room, "started_at": datetime.now(timezone.utc).isoformat(),
-                                "scope": "Matrix adapter text and file reception; no inbound task or other bridge qualification"}
+                                "scope": "Matrix adapter text and file reception; no inbound work or other bridge qualification"}
     output.parent.mkdir(parents=True, exist_ok=True)
 
     def save() -> None:

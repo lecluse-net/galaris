@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select
 
-from app.agent import AgentManagementScope, TaskMessage
+from app.agent import AgentManagementScope, WorkMessage
 from app.connection import Connection
 from app.conversation import ConversationTurn, ProcessHumanMessenger
 from app.conversation.mcp import process_respond
@@ -157,7 +157,7 @@ async def setup_wait(db, native, monkeypatch, *, typed=True, file_output=False, 
 
 @pytest.mark.parametrize("answer,question_text", [(True, None), (False, "Decline the synthetic quote after review?")])
 @pytest.mark.asyncio
-async def test_human_decision_buttons_complete_the_chosen_branch_without_an_ai_task(db, native, monkeypatch, answer, question_text):
+async def test_human_decision_buttons_complete_the_chosen_branch_without_an_ai_work(db, native, monkeypatch, answer, question_text):
     owner, user, run_id = await setup_wait(db, native, monkeypatch, decision=True, question_text=question_text)
     chat = await db.scalar(select(Service).where(Service.code == "chat"))
     db.add(Connection(agent_id=owner.id, service_id=chat.id, active=True))
@@ -179,7 +179,7 @@ async def test_human_decision_buttons_complete_the_chosen_branch_without_an_ai_t
     assert run.status == "success", run.error_message
     nodes = list(await db.scalars(select(ProcessNodeRun.node_key).where(ProcessNodeRun.run_id == run.id)))
     assert set(nodes) == {"start", "review", "end" if answer else "declined"} | ({"prepare"} if question_text else set())
-    assert await db.scalar(select(ProcessNodeAttempt.task_id).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run.id, ProcessNodeAttempt.task_id.is_not(None))) is None
+    assert await db.scalar(select(ProcessNodeAttempt.work_id).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run.id, ProcessNodeAttempt.work_id.is_not(None))) is None
 
 
 @pytest.mark.asyncio
@@ -283,7 +283,7 @@ async def test_file_only_message_reaches_controller_and_process_with_its_origina
     await admit_message(incoming, agent_id=owner.id, connection_id=choice.connection_id)
     round_ = await claim_next_round("synthetic-file-round")
     turn = await build_turn(round_.id, lease_token=round_.lease_token)
-    message = TaskMessage.model_validate(turn.messages[-1])
+    message = WorkMessage.model_validate(turn.messages[-1])
     assert message.text == "" and message.attachments[0].uri == uri
     assert turn.pending_interactions[0]["kind"] == PROCESS_HUMAN_INTERACTION
     ctx = McpToolContext(agent_id=owner.id, runtime="internal", resources={"conversation_turn": turn})

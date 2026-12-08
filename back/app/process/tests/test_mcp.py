@@ -40,7 +40,7 @@ async def test_graph_validation_ignores_bpmn_process_selection() -> None:
 
 
 @pytest.mark.asyncio
-async def test_process_start_forwards_calling_agent_and_task_context(
+async def test_process_start_forwards_calling_agent_and_work_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class Response:
@@ -51,10 +51,10 @@ async def test_process_start_forwards_calling_agent_and_task_context(
     response = Response()
     start_process = AsyncMock(return_value=response)
     monkeypatch.setattr(mcp.process_service, "start_process", start_process)
-    task_id = uuid4()
+    work_id = uuid4()
 
     result = await mcp.process_start(
-        McpToolContext(agent_id=42, runtime="hermes", task_id=task_id),
+        McpToolContext(agent_id=42, runtime="hermes", work_id=work_id),
         "assigned",
         input={"invoice_id": "INV-1"},
         files=[
@@ -78,7 +78,7 @@ async def test_process_start_forwards_calling_agent_and_task_context(
         ],
         wait_for_completion=False,
         idempotency_key=None,
-        task_id=task_id,
+        work_id=work_id,
         runtime="hermes",
         external_input=True,
         typed_input=False,

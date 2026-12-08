@@ -3,7 +3,7 @@ import { collectPageErrors } from '../page-errors.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 
 const socketEvents = new WeakMap()
-const embeddedTaskHarnessModes = ['embedded-pydantic', 'embedded-claude']
+const embeddedWorkHarnessModes = ['embedded-pydantic', 'embedded-claude']
 test.beforeEach(async ({ page }) => {
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   const events = []
@@ -29,7 +29,7 @@ test.afterEach(async ({ page, request }, info) => {
     socketEvents: socketEvents.get(page),
     rounds: room ? await (await request.get(`/api/__test/rounds/${room}`)).json() : [],
     subscription: room ? await (await request.get(`/api/__test/subscription/${room}`)).json() : null,
-    tasks: await (await request.get('/api/__test/tasks')).json(),
+    work_items: await (await request.get('/api/__test/work')).json(),
   }
   await info.attach('runtime-state', { body: JSON.stringify(diagnostics, null, 2), contentType: 'application/json' })
   console.error('Runtime state on failure:', JSON.stringify(diagnostics))
@@ -163,19 +163,19 @@ for (const mixed of [false, true]) test(`internal image attachments ${mixed ? 'w
   expect(errors()).toEqual([])
 })
 
-test('an internal task attachment opens its usual modal after sending and reload', async ({ page, request }, testInfo) => {
+test('an internal work attachment opens its usual modal after sending and reload', async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
   const fixture = await prepare(page, request, 'normal', errors)
   const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('access_token'))}`,
     'X-Editorial-Profile-Version': '1' }
-  const created = await request.post('/api/tasks', { headers, data: {
-    label: 'Synthetic attached task', objective: '<p>Full objective from the attached task</p>',
+  const created = await request.post('/api/work', { headers, data: {
+    label: 'Synthetic attached work', objective: '<p>Full objective from the attached work</p>',
     agent_id: fixture.agent_id, status: 'SUCCESS',
   } })
   expect(created.ok(), await created.text()).toBeTruthy()
-  const task = await created.json()
+  const work = await created.json()
   const sent = await request.post(`/api/chat/rooms/${fixture.rooms[0]}/messages`, { headers, data: {
-    client_message_id: crypto.randomUUID(), text: '', resource_uris: [`galaris://task/${task.id}`],
+    client_message_id: crypto.randomUUID(), text: '', resource_uris: [`galaris://work/${work.id}`],
   } })
   expect(sent.ok(), await sent.text()).toBeTruthy()
   const message = await sent.json()
@@ -183,8 +183,8 @@ test('an internal task attachment opens its usual modal after sending and reload
   for (const reload of [false, true]) {
     if (reload) { await errors.settle(); await page.reload() }
     await preview.click()
-    await expect(page.getByRole('dialog').locator('.task-detail')).toContainText('Full objective from the attached task')
-    await page.screenshot({ path: testInfo.outputPath(`attached-task-${reload ? 'reopened' : 'sent'}.png`), animations: 'disabled' })
+    await expect(page.getByRole('dialog').locator('.work-detail')).toContainText('Full objective from the attached work')
+    await page.screenshot({ path: testInfo.outputPath(`attached-work-${reload ? 'reopened' : 'sent'}.png`), animations: 'disabled' })
     await page.getByRole('dialog').getByRole('button', { name: /^(Close|Fermer)$/, exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
   }
@@ -276,7 +276,7 @@ test('progress is visible before completion and survives durable handoff and rel
   await final(page)
 })
 
-for (const mode of embeddedTaskHarnessModes) test(
+for (const mode of embeddedWorkHarnessModes) test(
   `human controls pause and resume, then stopping allows a new request (${mode})`, async ({ page, request }) => {
   test.setTimeout(90_000)
   const fixture = await prepare(page, request, mode)
@@ -362,9 +362,9 @@ test('mobile viewport preserves the response through reload', async ({ page, req
   await final(page)
 })
 
-test('conversation admission runs a real durable Task and delivers its result once', async ({ page, request }) => {
+test('conversation admission runs a real durable Work and delivers its result once', async ({ page, request }) => {
   test.setTimeout(90_000)
-  const fixture = await prepare(page, request, 'task')
+  const fixture = await prepare(page, request, 'work')
   const temporaryReads = []
   page.on('request', request => {
     const url = new URL(request.url())
@@ -373,15 +373,15 @@ test('conversation admission runs a real durable Task and delivers its result on
   })
   await send(page, 'Vérifie le scénario de streaming document://00000000-0000-4000-8000-000000000399')
   await release(request, fixture.rooms[0])
-  const result = page.locator('.message-row').filter({ hasText: 'Résultat durable de la tâche.' })
+  const result = page.locator('.message-row').filter({ hasText: 'Résultat durable de le travail.' })
   await expect(result).toHaveCount(1, { timeout: 40_000 })
   await expect(result).toHaveAttribute('data-message-id', /.+/)
   await page.reload()
-  await expect(page.locator('.message-row').filter({ hasText: 'Résultat durable de la tâche.' })).toHaveCount(1)
+  await expect(page.locator('.message-row').filter({ hasText: 'Résultat durable de le travail.' })).toHaveCount(1)
   expect(temporaryReads).toEqual([])
 })
 
-test('a silence warning interrupts a real model call and continues the same durable Task', async ({ page, request }) => {
+test('a silence warning interrupts a real model call and continues the same durable Work', async ({ page, request }) => {
   test.setTimeout(90_000)
   const fixture = await prepare(page, request, 'call-recovery')
   await send(page)
@@ -389,15 +389,15 @@ test('a silence warning interrupts a real model call and continues the same dura
   const state = async () => (await request.get(`/api/__test/call-recovery/${fixture.agent_id}`)).json()
   await expect.poll(async () => (await state()).calls, { timeout: 40_000 }).toBe(1)
   const initial = await state()
-  const taskId = initial.task_id
-  await expect(page.locator('.agent-task-row')).toContainText('En cours')
+  const workId = initial.work_id
+  await expect(page.locator('.agent-work-row')).toContainText('En cours')
   await page.clock.install()
   await page.clock.setSystemTime(new Date(Date.now() + 130_000))
   await page.clock.fastForward(1_000)
   const warning = page.getByRole('alert').filter({ hasText: /Aucune activité reçue|No activity received/ })
   await expect(warning).toBeVisible()
   await page.screenshot({ path: '/artifacts/call-recovery-warning.png' })
-  const command = page.waitForResponse(response => response.url().endsWith(`/api/tasks/${taskId}/recover-call`))
+  const command = page.waitForResponse(response => response.url().endsWith(`/api/work/${workId}/recover-call`))
   await warning.getByRole('button', { name: /Interrompre l’appel et reprendre|Interrupt call and resume/ }).click()
   expect((await command).ok()).toBeTruthy()
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -405,11 +405,11 @@ test('a silence warning interrupts a real model call and continues the same dura
     const current = await state()
     return current.status === 'SUCCESS' ? 'SUCCESS' : current
   }, { timeout: 35_000 }).toBe('SUCCESS')
-  expect(await state()).toMatchObject({ calls: 2, closed: true, guided: true, task_id: taskId,
+  expect(await state()).toMatchObject({ calls: 2, closed: true, guided: true, work_id: workId,
     status: 'SUCCESS', attempts: initial.attempts, cancel_requested: false })
   await page.reload()
-  const row = page.locator('.agent-task-row')
-  await row.locator('.agent-task-expansion-toggle').click()
+  const row = page.locator('.agent-work-row')
+  await row.locator('.agent-work-expansion-toggle').click()
   await expect(row).toContainText('Synthetic guided recovery completed.')
   await page.screenshot({ path: '/artifacts/call-recovery-completed.png' })
 })
@@ -432,44 +432,44 @@ test('tool progress and final text survive persistence', async ({ page, request 
   expect(JSON.stringify(result)).toContain('fixture_lookup')
 })
 
-test('Task tool details remain inspectable live, after reload and after completion', async ({ page, request }) => {
+test('Work tool details remain inspectable live, after reload and after completion', async ({ page, request }) => {
   test.setTimeout(120_000)
   const errors = collectPageErrors(page)
-  const fixture = await prepare(page, request, 'task-tools', errors)
+  const fixture = await prepare(page, request, 'work-tools', errors)
   await send(page)
   await release(request, fixture.rooms[0])
-  const row = page.locator('.agent-task-row')
+  const row = page.locator('.agent-work-row')
   const inspect = async () => {
     await expect(row).toHaveCount(1, { timeout: 40_000 })
-    await row.locator('.agent-task-status-dot').click()
+    await row.locator('.agent-work-status-dot').click()
     const dialog = page.getByRole('dialog')
     const tool = dialog.getByRole('button', { name: /fixture_denied/ })
     await expect(tool).toHaveCount(1)
     if (await tool.getAttribute('aria-expanded') !== 'true') await tool.click()
     const detail = dialog.locator('.timeline-item').filter({ has: page.getByRole('button', { name: /fixture_denied/ }) })
     await expect(tool).toContainText('Échec')
-    await expect(detail.getByRole('cell', { name: 'Synthetic Task query', exact: true })).toBeVisible()
+    await expect(detail.getByRole('cell', { name: 'Synthetic Work query', exact: true })).toBeVisible()
     await expect(detail.getByRole('region', { name: 'Contenu retourné', exact: true })).toContainText('Synthetic denial')
     await expect(detail.getByRole('cell', { name: '[REDACTED]', exact: true })).toBeVisible()
-    await expect(dialog).not.toContainText('synthetic-task-secret')
+    await expect(dialog).not.toContainText('synthetic-work-secret')
   }
   try {
     await inspect()
     await errors.settle()
     await page.reload()
     await inspect()
-    expect((await request.post(`/api/__test/task-tools/${fixture.agent_id}/release`)).ok()).toBeTruthy()
-    await expect(page.getByRole('dialog')).toContainText('Résultat durable de la tâche.', { timeout: 40_000 })
+    expect((await request.post(`/api/__test/work-tools/${fixture.agent_id}/release`)).ok()).toBeTruthy()
+    await expect(page.getByRole('dialog')).toContainText('Résultat durable de le travail.', { timeout: 40_000 })
     await page.reload()
     await inspect()
-    await page.screenshot({ path: '/artifacts/task-tool-details.png' })
+    await page.screenshot({ path: '/artifacts/work-tool-details.png' })
   } finally {
-    await request.post(`/api/__test/task-tools/${fixture.agent_id}/release`)
+    await request.post(`/api/__test/work-tools/${fixture.agent_id}/release`)
   }
   expect(errors()).toEqual([])
 })
 
-for (const mode of embeddedTaskHarnessModes) {
+for (const mode of embeddedWorkHarnessModes) {
   test(`reconnection catches up when completion happened offline (${mode})`, async ({ page, context, request }) => {
     test.setTimeout(90_000)
     const errors = collectPageErrors(page)
@@ -565,6 +565,50 @@ test('delegated chat delivers another account’s messages only while its view i
   expect(received.has(unrelated)).toBe(false)
 })
 
+test('chat home shows an agent working on a room it has not joined', async ({ page, request }) => {
+  const errors = collectPageErrors(page)
+  let subscribed = false
+  const received = []
+  page.on('websocket', socket => {
+    socket.on('framesent', ({ payload }) => {
+      const frame = String(payload)
+      if (!frame.startsWith('42[')) return
+      const [name, data] = JSON.parse(frame.slice(2))
+      if (name === 'events.subscribe') subscribed = data.events.includes('chat.personal_activity')
+    })
+    socket.on('framereceived', ({ payload }) => {
+      const frame = String(payload)
+      if (!frame.startsWith('42[')) return
+      const [name, event] = JSON.parse(frame.slice(2))
+      if (name === 'chat.personal_activity') received.push(event.data.room_id)
+    })
+  })
+  const fixture = await prepare(page, request, 'normal', errors)
+  const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('access_token'))}` }
+  const recipients = await (await request.get('/api/chat/recipients', { headers })).json()
+  const recipient = recipients.agents.find(agent => agent.agent_id === fixture.agent_id)
+  await page.goto('/chat')
+  const contact = page.getByRole('button', { name: `Nouvelle conversation avec ${recipient.display_name}`, exact: true })
+  await expect(contact).toBeVisible()
+  await expect(contact).not.toHaveAccessibleDescription('Agent au travail')
+  await expect.poll(() => subscribed).toBe(true)
+  expect((await (await request.get(`/api/__test/subscription/${fixture.rooms[0]}`)).json()).joined).toBe(false)
+
+  try {
+    const sent = await request.post(`/api/chat/rooms/${fixture.rooms[0]}/messages`, {
+      headers, data: { client_message_id: crypto.randomUUID(), text: 'Vérifie le témoin d’activité.' },
+    })
+    expect(sent.ok(), await sent.text()).toBe(true)
+    await expect(contact).toHaveAccessibleDescription('Agent au travail', { timeout: 40_000 })
+    expect(received).toContain(fixture.rooms[0])
+  } finally {
+    await release(request, fixture.rooms[0])
+  }
+  await expect(contact).not.toHaveAccessibleDescription('Agent au travail')
+  await errors.settle()
+  expect(errors()).toEqual([])
+})
+
 test('leaving chat stops live stream packets but retains the final message notification', async ({ page, request }) => {
   let subscriptions = []
   const received = []
@@ -573,7 +617,7 @@ test('leaving chat stops live stream packets but retains the final message notif
       const frame = String(payload)
       if (!frame.startsWith('42')) return
       const [event, data] = JSON.parse(frame.slice(2))
-      if (event === 'events.subscribe') subscriptions = data.events
+      if (event === 'events.subscribe') subscriptions = data.events.filter(name => name.startsWith('chat.')).sort()
     })
     socket.on('framereceived', ({ payload }) => {
       const frame = String(payload)
@@ -650,7 +694,7 @@ test('partial provider failure reaches a durable error and leaves the composer u
   await expect(page.locator('.composer-fields textarea')).toBeEnabled()
 })
 
-for (const mode of embeddedTaskHarnessModes) {
+for (const mode of embeddedWorkHarnessModes) {
   for (const previousState of ['active', 'paused']) {
     test(`a correction replaces the ${previousState} round and delivers one reply (${mode})`, async ({ page, context, request }) => {
       test.setTimeout(90_000)

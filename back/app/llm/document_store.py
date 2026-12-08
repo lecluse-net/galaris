@@ -61,7 +61,7 @@ async def document_checkpoint(
         if values == {"cancelled": True}:
             row.status = "cancelling"
     result: dict[str, Any] = {
-        "agent_id": row.agent_id, "task_id": row.task_id, "input": dict(row.input),
+        "agent_id": row.agent_id, "work_id": row.work_id, "input": dict(row.input),
         "metadata": dict(row.checkpoint), "status": row.status, "output": row.output,
         "error": row.error, "terminal": terminal, "applied": not preserved,
     }

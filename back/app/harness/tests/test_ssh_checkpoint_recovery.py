@@ -23,8 +23,8 @@ from app.console.ssh_client import SshConnectionConfig, SshExecutionTransport
 from app.harness.checkpoint import HarnessRunCheckpoint, wrap_toolsets
 from app.harness.mcp_toolset import ExecutionEvidenceClient
 from app.harness.tests.test_checkpoint import _request
-from app.task.agent_adapter import SqlAlchemyAgentTaskAdapter
-from app.task.models import Task, TaskAttempt, TaskStatus
+from app.work.agent_adapter import SqlAlchemyAgentWorkAdapter
+from app.work.models import Work, WorkAttempt, WorkStatus
 from app.services.contracts import current_tool_execution
 from app.services.execution_evidence import ExecutionEvidenceMiddleware
 
@@ -105,17 +105,17 @@ async def test_lost_ssh_ack_recovers_from_database_and_never_repeats_command(db,
     transport = ssh_with_lost_acknowledgement.transport
     first_transport, resumed_transport = transport(), transport()
     token = uuid4()
-    task = Task(
+    work = Work(
         id=uuid4(),
         label="Lost SSH acknowledgement",
         objective="<p>Execute once</p>",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         lease_token=token,
         lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         data={},
     )
-    attempt = TaskAttempt(
-        task_id=task.id,
+    attempt = WorkAttempt(
+        work_id=work.id,
         attempt_number=1,
         phase="DISPATCH",
         status="CLAIMED",
@@ -123,14 +123,14 @@ async def test_lost_ssh_ack_recovers_from_database_and_never_repeats_command(db,
         lease_token=token,
         data={},
     )
-    db.add_all([task, attempt])
+    db.add_all([work, attempt])
     await db.commit()
-    adapter = SqlAlchemyAgentTaskAdapter()
+    adapter = SqlAlchemyAgentWorkAdapter()
 
     async def persist(checkpoint):
         await adapter.persist_agent_run_state(
-            task.id,
-            expected_objective=task.objective,
+            work.id,
+            expected_objective=work.objective,
             expected_attempt_id=attempt.id,
             data_patch={
                 "_agent_run_checkpoint": {
@@ -153,7 +153,7 @@ async def test_lost_ssh_ack_recovers_from_database_and_never_repeats_command(db,
         context = current_tool_execution()
         context.entered = True
         result = await first_transport.exec_operation(
-            command, cwd=cwd, operation_id=context.operation_id, task_id=task.id
+            command, cwd=cwd, operation_id=context.operation_id, work_id=work.id
         )
         return result.model_dump(mode="json")
 
@@ -177,8 +177,8 @@ async def test_lost_ssh_ack_recovers_from_database_and_never_repeats_command(db,
                 15,
             )
             assert failure["outcome"] == "unknown"
-            await db.refresh(task)
-            saved = AgentRunCheckpoint(**task.data["_agent_run_checkpoint"])
+            await db.refresh(work)
+            saved = AgentRunCheckpoint(**work.data["_agent_run_checkpoint"])
             operation_id = UUID(saved.data["effects"][0]["operation_id"])
             assert saved.data["resume_safe"] is True
             assert saved.data["resume_reconcilable"] is True

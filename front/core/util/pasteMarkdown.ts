@@ -18,7 +18,7 @@ export function pastedMarkdownHtml(text: string, clipboardHtml: string): string 
   })
   if (!markdown) return null
   const renderer = new marked.Renderer()
-  // Preserve task completion when the editorial sanitizer removes form controls.
+  // Preserve work completion when the editorial sanitizer removes form controls.
   renderer.checkbox = ({ checked }) => checked ? '☑ ' : '☐ '
   return marked.parser(tokens, { gfm: true, renderer })
 }

@@ -47,7 +47,7 @@ _HANDLE = re.compile(
     r"\b(?:pseudo|identifiant|username|handle)[ \t]*(?::|=|est\b|is\b)?[ \t]*"
     r"(?P<identity>@[\w.\-]{2,64})", re.IGNORECASE,
 )
-_DIRECTIVES = frozenset({"@exec", "@plan", "@approve", "@high", "@standard", "@task"})
+_DIRECTIVES = frozenset({"@exec", "@plan", "@approve", "@high", "@standard", "@work"})
 _FR_STREET = re.compile(
     r"\b\d{1,5}(?:[ \t]*(?:bis|ter|[A-Z]))?[ \t]+"
     r"(?:rue|avenue|av\.|boulevard|bd\.|chemin|route|impasse|allée|allee|place|quai|passage|voie|cours)"

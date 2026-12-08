@@ -107,7 +107,7 @@ async def test_cancellation_requires_remote_worker_proof(monkeypatch, status, pr
 @pytest.mark.parametrize("mismatch", ["run", "driver", "legacy"])
 async def test_recovery_never_controls_a_different_or_unidentified_run(monkeypatch, mismatch):
     from app.agent import facade
-    from app.agent.task_port import task_port
+    from app.agent.work_port import work_port
 
     run_id = uuid4()
     target = HermesTarget("http://synthetic-hermes/v1", "synthetic-key", "test-model")
@@ -119,12 +119,12 @@ async def test_recovery_never_controls_a_different_or_unidentified_run(monkeypat
             "execution_strategy": "direct", "cancellation_target": executor._cancellation_target(target),
         },
     }
-    monkeypatch.setattr(task_port, "get_by_id", AsyncMock(return_value=SimpleNamespace(
+    monkeypatch.setattr(work_port, "get_by_id", AsyncMock(return_value=SimpleNamespace(
         data={"_agent_run_checkpoint": payload},
     )))
     poll, stop = AsyncMock(), AsyncMock()
     monkeypatch.setattr(executor.client, "get_run_status", poll)
     monkeypatch.setattr(executor.client, "stop_run", stop)
-    assert (await facade.cancel("hermes", run_id, task_id=uuid4())).state == "unknown"
+    assert (await facade.cancel("hermes", run_id, work_id=uuid4())).state == "unknown"
     poll.assert_not_awaited()
     stop.assert_not_awaited()

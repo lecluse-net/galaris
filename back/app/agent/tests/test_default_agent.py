@@ -160,7 +160,7 @@ async def test_seed_waits_for_manager_then_preserves_edits_revocations_and_delet
     assert agent.first_name == "Galaris"
     assert agent.user_id == user.id
     assert agent.agent_driver == "internal"
-    assert agent.task_harness_id is None and agent.profile_id is None
+    assert agent.work_harness_id is None and agent.profile_id is None
     assert await db.scalar(select(Param.value).where(Param.name == Params.GALARIS_AGENT_ID)) == str(agent.id)
     from app.agent.avatars import validate_avatar
 
@@ -177,7 +177,7 @@ async def test_seed_waits_for_manager_then_preserves_edits_revocations_and_delet
     assert await get_management_scope(agent.id, "calendar") == "personal"
     assert await get_management_scope(agent.id, "contact") == "personal"
     assert await get_management_scope(agent.id, "document") == "personal"
-    assert await get_management_scope(agent.id, "task") == "personal"
+    assert await get_management_scope(agent.id, "work") == "personal"
     for service_code in scoped_tools:
         assert await get_management_scope(agent.id, service_code) == "all", service_code
     skill = await skill_service.get_by_code(skill_code)

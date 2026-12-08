@@ -23,8 +23,8 @@ from app.llm.media_contracts import MediaResult
 from app.llm.models import LLMCall
 from app.llm.profile_models import LlmProfile
 from app.llm.provider_facade import TranscriptionResult
-from app.task import Task, TaskStatus, scheduler
-from app.task.models import TaskAttempt
+from app.work import Work, WorkStatus, scheduler
+from app.work.models import WorkAttempt
 from core.database import get_db_session
 from tests.test_embedded_claude_chat_effects import _gateway
 from tests.test_embedded_claude_media import _png
@@ -41,7 +41,7 @@ def _wav() -> bytes:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("entry", "kind"), [
-    ("chat", "image"), ("deep", "audio"), ("task", "video"), ("chat-stale", "audio"),
+    ("chat", "image"), ("deep", "audio"), ("work", "video"), ("chat-stale", "audio"),
 ])
 async def test_specialist_media_keeps_the_origin_even_with_a_different_model(
     attachment_context, runtime, monkeypatch, tmp_path, entry, kind,
@@ -74,7 +74,9 @@ async def test_specialist_media_keeps_the_origin_even_with_a_different_model(
     provider_calls = []
 
     async def check_admission(path):
-        assert path.is_file() and path.read_bytes() == data
+        assert path.is_file()
+        if kind != "audio":
+            assert path.read_bytes() == data
         async with get_db_session() as reader:
             call = await reader.scalar(select(LLMCall).where(LLMCall.agent_id == agent_id, LLMCall.purpose == purpose))
             assert call is not None and call.status == "running" and call.llm_id == specialist.id
@@ -87,8 +89,13 @@ async def test_specialist_media_keeps_the_origin_even_with_a_different_model(
     elif kind == "audio":
         data, name = _wav(), "specialist-audio.wav"
 
-        async def transcribe(_connection, *, model, source, **_kwargs):
+        async def transcribe(_connection, *, model, source, filename, mime_type, **_kwargs):
+            import av
+
             assert model == specialist.llm_name
+            assert filename == "specialist-audio.mp3" and mime_type == "audio/mpeg"
+            with av.open(str(source)) as audio:
+                assert audio.format.name == "mp3" and audio.streams.audio[0].bit_rate == 96_000
             await check_admission(source)
             return TranscriptionResult(text=sentinel)
 
@@ -116,19 +123,19 @@ async def test_specialist_media_keeps_the_origin_even_with_a_different_model(
     resource = await resource_create(ResourceContext(agent_id, "internal"), "file://", data, name=name)
     await db.commit()
     async with _gateway(monkeypatch), asyncio.timeout(60):
-        if entry == "task":
-            task = Task(label="Synthetic media task", objective="Read the attached synthetic video.", status=TaskStatus.CREATE,
+        if entry == "work":
+            work = Work(label="Synthetic media work", objective="Read the attached synthetic video.", status=WorkStatus.CREATE,
                         agent_id=agent_id, requester_user_id=context["user_id"], ai=True, forced_route="EXEC",
                         forced_effort="standard", data={"resource_uris": [resource.uri]})
-            db.add(task)
+            db.add(work)
             await db.commit()
             assert await scheduler.run_once()
-            await db.refresh(task)
-            if task.status != TaskStatus.SUCCESS:
+            await db.refresh(work)
+            if work.status != WorkStatus.SUCCESS:
                 assert await scheduler.run_once()
-                await db.refresh(task)
-            assert task.status == TaskStatus.SUCCESS and task.get_execution_result().result == "Bonjour !"
-            owner_id = task.id
+                await db.refresh(work)
+            assert work.status == WorkStatus.SUCCESS and work.get_execution_result().result == "Bonjour !"
+            owner_id = work.id
         else:
             sent = await context["client"].post(f"/api/chat/rooms/{room_id}/messages", headers=context["headers"], json={
                 "text": "@deep Read this clip" if entry == "deep" else "Read this picture", "language": "en",
@@ -191,7 +198,7 @@ async def test_specialist_media_keeps_the_origin_even_with_a_different_model(
     assert sentinel in json.dumps(requests[-1]["messages"])
     assert all(not path.exists() for path in provider_calls)
     assert len(provider_calls) == int(kind != "image")
-    main_purpose = {"chat": "conversation.text", "deep": "conversation.deep", "task": "agent.exec"}[entry]
+    main_purpose = {"chat": "conversation.text", "deep": "conversation.deep", "work": "agent.exec"}[entry]
     calls = {call.purpose: call for call in await db.scalars(select(LLMCall).where(
         LLMCall.agent_id == agent_id, LLMCall.purpose.in_((purpose, main_purpose)),
     ))}
@@ -200,12 +207,12 @@ async def test_specialist_media_keeps_the_origin_even_with_a_different_model(
     assert fallback.status == main.status == "completed" and fallback.llm_id == specialist.id and main.llm_id == model.id
     assert fallback.requester_user_id == main.requester_user_id == context["user_id"]
     assert fallback.agent_run_id == main.agent_run_id and fallback.correlation_ref == main.correlation_ref
-    if entry == "task":
-        assert fallback.task_id == main.task_id == owner_id and fallback.task_attempt_id == main.task_attempt_id
-        attempt = await db.get(TaskAttempt, fallback.task_attempt_id)
-        assert attempt is not None and attempt.task_id == owner_id
-        assert {call.id for call in await llm_call_service.list_calls(task_id=owner_id)} >= {fallback.id, main.id}
-        assert await llm_call_service.cost_for_task(owner_id) >= 0.01
+    if entry == "work":
+        assert fallback.work_id == main.work_id == owner_id and fallback.work_attempt_id == main.work_attempt_id
+        attempt = await db.get(WorkAttempt, fallback.work_attempt_id)
+        assert attempt is not None and attempt.work_id == owner_id
+        assert {call.id for call in await llm_call_service.list_calls(work_id=owner_id)} >= {fallback.id, main.id}
+        assert await llm_call_service.cost_for_work(owner_id) >= 0.01
     elif entry == "chat":
         assert fallback.conversation_round_id == main.conversation_round_id == owner_id
         attempt_id = await db.scalar(select(ConversationRoundAttempt.id).where(ConversationRoundAttempt.round_id == owner_id))

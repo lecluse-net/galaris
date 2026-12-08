@@ -19,7 +19,7 @@ from core.util import local_timezone_name
 
 from .catalogue import ObservationScope, current_binding, lock_binding, observation_scope, observe_descriptors, observe_deletion, observe_membership, indexing_mode_expression, binding_stamp
 from .models import FileCatalogEntry, FileIndexRun, FileObservationRepair
-from .resource_contracts import ResourceContext
+from .resource_contracts import ResourceContext, ResourceDescriptor
 from .resource_observation import suspend_observations
 from .resource_uri import parse_resource_uri
 from .indexing_contracts import FileIndexProgress, FileIndexPage
@@ -395,21 +395,55 @@ async def prune_index_history() -> None:
     await get_db().commit()
 
 
+async def _rebind_verified_chat_file(entry: FileCatalogEntry, scope: ObservationScope,
+                                    descriptor: ResourceDescriptor) -> None:
+    # Native Chat attachments are immutable UUIDs resolved in their original
+    # room and connection. Preserve their Memory identity and notes when only
+    # the connection's catalogue stamp has changed.
+    if descriptor.is_collection or descriptor.uri != entry.uri:
+        return
+    await lock_binding(scope)
+    if not await current_binding(scope):
+        return
+    db = get_db()
+    previous = await db.scalar(select(FileCatalogEntry).where(FileCatalogEntry.id == entry.id)
+        .with_for_update().execution_options(populate_existing=True))
+    if previous is None or not previous.present or previous.operation_started_at > scope.started_at:
+        return
+    # A previous refresh or a newer observation (including a tombstone) wins.
+    newer = await db.scalar(select(FileCatalogEntry.id).where(
+        FileCatalogEntry.id != previous.id, FileCatalogEntry.connection_id == scope.connection_id,
+        FileCatalogEntry.runtime == scope.runtime, FileCatalogEntry.uri_key == previous.uri_key,
+        or_(FileCatalogEntry.binding_stamp == scope.stamp,
+            FileCatalogEntry.operation_started_at > previous.operation_started_at),
+    ).limit(1))
+    if newer is None:
+        previous.binding_stamp = scope.stamp
+        await observe_descriptors(scope, [descriptor])
+
+
 async def refresh_known_tick() -> None:
     """Validate one known URI without traversing providers configured for known URIs."""
     from .resource_service import resource_info
     db = get_db()
-    entry = await db.scalar(select(FileCatalogEntry).join(Connection).join(ServiceModel).where(
+    row = (await db.execute(select(FileCatalogEntry, ServiceModel.code,
+        ServiceModel.messenger_config["service"].as_string()).join(
+        Connection, Connection.id == FileCatalogEntry.connection_id,
+    ).join(ServiceModel, ServiceModel.id == Connection.service_id).where(
         FileCatalogEntry.present.is_(True), Connection.active.is_(True),
         indexing_mode_expression().in_(("known_uris", "recursive")),
         or_(FileCatalogEntry.checked_at.is_(None), FileCatalogEntry.checked_at < now() - timedelta(hours=6)),
     ).order_by(func.coalesce(FileCatalogEntry.checked_at, FileCatalogEntry.last_seen_at))
-        .limit(1))
-    if entry is None:
+        .limit(1))).one_or_none()
+    if row is None:
         return
+    entry, service_code, messenger_kind = row
     ctx = ResourceContext(agent_id=entry.agent_id, runtime=entry.runtime)
     scope = await observation_scope(ctx, entry.uri)
-    if scope is None or scope.stamp != entry.binding_stamp:
+    rebind = scope is not None and scope.stamp != entry.binding_stamp
+    native_chat_file = (service_code == "chat" and messenger_kind == "internal"
+                        and not entry.descriptor.get("is_collection"))
+    if scope is None or scope.connection_id != entry.connection_id or (rebind and not native_chat_file):
         entry.checked_at = now()
         await db.commit()
         return
@@ -418,9 +452,13 @@ async def refresh_known_tick() -> None:
             async with catalogue_projection_write():
                 async with db.begin_nested():
                     descriptor = await resource_info(ctx, entry.uri)
-                    await observe_descriptors(scope, [descriptor])
+                    if rebind:
+                        await _rebind_verified_chat_file(entry, scope, descriptor)
+                    else:
+                        await observe_descriptors(scope, [descriptor])
     except FileNotFoundError:
-        await observe_deletion(scope, entry.uri)
+        if not rebind:
+            await observe_deletion(scope, entry.uri)
     except Exception:
         # An unavailable or forbidden source provides no deletion proof.
         pass

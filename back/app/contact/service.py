@@ -21,7 +21,7 @@ from app.memory import (
     update_messenger_contact,
 )
 from app.messenger import Message, search_agent_users
-from app.task import Task
+from app.work import Work
 from core.database import get_db
 
 from .contracts import ReachableHumanContact
@@ -245,9 +245,9 @@ async def _rewire_conversation_references(
         )
         .values(contact_memory_item_id=target_contact_item_id)
     )
-    tasks = await get_db().execute(
-        update(Task)
-        .where(Task.contact_memory_item_id == source_contact_item_id)
+    work_items = await get_db().execute(
+        update(Work)
+        .where(Work.contact_memory_item_id == source_contact_item_id)
         .values(contact_memory_item_id=target_contact_item_id)
     )
     await get_db().execute(update(ContactDiscoveryJob).where(
@@ -257,7 +257,7 @@ async def _rewire_conversation_references(
     return {
         "messages": _rowcount(messages),
         "conversation_rounds": _rowcount(rounds),
-        "tasks": _rowcount(tasks),
+        "work_items": _rowcount(work_items),
         **await update_contact_references(source_contact_item_id, target_contact_item_id),
     }
 
@@ -278,16 +278,16 @@ async def _clear_conversation_references(
         .where(ConversationRound.contact_memory_item_id == contact_item_id)
         .values(contact_memory_item_id=None)
     )
-    tasks = await get_db().execute(
-        update(Task)
-        .where(Task.contact_memory_item_id == contact_item_id)
+    work_items = await get_db().execute(
+        update(Work)
+        .where(Work.contact_memory_item_id == contact_item_id)
         .values(contact_memory_item_id=None)
     )
     from .references import update_contact_references
     return {
         "messages": _rowcount(messages),
         "conversation_rounds": _rowcount(rounds),
-        "tasks": _rowcount(tasks),
+        "work_items": _rowcount(work_items),
         **await update_contact_references(contact_item_id, None),
     }
 

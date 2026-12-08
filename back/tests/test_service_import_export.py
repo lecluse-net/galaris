@@ -55,7 +55,7 @@ def _complete_tool(*, service_id: int | None = None) -> ServiceModel:
                 },
             }
         },
-        task_config={
+        work_config={
             "label": "Synchroniser",
             "objective": "Copy ${file}",
         },
@@ -85,7 +85,7 @@ def test_export_contains_configuration_but_no_write_only_value():
         "services.fileindexing",
     }
     assert exported["connection_schema"]["params"]["nc_password"]["default"] == ""
-    assert exported["task_config"]["objective"] == "Copy ${file}"
+    assert exported["work_config"]["objective"] == "Copy ${file}"
     for sentinel in (
         _STATIC_TOKEN,
         _HEADER_SECRET,
@@ -171,7 +171,7 @@ connection_schema:
     # Overwrite removes previous values that are absent from the YAML document.
     assert existing.mcp_config is None
     assert existing.listener_config is None
-    assert existing.task_config is None
+    assert existing.work_config is None
 
 
 @pytest.mark.asyncio

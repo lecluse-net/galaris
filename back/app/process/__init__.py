@@ -36,7 +36,7 @@ register_service_deletion_cleanup("process", prepare_tool_deletion)
 from .process_service import has_process_definitions, list_run_summaries_page_for_scope
 from . import process_service, registry
 from .retention import register_retention_guard
-from .replacement import replacement_blocked_task_ids, coordinate_replacement
+from .replacement import replacement_blocked_work_ids, coordinate_replacement
 from .program_contracts import ProgramExecutor, register_program_executor
 from .isolated_code import CodeInvocation, CodeObservation, IsolatedCodeRunner, register_isolated_code_runner
 from .workers import ProcessEffectWorkers
@@ -149,7 +149,7 @@ __all__ = [
     "ProcessEffectWorkers",
     "register_scheduler_jobs",
     "register_retention_guard",
-    "replacement_blocked_task_ids",
+    "replacement_blocked_work_ids",
     "coordinate_replacement",
     "sanitize_process_payload",
 ]

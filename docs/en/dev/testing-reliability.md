@@ -17,7 +17,7 @@ a unique project and removes its containers afterwards. Asynchronous barriers fo
 starts with bounded timeouts; browser retries remain disabled.
 
 The test-only server `back/tests/e2e_app.py` scripts the conversation controller,
-Task objective generation, model resolution and internal harness stream.
+Work objective generation, model resolution and internal harness stream.
 Admission, authorization, persistence, leases, attempts and delivery are real.
 It refuses any environment other than `APP_ENV=test` with `db-e2e/test_db`.
 These tests do not evaluate model intelligence or actual provider compatibility.
@@ -33,7 +33,7 @@ order without promoting unfinished fragments to valid output.
 
 Journeys cover incremental output, durable handoff and reload, tools, offline
 completion/reconnection, room isolation, multiple tabs, mobile viewport, partial
-failure and conversation → Task → result delivery. Completion is controlled by
+failure and conversation → Work → result delivery. Completion is controlled by
 a barrier rather than arbitrary sleeps. Reports, traces and service logs are
 saved in `artifacts/e2e/`.
 The second tab and its reload must restore text already generated before the
@@ -61,7 +61,7 @@ Each backend test invocation owns a distinct Compose project. Tests requesting
 `committed_database` get a private clone of a template frozen after DbAdmin
 synchronization and before pytest, independent connections and real commits.
 The clone is dropped even
-on failure. Coverage includes concurrent round/Task claims, expired leases with
+on failure. Coverage includes concurrent round/Work claims, expired leases with
 and without effects, and an abrupt worker process exit after committing a claim.
 An old owner cannot build, complete or fail a round reclaimed by another worker.
 Process tests also reject payload changes from late callbacks or snapshots,
@@ -83,5 +83,5 @@ including duplicate delivery, and verify reset followed by stale redelivery.
 5. Check durable effects and reload behavior, not just event emission.
 
 Extend this suite with crashes around delivery commits, ambiguous external
-effects, plans and child tasks, long sessions, and separately budgeted real-model
+effects, plans and child work items, long sessions, and separately budgeted real-model
 evaluations. Controller-port tests alone do not prove these properties.

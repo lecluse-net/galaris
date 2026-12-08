@@ -31,8 +31,8 @@ def test_mail_tool_is_explicit_and_discovers_all_mcp_functions() -> None:
     assert set(mcp_tool_names_by_service_code()["mail"]) == EXPECTED_FUNCTIONS
     assert SPEC.inbound_modes == ["polling"]
     assert SPEC.availability == "tool"
-    assert SPEC.inbound_admission == "task"
-    assert SPEC.deliver_task_result is False
+    assert SPEC.inbound_admission == "work"
+    assert SPEC.deliver_work_result is False
 
 
 def test_mail_connection_schema_uses_one_account_password_and_safe_defaults() -> None:

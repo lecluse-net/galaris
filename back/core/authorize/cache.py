@@ -62,7 +62,7 @@ def request_privilege_cache() -> Generator[None]:
     try:
         yield
     finally:
-        # Detached tasks inherit ContextVars, so also deactivate the shared object.
+        # Detached work_items inherit ContextVars, so also deactivate the shared object.
         cache.active = False
         cache.entries.clear()
         _cache.reset(token)

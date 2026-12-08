@@ -48,7 +48,7 @@ dans `memory_remember`. Voir la [décision 0257](../../../project/decisions/0257
 Le profil de contenu est distinct de `toolbarMode` (`full` ou `simple`). `DocumentEditor`
 impose `full` pour le contenu d'un document dans la bibliothèque, Discussion, les aperçus
 et le suivi des objectifs ; les droits et le profil restent ceux de la ressource.
-Les souvenirs, descriptions d'objectifs, profils d'agents, objectifs de tâches et résumés
+Les souvenirs, descriptions d'objectifs, profils d'agents, objectifs de travaux et résumés
 utilisent `simple` : commandes textuelles essentielles, code en ligne et en bloc, listes
 à cocher, tableaux, séparateurs et liens Galaris, une rangée par groupe et retour à la ligne.
 Le plein écran, les pièces jointes et l'insertion d'équations restent réservés au mode complet.
@@ -139,8 +139,8 @@ Le [HTML interactif](document-apps.md) permet désormais
 aux documents HTML de contenir des formulaires et d'accéder à des datasets déclarés via un
 runtime isolé ; l'historique et les exports restent inertes.
 
-La politique commune aux exécuteurs tâche, conversation et voix invite les agents à envisager
-un Dataset pour les données structurées réutilisables entre documents, calculs ou tâches :
+La politique commune aux exécuteurs travail, conversation et voix invite les agents à envisager
+un Dataset pour les données structurées réutilisables entre documents, calculs ou travaux :
 fiche d'entreprise avec capital et devise, catalogue de produits ou chiffres comparables.
 Privilégier un Dataset pertinent existant et relire ses données avant de rédiger un contenu
 qui en dépend. Conserver unités, dates, sources et incertitudes, sans inventer les valeurs
@@ -150,7 +150,7 @@ réponse autonome. La politique d'action du contexte et les droits restent appli
 un lien vers un Dataset n'actualise pas automatiquement la prose déjà enregistrée.
 
 Créer ou réviser un document lorsque le résultat demandé appelle un contenu rédigé durable
-à conserver, réviser ou partager. Une tâche ne nécessite pas à elle seule un document : les réponses
+à conserver, réviser ou partager. Un travail ne nécessite pas à elle seule un document : les réponses
 autonomes et confirmations restent dans la conversation, l'état opérationnel dans la ressource
 métier concernée. Ne pas ajouter un document uniquement pour consigner une action ou attester son
 achèvement. Respecter le type de ressource demandé ; une opération indisponible appelle une
@@ -166,7 +166,7 @@ peuvent toujours être désactivés.
 Avec les fonctions nécessaires disponibles, rechercher et réviser le document pertinent.
 Créer un nouveau document seulement si le contenu nécessite un support distinct, avec
 `file_create(path="document://", name="Titre", content="<p>Contenu HTML.</p>")`.
-Son URI reste la référence entre recherche, rédaction, revue, tâches et
+Son URI reste la référence entre recherche, rédaction, revue, travaux et
 conversations. Il conserve les sources et liens vers les documents associés ; les médias restent
 des ressources canoniques ou des pièces jointes. Les conversations portent la discussion et une
 transmission concise du résultat, sans entretenir une copie concurrente de son contenu.
@@ -176,7 +176,7 @@ les répétitions. Conserver les faits utiles, les sources, les nuances, les que
 les raisons des décisions et le sens des contributions. Ajouter les informations distinctes ;
 conserver la chronologie lorsqu'elle sert le document, notamment un journal, un compte rendu ou
 un audit. Les révisions gardent les versions antérieures : le corps n'a pas à recopier son
-historique d'édition. Le suivi opérationnel reste dans les tâches ou Goals, sauf s'il fait partie
+historique d'édition. Le suivi opérationnel reste dans les travaux ou Goals, sauf s'il fait partie
 du document demandé. Privilégier une édition ciblée avec `file_edit` ; un remplacement complet
 avec `file_write` suppose d'avoir lu tout le contenu nécessaire à sa conservation. La concision
 s'adapte à l'usage, sans réduction de longueur ni réécriture globale systématique. Cette règle
@@ -304,9 +304,9 @@ chargé ni modifier les ACL.
 
 Le partage MCP passe par `document_sharing` pour découvrir les destinataires et leur
 `lock_version`, puis `document_share` avec exactement un `agent_id`,
-`user_id` ou `team_id`. Pour livrer un document au demandeur humain de la tâche racine
+`user_id` ou `team_id`. Pour livrer un document au demandeur humain du travail racine
 courante, l'agent peut indiquer `recipient="requester"`. Galaris résout l'identité depuis
-la tâche et utilise `read` par défaut. L’accès vaut `read`, `edit` ou `none` pour retirer
+le travail et utilise `read` par défaut. L’accès vaut `read`, `edit` ou `none` pour retirer
 ce grant précis.
 Les équipes comprennent leurs membres humains et IA actuels. Cette mutation ne change ni
 le HTML ni sa révision : `expected_lock_version` protège les ACL, `expected_revision`
@@ -324,7 +324,7 @@ constitue un bloc distinct : s'il reste hors de la plage, ne pas le recopier dan
 Vérifier le passage assemblé avec ses blocs voisins conservés avant de soumettre l'édition.
 `expected_revision` y est obligatoire, ainsi que pour remplacement et ajout. Le remplacement
 textuel documentaire cible une occurrence unique dans un nœud textuel, jamais les attributs.
-Les ajouts répétés immédiatement par le même auteur et la même tâche sont idempotents.
+Les ajouts répétés immédiatement par le même auteur et le même travail sont idempotents.
 Une sauvegarde sans changement canonique ne crée pas de révision supplémentaire.
 
 Les révisions contiennent leur format et un manifeste `content_images`. Retirer une image du
@@ -430,10 +430,10 @@ make update
 ```
 
 Les actions sont `app.memory.editorial_html`, `app.agent.editorial_html`,
-`app.task.editorial_html`. Elles sont déclenchées par leurs deltas de colonne, traitent au plus
+`app.work.editorial_html`. Elles sont déclenchées par leurs deltas de colonne, traitent au plus
 500 objets par lot et restent différées tant que leur postcondition n’est pas satisfaite.
 Répéter la synchronisation pour les ensembles plus grands. Les sources Memory restent dans
-les révisions immuables ; `objective_legacy_source` conserve les champs antérieurs des tâches.
+les révisions immuables ; `objective_legacy_source` conserve les champs antérieurs des travaux.
 Les profils Agent sont toujours en HTML : leur format et leur ancienne copie source ne sont
 plus stockés séparément. DbAdmin convertit les profils restants avant de retirer ces colonnes.
 Les liens anciens invalides perdent leur caractère cliquable,
@@ -477,7 +477,7 @@ Le remplacement ne demande aucune réécriture des documents ou des révisions e
 
 ## Références aux objets métier
 
-Les tâches, objectifs, sujets, discussions, rounds texte, appels et tours vocaux peuvent
+Les travaux, objectifs, sujets, discussions, rounds texte, appels et tours vocaux peuvent
 être copiés depuis leurs menus contextuels ou fiches, puis collés comme liens titrés.
 Le sélecteur **Lien Galaris → Objets Galaris** les recherche également. Les URI et les
 URL de cette installation sont normalisées avant insertion. La barre contextuelle
@@ -488,7 +488,7 @@ et les barres contextuelles sont absentes. Ces références ouvrent leur fiche e
 lecteur, sans changer le document consulté.
 
 Les cartes sont des instantanés HTML portables des métadonnées essentielles : titre,
-agent, date, état et canal selon le type. Les tâches, rounds et tours vocaux n'y enregistrent
+agent, date, état et canal selon le type. Les travaux, rounds et tours vocaux n'y enregistrent
 ni résumé, ni objectif, ni transcription, ni réponse. Un sujet peut afficher sa description
 et ses mots-clés. L'état enregistré n'est pas actualisé automatiquement ; la modale relit
 la ressource actuelle. Une référence ne crée aucune pièce jointe et ne donne aucun droit

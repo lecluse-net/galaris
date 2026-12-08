@@ -257,31 +257,31 @@ class VoiceSession:
     async def _wait_relay_or_call_end(
         self,
         handle: object,
-        tasks: list[asyncio.Task[None]],
+        work_items: list[asyncio.Task[None]],
     ) -> None:
-        end_task = asyncio.create_task(
+        end_work = asyncio.create_task(
             self._transport.wait_ended(handle),
             name="voice_call_remote_end",
         )
-        watched: list[asyncio.Task[None]] = [*tasks, end_task]
+        watched: list[asyncio.Task[None]] = [*work_items, end_work]
         try:
             done, _pending = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
-            if end_task in done:
-                if not end_task.cancelled():
-                    exc = end_task.exception()
+            if end_work in done:
+                if not end_work.cancelled():
+                    exc = end_work.exception()
                     if exc is not None:
                         raise exc
                 logger.info(
                     "Voice[{}]: remote call end detected ({})", self._transport.kind, self._room_id
                 )
                 return
-            for task in done:
-                if task.cancelled():
+            for work in done:
+                if work.cancelled():
                     continue
-                exc = task.exception()
+                exc = work.exception()
                 if exc is not None:
                     raise exc
         finally:
-            for task in watched:
-                task.cancel()
+            for work in watched:
+                work.cancel()
             await asyncio.gather(*watched, return_exceptions=True)

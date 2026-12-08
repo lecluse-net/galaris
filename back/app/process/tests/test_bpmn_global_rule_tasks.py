@@ -15,7 +15,7 @@ from app.process.models import ProcessNodeAttempt, ProcessNodeRun, ProcessRun
 from app.process.native_definitions import create
 from app.services import ServiceModel
 from app.services.facade import answer_action
-from app.task import TaskStatus, task_service
+from app.work import WorkStatus, work_service
 from core.user import UserModel
 from tests.authorization_fixtures import grant_privileges
 
@@ -71,7 +71,7 @@ async def test_rule_without_supported_implementation_stops_before_operation_admi
     result = await finish_run(db, launched.run_id)
     assert result.status == "error" and result.error_code == "bpmn_rule_engine_unavailable"
     attempt = (await db.scalars(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == result.id))).one()
-    assert attempt.task_id is None and attempt.child_run_id is None and result.data == {"submitted": source}
+    assert attempt.work_id is None and attempt.child_run_id is None and result.data == {"submitted": source}
 
 
 async def prepare_rule(db, run_id):
@@ -116,7 +116,7 @@ async def test_global_rule_uses_live_service_authority_and_keeps_its_result_acro
     run_id = launched.run_id
     attempt = await prepare_rule(db, run_id)
     assert attempt.input == {"uri": source} and attempt.receipt["arguments"] == {"uri": uri}
-    attempt_id, task_id = attempt.id, attempt.task_id
+    attempt_id, work_id = attempt.id, attempt.work_id
     await activity_jobs.execute_external_activity(attempt_id)
     await db.refresh(attempt)
     if approver_id is not None:
@@ -129,15 +129,15 @@ async def test_global_rule_uses_live_service_authority_and_keeps_its_result_acro
     db.expire_all()
     result = await finish_run(db, run_id)
     assert await db.scalar(select(ProcessRun.id).where(ProcessRun.parent_run_id == run_id)) is None
-    task = await task_service.get_by_id(task_id)
+    task = await work_service.get_by_id(work_id)
     assert not task.ai and task.lease_token is None
     if function_state == "disabled":
         assert result.status == "error" and result.data == {"submitted": source}
-        assert task.status == TaskStatus.ERROR
+        assert task.status == WorkStatus.ERROR
     else:
         assert result.status == "success", result.error_message
         assert json.loads(result.output["returned"]["value"])["metadata"]["native_code"] == expected_code
-        assert task.status == TaskStatus.SUCCESS
+        assert task.status == WorkStatus.SUCCESS
 
 
 @pytest.mark.asyncio

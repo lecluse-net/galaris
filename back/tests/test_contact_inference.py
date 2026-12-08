@@ -25,8 +25,8 @@ async def test_contact_pipeline_uses_real_durable_text_and_decision_lifecycles(
 ):
     db, _request, native_calls, text_calls, decision_mode = decisions
     _, _text_model, _requests, text_mode = runtime
-    task, _profile = await profile_context(decisions, runtime, fallback=False)
-    agent_id = task.agent_id
+    work, _profile = await profile_context(decisions, runtime, fallback=False)
+    agent_id = work.agent_id
     monkeypatch.setattr(runtime_settings, "CONTACT_CAPTURE_ENABLED", True)
     monkeypatch.setattr(runtime_settings, "LOCALIZATION", "Lyon, France")
     decision_mode["selections"] = {"owner": selection}

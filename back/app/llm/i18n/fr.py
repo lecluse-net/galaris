@@ -59,7 +59,11 @@ default: dict[str, object] = {
             "subscription_confirmation_required": "La confirmation explicite de l’usage personnel de l’abonnement ChatGPT est obligatoire avant d’utiliser ou de connecter ce fournisseur",
             "subscription_owner_required": "Sélectionnez l’utilisateur Galaris titulaire de l’abonnement ChatGPT avant d’activer ou de connecter ce fournisseur",
             "subscription_owner_invalid": "Le titulaire de l’abonnement ChatGPT doit être un utilisateur Galaris actif",
+            "subscription_owner_already_configured": "Ce titulaire dispose déjà d’une connexion ChatGPT",
+            "subscription_assignment_only": "Enregistrez le changement de titulaire séparément des réglages du compte",
             "subscription_owner_unsupported": "Un titulaire d’abonnement ne peut être défini que pour le fournisseur ChatGPT",
+            "subscription_connection_missing": "Connectez votre compte ChatGPT dans Mon profil pour utiliser un modèle ChatGPT",
+            "subscription_connection_inactive": "Votre connexion ChatGPT personnelle est désactivée",
             "subscription_user_mismatch": "Cet abonnement ChatGPT est réservé à son titulaire Galaris. Utilisez un fournisseur OpenAI API pour les autres utilisateurs",
             "subscription_messenger_unlinked": "Cette identité Messenger n’est pas associée au titulaire de l’abonnement ChatGPT dans « Mon profil »",
             "subscription_mail_background": "La relève automatique des mails exige un modèle hors abonnement ChatGPT. Configurez le même usage dans le profil de secours applicable avec un fournisseur API actif.",
@@ -75,7 +79,7 @@ default: dict[str, object] = {
             "install_failed": "Impossible d’installer le modèle : ${error}",
             "delete_failed": "Impossible de supprimer le modèle : ${error}",
             "call_not_found": "Appel LLM introuvable",
-            "call_stop_unavailable": "Cet appel ne dispose pas d’une commande d’arrêt. Utilisez les commandes de la tâche ou du processus associé.",
+            "call_stop_unavailable": "Cet appel ne dispose pas d’une commande d’arrêt. Utilisez les commandes de le travail ou du processus associé.",
             "inference_call_protected": "Cet appel est en cours ou un travail utilise encore sa trace.",
             "invalid_llm_token": "Jeton LLM absent ou invalide",
             "code_in_use": "Le code LLM « ${code} » est déjà utilisé",
@@ -86,14 +90,14 @@ default: dict[str, object] = {
             "invalid_proxy_model": (
                 "Le modèle doit être un identifiant Galaris au format « llm-<id> »"
             ),
-            "task_not_found": "Tâche ${task_id} introuvable",
+            "work_not_found": "Travail ${work_id} introuvable",
             "runtime_run_context_required": "Ce harnais doit fournir le contexte de son exécution pour appeler un LLM.",
             "runtime_run_context_invalid": "Le contexte d’exécution du harnais est invalide, périmé ou incohérent.",
-            "managed_runtime_task_required": (
-                "Un appel LLM de runtime géré doit être rattaché à une tâche Galaris"
+            "managed_runtime_work_required": (
+                "Un appel LLM de runtime géré doit être rattaché à un travail Galaris"
             ),
-            "task_wrong_runtime_agent": (
-                "La tâche ${task_id} n’est pas attribuée à l’agent runtime ${agent_id}"
+            "work_wrong_runtime_agent": (
+                "Le travail ${work_id} n’est pas attribuée à l’agent runtime ${agent_id}"
             ),
             "provider_connection_error": (
                 "Erreur de connexion au fournisseur : ${error}"

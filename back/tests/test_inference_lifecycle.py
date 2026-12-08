@@ -138,7 +138,7 @@ async def test_protocol_can_omit_a_private_image_preview_without_altering_the_pr
     image = "data:image/png;base64,aW1hZ2U="
     response = await proxy_chat_completion({"model": model.code, "messages": [{"role": "user", "content": [
         {"type": "text", "text": "Describe this image"}, {"type": "image_url", "image_url": {"url": image}},
-    ]}]}, task_id=None, retain_image_preview=False)
+    ]}]}, work_id=None, retain_image_preview=False)
     assert response.status_code == 200 and len(requests) == 1 and image in json.dumps(requests[0])
     call = await db.scalar(select(LLMCall).where(LLMCall.llm_id == model.id))
     assert call is not None and "[private image omitted]" in json.dumps(call.request_messages)
@@ -190,7 +190,7 @@ async def test_provider_capacity_survives_worker_loss_until_reconciliation(runti
         load_models()
         async def hold():
             async with get_db_session():
-                call = await create_running_call(purpose=None, task_id=None, agent_run_id=None, agent_id=None,
+                call = await create_running_call(purpose=None, work_id=None, agent_run_id=None, agent_id=None,
                     llm_id=int(sys.argv[1]), provider_name="synthetic", provider_code=None,
                     requested_model="synthetic", effective_model="synthetic", stream=True, request_body={})
                 print(call.id, flush=True)
@@ -200,7 +200,7 @@ async def test_provider_capacity_survives_worker_loss_until_reconciliation(runti
 
     async def contend():
         async with get_db_session():
-            return await llm_call_service.create_running_call(purpose=None, task_id=None, agent_run_id=None,
+            return await llm_call_service.create_running_call(purpose=None, work_id=None, agent_run_id=None,
                 agent_id=None, llm_id=llm.id, provider_name="synthetic", provider_code=None,
                 requested_model="synthetic", effective_model="synthetic", stream=True, request_body={})
 

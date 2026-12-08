@@ -313,7 +313,7 @@ async function prepare(): Promise<boolean> {
   preparedDocumentFocus = id ? captureDocumentFocus?.() ?? null : null
   return true
 }
-async function send(text: string, files: File[] | undefined, effort: ReasoningEffort | undefined, taskRequested: boolean, acknowledge: (accepted: boolean) => void, resourceUris: string[], draft: { revision: number; clientMessageId: string } | undefined, expectedDeep: boolean): Promise<void> {
+async function send(text: string, files: File[] | undefined, effort: ReasoningEffort | undefined, workRequested: boolean, acknowledge: (accepted: boolean) => void, resourceUris: string[], draft: { revision: number; clientMessageId: string } | undefined, expectedDeep: boolean): Promise<void> {
   let accepted = false
   const roomId = store.selectedRoom?.id
   error.value = ''
@@ -322,7 +322,7 @@ async function send(text: string, files: File[] | undefined, effort: ReasoningEf
     const id = documentId === preparedDocumentId ? preparedDocumentId : null
     const editor: ChatEditorContext | null = id ? { document_editor: true }
       : preparedProcessContext ? { process_editor_context: preparedProcessContext } : null
-    accepted = await store.send(text, files, replyingTo.value?.id ?? null, null, effort ?? null, taskRequested,
+    accepted = await store.send(text, files, replyingTo.value?.id ?? null, null, effort ?? null, workRequested,
       id, locale.value, id ? preparedDocumentFocus : null, null, resourceUris, draft, editor, 'composer', expectedDeep)
     if (accepted && store.selectedRoom?.id === roomId) {
       replyingTo.value = null

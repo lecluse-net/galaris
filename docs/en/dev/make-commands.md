@@ -103,7 +103,7 @@ See [Testing behavior](testing.md).
 | `format-check` | Check formatting within the dedicated script's scope. |
 | `tests` | Backend tests with ephemeral PostgreSQL; selection through `ARGS`. |
 | `tests-recovery` | Selected recovery, durable receipt, retry and attempt ownership tests. |
-| `tests-harness-contracts` | Harness contracts, adapters and Task integration. |
+| `tests-harness-contracts` | Harness contracts, adapters and Work integration. |
 | `tests-harness-runtimes` | Real pinned SDKs with an isolated deterministic model. |
 | `tests-providers` | Provider contracts without external API calls. |
 | `tests-dbadmin-load` | Schema transitions and indexing on 100,000 isolated rows. |

@@ -85,9 +85,9 @@ async def test_action_admission_uses_durable_lifecycle(monkeypatch, lifecycle, a
     background = BackgroundTasks()
     if allowed:
         await router.run_harness_action(1, action, background)
-        assert len(background.tasks) == 1
+        assert len(background.work_items) == 1
     else:
         with pytest.raises(HTTPException) as exc:
             await router.run_harness_action(1, action, background)
         assert exc.value.status_code == 409
-        assert background.tasks == []
+        assert background.work_items == []

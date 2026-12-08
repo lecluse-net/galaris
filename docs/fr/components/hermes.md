@@ -33,7 +33,7 @@ transférés à la file native des sessions ou à un autre propriétaire de conv
 qui ne transporte pas ce contexte. Leurs commandes d'arrêt et d'autorisation suivent le même
 propriétaire ; la preuve d'arrêt reste liée à la sortie effective du worker.
 
-Pour remplacer une tâche, Galaris attend la libération du worker local et une confirmation
+Pour remplacer un travail, Galaris attend la libération du worker local et une confirmation
 du run Hermès d'origine. « Arrêt demandé » ne suffit pas : l'API doit confirmer la fin du
 thread de travail. Un refus, une perte réseau ou un run introuvable laisse le remplacement
 en attente. Le checkpoint conserve la cible et son secret chiffré pour reprendre cette

@@ -73,7 +73,7 @@ for (const scenario of [
         expect(['claimed', 'submitting', 'sent']).toContain(receipt.status)
         await expect(page.getByText(receipt.status === 'sent'
           ? 'Le mail a été validé et soumis au serveur SMTP.'
-          : 'Accord enregistré. La tâche reprendra l’envoi du mail.', { exact: true })).toBeVisible()
+          : 'Accord enregistré. Le travail reprendra l’envoi du mail.', { exact: true })).toBeVisible()
       }
       await expect(dialog).toHaveCount(0)
     } else {

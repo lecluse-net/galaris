@@ -11,10 +11,10 @@ from sqlalchemy import event
 from core.database import get_db_session
 from core.user import UserModel
 from app.conversation import scheduler as conversations
-from app.conversation.models import ConversationRound, ConversationTaskLink, ConversationProcessLink
+from app.conversation.models import ConversationRound, ConversationWorkLink, ConversationProcessLink
 from app.conversation.tests.test_service import _message, _scope
 from app.process import ProcessDefinition, ProcessRun
-from app.task import Task, TaskStatus, scheduler as tasks
+from app.work import Work, WorkStatus, scheduler as work_items
 
 
 async def scope(db):
@@ -31,57 +31,57 @@ async def parked_schedulers(committed_database, monkeypatch):
     async def parked(*, maintenance_only=False):
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(tasks, "_run_loop", parked)
+    monkeypatch.setattr(work_items, "_run_loop", parked)
     monkeypatch.setattr(conversations, "_run_loop", parked)
-    tasks.start()
+    work_items.start()
     conversations.start()
     try:
-        yield tasks._wake_event, conversations._wake_event
+        yield work_items._wake_event, conversations._wake_event
     finally:
         await conversations.stop()
-        await tasks.stop()
+        await work_items.stop()
 
 
 @pytest.mark.asyncio
-async def test_task_admission_rollback_resume_and_completion_wake_after_commit(parked_schedulers):
-    task_wake, conversation_wake = parked_schedulers
+async def test_work_admission_rollback_resume_and_completion_wake_after_commit(parked_schedulers):
+    work_wake, conversation_wake = parked_schedulers
     async with get_db_session() as db:
         agent, _, _ = await scope(db)
         await db.commit()
-        task = Task(label="Synthetic work", objective="Observe notifications", agent_id=agent.id,
-                    status=TaskStatus.CREATE, paused=True)
-        db.add(task)
+        work = Work(label="Synthetic work", objective="Observe notifications", agent_id=agent.id,
+                    status=WorkStatus.CREATE, paused=True)
+        db.add(work)
         await db.flush()
-        assert not task_wake.is_set()
+        assert not work_wake.is_set()
         await db.commit()
-        await asyncio.wait_for(task_wake.wait(), 1)
+        await asyncio.wait_for(work_wake.wait(), 1)
         await asyncio.wait_for(conversation_wake.wait(), 1)
-        task_wake.clear()
+        work_wake.clear()
         conversation_wake.clear()
 
-        task.paused = False
+        work.paused = False
         await db.flush()
-        assert not task_wake.is_set()
+        assert not work_wake.is_set()
         await db.rollback()
-        await db.refresh(task)
+        await db.refresh(work)
         await db.commit()
         await asyncio.sleep(0)
-        assert not task_wake.is_set()
+        assert not work_wake.is_set()
 
-        task.paused = False
+        work.paused = False
         await db.commit()
-        await asyncio.wait_for(task_wake.wait(), 1)
-        task_wake.clear()
+        await asyncio.wait_for(work_wake.wait(), 1)
+        work_wake.clear()
         # Renewing a lease does not rescan either work queue.
-        task.lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=60)
+        work.lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=60)
         await db.commit()
         await asyncio.sleep(0)
-        assert not task_wake.is_set()
+        assert not work_wake.is_set()
         assert not conversation_wake.is_set()
 
-        task.status = TaskStatus.SUCCESS
+        work.status = WorkStatus.SUCCESS
         await db.commit()
-        await asyncio.wait_for(task_wake.wait(), 1)
+        await asyncio.wait_for(work_wake.wait(), 1)
         await asyncio.wait_for(conversation_wake.wait(), 1)
 
 
@@ -91,9 +91,9 @@ async def test_conversation_links_delivery_retries_and_process_completion_wake(p
     async with get_db_session() as db:
         agent, connection, room = await scope(db)
         round_ = ConversationRound(room_id=room.id, status="FROZEN")
-        task = Task(label="Synthetic result", agent_id=agent.id, status=TaskStatus.CREATE)
+        work = Work(label="Synthetic result", agent_id=agent.id, status=WorkStatus.CREATE)
         definition = ProcessDefinition(service_id=connection.service_id, engine_process_id="wake-test", label="Wake test")
-        db.add_all([round_, task, definition])
+        db.add_all([round_, work, definition])
         await db.flush()
         run = ProcessRun(process_id=definition.id, launcher_agent_id=agent.id,
                          engine_code="fake", status="running", launch_snapshot={},
@@ -103,7 +103,7 @@ async def test_conversation_links_delivery_retries_and_process_completion_wake(p
         await asyncio.wait_for(wake.wait(), 1)
         wake.clear()
         for link in (
-            ConversationTaskLink(round_id=round_.id, task_id=task.id, action_key="task", notification_state="UNKNOWN"),
+            ConversationWorkLink(round_id=round_.id, work_id=work.id, action_key="work", notification_state="UNKNOWN"),
             ConversationProcessLink(round_id=round_.id, process_run_id=run.id, action_key="process", notification_state="UNKNOWN"),
         ):
             db.add(link)
@@ -112,7 +112,7 @@ async def test_conversation_links_delivery_retries_and_process_completion_wake(p
             await db.commit()
             await asyncio.wait_for(wake.wait(), 1)
             wake.clear()
-            link.notification_state = "IDLE" if isinstance(link, ConversationTaskLink) else "PENDING"
+            link.notification_state = "IDLE" if isinstance(link, ConversationWorkLink) else "PENDING"
             await db.commit()
             await asyncio.wait_for(wake.wait(), 1)
             wake.clear()
@@ -127,21 +127,21 @@ async def test_conversation_links_delivery_retries_and_process_completion_wake(p
 
 
 @pytest.mark.asyncio
-async def test_idle_schedulers_do_not_query_and_maintenance_does_not_rescan_tasks(
+async def test_idle_schedulers_do_not_query_and_maintenance_does_not_rescan_work_items(
     committed_database, monkeypatch,
 ):
     # Real empty database, real claim queries; only the maintenance callback is synthetic.
-    await tasks.stop()
+    await work_items.stop()
     await conversations.stop()
-    monkeypatch.setattr(tasks, "_periodic_jobs", {})
-    monkeypatch.setattr(tasks, "_periodic_last_run", {})
-    monkeypatch.setattr(tasks, "_last_reconcile", 0.0)
+    monkeypatch.setattr(work_items, "_periodic_jobs", {})
+    monkeypatch.setattr(work_items, "_periodic_last_run", {})
+    monkeypatch.setattr(work_items, "_last_reconcile", 0.0)
     maintained = asyncio.Event()
 
     async def maintenance():
         maintained.set()
 
-    tasks.register_periodic_job("synthetic", maintenance, interval=0.5)
+    work_items.register_periodic_job("synthetic", maintenance, interval=0.5)
     async with get_db_session() as db:
         engine = db.bind.sync_engine
     queries = []
@@ -149,7 +149,7 @@ async def test_idle_schedulers_do_not_query_and_maintenance_does_not_rescan_task
     def record(_conn, _cursor, statement, _params, _context, _many):
         queries.append(statement)
 
-    tasks.start()
+    work_items.start()
     conversations.start()
     try:
         await asyncio.wait_for(maintained.wait(), 5)
@@ -169,7 +169,7 @@ async def test_idle_schedulers_do_not_query_and_maintenance_does_not_rescan_task
         scanned = " ".join(queries).lower()
         assert "conversation_rounds" in scanned
         assert "permission_decisions" not in scanned
-        assert "conversation_task_links" not in scanned
+        assert "conversation_work_links" not in scanned
         assert "conversation_process_links" not in scanned
 
         round_scans = set(queries)
@@ -182,7 +182,7 @@ async def test_idle_schedulers_do_not_query_and_maintenance_does_not_rescan_task
     finally:
         event.remove(engine, "before_cursor_execute", record)
         await conversations.stop()
-        await tasks.stop()
+        await work_items.stop()
 
 
 @pytest.mark.asyncio
@@ -287,6 +287,6 @@ async def test_conversation_admission_starts_while_chat_updates_the_room(
 async def test_persisted_retry_deadline_survives_restart_without_a_local_timer(committed_database):
     async with get_db_session() as db:
         agent, _, _ = await scope(db)
-        db.add(Task(id=uuid4(), label="Delayed work", agent_id=agent.id, status=TaskStatus.DISPATCH,
+        db.add(Work(id=uuid4(), label="Delayed work", agent_id=agent.id, status=WorkStatus.DISPATCH,
                     next_attempt_at=datetime.now(timezone.utc) + timedelta(seconds=3)))
-    assert 0 < await tasks._next_scan_delay() <= 3
+    assert 0 < await work_items._next_scan_delay() <= 3

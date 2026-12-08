@@ -14,7 +14,7 @@ from core.database import get_db
 
 from .models import (
     ConversationDeliveryResolution, ConversationRound, ConversationNotificationResolution,
-    ConversationTaskLink, ConversationProcessLink,
+    ConversationWorkLink, ConversationProcessLink,
 )
 
 
@@ -22,15 +22,15 @@ class DeliveryResolutionConflict(ValueError):
     """Only an unresolved, unleased delivery may be resolved by an operator."""
 
 
-# Match the Rust queue receipt in app/task/native_control.rs. ERROR/IDLE also
+# Match the Rust queue receipt in app/work/native_control.rs. ERROR/IDLE also
 # covers a prior ordinary Python cancellation, which never claimed notification.
-_NATIVE_QUEUED_TASK_LINK = text("""
-    SELECT l.* FROM public.tasks t
-    JOIN public.conversation_task_links l ON l.task_id=t.id
+_NATIVE_QUEUED_WORK_LINK = text("""
+    SELECT l.* FROM public.work t
+    JOIN public.conversation_work_links l ON l.work_id=t.id
     JOIN public.conversation_rounds r ON r.id=l.round_id
     JOIN public.conversation_round_attempts prepared ON prepared.round_id=r.id
          AND prepared.attempt_number=r.attempt_count
-         AND prepared.worker_id='rust-native-chat-task-objective'
+         AND prepared.worker_id='rust-native-chat-work-objective'
          AND prepared.status='SUCCESS' AND prepared.finished_at IS NOT NULL
     JOIN public.llm_inferences i ON i.id=prepared.id AND i.status='completed'
          AND i.requester_user_id=r.requester_user_id
@@ -56,19 +56,19 @@ _NATIVE_QUEUED_TASK_LINK = text("""
          AND ack.remote_message_id='standalone-round:' || r.id::text
          AND ack.metadata->'conversation_round_id'=to_jsonb(r.id)
          AND ack.text=r.execution_result->>'result'
-    WHERE t.id=:task_id AND l.action_key=t.data->>'conversation_action_key'
+    WHERE t.id=:work_id AND l.action_key=t.data->>'conversation_action_key'
       AND l.action_key ~ '^direct-submit:[0-9a-f]{32}$'
       AND l.notification_message_id IS NULL AND l.notification_lease_token IS NULL
-      AND l.notification_lease_expires_at IS NULL AND l.notification_task_attempt_count=0
+      AND l.notification_lease_expires_at IS NULL AND l.notification_work_attempt_count=0
       AND ((t.status='CREATE' AND l.notification_state='IDLE')
            OR (t.status='ERROR' AND l.notification_state IN ('IDLE', 'SKIPPED')
                AND t.last_error IS NOT NULL))
       AND t.lease_owner='rust-task-text' AND t.attempt_count=0
       AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND NOT t.cancel_requested
       AND t.plan IS NULL AND t.execution_result IS NULL AND t.dispatch_result IS NULL
-      AND t.parent_id IS NULL AND t.source_task_id IS NULL AND t.goal_id IS NULL
+      AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.goal_id IS NULL
       AND t.requester_agent_id IS NULL AND t.requester_user_id=r.requester_user_id
-      AND NOT EXISTS (SELECT FROM public.task_attempts p WHERE p.task_id=t.id)
+      AND NOT EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id)
       AND t.messenger_connection_id=c.id AND t.message_platform='internal' AND t.message_group_id=room.id::text
       AND t.data->>'origin'='conversation' AND t.data->'conversation_round_id'=to_jsonb(r.id)
       AND t.data->'message_id'=to_jsonb(input.id)
@@ -76,12 +76,12 @@ _NATIVE_QUEUED_TASK_LINK = text("""
       AND r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
       AND r.finished_at IS NOT NULL AND r.lease_token IS NULL AND r.lease_expires_at IS NULL
       AND r.execution_result#>'{metadata,deterministic_control}'='true'::jsonb
-      AND i.request->>'purpose'='conversation.task_objective'
+      AND i.request->>'purpose'='conversation.work_objective'
       AND i.request->'run_id'=to_jsonb(r.id) AND i.request->'agent_id'=to_jsonb(t.agent_id)
       AND i.authority->>'source_kind'='conversation'
       AND i.authority->>'source_id'='round:' || r.id::text || ':attempt:' || prepared.id::text
       AND i.authority->'conversation_input_id'=to_jsonb(input.id)
-      AND i.authority#>>'{origin_claim,kind}'='task_objective'
+      AND i.authority#>>'{origin_claim,kind}'='work_objective'
       AND i.authority#>'{origin_claim,input_id}'=to_jsonb(input.id)
       AND i.authority#>'{origin_claim,round,round_id}'=to_jsonb(r.id)
       AND i.authority#>'{origin_claim,round,attempt_id}'=to_jsonb(prepared.id)
@@ -92,12 +92,12 @@ _NATIVE_QUEUED_TASK_LINK = text("""
 """)
 
 
-async def skip_native_queued_task_notification(task_id: UUID) -> bool:
-    """Confirm native ownership and settle the unclaimed link in Task's transaction."""
+async def skip_native_queued_work_notification(work_id: UUID) -> bool:
+    """Confirm native ownership and settle the unclaimed link in Work's transaction."""
     link = await get_db().scalar(
-        select(ConversationTaskLink).from_statement(_NATIVE_QUEUED_TASK_LINK)
+        select(ConversationWorkLink).from_statement(_NATIVE_QUEUED_WORK_LINK)
         .execution_options(populate_existing=True),
-        {"task_id": task_id},
+        {"work_id": work_id},
     )
     if link is None:
         return False
@@ -127,20 +127,20 @@ async def resolve_unknown_delivery(
 
 
 async def resolve_unknown_notification(
-    round_id: UUID, *, kind: Literal["task", "process"], link_id: UUID,
+    round_id: UUID, *, kind: Literal["work", "process"], link_id: UUID,
     attempt_number: int, actor_user_id: int,
     decision: Literal["DELIVERED", "SKIPPED"], evidence: str,
 ) -> None:
-    """Resolve only the observed attempt; never resend or touch the task/run result."""
+    """Resolve only the observed attempt; never resend or touch the work/run result."""
     evidence = evidence.strip()
     if not 10 <= len(evidence) <= 2000:
         raise DeliveryResolutionConflict("A bounded explanation of the verification is required")
     db = get_db()
-    if kind == "task":
-        link = await db.scalar(select(ConversationTaskLink).where(
-            ConversationTaskLink.id == link_id, ConversationTaskLink.round_id == round_id,
+    if kind == "work":
+        link = await db.scalar(select(ConversationWorkLink).where(
+            ConversationWorkLink.id == link_id, ConversationWorkLink.round_id == round_id,
         ).with_for_update())
-        target_filter = ConversationNotificationResolution.task_link_id == link_id
+        target_filter = ConversationNotificationResolution.work_link_id == link_id
     else:
         link = await db.scalar(select(ConversationProcessLink).where(
             ConversationProcessLink.id == link_id, ConversationProcessLink.round_id == round_id,
@@ -156,7 +156,7 @@ async def resolve_unknown_notification(
     if link.notification_state != "UNKNOWN" or link.notification_lease_token is not None or previous is not None:
         raise DeliveryResolutionConflict("Notification is no longer unresolved or is still leased")
     db.add(ConversationNotificationResolution(
-        task_link_id=link_id if kind == "task" else None,
+        work_link_id=link_id if kind == "work" else None,
         process_link_id=link_id if kind == "process" else None,
         attempt_number=attempt_number, actor_user_id=actor_user_id,
         decision=decision, evidence=evidence,
@@ -187,7 +187,7 @@ async def update_round_topic(round_id: UUID, topic_id: UUID | None) -> bool:
 async def delete_round(round_id: UUID) -> bool:
     """Permanently remove one round in any state without deleting canonical messages.
 
-    Canonical tasks and process runs launched by the round remain intact. Their lineage
+    Canonical work_items and process runs launched by the round remain intact. Their lineage
     links and the round attempts are removed by PostgreSQL cascades; LLM calls are retained
     as audit records, closed when still running, and detached from the deleted round.
     """

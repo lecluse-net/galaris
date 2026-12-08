@@ -34,9 +34,9 @@ from core.database import Base, HistoryMixin
 AUDIO_TRANSCRIPT_METADATA_KEY = "conversation_audio_transcripts"
 CONVERSATION_OUTPUT_PENDING_METADATA_KEY = "conversation_output_pending"
 CONVERSATION_ROUND_METADATA_KEY = "conversation_round_id"
-TASK_REQUESTED_METADATA_KEY = "task_requested"
+WORK_REQUESTED_METADATA_KEY = "work_requested"
 DISPLAYED_DOCUMENT_METADATA_KEY = "displayed_document_uri"
-TASK_REASONING_EFFORT_METADATA_KEY = "task_reasoning_effort"
+WORK_REASONING_EFFORT_METADATA_KEY = "work_reasoning_effort"
 
 
 def conversation_audio_transcripts(

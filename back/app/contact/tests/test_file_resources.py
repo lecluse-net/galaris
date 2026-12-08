@@ -60,7 +60,7 @@ async def test_contact_files_use_live_directory_and_private_snapshots(db, agents
     assert detail.size_bytes == len(memory_json)
     assert detail.payload.text == memory_json.decode()
     memory_file = await read_file_resource_text(contact.memory_item_id, agent_id=ctx.agent_id,
-        task_id=None, expected_kind="memory", offset=0, max_chars=10000)
+        work_id=None, expected_kind="memory", offset=0, max_chars=10000)
     assert json.loads(memory_file["content"]) == payload
     descriptor_memory = await describe_file_resource(contact.memory_item_id, agent_id=ctx.agent_id, expected_kind="memory")
     assert descriptor_memory["size"] == len(memory_json)

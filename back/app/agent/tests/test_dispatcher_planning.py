@@ -11,16 +11,16 @@ import pytest
 from app.agent import dispatcher as dispatcher_mod, dispatcher_service
 from app.agent.contracts import (
     ActiveDispatchDecision,
-    TaskDispatchDecision,
+    WorkDispatchDecision,
     ConversationDispatchDecision,
     DispatchDecision,
     DispatchResult,
 )
 from app.agent.dispatcher import Dispatcher
 from app.llm import model_usages
-from app.task import task_service
-from app.task.models import Task, TaskStatus
-from app.task import TaskMessage
+from app.work import work_service
+from app.work.models import Work, WorkStatus
+from app.work import WorkMessage
 
 
 @pytest.mark.asyncio
@@ -31,12 +31,12 @@ async def test_standard_only_harness_dispatches_without_loading_model(monkeypatc
 
     spec = replace(INTERNAL_HARNESS, pipeline_policy=DriverPipelinePolicy(
         use_planner=False, ))
-    monkeypatch.setattr(Dispatcher, "_task_executor_driver", staticmethod(lambda task: spec))
+    monkeypatch.setattr(Dispatcher, "_work_executor_driver", staticmethod(lambda work: spec))
     inference = AsyncMock(side_effect=AssertionError("No choice remains"))
     model_check = AsyncMock(side_effect=AssertionError("No model should be resolved"))
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", inference)
     monkeypatch.setattr(dispatcher_mod, "has_agent_profile_model", model_check)
-    result = await Dispatcher().run(_task(data={"language": "fr"}))
+    result = await Dispatcher().run(_work(data={"language": "fr"}))
 
     assert result.success is True
     assert (result.decision.route, result.decision.effort) == ("EXEC", "standard")
@@ -47,9 +47,9 @@ async def test_standard_only_harness_dispatches_without_loading_model(monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route, effort, phase", [
-    ("EXEC", "standard", TaskStatus.DISPATCH),
-    ("EXEC", "high", TaskStatus.DISPATCH),
-    ("PLAN", "high", TaskStatus.PLAN),
+    ("EXEC", "standard", WorkStatus.DISPATCH),
+    ("EXEC", "high", WorkStatus.DISPATCH),
+    ("PLAN", "high", WorkStatus.PLAN),
 ])
 async def test_dispatcher_choice_drives_the_pipeline_when_all_capabilities_exist(
     monkeypatch, route, effort, phase,
@@ -63,20 +63,20 @@ async def test_dispatcher_choice_drives_the_pipeline_when_all_capabilities_exist
         execution_efforts=frozenset({"standard", "high"}),
 
     ))
-    monkeypatch.setattr(Dispatcher, "_task_executor_driver", staticmethod(lambda task: spec))
+    monkeypatch.setattr(Dispatcher, "_work_executor_driver", staticmethod(lambda work: spec))
     infer = AsyncMock(return_value=SimpleNamespace(
-        output=TaskDispatchDecision(route=route, effort=effort), cost=0.0,
+        output=WorkDispatchDecision(route=route, effort=effort), cost=0.0,
     ))
     monkeypatch.setattr(dispatcher_mod, "run_structured", infer)
     monkeypatch.setattr(dispatcher_mod, "require_agent_profile_model", AsyncMock(return_value=MagicMock()))
-    monkeypatch.setattr(task_service, "save", AsyncMock())
-    task = _task()
+    monkeypatch.setattr(work_service, "save", AsyncMock())
+    work = _work()
 
-    result = await dispatcher_service.run(task)
+    result = await dispatcher_service.run(work)
 
-    assert task.status == phase
+    assert work.status == phase
     assert (result.decision.route, result.decision.effort) == (route, effort)
-    assert task.get_dispatch_result() is not None
+    assert work.get_dispatch_result() is not None
     assert result.pipeline_policy["dispatch_choices"] == [
         {"route": "EXEC", "effort": "standard"},
         {"route": "EXEC", "effort": "high"},
@@ -92,8 +92,8 @@ async def test_selected_provider_policy_overrides_shared_network_driver(monkeypa
     from app.agent.contracts import ConfiguredHarnessSelection, DriverPipelinePolicy
     from app.agent.harness_port import harness_selection_port
 
-    task = _task()
-    task.agent = SimpleNamespace(id=7, agent_driver="openai_messages")
+    work = _work()
+    work.agent = SimpleNamespace(id=7, agent_driver="openai_messages")
     selected = ConfiguredHarnessSelection(
         id=uuid4(), name="Provider", provider_code="codex", driver_code="openai_messages",
         revision=1, status="ready", pipeline_policy=DriverPipelinePolicy(
@@ -107,7 +107,7 @@ async def test_selected_provider_policy_overrides_shared_network_driver(monkeypa
     ))
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", infer)
 
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
 
     assert result.decision.effort == ("high" if uses_llm_calls else "standard")
     assert infer.await_count == int(uses_llm_calls)
@@ -116,17 +116,17 @@ async def test_selected_provider_policy_overrides_shared_network_driver(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_missing_model_does_not_hide_incompatible_task_route(monkeypatch):
-    task = _task(forced_route="PLAN")
-    task.agent = SimpleNamespace(agent_driver="hermes")
+async def test_missing_model_does_not_hide_incompatible_work_route(monkeypatch):
+    work = _work(forced_route="PLAN")
+    work.agent = SimpleNamespace(agent_driver="hermes")
     monkeypatch.setattr(dispatcher_mod, "has_agent_profile_model", AsyncMock(return_value=False))
-    monkeypatch.setattr(task_service, "save", AsyncMock(return_value=task))
+    monkeypatch.setattr(work_service, "save", AsyncMock(return_value=work))
 
-    result = await dispatcher_service.run(task)
+    result = await dispatcher_service.run(work)
 
     assert result.success is False
-    assert task.status == TaskStatus.ERROR
-    assert task.get_dispatch_result() is not None
+    assert work.status == WorkStatus.ERROR
+    assert work.get_dispatch_result() is not None
 
 
 @pytest.mark.parametrize("kind, output_type", [
@@ -158,10 +158,10 @@ def test_dispatcher_contract_upgrade_preserves_frozen_inferences(kind, output_ty
         output_registry.resolve(StructuredOutputSpec(
             contract="galaris.dispatcher.active/v2", json_schema=schema_v2,
         ))
-        spec_v4 = output_registry.for_type(TaskDispatchDecision, None, mode="tool")
+        spec_v4 = output_registry.for_type(WorkDispatchDecision, None, mode="tool")
         assert spec_v4.contract == "galaris.dispatcher.active/v5"
         assert spec_v4.json_schema["properties"]["route"]["enum"] == ["EXEC", "PLAN"]
-        legacy_v4 = dispatcher_mod._LegacyTaskDispatchDecision  # pyright: ignore[reportPrivateUsage]
+        legacy_v4 = dispatcher_mod._LegacyWorkDispatchDecision  # pyright: ignore[reportPrivateUsage]
         old_v4 = output_registry.for_type(legacy_v4, None, mode="tool")
         assert old_v4.contract == "galaris.dispatcher.active/v4"
         assert "organization" not in old_v4.json_schema["properties"]
@@ -174,12 +174,12 @@ def configured_dispatcher_model(monkeypatch):
     monkeypatch.setattr(dispatcher_mod, "resolve_agent_decision_models", AsyncMock(return_value=(None, None, False)))
 
 
-def _task(**kw) -> Task:
+def _work(**kw) -> Work:
     defaults = dict(
         id=uuid4(),
         label="P",
         objective="Background objective",
-        status=TaskStatus.CREATE,
+        status=WorkStatus.CREATE,
         cost=0.0,
         data=None,
         messages=None,
@@ -188,11 +188,11 @@ def _task(**kw) -> Task:
         parent_id=None,
     )
     defaults.update(kw)
-    return Task(**defaults)
+    return Work(**defaults)
 
 
-def _message(message_id: str, text: str, sender_id: str = "alice") -> TaskMessage:
-    return TaskMessage(
+def _message(message_id: str, text: str, sender_id: str = "alice") -> WorkMessage:
+    return WorkMessage(
         external_message_id=message_id,
         text=text,
         sender_external_id=sender_id,
@@ -200,8 +200,8 @@ def _message(message_id: str, text: str, sender_id: str = "alice") -> TaskMessag
     )
 
 
-def _ai_message(message_id: str, time: int = 0) -> TaskMessage:
-    return TaskMessage(
+def _ai_message(message_id: str, time: int = 0) -> WorkMessage:
+    return WorkMessage(
         external_message_id=message_id,
         text="msg",
         timestamp=time,
@@ -212,37 +212,37 @@ def _ai_message(message_id: str, time: int = 0) -> TaskMessage:
     )
 
 
-def test_is_background_objective_task_detection():
-    assert Dispatcher._is_background_objective_task(_task()) is True
-    # Messaging tasks cannot be planned.
-    assert Dispatcher._is_background_objective_task(_task(message_group_id="room1")) is False
-    assert Dispatcher._is_background_objective_task(_task(message_platform="talk")) is False
-    # A task without an objective cannot be planned.
-    assert Dispatcher._is_background_objective_task(_task(objective=None)) is False
-    assert Dispatcher._is_background_objective_task(_task(objective="   ")) is False
+def test_is_background_objective_work_detection():
+    assert Dispatcher._is_background_objective_work(_work()) is True
+    # Messaging work_items cannot be planned.
+    assert Dispatcher._is_background_objective_work(_work(message_group_id="room1")) is False
+    assert Dispatcher._is_background_objective_work(_work(message_platform="talk")) is False
+    # A work item without an objective cannot be planned.
+    assert Dispatcher._is_background_objective_work(_work(objective=None)) is False
+    assert Dispatcher._is_background_objective_work(_work(objective="   ")) is False
 
 
-def test_conversation_task_with_standalone_objective_uses_the_objective_prompt() -> None:
-    task = _task(
+def test_conversation_work_with_standalone_objective_uses_the_objective_prompt() -> None:
+    work = _work(
         label="Calcul",
         objective="Calculer 12 + 5 et communiquer le résultat à Nicolas.",
         data={
             "objective_is_standalone": True,
-            "text": "@task ok, vas-y",
+            "text": "@work ok, vas-y",
         },
         message_group_id="room1",
         message_platform="internal",
     )
 
-    assert Dispatcher._has_standalone_objective(task) is True
-    prompt = Dispatcher._make_objective_prompt(task)
+    assert Dispatcher._has_standalone_objective(work) is True
+    prompt = Dispatcher._make_objective_prompt(work)
     assert "Calculer 12 + 5" in prompt
-    assert "@task ok, vas-y" not in prompt
+    assert "@work ok, vas-y" not in prompt
 
 
 def test_conversation_context_keeps_current_message_and_ten_previous():
     messages = [_message(f"m{i}", f"Message {i:02d}") for i in range(12)]
-    task = _task(
+    work = _work(
         objective="OK",
         data={"id": "current", "text": "OK", "sender.display_name": "Alice"},
         messages=messages,
@@ -250,7 +250,7 @@ def test_conversation_context_keeps_current_message_and_ten_previous():
         message_platform="talk",
     )
 
-    prompt = Dispatcher()._make_conversation_context(task)
+    prompt = Dispatcher()._make_conversation_context(work)
 
     assert "<history>" in prompt
     assert "<current_message>" in prompt
@@ -263,7 +263,7 @@ def test_conversation_context_keeps_current_message_and_ten_previous():
 
 
 def test_conversation_context_omits_history_code_blocks():
-    task = _task(
+    work = _work(
         data={"id": "current", "text": "OK", "sender.display_name": "Alice"},
         messages=[
             _message(
@@ -275,7 +275,7 @@ def test_conversation_context_omits_history_code_blocks():
         message_platform="talk",
     )
 
-    prompt = Dispatcher()._make_conversation_context(task)
+    prompt = Dispatcher()._make_conversation_context(work)
 
     assert "[code block omitted]" in prompt
     assert "very long code" not in prompt
@@ -283,7 +283,7 @@ def test_conversation_context_omits_history_code_blocks():
 
 
 def test_conversation_context_openai_uses_last_message_as_current():
-    task = _task(
+    work = _work(
         objective="OK",
         messages=[
             _message("m1", "Do you want me to create the report?"),
@@ -292,7 +292,7 @@ def test_conversation_context_openai_uses_last_message_as_current():
         message_platform="openai",
     )
 
-    prompt = Dispatcher()._make_conversation_context(task)
+    prompt = Dispatcher()._make_conversation_context(work)
 
     assert "- Alice: Do you want me to create the report?" in prompt
     assert "<current_message>\nAlice: OK" in prompt
@@ -300,7 +300,7 @@ def test_conversation_context_openai_uses_last_message_as_current():
 
 def test_conversation_context_renders_timestamp_and_sender_metadata() -> None:
     timestamp = 1_700_000_000
-    task = _task(
+    work = _work(
         objective="Current",
         data={
             "id": "current",
@@ -310,14 +310,14 @@ def test_conversation_context_renders_timestamp_and_sender_metadata() -> None:
             "sender_is_ai": False,
         },
         messages=[
-            TaskMessage(
+            WorkMessage(
                 external_message_id="previous",
                 text="Earlier message",
                 timestamp=timestamp,
                 sender_external_id="nicolas",
                 sender_display_name="Nicolas",
             ),
-            TaskMessage(
+            WorkMessage(
                 external_message_id="current",
                 text="Current",
                 timestamp=timestamp,
@@ -329,7 +329,7 @@ def test_conversation_context_renders_timestamp_and_sender_metadata() -> None:
         message_platform="talk",
     )
 
-    prompt = Dispatcher()._make_conversation_context(task)
+    prompt = Dispatcher()._make_conversation_context(work)
 
     assert "| Nicolas | human] Earlier message" in prompt
     assert "<current_message>\n[" in prompt
@@ -338,11 +338,11 @@ def test_conversation_context_renders_timestamp_and_sender_metadata() -> None:
 
 
 @pytest.mark.asyncio
-async def test_subtask_routes_exec_without_llm():
-    # A non-conversational subtask with parent_id skips inference and goes directly to EXEC,
+async def test_child_work_routes_exec_without_llm():
+    # A non-conversational child_work with parent_id skips inference and goes directly to EXEC,
     # without LLM or database calls. The planner already decided child routing.
-    task = _task(parent_id=uuid4())
-    result = await Dispatcher().run(task)
+    work = _work(parent_id=uuid4())
+    result = await Dispatcher().run(work)
     assert result.success is True
     assert result.decision.route == "EXEC"
     assert result.decision.effort == "standard"
@@ -352,14 +352,14 @@ async def test_subtask_routes_exec_without_llm():
 
 
 @pytest.mark.asyncio
-async def test_ai_origin_task_cannot_route_end(
+async def test_ai_origin_work_cannot_route_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[str, ...] | None] = []
 
     async def fake_infer(
         self,
-        task,
+        work,
         start_time,
         system_prompt,
         human_prompt,
@@ -382,13 +382,13 @@ async def test_ai_origin_task_cannot_route_end(
 
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", fake_infer)
 
-    task = _task(
+    work = _work(
         data={"sender_is_ai": True, "text": "ok"},
         message_group_id="room1",
         message_platform="talk",
     )
 
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
 
     assert calls == [("EXEC", "PLAN")]
     assert result.decision.route == "EXEC"
@@ -396,10 +396,10 @@ async def test_ai_origin_task_cannot_route_end(
 
 
 @pytest.mark.asyncio
-async def test_subtask_routes_exec_with_planner_high_effort():
-    task = _task(parent_id=uuid4(), effort="high", data={"language": "fr"})
+async def test_child_work_routes_exec_with_planner_high_effort():
+    work = _work(parent_id=uuid4(), effort="high", data={"language": "fr"})
 
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
 
     assert result.success is True
     assert result.decision.route == "EXEC"
@@ -415,7 +415,7 @@ async def test_lab_input_evaluation_rebuilds_current_dispatcher_prompts(
 
     async def fake_infer(
         self,
-        task,
+        work,
         start_time,
         system_prompt,
         human_prompt,
@@ -424,15 +424,15 @@ async def test_lab_input_evaluation_rebuilds_current_dispatcher_prompts(
         force_route=None,
         force_effort=None,
         llm_override=None,
-        record_task_trace=True,
+        record_work_trace=True,
     ):
         captured.update(
-            task=task,
+            work=work,
             system_prompt=system_prompt,
             human_prompt=human_prompt,
             clamp_to=clamp_to,
             llm_override=llm_override,
-            record_task_trace=record_task_trace,
+            record_work_trace=record_work_trace,
         )
         return DispatchResult(
             decision=DispatchDecision(
@@ -477,7 +477,7 @@ async def test_lab_input_evaluation_rebuilds_current_dispatcher_prompts(
     assert "## AVAILABLE ROUTES" in str(captured["system_prompt"])
     assert captured["clamp_to"] == ("EXEC", "PLAN")
     assert captured["llm_override"] is llm
-    assert captured["record_task_trace"] is False
+    assert captured["record_work_trace"] is False
 
 
 def test_dispatch_decision_language_falls_back_to_english():
@@ -526,7 +526,7 @@ async def test_dispatcher_uses_agent_specific_model(
     resolve_override = AsyncMock(return_value=personal_model)
     inference = SimpleNamespace(
         output=ActiveDispatchDecision(
-            reasoning="Direct task",
+            reasoning="Direct work",
             route="EXEC",
             effort="standard",
             language="en",
@@ -540,21 +540,21 @@ async def test_dispatcher_uses_agent_specific_model(
         resolve_override,
     )
     monkeypatch.setattr(dispatcher_mod, "run_structured", run_structured)
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         id=uuid4(),
         agent_id=7,
         agent=SimpleNamespace(),
     )
 
     result = await Dispatcher()._infer_dispatch(
-        task,
+        work,
         0.0,
         "system",
         "objective",
     )
 
     assert result.success is True
-    resolve_override.assert_awaited_once_with(task.agent, model_usages.DISPATCHER)
+    resolve_override.assert_awaited_once_with(work.agent, model_usages.DISPATCHER)
     assert run_structured.await_args.kwargs["llm"] is personal_model
     assert run_structured.await_args.kwargs["max_tokens"] == 256
 
@@ -584,7 +584,7 @@ async def test_conversation_dispatcher_uses_prompted_json_without_output_tool(
     )
     monkeypatch.setattr(dispatcher_mod, "run_prompted", prompted)
     monkeypatch.setattr(dispatcher_mod, "run_structured", structured)
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         id=round_id,
         agent_id=7,
         agent=SimpleNamespace(),
@@ -592,11 +592,11 @@ async def test_conversation_dispatcher_uses_prompted_json_without_output_tool(
     )
 
     result = await Dispatcher()._infer_dispatch(
-        task,
+        work,
         0.0,
         "system",
         "As-tu une âme ?",
-        record_task_trace=False,
+        record_work_trace=False,
         agent_run_id=run_id,
         conversation_round_id=round_id,
     )
@@ -604,10 +604,10 @@ async def test_conversation_dispatcher_uses_prompted_json_without_output_tool(
     assert result.success is True
     assert result.decision.route == "EXEC"
     structured.assert_not_awaited()
-    assert prompted.await_args.kwargs["output_type"] is TaskDispatchDecision
+    assert prompted.await_args.kwargs["output_type"] is WorkDispatchDecision
     assert prompted.await_args.kwargs["output_retries"] == 0
     assert prompted.await_args.kwargs["max_tokens"] == 256
-    assert prompted.await_args.kwargs["task_id"] is None
+    assert prompted.await_args.kwargs["work_id"] is None
     assert prompted.await_args.kwargs["agent_run_id"] == run_id
     assert prompted.await_args.kwargs["conversation_round_id"] == round_id
 
@@ -626,7 +626,7 @@ async def test_human_conversation_dispatcher_provider_failure_falls_back_to_exec
         "run_prompted",
         AsyncMock(side_effect=RuntimeError("provider overloaded")),
     )
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         id=uuid4(),
         agent_id=7,
         agent=SimpleNamespace(),
@@ -634,11 +634,11 @@ async def test_human_conversation_dispatcher_provider_failure_falls_back_to_exec
     )
 
     result = await Dispatcher()._infer_dispatch(
-        task,
+        work,
         0.0,
         "system",
         "stop",
-        record_task_trace=False,
+        record_work_trace=False,
         conversation_round_id=uuid4(),
     )
 
@@ -693,7 +693,7 @@ async def test_ai_conversation_dispatcher_provider_failure_falls_back_to_end(
         "run_prompted",
         AsyncMock(side_effect=RuntimeError("malformed structured output")),
     )
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         id=uuid4(),
         agent_id=7,
         agent=SimpleNamespace(),
@@ -701,11 +701,11 @@ async def test_ai_conversation_dispatcher_provider_failure_falls_back_to_end(
     )
 
     result = await Dispatcher()._infer_dispatch(
-        task,
+        work,
         0.0,
         "system",
         "merci",
-        record_task_trace=False,
+        record_work_trace=False,
         allow_end=True,
         conversation_round_id=uuid4(),
     )
@@ -753,7 +753,7 @@ async def test_dispatcher_prompt_lists_only_available_routes():
         dispatcher_mod._DISPATCHER_SYSTEM_PROMPT
     )
 
-    prompt = await Dispatcher()._routing_gate({"EXEC"}, _task())
+    prompt = await Dispatcher()._routing_gate({"EXEC"}, _work())
 
     assert "${languages}" in dispatcher_mod._DISPATCHER_SYSTEM_PROMPT
     assert "- **EXEC**" in prompt
@@ -773,7 +773,7 @@ def test_dispatcher_effort_contract_keeps_bounded_destructive_work_standard() ->
 
 @pytest.mark.asyncio
 async def test_dispatcher_plan_gate_reserves_planning_for_independent_work_units():
-    prompt = await Dispatcher()._routing_gate({"EXEC", "PLAN"}, _task())
+    prompt = await Dispatcher()._routing_gate({"EXEC", "PLAN"}, _work())
 
     assert "one coherent but demanding work unit" in prompt
     assert "at least two independently executable, meaningful work units" in prompt
@@ -784,15 +784,15 @@ async def test_dispatcher_plan_gate_reserves_planning_for_independent_work_units
 async def test_hermes_route_gate_exposes_execution_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task = _task()
+    work = _work()
     monkeypatch.setattr(
-        task,
+        work,
         "agent",
         SimpleNamespace(agent_driver="hermes"),
         raising=False,
     )
 
-    prompt = await Dispatcher()._routing_gate({"EXEC"}, task)
+    prompt = await Dispatcher()._routing_gate({"EXEC"}, work)
 
     assert "or high for one coherent" in prompt
 
@@ -804,7 +804,7 @@ async def test_dispatcher_service_persists_detected_language(monkeypatch: pytest
         "core.user.user_service.get_current_user",
         AsyncMock(return_value=SimpleNamespace(language=user_language) if user_language else None),
     )
-    task = _task(
+    work = _work(
         data={"room_id": "room1"},
         message_group_id="room1",
         message_platform="talk",
@@ -831,13 +831,13 @@ async def test_dispatcher_service_persists_detected_language(monkeypatch: pytest
     )
 
     update = AsyncMock()
-    monkeypatch.setattr(task_service, "update", update)
+    monkeypatch.setattr(work_service, "update", update)
 
-    await dispatcher_service.run(task)
+    await dispatcher_service.run(work)
 
-    assert task.data is not None
-    assert task.data["room_id"] == "room1"
-    assert task.data["language"] == expected
+    assert work.data is not None
+    assert work.data["room_id"] == "room1"
+    assert work.data["language"] == expected
     assert result.decision.language == expected
     assert update.await_count >= 1
 
@@ -846,47 +846,47 @@ async def test_dispatcher_service_persists_detected_language(monkeypatch: pytest
 async def test_dispatcher_routes_high_exec_directly_without_preparation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task = _task(effort="high")
-    save = AsyncMock(return_value=task)
-    monkeypatch.setattr(task_service, "save", save)
+    work = _work(effort="high")
+    save = AsyncMock(return_value=work)
+    monkeypatch.setattr(work_service, "save", save)
 
-    await dispatcher_service._update_task_status(task, TaskStatus.DISPATCH)
+    await dispatcher_service._update_work_status(work, WorkStatus.DISPATCH)
 
-    assert task.status == TaskStatus.DISPATCH
-    save.assert_awaited_once_with(task)
+    assert work.status == WorkStatus.DISPATCH
+    save.assert_awaited_once_with(work)
 
 
 @pytest.mark.asyncio
 async def test_missing_dispatcher_llm_skips_inference_and_executes_directly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task = _task(effort="standard", data={"language": "fr"})
-    save = AsyncMock(return_value=task)
+    work = _work(effort="standard", data={"language": "fr"})
+    save = AsyncMock(return_value=work)
     monkeypatch.setattr(
         dispatcher_mod,
         "has_agent_profile_model",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(task_service, "save", save)
+    monkeypatch.setattr(work_service, "save", save)
 
-    result = await dispatcher_service.run(task)
+    result = await dispatcher_service.run(work)
 
     assert result.decision.route == "EXEC"
     assert result.decision.effort == "standard"
     assert result.decision.language == "fr"
     assert result.prompt == ""
-    assert task.get_dispatch_result() is not None
-    assert task.status == TaskStatus.DISPATCH
+    assert work.get_dispatch_result() is not None
+    assert work.status == WorkStatus.DISPATCH
     assert save.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_root_task_with_single_route_still_infers_executor_tier(monkeypatch: pytest.MonkeyPatch):
+async def test_root_work_with_single_route_still_infers_executor_tier(monkeypatch: pytest.MonkeyPatch):
     calls: list[tuple[str, ...] | None] = []
 
     async def fake_infer(
         self,
-        task,
+        work,
         start_time,
         system_prompt,
         human_prompt,
@@ -909,7 +909,7 @@ async def test_root_task_with_single_route_still_infers_executor_tier(monkeypatc
 
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", fake_infer)
 
-    result = await Dispatcher().run(_task(objective="Background objective"))
+    result = await Dispatcher().run(_work(objective="Background objective"))
 
     assert calls == [("EXEC", "PLAN")]
     assert result.decision.route == "EXEC"
@@ -938,7 +938,7 @@ async def test_hermes_agent_disables_plan_route(monkeypatch: pytest.MonkeyPatch)
 
     async def fake_infer(
         self,
-        task,
+        work,
         start_time,
         system_prompt,
         human_prompt,
@@ -961,10 +961,10 @@ async def test_hermes_agent_disables_plan_route(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", fake_infer)
 
-    task = _task(objective="Background objective")
-    monkeypatch.setattr(task, "agent", SimpleNamespace(agent_driver="hermes"), raising=False)
+    work = _work(objective="Background objective")
+    monkeypatch.setattr(work, "agent", SimpleNamespace(agent_driver="hermes"), raising=False)
 
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
     assert result.success is True
     assert result.decision.route == "EXEC"
     assert calls == [("EXEC",)]
@@ -976,10 +976,10 @@ async def test_hermes_forced_plan_fails_explicitly(
 ) -> None:
     from types import SimpleNamespace
 
-    task = _task(objective="Background objective", forced_route="PLAN")
-    monkeypatch.setattr(task, "agent", SimpleNamespace(agent_driver="hermes"), raising=False)
+    work = _work(objective="Background objective", forced_route="PLAN")
+    monkeypatch.setattr(work, "agent", SimpleNamespace(agent_driver="hermes"), raising=False)
 
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
 
     assert result.success is False
     assert result.decision.route == "EXEC"
@@ -1006,14 +1006,14 @@ async def test_soft_plan_directive_respects_driver_route_capabilities(
         )
     )
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", infer)
-    task = _task(objective="@plan Build the artifact")
-    monkeypatch.setattr(task, "agent", SimpleNamespace(agent_driver="hermes"), raising=False)
+    work = _work(objective="@plan Build the artifact")
+    monkeypatch.setattr(work, "agent", SimpleNamespace(agent_driver="hermes"), raising=False)
 
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
 
     assert result.success is True
     assert result.decision.route == "EXEC"
-    assert task.forced_route is None
+    assert work.forced_route is None
     assert result.allowed_routes == ["EXEC"]
     assert any("unsupported" in note for note in result.policy_notes)
     assert infer.await_args.kwargs["clamp_to"] == ("EXEC",)
@@ -1024,12 +1024,12 @@ async def test_soft_plan_directive_respects_driver_route_capabilities(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("effort", ["standard", "high"])
-async def test_fully_forced_task_skips_llm(db, monkeypatch: pytest.MonkeyPatch, effort: str) -> None:
+async def test_fully_forced_work_skips_llm(db, monkeypatch: pytest.MonkeyPatch, effort: str) -> None:
     from sqlalchemy import select
 
     from app.agent import Agent, Title
-    from app.task import scheduler
-    from app.task.models import TaskAttempt, TaskAttemptStatus
+    from app.work import scheduler
+    from app.work.models import WorkAttempt, WorkAttemptStatus
 
     title = Title(label="Synthetic executor", gender="X")
     db.add(title)
@@ -1040,43 +1040,43 @@ async def test_fully_forced_task_skips_llm(db, monkeypatch: pytest.MonkeyPatch, 
     )
     db.add(agent)
     await db.flush()
-    task = _task(agent_id=agent.id, forced_route="EXEC", forced_effort=effort)
-    db.add(task)
+    work = _work(agent_id=agent.id, forced_route="EXEC", forced_effort=effort)
+    db.add(work)
     await db.commit()
     resolve_models = AsyncMock(side_effect=AssertionError("Deterministic dispatch resolved a model"))
     infer = AsyncMock(side_effect=AssertionError("Deterministic dispatch called the model"))
     monkeypatch.setattr(dispatcher_mod, "resolve_agent_decision_models", resolve_models)
     monkeypatch.setattr(dispatcher_mod, "run_structured", infer)
-    monkeypatch.setattr(task_service.websocket, "emit", AsyncMock())
+    monkeypatch.setattr(work_service.websocket, "emit", AsyncMock())
 
     assert await scheduler.run_once()
-    await db.refresh(task)
+    await db.refresh(work)
 
     resolve_models.assert_not_awaited()
     infer.assert_not_awaited()
-    assert task.status == TaskStatus.DISPATCH and task.effort == effort
-    assert task.cost == 0.0 and task.lease_token is None
-    assert task.data == {"language": "en", "organization": "direct"}
-    result = task.get_dispatch_result()
+    assert work.status == WorkStatus.DISPATCH and work.effort == effort
+    assert work.cost == 0.0 and work.lease_token is None
+    assert work.data == {"language": "en", "organization": "direct"}
+    result = work.get_dispatch_result()
     assert result is not None
     _assert_deterministic_dispatch_result(result, route="EXEC", effort=effort)
-    dispatch = await db.scalar(select(TaskAttempt).where(TaskAttempt.task_id == task.id))
+    dispatch = await db.scalar(select(WorkAttempt).where(WorkAttempt.work_id == work.id))
     assert dispatch is not None
     assert (dispatch.attempt_number, dispatch.phase) == (1, "CREATE")
-    assert dispatch.status == TaskAttemptStatus.SUCCESS.value and dispatch.finished_at is not None
+    assert dispatch.status == WorkAttemptStatus.SUCCESS.value and dispatch.finished_at is not None
     assert dispatch.cost == 0.0
     await db.commit()
 
-    claim = await scheduler._claim_specific(task.id, priority=-1)
-    assert claim is not None and claim[1] == TaskStatus.DISPATCH
+    claim = await scheduler._claim_specific(work.id, priority=-1)
+    assert claim is not None and claim[1] == WorkStatus.DISPATCH
     executor_lease = claim[-1]
     assert executor_lease != dispatch.lease_token
-    await db.refresh(task)
-    assert task.attempt_count == 2 and task.lease_token == executor_lease
-    executor = await db.scalar(select(TaskAttempt).where(TaskAttempt.lease_token == executor_lease))
-    assert executor is not None and executor.task_id == task.id
+    await db.refresh(work)
+    assert work.attempt_count == 2 and work.lease_token == executor_lease
+    executor = await db.scalar(select(WorkAttempt).where(WorkAttempt.lease_token == executor_lease))
+    assert executor is not None and executor.work_id == work.id
     assert (executor.attempt_number, executor.phase) == (2, "DISPATCH")
-    assert executor.status == TaskAttemptStatus.CLAIMED.value
+    assert executor.status == WorkAttemptStatus.CLAIMED.value
 
 
 @pytest.mark.asyncio
@@ -1084,25 +1084,25 @@ async def test_fully_forced_task_skips_llm(db, monkeypatch: pytest.MonkeyPatch, 
 async def test_forced_plan_forces_high_effort_without_llm(
     monkeypatch: pytest.MonkeyPatch, forced_effort: str | None,
 ) -> None:
-    task = _task(forced_route="PLAN", forced_effort=forced_effort)
+    work = _work(forced_route="PLAN", forced_effort=forced_effort)
     resolve_models = AsyncMock(side_effect=AssertionError("Deterministic dispatch resolved a model"))
     check_profile = AsyncMock(side_effect=AssertionError("Deterministic dispatch queried a profile"))
     infer = AsyncMock(side_effect=AssertionError("Deterministic dispatch called the model"))
     monkeypatch.setattr(dispatcher_mod, "resolve_agent_decision_models", resolve_models)
     monkeypatch.setattr(dispatcher_mod, "has_agent_profile_model", check_profile)
     monkeypatch.setattr(dispatcher_mod, "run_structured", infer)
-    monkeypatch.setattr(task_service, "save", AsyncMock())
+    monkeypatch.setattr(work_service, "save", AsyncMock())
 
-    result = await dispatcher_service.run(task)
+    result = await dispatcher_service.run(work)
 
     resolve_models.assert_not_awaited()
     check_profile.assert_not_awaited()
     infer.assert_not_awaited()
-    assert task.status == TaskStatus.PLAN
-    assert task.effort == "high" and task.cost == 0.0
-    assert task.forced_effort == forced_effort
-    assert task.data == {"language": "en", "organization": "direct"}
-    assert task.get_dispatch_result() == result
+    assert work.status == WorkStatus.PLAN
+    assert work.effort == "high" and work.cost == 0.0
+    assert work.forced_effort == forced_effort
+    assert work.data == {"language": "en", "organization": "direct"}
+    assert work.get_dispatch_result() == result
     _assert_deterministic_dispatch_result(result, route="PLAN", effort="high")
 
 
@@ -1145,7 +1145,7 @@ async def test_forced_route_exec_still_infers_effort(monkeypatch: pytest.MonkeyP
 
     async def fake_infer(
         self,
-        task,
+        work,
         start_time,
         system_prompt,
         human_prompt,
@@ -1166,7 +1166,7 @@ async def test_forced_route_exec_still_infers_effort(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", fake_infer)
 
-    result = await Dispatcher().run(_task(forced_route="EXEC"))
+    result = await Dispatcher().run(_work(forced_route="EXEC"))
 
     assert captured["clamp_to"] == ("EXEC",)
     assert captured["force_route"] == "EXEC"
@@ -1183,7 +1183,7 @@ async def test_forced_effort_infers_only_when_multiple_choices_remain(monkeypatc
         prompt="route", decision=DispatchDecision(route="EXEC", effort=effort),
     ))
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", inference)
-    result = await Dispatcher().run(_task(forced_effort=effort))
+    result = await Dispatcher().run(_work(forced_effort=effort))
     assert result.success is True
     assert result.decision.effort == effort
     assert inference.await_count == int(should_infer)
@@ -1194,7 +1194,7 @@ async def test_forced_effort_infers_only_when_multiple_choices_remain(monkeypatc
 async def test_contradictory_or_unknown_constraints_fail_without_inference(monkeypatch, route, effort):
     inference = AsyncMock()
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", inference)
-    result = await Dispatcher().run(_task(forced_route=route, forced_effort=effort))
+    result = await Dispatcher().run(_work(forced_route=route, forced_effort=effort))
     assert result.success is False
     inference.assert_not_awaited()
 
@@ -1215,14 +1215,14 @@ async def test_conversation_burst_guard_can_still_route_end() -> None:
         _ai_message(f"m{i}", time=now)
         for i in range(dispatcher_mod.AI_BURST_MAX + 1)
     ]
-    task = _task(
+    work = _work(
         data={"sender_is_ai": True},
         messages=messages,
         message_group_id="room1",
         message_platform="talk",
     )
 
-    result = await Dispatcher().run_conversation(task)
+    result = await Dispatcher().run_conversation(work)
 
     assert result.decision.route == "END"
     assert result.allowed_routes == ["END"]
@@ -1230,10 +1230,10 @@ async def test_conversation_burst_guard_can_still_route_end() -> None:
 
 def test_conversation_ai_exchange_depth_counts_current_thread() -> None:
     assert Dispatcher._ai_exchange_depth(
-        _task(messages=[_ai_message(f"a{i}") for i in range(3)])
+        _work(messages=[_ai_message(f"a{i}") for i in range(3)])
     ) == 3
     assert Dispatcher._ai_exchange_depth(
-        _task(
+        _work(
             messages=[
                 _ai_message("a0"),
                 _message("h", "hello", sender_id="nicolas"),
@@ -1245,18 +1245,18 @@ def test_conversation_ai_exchange_depth_counts_current_thread() -> None:
 
 
 @pytest.mark.asyncio
-async def test_conversation_depth_cap_routes_end_without_task_execution() -> None:
+async def test_conversation_depth_cap_routes_end_without_work_execution() -> None:
     messages = [
         _ai_message(f"a{i}") for i in range(dispatcher_mod.AI_EXCHANGE_MAX_DEPTH)
     ]
-    task = _task(
+    work = _work(
         data={"sender_is_ai": True},
         messages=messages,
         message_group_id="room1",
         message_platform="talk",
     )
 
-    result = await Dispatcher().run_conversation(task)
+    result = await Dispatcher().run_conversation(work)
 
     assert result.decision.route == "END"
 
@@ -1271,7 +1271,7 @@ async def test_conversation_profile_only_allows_direct_standard_exec_or_end(
 
     async def fake_infer(
         self,
-        task,
+        work,
         start_time,
         system_prompt,
         human_prompt,
@@ -1337,7 +1337,7 @@ async def test_conversation_profile_only_allows_direct_standard_exec_or_end(
     assert captured["clamp_to"] == ("EXEC", "END")
     assert captured["force_effort"] == "standard"
     assert captured["allow_end"] is True
-    assert captured["record_task_trace"] is False
+    assert captured["record_work_trace"] is False
     assert captured["agent_run_id"] == run_id
     assert captured["conversation_round_id"] == round_id
     assert "cannot plan or decompose" in str(captured["system_prompt"])
@@ -1346,7 +1346,7 @@ async def test_conversation_profile_only_allows_direct_standard_exec_or_end(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("objective", ["Bonjour", "Crée un fichier HTML détaillé.", "Où en est la tâche ?"])
+@pytest.mark.parametrize("objective", ["Bonjour", "Crée un fichier HTML détaillé.", "Où en est le travail ?"])
 async def test_human_conversation_executes_without_dispatch_inference(
     monkeypatch: pytest.MonkeyPatch,
     objective: str,
@@ -1404,7 +1404,7 @@ async def test_conversation_profile_keeps_current_attachment_in_dispatch_prompt(
 
     async def fake_infer(
         _self: Dispatcher,
-        _task: object,
+        _work: object,
         _start_time: float,
         _system_prompt: str,
         human_prompt: str,
@@ -1541,53 +1541,53 @@ async def test_conversation_profile_executes_directly_without_dispatcher_model(
 
 
 def test_message_tags_applied_from_current_message():
-    task = _task(
+    work = _work(
         data={"text": "@exec @standard Summarize the room"},
         message_group_id="room1",
         message_platform="talk",
     )
-    applied = Dispatcher()._apply_message_tags(task)
+    applied = Dispatcher()._apply_message_tags(work)
     assert set(applied) == {"@exec", "@standard"}
-    assert task.forced_route == "EXEC"
-    assert task.forced_effort == "standard"
+    assert work.forced_route == "EXEC"
+    assert work.forced_effort == "standard"
 
 
 def test_message_tags_ignored_for_ai_sender():
-    task = _task(data={"text": "@approve @exec go ahead", "sender_is_ai": True})
-    assert Dispatcher()._apply_message_tags(task) == []
-    assert task.forced_route is None
-    assert not task.auto_approve
+    work = _work(data={"text": "@approve @exec go ahead", "sender_is_ai": True})
+    assert Dispatcher()._apply_message_tags(work) == []
+    assert work.forced_route is None
+    assert not work.auto_approve
 
 
 def test_message_tags_contradictory_and_email_safe():
     # Ignore contradictory tags; email@exec.com is not a tag.
-    task = _task(data={"text": "@exec @plan @high @standard go ahead"})
-    assert Dispatcher()._apply_message_tags(task) == []
-    assert task.forced_route is None
-    assert task.forced_effort is None
+    work = _work(data={"text": "@exec @plan @high @standard go ahead"})
+    assert Dispatcher()._apply_message_tags(work) == []
+    assert work.forced_route is None
+    assert work.forced_effort is None
 
-    task2 = _task(data={"text": "write to contact@plan.com please"})
+    task2 = _work(data={"text": "write to contact@plan.com please"})
     assert Dispatcher()._apply_message_tags(task2) == []
     assert task2.forced_route is None
 
 
 def test_message_tags_do_not_override_creation_forcing():
-    task = _task(forced_route="PLAN", data={"text": "@exec @high quickly"})
-    applied = Dispatcher()._apply_message_tags(task)
+    work = _work(forced_route="PLAN", data={"text": "@exec @high quickly"})
+    applied = Dispatcher()._apply_message_tags(work)
     assert applied == ["@high"]
-    assert task.forced_route == "PLAN"
-    assert task.forced_effort == "high"
+    assert work.forced_route == "PLAN"
+    assert work.forced_effort == "high"
 
 
 @pytest.mark.asyncio
 async def test_tags_fully_forcing_skip_llm():
     # @exec plus @standard leaves nothing to decide, so no LLM call occurs.
-    task = _task(
+    work = _work(
         data={"text": "@exec @standard answer simply"},
         message_group_id="room1",
         message_platform="talk",
     )
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
     assert result.success is True
     assert result.decision.route == "EXEC"
     assert result.decision.effort == "standard"
@@ -1597,12 +1597,12 @@ async def test_tags_fully_forcing_skip_llm():
 @pytest.mark.asyncio
 async def test_plan_tag_in_objective_skips_llm():
     # In a background objective, @plan forces deterministic high-effort PLAN routing.
-    task = _task(objective="@plan Completely redesign the public website")
-    result = await Dispatcher().run(task)
+    work = _work(objective="@plan Completely redesign the public website")
+    result = await Dispatcher().run(work)
     assert result.decision.route == "PLAN"
     assert result.decision.effort == "high"
     assert result.cost == 0.0
-    assert task.forced_route == "PLAN"
+    assert work.forced_route == "PLAN"
 
 
 @pytest.mark.asyncio
@@ -1614,7 +1614,7 @@ async def test_approve_tag_cannot_grant_authority_and_still_infers(
 
     async def fake_infer(
         self,
-        task,
+        work,
         start_time,
         system_prompt,
         human_prompt,
@@ -1633,14 +1633,14 @@ async def test_approve_tag_cannot_grant_authority_and_still_infers(
 
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", fake_infer)
 
-    task = _task(
+    work = _work(
         data={"text": "@approve deploy the new version"},
         auto_approve=False,
         message_group_id="room1",
         message_platform="talk",
     )
-    result = await Dispatcher().run(task)
+    result = await Dispatcher().run(work)
 
     assert called["infer"] is True
-    assert task.auto_approve is False
+    assert work.auto_approve is False
     assert result.decision.route == "EXEC"

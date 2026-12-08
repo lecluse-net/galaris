@@ -48,9 +48,9 @@ fichiers de configuration, le placement du jeton utilisateur et les commandes de
 vérification. Ils utilisent les mêmes URL communes et des modèles tels que
 `profil1/text/high`. Codex utilise Responses ; Claude Code utilise Messages.
 
-Avec un jeton utilisateur, les références à des tâches ou modèles dans les
+Avec un jeton utilisateur, les références à des travaux ou modèles dans les
 messages et résultats d'outils restent du contenu : elles ne changent pas le
-modèle sélectionné et ne rattachent pas automatiquement l'appel à une tâche Galaris.
+modèle sélectionné et ne rattachent pas automatiquement l'appel à un travail Galaris.
 
 ## Texte
 

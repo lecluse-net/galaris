@@ -13,7 +13,7 @@ from app.lab.models import LabEvaluationDataset, LabEvaluationRun, LabEvaluation
 from app.llm.profile_models import LlmProfile
 from app.llm.provider_models import LLM, LLMProvider
 from app.messenger import Message, Room
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.services import ServiceModel
 from app.topic.models import Topic
 from core.authorize import Assignment, Privilege, Role
@@ -26,7 +26,7 @@ from core.user.user_service import encrypt_password
 async def test_evidence_routes_keep_scope_authorization_outputs_and_reopening(client):
     password = "synthetic-evidence-password"
     async with get_db_session() as db:
-        codes = ["AGENT_API_ACCESS", "LLM_PROVIDER_ACCESS", "LLM_PROFILE_EDIT", "PARAMS_EDIT", "TASK_ACCESS", "TOPIC_ACCESS", "CONVERSATION_ACCESS",
+        codes = ["AGENT_API_ACCESS", "LLM_PROVIDER_ACCESS", "LLM_PROFILE_EDIT", "PARAMS_EDIT", "WORK_ACCESS", "TOPIC_ACCESS", "CONVERSATION_ACCESS",
                  "DISPATCHER_EVALUATION_ACCESS", "PLANNER_EVALUATION_ACCESS"]
         permissions = list(await db.scalars(select(Privilege).where(Privilege.code.in_(codes))))
         assert len(permissions) == len(codes)
@@ -49,8 +49,8 @@ async def test_evidence_routes_keep_scope_authorization_outputs_and_reopening(cl
         db.add_all([connection, model])
         await db.flush()
         room = Room(connection_id=connection.id, external_id="synthetic-http-evidence", label="Synthetic HTTP room", conversation_type="text")
-        task = Task(agent_id=agents[0].id, topic_id=topic.id, label="Synthetic HTTP task", objective="Synthetic objective", status=TaskStatus.SUCCESS)
-        db.add_all([room, task])
+        work = Work(agent_id=agents[0].id, topic_id=topic.id, label="Synthetic HTTP work", objective="Synthetic objective", status=WorkStatus.SUCCESS)
+        db.add_all([room, work])
         await db.flush()
         round_ = ConversationRound(room_id=room.id, topic_id=topic.id, status="COMPLETED", execution_result={"answer": "Synthetic result"})
         message = Message(connection_id=connection.id, messenger_room_id=room.id, remote_message_id="synthetic-http-evidence",
@@ -69,7 +69,7 @@ async def test_evidence_routes_keep_scope_authorization_outputs_and_reopening(cl
             db.add(LabEvaluationRunCase(run_id=run.id, case_snapshot={"name": "Synthetic case", "input_data": {"q": "Synthetic question"}, "expected_output": {"answer": "Synthetic reference"}},
                                         actual_output={"answer": "Synthetic output"}))
         run_ids, round_id, topic_id = [str(run.id) for run in runs], str(round_.id), str(topic.id)
-        profile_id, model_id, task_id = profile.id, model.id, str(task.id)
+        profile_id, model_id, work_id = profile.id, model.id, str(work.id)
     comparison = f"/api/evaluation/planner/runs/compare?left_run_id={run_ids[1]}&right_run_id={run_ids[2]}&limit=500"
     paths = ["/api/agent/openai/models", "/api/llm-providers/catalog", f"/api/evaluation/dispatcher/runs/{run_ids[0]}",
              f"/api/evaluation/planner/runs/{run_ids[1]}", comparison, "/api/conversations/messages?page_size=500",
@@ -97,10 +97,10 @@ async def test_evidence_routes_keep_scope_authorization_outputs_and_reopening(cl
     assert results[4]["comparable"] and results[4]["items"][0]["left_output"] == {"answer": "Synthetic output"}
     assert results[5]["items"][0]["payload"]["sender"]["id"] == "synthetic-human"
     assert results[6]["execution_result"] == {"answer": "Synthetic result"}
-    assert results[7]["tasks"][0]["id"] == task_id
+    assert results[7]["work_items"][0]["id"] == work_id
     assert (await client.get(paths[5], headers=headers[1])).json()["items"] == []
     assert (await client.get(paths[6], headers=headers[1])).status_code == 404
-    assert (await client.get(paths[7], headers=headers[1])).json()["tasks"] == []
+    assert (await client.get(paths[7], headers=headers[1])).json()["work_items"] == []
     assert (await client.put(profile_path, headers=headers[2], json={"text_low_llm_id": model_id})).status_code == 403
     response = await client.put(profile_path, headers=headers[0], json={"text_low_llm_id": model_id})
     assert response.status_code == 200 and response.json()["text_low_llm_id"] == model_id, response.text

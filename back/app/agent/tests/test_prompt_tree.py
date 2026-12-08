@@ -19,7 +19,7 @@ def _context() -> ExecutorPromptContext:
         personality="Rigorous",
         job_description="Help the user.",
         language="fr",
-        tool_advertisement="`task_run` is available.",
+        tool_advertisement="`work_run` is available.",
         conversation_action_policy=(
             prompt_default(Params.AI_CONVERSATION_ACTION_POLICY) or ""
         ),
@@ -27,7 +27,7 @@ def _context() -> ExecutorPromptContext:
 
 
 def test_every_executor_prompt_is_a_json_tree_with_the_suffix_last() -> None:
-    for executor in ("task", "conversation", "voice"):
+    for executor in ("work", "conversation", "voice"):
         tree = build_executor_prompt_tree(
             executor,
             _context(),
@@ -172,9 +172,9 @@ def test_short_round_identity_is_direct_and_repeated_before_the_suffix() -> None
     assert children[-1]["source"] == EXECUTOR_SUFFIX_SOURCE
 
 
-def test_task_executor_applies_identity_and_personality_to_authored_work() -> None:
+def test_work_executor_applies_identity_and_personality_to_authored_work() -> None:
     prompt = render_prompt_tree(
-        build_executor_prompt_tree("task", _context(), suffix="")
+        build_executor_prompt_tree("work", _context(), suffix="")
     )
 
     assert "# Your identity" in prompt
@@ -194,20 +194,20 @@ def test_conversation_action_policy_covers_the_four_decision_paths() -> None:
     assert "calculate, or draft directly" in policy
     assert "Governed conversation effect" in policy
     assert "remember, correct, or forget durable memory" in policy
-    assert "must not create a Task solely" in policy
+    assert "must not create a work item solely" in policy
     assert "Assigned Process" in policy
-    assert "priority over creating or amending a Task" in policy
-    assert "Background Task" in policy
+    assert "priority over creating or amending a Work" in policy
+    assert "Background Work" in policy
     assert "contact a third party" in policy
-    task_introduction = policy.split("- **Background Task:**", 1)[0].rstrip().splitlines()[-1]
-    assert "subset of your tools" in task_introduction
-    assert "full set of tools authorized for your Task runtime" in task_introduction
-    assert "without presenting a foreground-only restriction as a Task restriction" in policy
+    work_introduction = policy.split("- **Background Work:**", 1)[0].rstrip().splitlines()[-1]
+    assert "subset of your tools" in work_introduction
+    assert "full set of tools authorized for your work item runtime" in work_introduction
+    assert "without presenting a foreground-only restriction as a work item restriction" in policy
     assert "Any requested action other than speaking" not in policy
-    assert "Never wait for the Task or Process" not in policy
+    assert "Never wait for the work item or Process" not in policy
 
 
-@pytest.mark.parametrize("executor", ["task", "conversation", "voice"])
+@pytest.mark.parametrize("executor", ["work", "conversation", "voice"])
 def test_decoded_transport_preserves_canonical_html_profiles(executor):
     context = _context()
     context["personality"] = '<p>Rigoureuse <u>et précise</u>.</p><pre><code>  a  b\n</code></pre>'

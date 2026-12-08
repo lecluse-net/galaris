@@ -3,9 +3,9 @@ import { defineStore } from 'pinia'
 import {
   evaluationService,
   type LabConfig,
-  type LabTaskReference,
-  type LabTaskSummary,
-  type TaskAnalysis,
+  type LabWorkReference,
+  type LabWorkSummary,
+  type WorkAnalysis,
 } from '../services/evaluationService'
 
 import { labWorkbenchService, type LabDescriptor } from '../services/labWorkbenchService'
@@ -13,15 +13,15 @@ import { labWorkbenchService, type LabDescriptor } from '../services/labWorkbenc
 interface EvaluationState {
   config: LabConfig | null
   descriptors: LabDescriptor[]
-  tasks: LabTaskReference[]
-  candidates: LabTaskSummary[]
-  diagnoses: Record<string, TaskAnalysis[]>
-  selectedTaskId: string | null
+  work_items: LabWorkReference[]
+  candidates: LabWorkSummary[]
+  diagnoses: Record<string, WorkAnalysis[]>
+  selectedWorkId: string | null
   selectedDiagnosisId: string | null
   loading: boolean
   candidatesLoading: boolean
-  diagnosesLoadingTaskId: string | null
-  analyzingTaskId: string | null
+  diagnosesLoadingWorkId: string | null
+  analyzingWorkId: string | null
   error: unknown
 }
 
@@ -29,25 +29,25 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
   state: (): EvaluationState => ({
     config: null,
     descriptors: [],
-    tasks: [],
+    work_items: [],
     candidates: [],
     diagnoses: {},
-    selectedTaskId: null,
+    selectedWorkId: null,
     selectedDiagnosisId: null,
     loading: false,
     candidatesLoading: false,
-    diagnosesLoadingTaskId: null,
-    analyzingTaskId: null,
+    diagnosesLoadingWorkId: null,
+    analyzingWorkId: null,
     error: null,
   }),
   getters: {
-    selectedReference: state => state.tasks.find(item => item.task_id === state.selectedTaskId) ?? null,
+    selectedReference: state => state.work_items.find(item => item.work_id === state.selectedWorkId) ?? null,
     selectedDiagnoses: state => (
-      state.selectedTaskId ? state.diagnoses[state.selectedTaskId] ?? [] : []
+      state.selectedWorkId ? state.diagnoses[state.selectedWorkId] ?? [] : []
     ),
     selectedAnalysis: state => {
-      if (!state.selectedTaskId) return null
-      const diagnoses = state.diagnoses[state.selectedTaskId] ?? []
+      if (!state.selectedWorkId) return null
+      const diagnoses = state.diagnoses[state.selectedWorkId] ?? []
       return diagnoses.find(item => item.id === state.selectedDiagnosisId) ?? diagnoses[0] ?? null
     },
   },
@@ -68,17 +68,17 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
       this.loading = true
       this.error = null
       try {
-        const [, tasks] = await Promise.all([
+        const [, work_items] = await Promise.all([
           this.loadConfig(),
-          evaluationService.tasks(),
+          evaluationService.work_items(),
         ])
         this.$patch(state => {
-          state.tasks = tasks.data
-          if (!state.selectedTaskId || !state.tasks.some(item => item.task_id === state.selectedTaskId)) {
-            state.selectedTaskId = state.tasks[0]?.task_id ?? null
+          state.work_items = work_items.data
+          if (!state.selectedWorkId || !state.work_items.some(item => item.work_id === state.selectedWorkId)) {
+            state.selectedWorkId = state.work_items[0]?.work_id ?? null
           }
         })
-        if (this.selectedTaskId) await this.loadDiagnoses(this.selectedTaskId)
+        if (this.selectedWorkId) await this.loadDiagnoses(this.selectedWorkId)
       } catch (error) {
         this.error = error
         throw error
@@ -94,43 +94,43 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
         this.candidatesLoading = false
       }
     },
-    async addTask(taskId: string): Promise<void> {
-      const reference = (await evaluationService.addTask(taskId)).data
+    async addWork(workId: string): Promise<void> {
+      const reference = (await evaluationService.addWork(workId)).data
       this.$patch(state => {
-        const existing = state.tasks.findIndex(item => item.task_id === taskId)
-        if (existing >= 0) state.tasks.splice(existing, 1, reference)
-        else state.tasks.unshift(reference)
-        state.candidates = state.candidates.filter(item => item.task_id !== taskId)
-        state.selectedTaskId = taskId
+        const existing = state.work_items.findIndex(item => item.work_id === workId)
+        if (existing >= 0) state.work_items.splice(existing, 1, reference)
+        else state.work_items.unshift(reference)
+        state.candidates = state.candidates.filter(item => item.work_id !== workId)
+        state.selectedWorkId = workId
       })
-      await this.loadDiagnoses(taskId)
+      await this.loadDiagnoses(workId)
     },
-    async removeTask(taskId: string): Promise<void> {
-      await evaluationService.removeTask(taskId)
+    async removeWork(workId: string): Promise<void> {
+      await evaluationService.removeWork(workId)
       this.$patch(state => {
-        state.tasks = state.tasks.filter(item => item.task_id !== taskId)
-        if (state.selectedTaskId === taskId) {
-          state.selectedTaskId = state.tasks[0]?.task_id ?? null
-          state.selectedDiagnosisId = state.selectedTaskId
-            ? state.diagnoses[state.selectedTaskId]?.[0]?.id ?? null
+        state.work_items = state.work_items.filter(item => item.work_id !== workId)
+        if (state.selectedWorkId === workId) {
+          state.selectedWorkId = state.work_items[0]?.work_id ?? null
+          state.selectedDiagnosisId = state.selectedWorkId
+            ? state.diagnoses[state.selectedWorkId]?.[0]?.id ?? null
             : null
         }
       })
     },
-    selectTask(taskId: string): void {
-      this.selectedTaskId = taskId
-      this.selectedDiagnosisId = this.diagnoses[taskId]?.[0]?.id ?? null
+    selectWork(workId: string): void {
+      this.selectedWorkId = workId
+      this.selectedDiagnosisId = this.diagnoses[workId]?.[0]?.id ?? null
     },
     selectDiagnosis(diagnosisId: string): void {
       this.selectedDiagnosisId = diagnosisId
     },
-    async loadDiagnoses(taskId: string): Promise<void> {
-      this.diagnosesLoadingTaskId = taskId
+    async loadDiagnoses(workId: string): Promise<void> {
+      this.diagnosesLoadingWorkId = workId
       try {
-        const diagnoses = (await evaluationService.diagnoses(taskId)).data
+        const diagnoses = (await evaluationService.diagnoses(workId)).data
         this.$patch(state => {
-          state.diagnoses[taskId] = diagnoses
-          if (state.selectedTaskId === taskId) {
+          state.diagnoses[workId] = diagnoses
+          if (state.selectedWorkId === workId) {
             const selectionStillExists = diagnoses.some(
               item => item.id === state.selectedDiagnosisId,
             )
@@ -138,20 +138,20 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
           }
         })
       } finally {
-        if (this.diagnosesLoadingTaskId === taskId) this.diagnosesLoadingTaskId = null
+        if (this.diagnosesLoadingWorkId === workId) this.diagnosesLoadingWorkId = null
       }
     },
-    async analyzeTask(
-      taskId: string,
+    async analyzeWork(
+      workId: string,
       language: 'fr' | 'en' | 'zh',
       userContext: string,
-    ): Promise<TaskAnalysis> {
-      this.analyzingTaskId = taskId
+    ): Promise<WorkAnalysis> {
+      this.analyzingWorkId = workId
       try {
-        const diagnosis = (await evaluationService.analyzeTask(taskId, language, userContext)).data
+        const diagnosis = (await evaluationService.analyzeWork(workId, language, userContext)).data
         this.$patch(state => {
-          const history = state.diagnoses[taskId] ?? []
-          state.diagnoses[taskId] = [
+          const history = state.diagnoses[workId] ?? []
+          state.diagnoses[workId] = [
             diagnosis,
             ...history.filter(item => item.id !== diagnosis.id),
           ]
@@ -159,7 +159,7 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
         })
         return diagnosis
       } finally {
-        this.analyzingTaskId = null
+        this.analyzingWorkId = null
       }
     },
   },

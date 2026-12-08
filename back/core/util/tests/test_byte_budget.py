@@ -96,10 +96,10 @@ async def test_cancelled_parent_keeps_child_bytes_reserved_until_child_finishes(
 
     async def parent():
         async with budget.reserve(40, child_bytes=60, owner="parent"):
-            task = asyncio.create_task(child())
+            work = asyncio.create_task(child())
             await entered.wait()
             await asyncio.Event().wait()
-        await task
+        await work
 
     operation = asyncio.create_task(parent())
     await entered.wait()

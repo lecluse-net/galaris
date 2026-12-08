@@ -34,11 +34,11 @@ def message_event_document(*, terminal=True, parallel=False, standalone_start=Tr
     sender = root.find(f"{ns}process[@id='Sender']")
     receiver = root.find(f"{ns}process[@id='Receiver']")
     assert sender is not None and receiver is not None
-    for process, key, task_tag, event_tag, data_tag in (
+    for process, key, work_tag, event_tag, data_tag in (
         (sender, "dispatch", "sendTask", "endEvent" if terminal else "intermediateThrowEvent", "dataInput"),
         (receiver, "awaitDispatch", "receiveTask", "startEvent" if standalone_start else "intermediateCatchEvent", "dataOutput"),
     ):
-        event = process.find(f"{ns}{task_tag}[@id='{key}']")
+        event = process.find(f"{ns}{work_tag}[@id='{key}']")
         assert event is not None
         event.tag = ns + event_tag
         event.attrib.pop("messageRef", None)

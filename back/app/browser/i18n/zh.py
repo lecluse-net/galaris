@@ -18,7 +18,7 @@ default: dict[str, object] = {
         "errors": {
             "invalid_url": "URL 无效。请使用不包含登录凭据的 HTTP(S) URL。",
             "invalid_viewport": "视口宽度必须为 320–3840 CSS 像素，高度必须为 240–2160 CSS 像素。",
-            "session_not_found": "此浏览器会话不可用或已不属于此任务。",
+            "session_not_found": "此浏览器会话不可用或已不属于此工作事项。",
             "capacity_reached": "浏览器已达容量上限。请关闭现有会话或稍后重试。",
             "unavailable": "隔离浏览器服务不可用。",
             "failed": "浏览器操作失败（${code}）。",

@@ -3,7 +3,7 @@
 # Qualifier un travail d'équipe avec de vrais agents
 
 Ce pilote prépare puis observe une mission fictive dans l'application assemblée. Le Chat,
-les droits, le journal entrant, les Tasks, l'ordonnanceur et le harnais interne sont réels.
+les droits, le journal entrant, les WorkItems, l'ordonnanceur et le harnais interne sont réels.
 Les décisions et réponses des agents ne sont pas scriptées. Ce n'est ni un benchmark du Lab
 ni une suite E2E déterministe. Aucun gain de collaboration n'est présumé.
 
@@ -57,10 +57,10 @@ make agent-team-pilot ARGS='run --case amendment --mode directed --config /absol
 ```
 
 `run` autorise des appels réels et leur coût. La mission est envoyée une seule fois depuis le
-véritable compositeur Chat avec la directive `@task`. L'application choisit les appels, les
-délégations, leurs objectifs et la synthèse. L'observateur ne crée aucune sous-tâche et ne
+véritable compositeur Chat avec la directive `@work`. L'application choisit les appels, les
+délégations, leurs objectifs et la synthèse. L'observateur ne crée aucune travail délégué et ne
 fabrique aucune réponse de collègue. Il collecte ensuite les API authentifiées du Chat et
-des Tasks, sans route de fixture exposée dans le backend normal.
+des WorkItems, sans route de fixture exposée dans le backend normal.
 
 Une erreur navigateur après réception du reçu d'envoi ne provoque pas de nouvel envoi :
 le pilote collecte le travail déjà admis avant nettoyage. Le code d'échec initial et les
@@ -89,18 +89,18 @@ piloter les deux collègues sans lui imposer d'ordre d'outils ; `solo` interdit 
 délégation. Le mode n'est pas une simulation : les agents raisonnent et travaillent réellement.
 
 Dans `amendment`, l'observateur envoie une seule consigne humaine après observation d'au moins
-deux collègues distincts en exécution (`EXEC`), non suspendus. Une tâche simplement en file
-ne déclenche pas l'envoi. Le déclencheur, les Tasks et le message accepté sont conservés.
+deux collègues distincts en exécution (`EXEC`), non suspendus. Un travail simplement en file
+ne déclenche pas l'envoi. Le déclencheur, les WorkItems et le message accepté sont conservés.
 Si les contributions ne se chevauchent pas, la consigne n'est pas envoyée : ce cas n'est pas
 une qualification du changement en cours. Le couple `amendment/solo` est donc refusé.
 Les appels HTTP d'envoi ne sont pas rejoués automatiquement après une issue incertaine.
 
-Une consigne acceptée pendant des délégations est conservée dans `task_amendments`, avec
+Une consigne acceptée pendant des délégations est conservée dans `work_amendments`, avec
 `applied_at=null` et un reçu `deferred=true`. Les collègues poursuivent leur contribution ;
 le fan-in applique les consignes dans leur ordre d'acceptation avant de reprendre la synthèse.
-Un plan matérialisé sur la tâche principale reste non amendable. Une pause humaine reste
+Un plan matérialisé sur le travail principale reste non amendable. Une pause humaine reste
 prioritaire, et un checkpoint incompatible bloque la reprise sans perdre la consigne.
-Un message accepté, des tâches `SUCCESS`, ou une source financière mise à jour ne prouvent
+Un message accepté, des travaux `SUCCESS`, ou une source financière mise à jour ne prouvent
 pas que le document final est correct : vérifier la cible, les amendements et les contributions.
 
 ## Lire les preuves
@@ -108,7 +108,7 @@ pas que le document final est correct : vérifier la cible, les amendements et l
 Dans `amendments`, la seconde consigne n'est envoyée qu'après observation de l'admission durable
 de la première, tant que le travail n'est pas terminé. Les deux envois ont des reçus distincts.
 Dans `peer_failure`, seul Finances utilise un endpoint local sans serveur : le harnais rencontre
-sa vraie erreur de connexion. Aucun statut de Task ni aucune contribution n'est forcé.
+sa vraie erreur de connexion. Aucun statut de Work ni aucune contribution n'est forcé.
 Les modes `amendments/solo` et `peer_failure/solo` sont refusés.
 
 Exécuter `comparison` en `directed` et en `solo` avec les mêmes sources, modèle, paramètres et
@@ -159,7 +159,7 @@ Chaque invocation affiche son répertoire privé `artifacts/agent-team/run.…/`
 - `preflight.json` : préparation vérifiée sans mission ;
 - `submission.json` : reçu du message réellement envoyé ;
 - `timeline.jsonl` : changements observés avec horodatage ;
-- `evidence.json` : messages, activités, traces des rounds, Tasks complètes, budgets et documents ;
+- `evidence.json` : messages, activités, traces des rounds, WorkItems complètes, budgets et documents ;
 - `assessment.json` et `report.md` : observations, texte du document final, messages et grille humaine non préremplie ;
 - `browser-*.png` et `browser-*-errors.json` : captures et erreurs du navigateur ;
 - empreintes des sources, `services.log`, `exit-status.txt` et `cleanup.log` : provenance et diagnostics.
@@ -178,7 +178,7 @@ Le rapport distingue absence de délégation, un ou deux collègues observés, t
 de collecte. Un code de sortie zéro signifie que l'exécution/collecte a abouti, pas que le contenu
 est accepté. `SUCCESS` ne satisfait pas automatiquement les critères. La relecture humaine doit
 pointer le document et les événements pertinents ; l'empreinte des preuves permet de fixer ce qui
-a été relu. Les coûts des Tasks peuvent inclure les descendants et ne sont pas additionnés.
+a été relu. Les coûts des WorkItems peuvent inclure les descendants et ne sont pas additionnés.
 
 `editorial_observations` indique si le document cible a été observé et signale ses titres
 identiques consécutifs ; une cible absente ne vaut pas un contrôle réussi. Ce contrôle ne

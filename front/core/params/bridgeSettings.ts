@@ -33,5 +33,5 @@ export const harnessBridgeSettings = contributions
 export const harnessOverviewSettings = contributions
     .filter(item => item.area === 'harness' && item.placement === 'overview')
 
-export const taskExecutionSettings = contributions
-    .filter(item => item.taskExecutionComponent)
+export const workExecutionSettings = contributions
+    .filter(item => item.workExecutionComponent)

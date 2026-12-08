@@ -96,9 +96,9 @@ async def test_caller_cancellation_is_not_retried(monkeypatch):
             released.set()
 
     monkeypatch.setattr(database, "engine", SimpleNamespace(connect=connect))
-    task = asyncio.create_task(database.wait_for_db(timeout=60))
+    work = asyncio.create_task(database.wait_for_db(timeout=60))
     await entered.wait()
-    task.cancel()
+    work.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await work
     assert released.is_set()

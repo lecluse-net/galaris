@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { currentAIResponse, emptyAIResult } from '../task/facade.ts'
+import { currentAIResponse, emptyAIResult } from '../work/facade.ts'
 import { applyConversationRuntimeEvent } from './runtimeState.ts'
 
 function apply(round, event) {

@@ -8,10 +8,10 @@ from .resource_service import resource_read
 
 
 async def read_plan_inventory(
-    agent_id: int, task_id: UUID, uri: str, max_chars: int,
+    agent_id: int, work_id: UUID, uri: str, max_chars: int,
 ) -> tuple[str, int | None]:
     result = await resource_read(
-        ResourceContext(agent_id=agent_id, task_id=task_id, runtime="internal"),
+        ResourceContext(agent_id=agent_id, work_id=work_id, runtime="internal"),
         uri, max_chars=max_chars,
     )
     if (result.media_type != "application/json" or result.encoding != "utf-8"

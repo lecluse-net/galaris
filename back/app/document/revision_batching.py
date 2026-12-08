@@ -46,7 +46,7 @@ async def stage_revision(item: Document, revision: DocumentRevision) -> None:
         attempts=0, locked_at=None, last_error=None, available_at=utcnow() + QUIET_PERIOD,
         payload={"document_id": str(item.id), "revision": item.revision,
             "author_agent_id": revision.author_agent_id, "author_user_id": revision.author_user_id,
-            "task_id": str(revision.task_id) if revision.task_id else None,
+            "work_id": str(revision.work_id) if revision.work_id else None,
             "document_append": revision.document_append})
     await db.execute(insert(DocumentAutomationJob).values(**values).on_conflict_do_update(
         index_elements=[DocumentAutomationJob.idempotency_key], set_=values))
@@ -74,7 +74,7 @@ async def seal_revision(identity: UUID, expected_revision: int) -> bool:
     payload = job.payload
     db.add(revision_for(item, author_agent_id=payload.get("author_agent_id"),
         author_user_id=payload.get("author_user_id"),
-        task_id=UUID(payload["task_id"]) if payload.get("task_id") else None,
+        work_id=UUID(payload["work_id"]) if payload.get("work_id") else None,
         document_append=bool(payload.get("document_append"))))
     await db.flush()
     return True

@@ -64,11 +64,11 @@ async def test_human_can_delete_own_document_but_not_a_shared_document(db, agent
 
     source = None
     if with_source:
-        from .conftest import create_memory_task
+        from .conftest import create_memory_work
 
-        task_id = await create_memory_task(db, owner.id)
+        work_id = await create_memory_work(db, owner.id)
         source = DocumentSourceCreate(
-            source_kind="task", source_ref=f"task:{task_id}",
+            source_kind="work", source_ref=f"work:{work_id}",
         )
     own, _ = await create_document_reference(DocumentItemCreate(
         owner_agent_id=owner.id, title="Personal document", node_kind="document",

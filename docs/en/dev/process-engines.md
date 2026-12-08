@@ -24,7 +24,7 @@ A lost HTTP response does not prove that processing never started.
 
 ## 2. Responsibilities and identities
 
-`app.process` owns definitions, runs, events, start jobs, transitions, Task waits and
+`app.process` owns definitions, runs, events, start jobs, transitions, Work waits and
 retention. The bridge owns external protocol translation, remote authentication,
 business validation and result normalization.
 It must not create a second canonical state or mutate Process tables directly.
@@ -244,7 +244,7 @@ class ExampleProcessEngine:
             raise ProcessEngineError("invalid_files", "Expected one text/plain source file")
         body: dict[str, object] = {
             "operation": "invoice-intake", "input": validated.model_dump(),
-            "files": [item.model_dump(mode="json", exclude={"uri", "runtime", "task_id"})
+            "files": [item.model_dump(mode="json", exclude={"uri", "runtime", "work_id"})
                 for item in payload.files],
             "callback": {
                 "url": f"{self.callback_base_url}/api/processes/runs/{run.id}/events",
@@ -376,7 +376,7 @@ The bridge client must bound deadlines, response sizes and diagnostics.
 The effective matrix is in [state machines](../architecture/state-machines.md)
 and `process_service.TRANSITIONS`. A callback can finish the run before the initial
 POST response; the worker preserves that terminal. Polling reloads state under lock
-after the remote call. Completion resolves any waiting Task, with idempotent
+after the remote call. Completion resolves any waiting Work, with idempotent
 recovery of that resolution.
 
 A service can send `POST /api/processes/runs/{UUID}/events` with
@@ -408,7 +408,7 @@ Cancellation can be local for a job not yet submitted. Otherwise, the engine rec
 the request; HTTP acceptance of a stop is not evidence of physical termination.
 When cancellation is unavailable, the ordinary core can mark a run locally
 `cancelled` with `remote_may_continue=true`. Integrated operations may reject
-such cancellation and keep tracking instead. Task replacement remains blocked while
+such cancellation and keep tracking instead. Work replacement remains blocked while
 remote termination is uncertain. See [the Process flow](../architecture/flows/process.md).
 
 ## 8. Files and provenance
@@ -446,7 +446,7 @@ that the job belongs to the expected operation and scope.
 | Isolation | Assigned agent allowed, other agent denied; discovery and reads without leaks. |
 | Validation before effects | Invalid input, file or operation: no remote POST. |
 | Remote deduplication | Same correlation, concurrent submissions and lost response: one business effect. |
-| Recovery | Restart the worker after submission, before local receipt and after terminal commit before Task resumption. |
+| Recovery | Restart the worker after submission, before local receipt and after terminal commit before Work resumption. |
 | Event ordering | Terminal callback before start response; redelivery; late observations preserve the terminal. |
 | Degraded observation | Timeout, 429, invalid response, prolonged outage then recovery: no invented business success or failure. |
 | Cancellation | Unsubmitted job, pending remote stop, confirmed stop, unavailable API and concurrent completion. |

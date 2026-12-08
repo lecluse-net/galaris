@@ -73,7 +73,7 @@ class ContactReconciliationMechanism:
             inference = await run_profile_decision(text_llm=None, questions=questions,
                 prompt=json.dumps({"candidate": candidate.model_dump(mode="json"), "provenance": evidence}, ensure_ascii=False),
                 system_prompt="Resolve duplicate contact identity without inferring identity from names alone.",
-                task_id=None, agent_id=candidate.agent_id, purpose=LLMCallPurpose.CONTACT_MERGE,
+                work_id=None, agent_id=candidate.agent_id, purpose=LLMCallPurpose.CONTACT_MERGE,
                 model_field=model_usages.DREAM)
         if inference is None:
             raise RuntimeError("Contact reconciliation requires a configured decision model.")

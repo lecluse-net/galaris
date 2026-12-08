@@ -300,13 +300,13 @@ for (const width of [390, 1400]) {
     const rows = []
     const writes = []
     const generationRequests = []
-    const generatedTask = '0b98f743-fc9a-4829-bec5-0bc4636a2fb9'
+    const generatedWork = '0b98f743-fc9a-4829-bec5-0bc4636a2fb9'
     await page.route('**/api/services/91/generate-skill', async route => {
       generationRequests.push(route.request().postDataJSON())
       if (generationRequests.length === 1) {
-        return route.fulfill({ status: 503, json: { detail: 'Synthetic task admission failure' } })
+        return route.fulfill({ status: 503, json: { detail: 'Synthetic work admission failure' } })
       }
-      return route.fulfill({ status: 202, json: { task_id: generatedTask } })
+      return route.fulfill({ status: 202, json: { work_id: generatedWork } })
     })
     await page.route('**/api/services', async route => {
       if (route.request().method() === 'GET') return route.fulfill({ json: rows })
@@ -323,7 +323,7 @@ for (const width of [390, 1400]) {
       return route.fulfill({ json: rows[0] })
     })
     await mount(page, 'app/services/components/ServicesList.vue', {
-      privileges: [...privileges, 'TASK_EDIT', 'SKILL_EDIT'], dark: width === 390,
+      privileges: [...privileges, 'WORK_EDIT', 'SKILL_EDIT'], dark: width === 390,
     })
     await page.getByRole('button', { name: 'New service', exact: true }).click()
     await page.getByRole('button', { name: 'Create a custom service', exact: true }).click()
@@ -414,14 +414,14 @@ for (const width of [390, 1400]) {
     await expect(dialog.getByText('token', { exact: true })).toBeVisible()
     await expect(dialog.getByText('x_synthetic', { exact: true })).toBeVisible()
     await generate.click()
-    await expect(dialog.getByRole('alert')).toHaveText('Synthetic task admission failure')
+    await expect(dialog.getByRole('alert')).toHaveText('Synthetic work admission failure')
     await generate.click()
-    await expect(dialog.getByRole('link', { name: 'Track the task' })).toHaveAttribute('href', `/task?task_id=${generatedTask}`)
+    await expect(dialog.getByRole('link', { name: 'Track the work' })).toHaveAttribute('href', `/work?work_id=${generatedWork}`)
     expect(generationRequests).toHaveLength(2)
     expect(generationRequests[0]).toEqual({ operation_id: expect.any(String) })
     expect(generationRequests[1]).toEqual(generationRequests[0])
     expect(writes).toHaveLength(2)
-    await page.screenshot({ path: testInfo.outputPath('rest-skill-task.png'), animations: 'disabled' })
+    await page.screenshot({ path: testInfo.outputPath('rest-skill-work.png'), animations: 'disabled' })
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     expect(writes[2].rest_config).toEqual(writes[1].rest_config)
@@ -1088,7 +1088,7 @@ test(`Conversation access is edited on the Service and fixed for built-ins (${mo
   await jsonRoute(page, '**/api/services/1/conversation-tools', {
     tools: [
       { name: 'agent_get', source: 'native', enabled: true },
-      { name: 'task_get', source: 'native', enabled: false },
+      { name: 'work_get', source: 'native', enabled: false },
     ],
     discovery_incomplete: false,
     next_connection_id: null,
@@ -1162,7 +1162,7 @@ test(`Conversation access is edited on the Service and fixed for built-ins (${mo
   await page.getByRole('article', { name: 'Galaris', exact: true })
     .getByRole('button', { name: 'Conversation tools', exact: true }).click()
   await expect(dialog.getByRole('row').filter({ hasText: 'agent_get' }).getByText('Allowed', { exact: true })).toBeVisible()
-  await expect(dialog.getByRole('row').filter({ hasText: 'task_get' }).getByText('Disabled', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('row').filter({ hasText: 'work_get' }).getByText('Disabled', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('switch')).toHaveCount(0)
 })
 }

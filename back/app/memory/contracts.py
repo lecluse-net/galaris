@@ -71,7 +71,7 @@ class MemorySearchItem:
 
 @dataclass(frozen=True, slots=True)
 class MemoryUsageObservation:
-    """One memory that was actually exposed to a Task run or planning decision."""
+    """One memory that was actually exposed to a work item run or planning decision."""
 
     memory_id: UUID
     access_kind: str
@@ -146,14 +146,14 @@ class ContactReferenceCleaner(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class TaskMemoryStructureProjection:
-    """Stable Task relations to project between already acquired memories."""
+class WorkMemoryStructureProjection:
+    """Stable Work relations to project between already acquired memories."""
 
     owner_agent_id: int
-    task_id: UUID
-    parent_task_id: UUID | None = None
-    source_task_id: UUID | None = None
-    previous_conversation_task_id: UUID | None = None
+    work_id: UUID
+    parent_work_id: UUID | None = None
+    source_work_id: UUID | None = None
+    previous_conversation_work_id: UUID | None = None
     conversation_scope_hash: str | None = None
     conversation_kind: str | None = None
     conversation_channel: str | None = None
@@ -172,8 +172,8 @@ class ConversationMemoryStructureProjection:
 
 
 @dataclass(frozen=True, slots=True)
-class TaskMemoryAssociationResult:
-    """Outcome of attaching one ordinary memory to its current Task subject."""
+class WorkMemoryAssociationResult:
+    """Outcome of attaching one ordinary memory to its current work item subject."""
 
     associated: bool
     links_created: int = 0
@@ -289,8 +289,8 @@ __all__ = [
     "ResourceStorageError",
     "ResourceTooLargeError",
     "SourceMemoryDocument",
-    "TaskMemoryAssociationResult",
-    "TaskMemoryStructureProjection",
+    "WorkMemoryAssociationResult",
+    "WorkMemoryStructureProjection",
     "TopicLinkedMemory",
     "TopicProjectionMatch",
     "TopicProjectionRanking",

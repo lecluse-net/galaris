@@ -73,7 +73,7 @@ async def capture(operation: str, data: dict[str, object]) -> dict[str, object]:
                     "Return answer=null if the requested fact is missing or conflicting. Do not invent a value. "
                     "For a known fact return its exact stored value, with weekdays in English. Cite the exact memory URI. "
                     "Set conflict=true only for an explicitly conflicting pair of claims."),
-                task_id=None, agent_id=None, temperature=0.0, request_limit=None,
+                work_id=None, agent_id=None, temperature=0.0, request_limit=None,
                 output_retries=1, model_field=model_usages.CONVERSATION)
             results.append({"case": row.case, "variant": row.variant,
                 "answer": inference.output.model_dump(), "cost": inference.cost,

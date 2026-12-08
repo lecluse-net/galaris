@@ -132,15 +132,15 @@ async def test_native_dimensions_reach_each_provider_and_bytes_are_preserved(
         return httpx.Response(200, json={"data": [{"b64_json": encoded}], "usage": {"total_tokens": 15}})
 
     mock_http(monkeypatch, handler)
-    task_id = uuid4()
+    work_id = uuid4()
     result = await service.generate_image_native(
         "selected-model-code", "A blue image", [], width=dimensions[0], height=dimensions[1],
-        agent_id=17, task_id=task_id,
+        agent_id=17, work_id=work_id,
     )
 
     assert result == (original, "image/png")
     assert len(requests) == 1
-    assert create.call_args.kwargs["task_id"] == task_id
+    assert create.call_args.kwargs["work_id"] == work_id
     assert create.call_args.kwargs["agent_id"] == 17
     assert create.call_args.kwargs["purpose"] == "image.generation"
     assert finalize.call_args.kwargs.get("status", "completed") == "completed"

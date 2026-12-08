@@ -69,8 +69,10 @@ class CodexBridge:
             return metadata
         return replace(metadata, id=model_name, name=f"{metadata.name or base} Fast")
 
-    async def start_device_login(self, provider_id: int) -> dict[str, Any]:
-        return await codex_oauth.start_device_login(provider_id)
+    async def start_device_login(self, provider_id: int, *, on_behalf_of: int | None = None) -> dict[str, Any]:
+        if on_behalf_of is None:
+            return await codex_oauth.start_device_login(provider_id)
+        return await codex_oauth.start_device_login(provider_id, on_behalf_of=on_behalf_of)
 
     async def poll_device_login(
         self,
@@ -78,11 +80,13 @@ class CodexBridge:
         *,
         device_auth_id: str,
         user_code: str,
+        on_behalf_of: int | None = None,
     ) -> dict[str, Any]:
         return await codex_oauth.poll_device_login(
             provider_id,
             device_auth_id=device_auth_id,
             user_code=user_code,
+            on_behalf_of=on_behalf_of,
         )
 
     async def disconnect(self, provider_id: int) -> None:

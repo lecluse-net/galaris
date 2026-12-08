@@ -13,7 +13,7 @@ from app.conversation.contracts import ConversationTurn
 from app.conversation.facade import active_work_snapshot
 from app.harness.conversation import _current_turn_prompt, _system_prompt
 from app.process.models import ProcessDefinition, ProcessNodeAttempt, ProcessNodeRun, ProcessRun
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from app.services.models import Service
 from core.params import Params, prompt_default
 
@@ -32,24 +32,24 @@ async def test_live_work_prompt_keeps_old_waits_and_excludes_finished_stopped_an
     await db.flush()
     owner, other = agents
     old = datetime.now(timezone.utc) - timedelta(days=90)
-    tasks = [
-        Task(agent_id=owner.id, label="Old question", objective="<p>Which fictional planet?</p>",
-            status=TaskStatus.DISPATCH, paused=True, created_at=old,
+    work_items = [
+        Work(agent_id=owner.id, label="Old question", objective="<p>Which fictional planet?</p>",
+            status=WorkStatus.DISPATCH, paused=True, created_at=old,
             message_group_id="another-synthetic-room", data={"pause_reasons": ["clarify"],
                 "clarification_questions": ["Which fictional planet?"]}),
-        Task(agent_id=owner.id, label="Executing", status=TaskStatus.EXEC, lease_token=uuid4()),
-        Task(agent_id=owner.id, label="Queued", status=TaskStatus.CREATE),
-        Task(agent_id=owner.id, label="Manual hold", status=TaskStatus.DISPATCH, paused=True,
+        Work(agent_id=owner.id, label="Executing", status=WorkStatus.EXEC, lease_token=uuid4()),
+        Work(agent_id=owner.id, label="Queued", status=WorkStatus.CREATE),
+        Work(agent_id=owner.id, label="Manual hold", status=WorkStatus.DISPATCH, paused=True,
             data={"pause_reasons": ["user", "await"]}),
-        Task(agent_id=owner.id, label="Stopping", status=TaskStatus.EXEC, cancel_requested=True),
-        Task(agent_id=other.id, label="Other agent", status=TaskStatus.EXEC),
-        *[Task(agent_id=owner.id, label=f"Finished {status.value}", status=status,
+        Work(agent_id=owner.id, label="Stopping", status=WorkStatus.EXEC, cancel_requested=True),
+        Work(agent_id=other.id, label="Other agent", status=WorkStatus.EXEC),
+        *[Work(agent_id=owner.id, label=f"Finished {status.value}", status=status,
             data={"working_set": {"resources": "must not parse historical data"}})
-            for status in (TaskStatus.SUCCESS, TaskStatus.ERROR)],
+            for status in (WorkStatus.SUCCESS, WorkStatus.ERROR)],
     ]
     definition = ProcessDefinition(agent_id=owner.id, service_id=tool.id,
         engine_process_id=uuid4().hex, label="Synthetic workflow", code=uuid4().hex, bpmn_xml="<synthetic/>")
-    db.add_all([*tasks, definition])
+    db.add_all([*work_items, definition])
     await db.flush()
     runs: dict[str, ProcessRun] = {}
     for label, status, metadata, agent_id in [
@@ -91,8 +91,8 @@ async def test_live_work_prompt_keeps_old_waits_and_excludes_finished_stopped_an
     turn = ConversationTurn(room_id=uuid4(), round_id=uuid4(), agent_id=owner.id,
         language="en", objective="The launch code is imaginary-42.", messages=(), active_work=work,
         # Historical room context must not reintroduce stopped/finished work.
-        linked_work=({"task_id": "finished", "status": "SUCCESS", "label": "Excluded history"},
-            {"task_id": "held", "status": "EXEC", "pause_reasons": ["user"], "label": "Excluded hold"}))
+        linked_work=({"work_id": "finished", "status": "SUCCESS", "label": "Excluded history"},
+            {"work_id": "held", "status": "EXEC", "pause_reasons": ["user"], "label": "Excluded hold"}))
     for executor in ("conversation", "voice"):
         prompt = _system_prompt(turn, SimpleNamespace(code="synthetic"), executor=executor,
             tool_advertisement="", process_advertisement="",
@@ -100,7 +100,7 @@ async def test_live_work_prompt_keeps_old_waits_and_excludes_finished_stopped_an
         context = _current_turn_prompt(turn, AgentRunContext()) if executor == "conversation" else prompt
         assert "Which fictional planet?" in context
         assert "Supply the fictional launch code." in context
-        assert f"galaris://task/{tasks[0].id}" in context
+        assert f"galaris://work/{work_items[0].id}" in context
         assert str(runs["Human question"].id) in context
         assert "Excluded history" not in context and "Excluded hold" not in context
         if executor == "conversation":
@@ -108,7 +108,7 @@ async def test_live_work_prompt_keeps_old_waits_and_excludes_finished_stopped_an
             assert context.endswith(turn.objective)
         assert "current message and attachments" in prompt
 
-    tasks[0].status = TaskStatus.SUCCESS
+    work_items[0].status = WorkStatus.SUCCESS
     runs["Human question"].status = "cancelled"
     await db.flush()
     refreshed = await active_work_snapshot(owner.id)
@@ -135,9 +135,9 @@ async def test_active_work_api_enforces_privileges_scope_and_pagination(client) 
         db.add_all([*users, *roles, title, tool])
         await db.flush()
         privileges = {p.code: p.id for p in await db.scalars(select(Privilege).where(
-            Privilege.code.in_(["TASK_ACCESS", "PROCESS_READ"])))}
+            Privilege.code.in_(["WORK_ACCESS", "PROCESS_READ"])))}
         assert len(privileges) == 2
-        for index, codes in enumerate((["TASK_ACCESS", "PROCESS_READ"], ["TASK_ACCESS"], ["PROCESS_READ"])):
+        for index, codes in enumerate((["WORK_ACCESS", "PROCESS_READ"], ["WORK_ACCESS"], ["PROCESS_READ"])):
             db.add_all(RolePrivilege(role_id=roles[index].id, privilege_id=privileges[code]) for code in codes)
         for index, user in enumerate(users):
             db.add(Assignment(user_id=user.id, role_id=roles[max(0, index - 1)].id, is_default=True))
@@ -148,8 +148,8 @@ async def test_active_work_api_enforces_privileges_scope_and_pagination(client) 
             engine_process_id=suffix, label="Synthetic monitoring process", code=suffix, bpmn_xml="<synthetic/>")
         db.add(definition)
         await db.flush()
-        db.add_all(Task(agent_id=agent.id, label=f"Pending {index}", status=TaskStatus.CREATE) for index in range(2))
-        db.add(Task(agent_id=agent.id, label="Finished", status=TaskStatus.SUCCESS))
+        db.add_all(Work(agent_id=agent.id, label=f"Pending {index}", status=WorkStatus.CREATE) for index in range(2))
+        db.add(Work(agent_id=agent.id, label="Finished", status=WorkStatus.SUCCESS))
         for engine in ("galaris", "n8n"):
             db.add(ProcessRun(process_id=definition.id, launcher_agent_id=agent.id, engine_code=engine,
                 correlation_id=uuid4().hex, callback_token=uuid4().hex, status="waiting",
@@ -170,7 +170,7 @@ async def test_active_work_api_enforces_privileges_scope_and_pagination(client) 
         payload = response.json()
         assert payload["agent_id"] == agent_id and payload["total"] == 4
         assert payload["page_size"] == 50
-        assert {item["kind"] for item in payload["items"]} == {"task", "process"}
+        assert {item["kind"] for item in payload["items"]} == {"work", "process"}
         assert {item["engine_code"] for item in payload["items"] if item["kind"] == "process"} == {"galaris", "n8n"}
         assert all(item["operational_state"] in {"QUEUED", "WAITING"} for item in payload["items"])
         first = await client.get(url, params={"page_size": 2}, headers=headers)

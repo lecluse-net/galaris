@@ -17,7 +17,7 @@ class LLMCallPurpose(StrEnum):
     CONVERSATION_TEXT = "conversation.text"
     CONVERSATION_AUDIO = "conversation.audio"
     CONVERSATION_DEEP = "conversation.deep"
-    CONVERSATION_TASK_OBJECTIVE = "conversation.task_objective"
+    CONVERSATION_WORK_OBJECTIVE = "conversation.work_objective"
     CONVERSATION_PROCESS_ADMISSION = "conversation.process_admission"
     CONVERSATION_PROCESS_INPUTS = "conversation.process_inputs"
 
@@ -28,7 +28,7 @@ class LLMCallPurpose(StrEnum):
     MEMORY_DUPLICATE_DECISION = "memory.duplicate_decision"
     CONTACT_OWNER = "contact.owner"
     CONTACT_MERGE = "contact.merge"
-    DREAM_TASK_OUTCOME_REFLECTION = "dream.task_outcome_reflection"
+    DREAM_WORK_OUTCOME_REFLECTION = "dream.work_outcome_reflection"
     DREAM_SKILL_LEARNING = "dream.skill_learning"  # Historical LLM calls.
 
     GOAL_TRACKING = "goal.tracking"
@@ -42,7 +42,7 @@ class LLMCallPurpose(StrEnum):
     IMAGE_GENERATION = "image.generation"
     DOCUMENT_ANALYSIS = "document.analysis"
 
-    LAB_TASK_ANALYSIS = "lab.task_analysis"
+    LAB_WORK_ANALYSIS = "lab.work_analysis"
     LAB_MECHANISM_RUN = "lab.mechanism_run"
     LAB_MECHANISM_JUDGE = "lab.mechanism_judge"
     LAB_BENCHMARK_ANALYSIS = "lab.benchmark_analysis"

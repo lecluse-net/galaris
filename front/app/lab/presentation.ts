@@ -1,12 +1,12 @@
 export const labSections = [
   { key: 'processes', slug: 'processes', icon: 'account_tree', color: 'iris', titleKey: 'processLab.title', descriptionKey: 'processLab.description' },
   {
-    key: 'tasks',
+    key: 'work_items',
     slug: 'ai-evaluations',
     icon: 'manage_search',
     color: 'green',
-    titleKey: 'evaluation.tabs.taskAnalysis',
-    descriptionKey: 'evaluation.sectionInfo.taskAnalysis',
+    titleKey: 'evaluation.tabs.workAnalysis',
+    descriptionKey: 'evaluation.sectionInfo.workAnalysis',
   },
   {
     key: 'dispatcher',
@@ -57,12 +57,12 @@ export const labSections = [
     descriptionKey: 'evaluation.mechanismInfo.goalTracking',
   },
   {
-    key: 'task_executor',
-    slug: 'task-executor',
+    key: 'work_executor',
+    slug: 'work-executor',
     icon: 'smart_toy',
     color: 'blue',
-    titleKey: 'evaluation.tabs.taskExecutor',
-    descriptionKey: 'evaluation.mechanismInfo.taskExecutor',
+    titleKey: 'evaluation.tabs.workExecutor',
+    descriptionKey: 'evaluation.mechanismInfo.workExecutor',
   },
   {
     key: 'conversation_executor',

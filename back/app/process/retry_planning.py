@@ -63,7 +63,7 @@ async def retry_plan(run: ProcessRun, actor: ProcessActor) -> tuple[list[str], R
         ProcessNodeRun.run_id == run.id, ProcessNodeRun.status == "success", ProcessNodeRun.node_key.in_(names))
         .distinct().order_by(ProcessNodeRun.node_key).limit(20))) if names else []
     repeated = [names[key] for key in completed]
-    if (run.status != "error" or run.parent_run_id is not None or run.task_id is not None
+    if (run.status != "error" or run.parent_run_id is not None or run.work_id is not None
             or run.error_code == "effect_outcome_unknown" or snapshot.get("files")
             or any(snapshot.get(key) for key in ("bpmn_participant", "start_message", "start_signal", "parallel_start_receipts",
                 "called_process", "compensation_source"))):

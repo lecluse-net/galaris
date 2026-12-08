@@ -1,4 +1,4 @@
-"""Live evidence collection for one canonical Galaris task."""
+"""Live evidence collection for one canonical Galaris work."""
 
 from __future__ import annotations
 
@@ -21,16 +21,16 @@ from app.agent import agent_service
 from app.llm import llm_call_service, llm_service
 from app.process import process_service
 from app.skill import skill_service
-from app.task import Task, TaskStatus
-from app.task.models import TaskAttempt
+from app.work import Work, WorkStatus
+from app.work.models import WorkAttempt
 from app.services import list_agent_mcp_tools
 from core.database import get_db
 from core.params import runtime_settings
 
 from . import evaluation_service
-from .schemas import EvidenceCoverage, LabTaskSummary
+from .schemas import EvidenceCoverage, LabWorkSummary
 
-_MAX_RELATED_TASKS = 50
+_MAX_RELATED_WORK_ITEMS = 50
 _MAX_LLM_CALLS = 200
 _MAX_PROCESS_RUNS = 100
 _SECRET_KEYS = frozenset(
@@ -70,22 +70,22 @@ _SECRET_KEY_SUFFIXES = (
 )
 _BEARER_PATTERN = re.compile(r"(?i)(bearer\s+)[a-z0-9._~+/=-]{12,}")
 _RUNTIME_FIELDS = (
-    "TASK_ACTION_MAX_ATTEMPTS",
-    "TASK_NETWORK_MAX_ATTEMPTS",
-    "TASK_ACTION_TIMEOUT_SECONDS",
-    "TASK_TOOL_TIMEOUT_SECONDS",
-    "TASK_PLAN_MAX_DEPTH",
-    "TASK_PLAN_MAX_LEAVES",
-    "TASK_AGENT_MAX_REQUESTS",
-    "TASK_AGENT_MAX_TOOL_CALLS",
-    "TASK_ASK_AGENT_TIMEOUT_SECONDS",
-    "TASK_ASK_AGENT_MAX_ROUNDS",
+    "WORK_ACTION_MAX_ATTEMPTS",
+    "WORK_NETWORK_MAX_ATTEMPTS",
+    "WORK_ACTION_TIMEOUT_SECONDS",
+    "WORK_TOOL_TIMEOUT_SECONDS",
+    "WORK_PLAN_MAX_DEPTH",
+    "WORK_PLAN_MAX_LEAVES",
+    "WORK_AGENT_MAX_REQUESTS",
+    "WORK_AGENT_MAX_TOOL_CALLS",
+    "WORK_ASK_AGENT_TIMEOUT_SECONDS",
+    "WORK_ASK_AGENT_MAX_ROUNDS",
 )
 
 
 @dataclass(frozen=True)
-class TaskEvidenceBundle:
-    summary: LabTaskSummary
+class WorkEvidenceBundle:
+    summary: LabWorkSummary
     payload: dict[str, Any]
     coverage: EvidenceCoverage
 
@@ -142,30 +142,30 @@ def sanitize_evidence(value: Any, *, key: str = "") -> Any:
     return normalized
 
 
-async def _task_rows(task_ids: set[UUID]) -> list[Task]:
-    if not task_ids:
+async def _work_rows(work_ids: set[UUID]) -> list[Work]:
+    if not work_ids:
         return []
     query = (
-        select(Task)
-        .options(selectinload(Task.agent))
-        .where(Task.id.in_(task_ids))
+        select(Work)
+        .options(selectinload(Work.agent))
+        .where(Work.id.in_(work_ids))
     )
-    return list((await get_db().scalars(Task.histo_filter(query))).all())
+    return list((await get_db().scalars(Work.histo_filter(query))).all())
 
 
-async def _task_graph(task_id: UUID) -> tuple[Task, list[Task], bool]:
-    root = await evaluation_service.get_task(task_id)
+async def _work_graph(work_id: UUID) -> tuple[Work, list[Work], bool]:
+    root = await evaluation_service.get_work(work_id)
     if root is None:
-        raise LookupError("task_not_found")
+        raise LookupError("work_not_found")
 
-    known: dict[UUID, Task] = {root.id: root}
+    known: dict[UUID, Work] = {root.id: root}
     truncated = False
 
     ancestor_ids = {
-        value for value in (root.parent_id, root.source_task_id) if value is not None
+        value for value in (root.parent_id, root.source_work_id) if value is not None
     }
-    while ancestor_ids and len(known) < _MAX_RELATED_TASKS:
-        rows = await _task_rows(ancestor_ids - known.keys())
+    while ancestor_ids and len(known) < _MAX_RELATED_WORK_ITEMS:
+        rows = await _work_rows(ancestor_ids - known.keys())
         if not rows:
             break
         for row in rows:
@@ -173,25 +173,25 @@ async def _task_graph(task_id: UUID) -> tuple[Task, list[Task], bool]:
         ancestor_ids = {
             value
             for row in rows
-            for value in (row.parent_id, row.source_task_id)
+            for value in (row.parent_id, row.source_work_id)
             if value is not None and value not in known
         }
 
     frontier = {root.id}
-    while frontier and len(known) < _MAX_RELATED_TASKS:
+    while frontier and len(known) < _MAX_RELATED_WORK_ITEMS:
         query = (
-            select(Task)
-            .options(selectinload(Task.agent))
+            select(Work)
+            .options(selectinload(Work.agent))
             .where(
                 or_(
-                    Task.parent_id.in_(frontier),
-                    Task.source_task_id.in_(frontier),
+                    Work.parent_id.in_(frontier),
+                    Work.source_work_id.in_(frontier),
                 )
             )
         )
-        rows = list((await get_db().scalars(Task.histo_filter(query))).all())
+        rows = list((await get_db().scalars(Work.histo_filter(query))).all())
         new_rows = [row for row in rows if row.id not in known]
-        remaining = _MAX_RELATED_TASKS - len(known)
+        remaining = _MAX_RELATED_WORK_ITEMS - len(known)
         if len(new_rows) > remaining:
             new_rows = new_rows[:remaining]
             truncated = True
@@ -199,50 +199,50 @@ async def _task_graph(task_id: UUID) -> tuple[Task, list[Task], bool]:
             known[row.id] = row
         frontier = {row.id for row in new_rows}
 
-    if len(known) >= _MAX_RELATED_TASKS and frontier:
+    if len(known) >= _MAX_RELATED_WORK_ITEMS and frontier:
         truncated = True
-    related = [task for current_id, task in known.items() if current_id != root.id]
-    related.sort(key=lambda task: (task.created_at or datetime.min, str(task.id)))
+    related = [work for current_id, work in known.items() if current_id != root.id]
+    related.sort(key=lambda work: (work.created_at or datetime.min, str(work.id)))
     return root, related, truncated
 
 
-def _task_payload(task: Task, *, selected: bool) -> dict[str, Any]:
-    status = task.status.value
-    agent = task.agent
+def _work_payload(work: Work, *, selected: bool) -> dict[str, Any]:
+    status = work.status.value
+    agent = work.agent
     return {
-        "uri": f"galaris://task/{task.id}",
+        "uri": f"galaris://work/{work.id}",
         "selected": selected,
-        "revision": task.revision,
-        "label": task.label,
-        "objective": task.objective,
+        "revision": work.revision,
+        "label": work.label,
+        "objective": work.objective,
         "status": status,
-        "paused": task.paused,
-        "feedback": task.feedback,
-        "last_error": task.last_error,
-        "cost": task.cost,
-        "effort": task.effort,
-        "forced_route": task.forced_route,
-        "forced_effort": task.forced_effort,
-        "auto_approve": task.auto_approve,
-        "attempt_count": task.attempt_count,
-        "consecutive_failures": task.consecutive_failures,
-        "cancel_requested": task.cancel_requested,
-        "next_attempt_at": task.next_attempt_at,
-        "lease_expires_at": task.lease_expires_at,
+        "paused": work.paused,
+        "feedback": work.feedback,
+        "last_error": work.last_error,
+        "cost": work.cost,
+        "effort": work.effort,
+        "forced_route": work.forced_route,
+        "forced_effort": work.forced_effort,
+        "auto_approve": work.auto_approve,
+        "attempt_count": work.attempt_count,
+        "consecutive_failures": work.consecutive_failures,
+        "cancel_requested": work.cancel_requested,
+        "next_attempt_at": work.next_attempt_at,
+        "lease_expires_at": work.lease_expires_at,
         "parent_uri": (
-            f"galaris://task/{task.parent_id}" if task.parent_id is not None else None
+            f"galaris://work/{work.parent_id}" if work.parent_id is not None else None
         ),
-        "source_task_uri": (
-            f"galaris://task/{task.source_task_id}"
-            if task.source_task_id is not None
+        "source_work_uri": (
+            f"galaris://work/{work.source_work_id}"
+            if work.source_work_id is not None
             else None
         ),
-        "goal_id": task.goal_id,
-        "requester_agent_id": task.requester_agent_id,
-        "message_platform": task.message_platform,
-        "message_group_id": task.message_group_id,
-        "created_at": task.created_at,
-        "updated_at": task.updated_at,
+        "goal_id": work.goal_id,
+        "requester_agent_id": work.requester_agent_id,
+        "message_platform": work.message_platform,
+        "message_group_id": work.message_group_id,
+        "created_at": work.created_at,
+        "updated_at": work.updated_at,
         "agent": (
             {
                 "id": agent.id,
@@ -253,21 +253,21 @@ def _task_payload(task: Task, *, selected: bool) -> dict[str, Any]:
             if agent is not None
             else None
         ),
-        "messages": task.messages or [],
-        "data": task.data or {},
-        "dispatch_result": task.dispatch_result,
-        "plan": task.plan,
-        "execution_result": task.execution_result,
+        "messages": work.messages or [],
+        "data": work.data or {},
+        "dispatch_result": work.dispatch_result,
+        "plan": work.plan,
+        "execution_result": work.execution_result,
     }
 
 
-def _attempt_payload(attempt: TaskAttempt) -> dict[str, Any]:
+def _attempt_payload(attempt: WorkAttempt) -> dict[str, Any]:
     duration = None
     if attempt.finished_at is not None:
         duration = max(0.0, (attempt.finished_at - attempt.started_at).total_seconds())
     return {
         "id": str(attempt.id),
-        "task_uri": f"galaris://task/{attempt.task_id}",
+        "work_uri": f"galaris://work/{attempt.work_id}",
         "attempt_number": attempt.attempt_number,
         "phase": attempt.phase,
         "status": attempt.status,
@@ -281,10 +281,10 @@ def _attempt_payload(attempt: TaskAttempt) -> dict[str, Any]:
     }
 
 
-async def _agent_payload(task: Task) -> tuple[dict[str, Any] | None, list[Any], list[str]]:
-    if task.agent_id is None:
+async def _agent_payload(work: Work) -> tuple[dict[str, Any] | None, list[Any], list[str]]:
+    if work.agent_id is None:
         return None, [], []
-    agent = await agent_service.get(task.agent_id)
+    agent = await agent_service.get(work.agent_id)
     if agent is None:
         return None, [], []
     policy = resolve_pipeline_policy(agent.agent_driver)
@@ -350,39 +350,39 @@ async def _agent_payload(task: Task) -> tuple[dict[str, Any] | None, list[Any], 
 
 
 def _signals(
-    root: Task,
-    related: list[Task],
-    attempts: list[TaskAttempt],
+    root: Work,
+    related: list[Work],
+    attempts: list[WorkAttempt],
     llm_calls: list[Any],
     process_runs: list[Any],
 ) -> list[dict[str, Any]]:
     status = root.status.value
     signals: list[dict[str, Any]] = [
         {
-            "code": "task_state",
+            "code": "work_state",
             "severity": "info",
-            "message": f"Selected task is currently {status} (paused={bool(root.paused)}).",
-            "evidence": [f"task:{root.id}"],
+            "message": f"Selected work item is currently {status} (paused={bool(root.paused)}).",
+            "evidence": [f"work:{root.id}"],
         }
     ]
     if root.last_error:
         signals.append(
             {
-                "code": "task_last_error",
+                "code": "work_last_error",
                 "severity": "high",
                 "message": root.last_error,
-                "evidence": [f"task:{root.id}.last_error"],
+                "evidence": [f"work:{root.id}.last_error"],
             }
         )
     execution = root.execution_result if isinstance(root.execution_result, dict) else {}
     execution_success = execution.get("success")
-    if status == TaskStatus.SUCCESS.value and execution_success is False:
+    if status == WorkStatus.SUCCESS.value and execution_success is False:
         signals.append(
             {
                 "code": "terminal_result_mismatch",
                 "severity": "critical",
-                "message": "Task status is SUCCESS while its execution result reports failure.",
-                "evidence": [f"task:{root.id}.status", f"task:{root.id}.execution_result"],
+                "message": "Work status is SUCCESS while its execution result reports failure.",
+                "evidence": [f"work:{root.id}.status", f"work:{root.id}.execution_result"],
             }
         )
     failed_attempts = [
@@ -422,22 +422,22 @@ def _signals(
             {
                 "code": "no_llm_trace",
                 "severity": "medium",
-                "message": "No persisted LLM call is linked to the selected task graph.",
-                "evidence": [f"task:{root.id}"],
+                "message": "No persisted LLM call is linked to the selected work item graph.",
+                "evidence": [f"work:{root.id}"],
             }
         )
     failed_related = [
-        task
-        for task in related
-        if task.status == TaskStatus.ERROR
+        work
+        for work in related
+        if work.status == WorkStatus.ERROR
     ]
     if failed_related:
         signals.append(
             {
-                "code": "related_task_failures",
+                "code": "related_work_failures",
                 "severity": "high",
-                "message": f"{len(failed_related)} related task(s) ended in ERROR.",
-                "evidence": [f"task:{task.id}" for task in failed_related],
+                "message": f"{len(failed_related)} related work(s) ended in ERROR.",
+                "evidence": [f"work:{work.id}" for work in failed_related],
             }
         )
     active_processes = [
@@ -455,38 +455,38 @@ def _signals(
     return signals
 
 
-async def build_task_evidence(task_id: UUID) -> TaskEvidenceBundle:
-    """Build a bounded live dossier without mutating or replaying the task."""
+async def build_work_evidence(work_id: UUID) -> WorkEvidenceBundle:
+    """Build a bounded live dossier without mutating or replaying the work item."""
 
-    root, related, graph_truncated = await _task_graph(task_id)
-    all_tasks = [root, *related]
-    task_ids = [task.id for task in all_tasks]
+    root, related, graph_truncated = await _work_graph(work_id)
+    all_work_items = [root, *related]
+    work_ids = [work.id for work in all_work_items]
     attempts = list(
         (
             await get_db().scalars(
-                select(TaskAttempt)
-                .where(TaskAttempt.task_id.in_(task_ids))
-                .order_by(TaskAttempt.started_at.asc(), TaskAttempt.attempt_number.asc())
+                select(WorkAttempt)
+                .where(WorkAttempt.work_id.in_(work_ids))
+                .order_by(WorkAttempt.started_at.asc(), WorkAttempt.attempt_number.asc())
             )
         ).all()
     )
     calls = await llm_call_service.list_calls(
-        task_ids=task_ids,
+        work_ids=work_ids,
         limit=_MAX_LLM_CALLS,
     )
     serialized_calls = await llm_call_service.serialize_calls(calls)
-    process_runs = await process_service.list_for_task_ids(
-        task_ids,
+    process_runs = await process_service.list_for_work_ids(
+        work_ids,
         limit=_MAX_PROCESS_RUNS,
     )
     agent, tools, skills = await _agent_payload(root)
     tool_call_count = sum(len(call.tool_calls) for call in serialized_calls)
     has_final_result = bool(root.execution_result) or root.status in {
-        TaskStatus.SUCCESS,
-        TaskStatus.ERROR,
+        WorkStatus.SUCCESS,
+        WorkStatus.ERROR,
     }
     coverage = EvidenceCoverage(
-        task_count=len(all_tasks),
+        work_count=len(all_work_items),
         attempt_count=len(attempts),
         llm_call_count=len(serialized_calls),
         tool_call_count=tool_call_count,
@@ -500,15 +500,15 @@ async def build_task_evidence(task_id: UUID) -> TaskEvidenceBundle:
         ),
     )
     payload = {
-        "selected_task": _task_payload(root, selected=True),
-        "related_tasks": [_task_payload(task, selected=False) for task in related],
+        "selected_work": _work_payload(root, selected=True),
+        "related_work_items": [_work_payload(work, selected=False) for work in related],
         "attempts": [_attempt_payload(attempt) for attempt in attempts],
         "llm_calls": [call.model_dump(mode="json") for call in serialized_calls],
         "process_runs": [run.model_dump(mode="json") for run in process_runs],
         "agent_configuration": agent,
         "available_tools": tools,
         "active_skills": skills,
-        "current_task_runtime_settings": {
+        "current_work_runtime_settings": {
             field: getattr(runtime_settings, field) for field in _RUNTIME_FIELDS
         },
         "deterministic_signals": _signals(
@@ -519,13 +519,13 @@ async def build_task_evidence(task_id: UUID) -> TaskEvidenceBundle:
             process_runs,
         ),
         "evidence_notes": [
-            "The Lab stores only the selected Task identity; this dossier was loaded live from its canonical resource URI.",
-            "Current agent capabilities and runtime settings may differ from those at execution time unless the task trace captured them.",
+            "The Lab stores only the selected work item identity; this dossier was loaded live from its canonical resource URI.",
+            "Current agent capabilities and runtime settings may differ from those at execution time unless the work item trace captured them.",
             "A textual claim is not proof of a tool side effect; use persisted tool calls and process events.",
         ],
     }
-    return TaskEvidenceBundle(
-        summary=evaluation_service.task_summary(root),
+    return WorkEvidenceBundle(
+        summary=evaluation_service.work_summary(root),
         payload=cast(dict[str, Any], sanitize_evidence(payload)),
         coverage=coverage,
     )

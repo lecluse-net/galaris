@@ -49,7 +49,7 @@ async def test_orphan_review_keeps_document_resources_without_any_memory(db, age
     from core.storage import get_storage
 
     document = await document_service.create_document(owner_agent_id=agents[0].id,
-        title="Synthetic independent resource", content="<p>Source.</p>", task_id=None)
+        title="Synthetic independent resource", content="<p>Source.</p>", work_id=None)
     pointer = await get_storage().create(b"synthetic retained file")
     if reference == "current":
         document.content, document.resource_id = None, pointer

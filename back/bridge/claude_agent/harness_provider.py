@@ -22,7 +22,7 @@ class RetiredClaudeHarnessProvider:
     label = "Claude Agent"
     containerized = True
     enabled_param: str | None = Params.HARNESS_CLAUDE_AGENT_ENABLED
-    max_parallel_tasks = None
+    max_parallel_work_items = None
 
     def capabilities(self) -> frozenset[HarnessCapability]:
         return frozenset({"execute", "streaming", "status", "start", "stop", "logs", "mcp", "memory"})

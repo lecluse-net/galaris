@@ -42,7 +42,7 @@ def _parse_room_id(room_id: str) -> tuple[Literal["group", "direct"], str]:
         return "group", room_id.removeprefix(_GROUP_ROOM_PREFIX)
     if room_id.startswith(_DIRECT_ROOM_PREFIX):
         return "direct", room_id.removeprefix(_DIRECT_ROOM_PREFIX)
-    # Compatibility for Tasks created before room kinds were namespaced: those Tasks were
+    # Compatibility for WorkItems created before room kinds were namespaced: those work items were
     # always sent through the group action.
     return "group", room_id
 

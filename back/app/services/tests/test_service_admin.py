@@ -152,7 +152,7 @@ async def test_tool_connection_lifecycle_and_conflicts(delegated, db):
     }))
     service_code = created["tool"]["code"]
     service_id, version = created["tool"]["id"], created["version"]
-    for capability in ("mcp", "task", "file_share", "messenger", "listener"):
+    for capability in ("mcp", "work", "file_share", "messenger", "listener"):
         filtered = result(await mcp.service_list(ctx, search=created["tool"]["code"], capability=capability))
         assert filtered["total"] == 0
     assert result(await mcp.service_list(ctx, search="service", capability="mcp"))["total"] == 1
@@ -238,7 +238,7 @@ async def test_confirmed_tool_deletion_is_atomic_complete_and_keeps_unrelated_da
     from app.connection.models import ConnectionFunctionState, ConnectionOAuth, ServiceFunctionState
     from app.process.models import ProcessDefinition, ProcessRun
     from app.share.models import ShareConfig
-    from app.task.models import Task
+    from app.work.models import Work
     from app.services import deletion
     from app.services.authorization_models import ActionAuthorization
     from app.services import authorization
@@ -266,8 +266,8 @@ async def test_confirmed_tool_deletion_is_atomic_complete_and_keeps_unrelated_da
     ])
     definitions = [ProcessDefinition(service_id=item.id, engine_process_id=f"synthetic-{item.id}", label="Synthetic process") for item in (tool, other)]
     db.add_all(definitions)
-    task = Task(label="Preserved business task", agent_id=agent_id, messenger_connection_id=connection.id)
-    db.add(task)
+    work = Work(label="Preserved business work", agent_id=agent_id, messenger_connection_id=connection.id)
+    db.add(work)
     await db.flush()
     run = ProcessRun(process_id=definitions[0].id, launcher_agent_id=agent_id, engine_code="n8n",
         correlation_id=uuid4().hex, callback_token="synthetic-token", status="success")
@@ -276,7 +276,7 @@ async def test_confirmed_tool_deletion_is_atomic_complete_and_keeps_unrelated_da
     # Nullable ancestry cycles are legal durable state, not a deletion blocker.
     run.root_run_id = run.id
     await db.commit()
-    service_id, connection_id, task_id = tool.id, connection.id, task.id
+    service_id, connection_id, work_id = tool.id, connection.id, work.id
     other_connection_id, approval_id = other_connection.id, approval.id
     deleted_policy, kept_policy = definitions[0].share_id, definitions[1].share_id
 
@@ -318,8 +318,8 @@ async def test_confirmed_tool_deletion_is_atomic_complete_and_keeps_unrelated_da
     assert await db.get(ConnectionOAuth, connection_id) is None
     assert await db.get(ActionAuthorization, approval_id) is None
     wake.assert_awaited_once_with(agent_id, "principal:synthetic-purge")
-    assert await db.scalar(select(Task.messenger_connection_id).where(Task.id == task_id)) is None
-    assert await db.scalar(select(Task.id).where(Task.id == task_id)) == task_id
+    assert await db.scalar(select(Work.messenger_connection_id).where(Work.id == work_id)) is None
+    assert await db.scalar(select(Work.id).where(Work.id == work_id)) == work_id
     assert await db.get(ShareConfig, kept_policy) is not None
     assert await db.scalar(select(Connection.id).where(Connection.id == other_connection_id)) == other_connection_id
 
@@ -465,17 +465,17 @@ async def synthetic_mcp(request, monkeypatch):
     url = f"http://127.0.0.1:{sock.getsockname()[1]}{path}"
     application = uvicorn.Server(uvicorn.Config(server.http_app(transport=transport, path=path),
         log_level="error", lifespan="on", timeout_graceful_shutdown=1))
-    task = asyncio.create_task(application.serve(sockets=[sock]))
+    work = asyncio.create_task(application.serve(sockets=[sock]))
     try:
         async with asyncio.timeout(10):
             while not application.started:
-                if task.done():
-                    await task
+                if work.done():
+                    await work
                 await asyncio.sleep(0.01)
         yield url, calls
     finally:
         application.should_exit = True
-        await asyncio.wait_for(task, 10)
+        await asyncio.wait_for(work, 10)
         sock.close()
 
 

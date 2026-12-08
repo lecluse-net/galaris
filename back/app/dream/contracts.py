@@ -24,7 +24,7 @@ MemoryRetentionReason = Literal[
     "unspecified",
 ]
 MemoryFutureUtility = Literal["high", "low"]
-MemoryExtractionSourceKind = Literal["task", "conversation_round"]
+MemoryExtractionSourceKind = Literal["work", "conversation_round"]
 OutcomeKind = Literal["verified_success", "failure", "recovered", "mixed", "unknown"]
 LessonKind = Literal["procedure", "anti_pattern", "correction", "observation", "none"]
 ExperienceScope = Literal["agent", "tool", "project", "domain"]
@@ -39,7 +39,7 @@ SignificanceReason = Literal[
     "repeated_failure",
     "goal_validation",
     "goal_refutation",
-    "unowned_task",
+    "unowned_work",
     "unverified_success",
     "expected_interruption",
     "isolated_transient_failure",
@@ -52,7 +52,7 @@ DreamRuntimeStatus = Literal[
     "starting",
     "running",
     "paused_voice",
-    "paused_tasks",
+    "paused_work_items",
     "idle",
     "unavailable",
     "faulted",
@@ -72,7 +72,7 @@ DreamRuntimeReason = Literal[
     "startup",
     "disabled",
     "voice_active",
-    "task_active",
+    "work_active",
     "checking_activity",
     "checking_mechanism",
     "claiming_subject",
@@ -160,7 +160,7 @@ class MemoryExtractionInput(BaseModel):
         default_factory=lambda: list[MemoryExtractionMessage](), max_length=5
     )
     current: list[MemoryExtractionMessage] = Field(min_length=1, max_length=20)
-    task_trace: dict[str, Any] | None = None
+    work_trace: dict[str, Any] | None = None
     existing_memories: list[MemoryExtractionExistingMemory] = Field(
         default_factory=lambda: list[MemoryExtractionExistingMemory](),
         max_length=MAX_MEMORY_EXTRACTION_CANDIDATES,
@@ -362,7 +362,7 @@ def _empty_extracted_memories() -> list[ExtractedMemory]:
     return []
 
 
-class TaskMemoryExtraction(BaseModel):
+class WorkMemoryExtraction(BaseModel):
     """Prompted JSON output accepted from the small local Dream model."""
 
     memories: list[ExtractedMemory] = Field(
@@ -371,7 +371,7 @@ class TaskMemoryExtraction(BaseModel):
     )
 
 
-class TaskOutcomeEvidenceItem(BaseModel):
+class WorkOutcomeEvidenceItem(BaseModel):
     reference: str = Field(min_length=1, max_length=200)
     kind: str = Field(min_length=1, max_length=80)
     status: str = Field(default="", max_length=80)
@@ -381,7 +381,7 @@ class TaskOutcomeEvidenceItem(BaseModel):
     duration_seconds: float | None = Field(default=None, ge=0.0)
 
 
-def _empty_evidence_items() -> list[TaskOutcomeEvidenceItem]:
+def _empty_evidence_items() -> list[WorkOutcomeEvidenceItem]:
     return []
 
 
@@ -389,8 +389,8 @@ def _empty_uuids() -> list[UUID]:
     return []
 
 
-class TaskOutcomeEvidence(BaseModel):
-    task_id: UUID
+class WorkOutcomeEvidence(BaseModel):
+    work_id: UUID
     owner_agent_id: int | None
     language: str = Field(default="", max_length=10)
     label: str = Field(default="", max_length=500)
@@ -402,7 +402,7 @@ class TaskOutcomeEvidence(BaseModel):
     model_code: str = Field(default="", max_length=100)
     effort: str = Field(default="", max_length=40)
     route: str = Field(default="", max_length=40)
-    observations: list[TaskOutcomeEvidenceItem] = Field(
+    observations: list[WorkOutcomeEvidenceItem] = Field(
         default_factory=_empty_evidence_items, max_length=48
     )
     injected_memory_ids: list[UUID] = Field(default_factory=_empty_uuids, max_length=50)
@@ -430,14 +430,14 @@ def _empty_extracted_memory_list() -> list[ExtractedMemory]:
     return []
 
 
-class TaskOutcomeReflection(BaseModel):
+class WorkOutcomeReflection(BaseModel):
     lessons: list[ExperienceLesson] = Field(
         default_factory=_empty_experience_lessons, max_length=6
     )
 
 
-class TaskOutcomeReflectionPrepared(BaseModel):
-    evidence: TaskOutcomeEvidence
+class WorkOutcomeReflectionPrepared(BaseModel):
+    evidence: WorkOutcomeEvidence
     significance_reason: SignificanceReason
     included: bool
     lessons: list[ExperienceLesson] = Field(
@@ -524,11 +524,11 @@ __all__ = [
     "LessonKind",
     "OutcomeKind",
     "SignificanceReason",
-    "TaskMemoryExtraction",
-    "TaskOutcomeEvidence",
-    "TaskOutcomeEvidenceItem",
-    "TaskOutcomeReflection",
-    "TaskOutcomeReflectionPrepared",
+    "WorkMemoryExtraction",
+    "WorkOutcomeEvidence",
+    "WorkOutcomeEvidenceItem",
+    "WorkOutcomeReflection",
+    "WorkOutcomeReflectionPrepared",
 ]
 
 

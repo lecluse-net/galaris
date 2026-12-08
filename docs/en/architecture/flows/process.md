@@ -53,27 +53,27 @@ Agent runtime
       └── test fake engine
    → callback or periodic refresh
    → durable transition + sanitized output/error
-   → resolution of any waiting task
+   → resolution of any waiting work
 ```
 
 ## Agent Discovery
 
 The MCP server discards arguments that have no effect in the call context before
-validation. Chat calls `task_run` without delegation options, and `file_create`
+validation. Chat calls `work_run` without delegation options, and `file_create`
 gets its filename from an exact file URI. Scope and authorization use the applicable
 arguments. Required parameters, ambiguous targets, and write preconditions still
 undergo validation. A rejection before the tool runs lets the agent continue. On
 retry, Claude compares applicable arguments and defaults. A call rejected before
 it took effect can be submitted again under current permissions. In a Pydantic AI
-or Claude task, the MCP server records a durable acknowledgement for non-idempotent
-operations, including external MCP calls. It binds the record to the agent, task,
+or Claude work, the MCP server records a durable acknowledgement for non-idempotent
+operations, including external MCP calls. It binds the record to the agent, work,
 tool, and operation ID. The server commits it with the tool transaction when it
 controls that transaction, or after receiving an MCP response without a protocol
 error and before forwarding it. After an interruption, the harness checks the live
 attempt authorization and looks for the acknowledgement before inference. The
 acknowledgement confirms the response. The agent uses authorized reads to check
 resource state. For calls authorized at the shared boundary, dispatch is recorded
-in the transaction that checks the Task lease and consumes any human approval.
+in the transaction that checks the work item lease and consumes any human approval.
 After the lease is replaced, the harness resumes the original tracked call whose
 dispatch was never admitted. It reuses the operation ID and arguments, checks current
 authorization, and finds any existing approval request before making another model request.
@@ -94,16 +94,16 @@ zero extra SQL or network requests.
 If a worker stops after creating a native Document or Dataset, Pydantic AI and Claude
 look up the receipt for the first revision using the key committed with the resource.
 Both harnesses compare applicable arguments and defaults if the model proposes that creation
-again. The key binds the agent, task, and MCP operation. Recovery checks `file_create` and
-current read access before returning the receipt and restoring a missing Task resource link.
+again. The key binds the agent, work, and MCP operation. Recovery checks `file_create` and
+current read access before returning the receipt and restoring a missing Work resource link.
 A missing or inaccessible creation remains unresolved.
 If a creation call reports an error while the worker is still active, the MCP server
 checks the same receipt before responding. It returns the verified URI and retries the
-Task resource link. A missing or inaccessible receipt leaves the creation unresolved
+Work resource link. A missing or inaccessible receipt leaves the creation unresolved
 and the harness blocks another write.
-The native creation and its pending Task link are committed together. If linking
-keeps failing, the Task scheduler retries it under current access rights, even after
-the Task finishes. Repair keeps the original URI and respects removed or replaced links.
+The native creation and its pending Work link are committed together. If linking
+keeps failing, the work item scheduler retries it under current access rights, even after
+the work item finishes. Repair keeps the original URI and respects removed or replaced links.
 
 For native v2 workflows, `process_prepare` keeps collected inputs in
 `ConversationRound.process_preparations`, scoped to room/agent/participant. A
@@ -135,7 +135,7 @@ The `process` Service groups discovery, launch and monitoring with native defini
 activity and debugging functions, subject to Process permissions. See the
 [BPMN profile](../../dev/native-processes.md). The prompt inventory is produced from the same
 projection as the MCP server; it therefore cites no function that is inactive, incompatible with
-the runtime, disabled, or removed from the Task scope.
+the runtime, disabled, or removed from the work item scope.
 
 If `file_list`, `file_read`, and `process_start` are all authorized, the prompt adds the
 identifiers, labels, and descriptions of only the definitions assigned to the Agent. Up to ten
@@ -150,7 +150,7 @@ File Sharing lists definitions under `galaris://processes/` and runs under
 `galaris://processes/runs/`. The collections apply access checks before pagination.
 Pass a returned URI to `file_read`. Native definitions use `galaris://processes/<code>`.
 External workflows use `galaris://process/<workflow-id>`. The definition supplies the
-`workflow_id` for `process_start` in a Task or `process_start_conversation` in Chat.
+`workflow_id` for `process_start` in a work item or `process_start_conversation` in Chat.
 
 The conversational controller uses the same projection with its specialized launcher
 `process_start_conversation`. The catalog is therefore injected when `file_list`,
@@ -158,12 +158,12 @@ The conversational controller uses the same projection with its specialized laun
 asynchronous execution, links the run to the round, and delegates its terminal notification to the
 durable conversation link.
 An assigned Process that matches the requested action has absolute priority over creating or
-amending a Task. When more than ten definitions are assigned and uncertainty remains about the
-projection, the model consults `file_list` and `file_read` before using a Task.
+amending a work item. When more than ten definitions are assigned and uncertainty remains about the
+projection, the model consults `file_list` and `file_read` before using a work item.
 
 In the Chat interface, the executions sidebar does not traverse all historical runs in the room.
 It starts from the oldest currently loaded message, resolves the visible rounds, then
-collects their `ConversationProcessLink` objects and the runs linked to the Task tree derived from
+collects their `ConversationProcessLink` objects and the runs linked to the work item tree derived from
 those rounds.
 
 Scheduled leaves retain the launch and analysis operations. When the plan selects
@@ -177,7 +177,7 @@ The planner always receives the exhaustive name manifest. `app.services.catalog`
 from the same effective MCP server. `app.services.tool_search_service` enriches this manifest with a
 hybrid FTS + pgvector search over bounded public metadata. Embeddings are shared by definition
 fingerprint, never by Agent; for each request, candidate fingerprints come exclusively from the
-Agent's effective catalog, the runtime, and the Task.
+Agent's effective catalog, the runtime, and the work item.
 An outdated vector record therefore grants no rights. Without a vector model or in the event of a
 semantic failure, the search becomes lexical; the exhaustive manifest remains available.
 
@@ -238,7 +238,7 @@ outputs, and errors pass through the sanitizer and its size limit.
 
 The `success`, `error`, and `cancelled` states are terminal. A late callback is logged
 but does not reopen the run. An external `event_id` makes redelivery idempotent. When a
-Task is waiting for the Process, only entry into a terminal state resolves that wait.
+Work is waiting for the Process, only entry into a terminal state resolves that wait.
 
 Terminal output, errors, engine references, and metadata are also immutable, including
 when a duplicate callback reports the same terminal status. After a remote call, the
@@ -253,13 +253,13 @@ Anthropic LLM gateways must identify its `ProcessRun`. The contract accepts, in 
 1. the canonical UUID in `X-Galaris-Process-Run-Id` or `galaris_process_run_id`;
 2. the external pair `galaris_workflow_id` + `galaris_engine_run_id`, resolved by `app.process`
    under the caller's Agent scope;
-3. the `process_run_id` fixed in the Task data when the Process triggered an Agent call and
-   low-level LLM calls subsequently originate from that Task.
+3. the `process_run_id` fixed in the work item data when the Process triggered an Agent call and
+   low-level LLM calls subsequently originate from that work item.
 
 Each direct call carries `purpose=process.exec` and an `LLMCall.process_run_id` FK. An LLM call
-belonging to the Task triggered by the Process cumulatively retains its Task, its attempt, and its
-ProcessRun; its purpose remains `agent.exec`, because the Task owns the inference while the
-ProcessRun expresses its provenance. The LLM service re-derives the ProcessRun from the Task for
+belonging to the work item triggered by the Process cumulatively retains its work item, its attempt, and its
+ProcessRun; its purpose remains `agent.exec`, because the work item owns the inference while the
+ProcessRun expresses its provenance. The LLM service re-derives the ProcessRun from the work item for
 both the internal harness and external runtimes and rejects a divergent explicit identifier.
 
 Before contacting the provider, the API routes verify that the ProcessRun belongs to the token's
@@ -286,7 +286,7 @@ successes per Agent and Process; older ones are forgotten without affecting the 
 - A new request for a terminal state returns the existing state.
 
 Runs in `cancelling` remain eligible for polling, including after a network failure during
-the cancellation request. Every terminal path resolves its optional waiting Task.
+the cancellation request. Every terminal path resolves its optional waiting Work.
 The durable `await_resolved_at` marker is written only after resolving the child and
 resuming its parent. A duplicate callback, refresh or periodic reconciliation can finish
 this interrupted step without changing the terminal output or rerunning the Process.
@@ -295,7 +295,7 @@ this interrupted step without changing the terminal output or rerunning the Proc
 
 The Calendar bridge stores its cursor and all discovered receipts in one transaction.
 Each receipt contains an encrypted action snapshot and uses a recoverable dispatch lease.
-Each deadline uses a stable idempotency key and admits the selected Process or a Task when the
+Each deadline uses a stable idempotency key and admits the selected Process or a work item when the
 event has no Process. Calendar tools use `process_code` to schedule a native Process. The server
 resolves the code within the agent's accessible Processes and stores the internal reference.
 Recovery uses local receipts. See ADR 0067 for historical recovery limits and the
@@ -325,7 +325,7 @@ idempotency, cancellation, and terminal-state rules as the other engines.
 - n8n adapter: `back/bridge/n8n/`.
 ## Stop evidence for replacement
 
-The Process owner registers a blocker and coordinator with the Task owner.
+The Process owner registers a blocker and coordinator with the work item owner.
 `coordinate_replacement` stops runs in the admitted scope and polls cancelling runs.
 A failure does not prevent attempts to stop the other runs. A logical terminal with
 `remote_may_continue=true` still blocks the successor. Reading

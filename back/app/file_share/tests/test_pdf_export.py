@@ -198,13 +198,13 @@ async def test_export_cancellation_drains_the_entire_converter_group(tmp_path, m
     monkeypatch.setattr(pdf_export.os, "killpg", kill_group)
     source = tmp_path / "original"
     source.write_bytes(b"synthetic binary")
-    task = asyncio.create_task(convert_to_pdf(source, "Synthetic.bin", "application/octet-stream", tmp_path / "output"))
+    work = asyncio.create_task(convert_to_pdf(source, "Synthetic.bin", "application/octet-stream", tmp_path / "output"))
     await asyncio.wait_for(entered.wait(), 2)
-    task.cancel()
+    work.cancel()
     await asyncio.wait_for(draining.wait(), 2)
-    task.cancel()
+    work.cancel()
     await asyncio.sleep(0)
-    assert not task.done() and killed == [12345]
+    assert not work.done() and killed == [12345]
     reaped.set()
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await work

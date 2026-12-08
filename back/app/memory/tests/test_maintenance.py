@@ -47,7 +47,7 @@ async def test_source_backed_node_survives_an_older_generic_duplicate(db, agents
     owner, _ = agents
     older, _ = await service.create_item(MemoryItemCreate(owner_agent_id=owner.id,
         payload=MemoryPayload(text="Legacy standalone memory predating the source import."),
-        source=MemorySourceCreate(source_kind="task", source_ref="task:synthetic-private-evidence")))
+        source=MemorySourceCreate(source_kind="work", source_ref="work:synthetic-private-evidence")))
     if kind == "contact":
         card = await create_address_book_contact(owner_agent_id=owner.id,
             display_name="Éloi Fiction", email="eloi@example.org")
@@ -97,7 +97,7 @@ async def test_source_backed_node_survives_an_older_generic_duplicate(db, agents
     result = await maintenance.apply_finding(finding.id, canonical_item_id=older.id)
     assert result.status == "applied"
     assert result.details["canonical_priority"] == "source_backed"
-    assert result.details["absorbed_sources"] == [{"source_kind": "task", "source_ref": "task:synthetic-private-evidence"}]
+    assert result.details["absorbed_sources"] == [{"source_kind": "work", "source_ref": "work:synthetic-private-evidence"}]
     assert result.details["absorbed_links"] == [{
         "source_item_id": str(older.id), "target_item_id": str(neighbor.id),
         "relation_type": "related", "metadata": {"source_ref": "synthetic:private-link-evidence"}}]
@@ -106,7 +106,7 @@ async def test_source_backed_node_survives_an_older_generic_duplicate(db, agents
     assert await db.scalar(select(MemoryItem.id).where(MemoryItem.id == older.id)) is None
     reopened, content, _, _, _ = await service.get_item(source.id, agent_id=owner.id)
     assert content == original and reopened.revision == original_revision
-    assert "task:synthetic-private-evidence" not in await service.source_refs(source.id)
+    assert "work:synthetic-private-evidence" not in await service.source_refs(source.id)
 
 
 @pytest.mark.asyncio

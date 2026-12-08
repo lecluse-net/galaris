@@ -22,9 +22,9 @@ def operation(action, *, code=None, target=None, revision=None, body="Run the ve
     )
 
 
-async def apply(owner, op, fingerprint=None, task=None):
+async def apply(owner, op, fingerprint=None, work=None):
     return await learning_service.apply_learning_decision(
-        agent_id=owner.id, source_ref=f"galaris://task/{task or uuid4()}",
+        agent_id=owner.id, source_ref=f"galaris://work/{work or uuid4()}",
         source_fingerprint=fingerprint or uuid4().hex * 2,
         allowed_evidence_refs={"tool:0:check"}, evidence_weight=0.8,
         decision=LearnedSkillDecision(operations=[op]),
@@ -70,14 +70,14 @@ async def test_learning_creates_editable_personal_package_with_one_runtime_path(
 
 
 @pytest.mark.asyncio
-async def test_learning_replay_and_same_task_do_not_inflate_independent_evidence(db, agents):
+async def test_learning_replay_and_same_work_do_not_inflate_independent_evidence(db, agents):
     owner, _, _ = agents
     code = f"learned-{owner.code}-idempotent"
     op = operation("CREATE", code=code)
-    task = uuid4()
-    first = await apply(owner, op, "a" * 64, task)
-    repeated = await apply(owner, op, "a" * 64, task)
-    await apply(owner, op, "b" * 64, task)
+    work = uuid4()
+    first = await apply(owner, op, "a" * 64, work)
+    repeated = await apply(owner, op, "a" * 64, work)
+    await apply(owner, op, "b" * 64, work)
     assert first.changed == 1 and repeated.changed == 0
     package = (await db.scalars(select(Skill).where(Skill.owner_agent_id == owner.id))).one()
     assert package.learning_evidence_count == 1
@@ -102,7 +102,7 @@ async def test_late_revision_preserves_human_edits_and_manual_deactivation(db, a
     assert not await interface.personal_packages(owner.id)
     await set_scope(owner.id, "usage")
     empty = await learning_service.apply_learning_decision(agent_id=owner.id,
-        source_ref=f"galaris://task/{uuid4()}", source_fingerprint="f" * 64,
+        source_ref=f"galaris://work/{uuid4()}", source_fingerprint="f" * 64,
         allowed_evidence_refs=set(), evidence_weight=1, decision=LearnedSkillDecision())
     assert empty.changed == 0
     with pytest.raises(PermissionError):

@@ -214,15 +214,15 @@ class ServiceGlobalParamsResponse(BaseModel):
 
 
 # =============================================================================
-# Task configuration.
+# Work configuration.
 # =============================================================================
 
-class TaskConfig(BaseModel):
-    """Task template with runtime ``${...}`` substitution."""
+class WorkConfig(BaseModel):
+    """Work template with runtime ``${...}`` substitution."""
     label: Optional[str] = None
     objective: Optional[str] = None
 
-    def render(self, variables: Dict[str, object]) -> "TaskConfig":
+    def render(self, variables: Dict[str, object]) -> "WorkConfig":
         """Return a new configuration with variables replaced from the mapping."""
         import re
         import json
@@ -239,7 +239,7 @@ class TaskConfig(BaseModel):
 
             return re.sub(r'\$\{([^}]+)\}', replacer, text)
 
-        return TaskConfig(
+        return WorkConfig(
             label=replace_vars(self.label),
             objective=replace_vars(self.objective),
         )
@@ -265,7 +265,7 @@ class ServiceBase(BaseModel):
     mail_config: ProtocolConfig | None = None
     calendar_config: ProtocolConfig | None = None
     connection_schema: ConnectionSchema = Field(default_factory=ConnectionSchema)
-    task_config: Optional[TaskConfig] = None
+    work_config: Optional[WorkConfig] = None
 
 
 class ServiceCreate(ServiceBase):
@@ -294,7 +294,7 @@ class ServiceUpdate(BaseModel):
     mail_config: ProtocolConfig | None = None
     calendar_config: ProtocolConfig | None = None
     connection_schema: Optional[ConnectionSchema] = None
-    task_config: Optional[TaskConfig] = None
+    work_config: Optional[WorkConfig] = None
 
 
 class ServiceRead(ServiceBase):
@@ -376,7 +376,7 @@ class ServicePublic(BaseModel):
     calendar_config: ProtocolConfig | None = None
     connection_schema: ConnectionSchema
     global_params: Dict[str, ServiceGlobalParamPublic] = Field(default_factory=dict)
-    task_config: Optional[TaskConfig] = None
+    work_config: Optional[WorkConfig] = None
     created_at: datetime
     updated_at: datetime
 
@@ -534,7 +534,7 @@ class Service(BaseModel):
     mail: ProtocolConfig | None = Field(default=None, alias="mail_config")
     calendar: ProtocolConfig | None = Field(default=None, alias="calendar_config")
     connection: ConnectionSchema = Field(default_factory=ConnectionSchema, alias="connection_schema")
-    task: Optional[TaskConfig] = Field(default=None, alias="task_config")
+    work: Optional[WorkConfig] = Field(default=None, alias="work_config")
     conversation_tools: dict[str, list[str]] = Field(default_factory=dict)
 
     @computed_field

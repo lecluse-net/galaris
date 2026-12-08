@@ -44,7 +44,7 @@ from .schemas import (
     MessengerConfig,
     McpConfig,
     ConversationToolSource,
-    TaskConfig,
+    WorkConfig,
     Service,
     ServiceCreate,
     ServiceGlobalParamPublic,
@@ -449,7 +449,7 @@ def _to_internal(record: ServiceModel) -> Service:
             else None
         ),
         connection_schema=ConnectionSchema(**connection_schema_for_service(record)),
-        task_config=TaskConfig(**record.task_config) if record.task_config else None,
+        work_config=WorkConfig(**record.work_config) if record.work_config else None,
         conversation_tools=record.conversation_tools,
     )
 
@@ -516,7 +516,7 @@ async def create_service(data: ServiceCreate, *, commit: bool = True) -> Service
         ),
         connection_schema=connection_schema,
         global_params=default_global_params(connection_schema),
-        task_config=data.task_config.model_dump() if data.task_config else None,
+        work_config=data.work_config.model_dump() if data.work_config else None,
     )
     if not record.description.strip():
         from .descriptions import bridge_description
@@ -907,10 +907,10 @@ def _record_to_export_dict(record: ServiceModel) -> Dict[str, object]:
     schema = connection_schema_for_service(record)
     if schema.get("params"):
         d["connection_schema"] = public_connection_schema(schema)
-    if record.task_config:
+    if record.work_config:
         # Normalize persisted legacy JSON through the current public contract so
         # removed fields cannot reappear in exported YAML.
-        d["task_config"] = TaskConfig(**record.task_config).model_dump()
+        d["work_config"] = WorkConfig(**record.work_config).model_dump()
     return d
 
 

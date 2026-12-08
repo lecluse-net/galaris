@@ -132,7 +132,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
 
 test('errors can be retried and late comparisons cannot cross selections or Lab context', async ({ page }) => {
   await routes(page)
-  await routes(page, 'task_executor')
+  await routes(page, 'work_executor')
   let resolveLate, requested = false, failed = true
   await page.route('**/api/evaluation/planner/runs/compare?*', async route => {
     if (failed) { failed = false; return route.fulfill({ status: 503, json: { detail: 'Synthetic unavailable' } }) }
@@ -140,7 +140,7 @@ test('errors can be retried and late comparisons cannot cross selections or Lab 
     await new Promise(resolve => { resolveLate = resolve })
     await route.fulfill({ json: comparison }).catch(() => {})
   })
-  await jsonRoute(page, '**/api/evaluation/task_executor/runs/compare?*', { ...comparison, comparable: false, blockers: ['corpus', 'judge', 'ambiguous_case_pairing'], items: [item('Ambiguous', { pairing: 'ambiguous', score_delta: null })] })
+  await jsonRoute(page, '**/api/evaluation/work_executor/runs/compare?*', { ...comparison, comparable: false, blockers: ['corpus', 'judge', 'ambiguous_case_pairing'], items: [item('Ambiguous', { pairing: 'ambiguous', score_delta: null })] })
   await mount(page, 'app/lab/components/LabComparisonDialog.vue', { props: { mechanism: 'planner', datasets, initialDatasetId: 'baseline', modelValue: true } })
   await choose(page)
   await page.getByRole('button', { name: 'Compare', exact: true }).click()
@@ -151,7 +151,7 @@ test('errors can be retried and late comparisons cannot cross selections or Lab 
   await page.getByRole('option', { name: 'Prompt', exact: true }).click()
   resolveLate()
   await expect(page.getByText('Original answer', { exact: true })).not.toBeVisible()
-  await page.evaluate(() => window.testApp.setProps({ mechanism: 'task_executor' }))
+  await page.evaluate(() => window.testApp.setProps({ mechanism: 'work_executor' }))
   await choose(page)
   await page.getByRole('button', { name: 'Compare', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('Different corpora')
@@ -162,7 +162,7 @@ test('errors can be retried and late comparisons cannot cross selections or Lab 
   await expect(page.getByText('Changed answer', { exact: true })).not.toBeVisible()
 })
 
-for (const mechanism of ['dispatcher', 'task_analysis', 'planner', 'topic_classification', 'memory_extraction', 'outcome_reflection', 'goal_tracking', 'task_executor', 'conversation_executor', 'voice_executor']) {
+for (const mechanism of ['dispatcher', 'work_analysis', 'planner', 'topic_classification', 'memory_extraction', 'outcome_reflection', 'goal_tracking', 'work_executor', 'conversation_executor', 'voice_executor']) {
   test(`${mechanism}: comparison is reachable without edit permission`, async ({ page }) => {
     await routes(page, mechanism)
     await jsonRoute(page, '**/api/evaluation/config', { llms: [], decision_llms: [] })

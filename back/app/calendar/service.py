@@ -14,8 +14,8 @@ from loguru import logger
 from sqlalchemy import ColumnElement, Select, and_, func, or_, select, true, tuple_, update
 from sqlalchemy.orm import aliased, load_only
 
-from app.agent import inspect_task_states
-from app.agent.contracts import AgentTaskState
+from app.agent import inspect_work_states
+from app.agent.contracts import AgentWorkState
 from app.services import service
 from app.services.facade import administration_scope
 from app.connection import Connection, connection_service
@@ -696,11 +696,11 @@ async def list_actions(calendar_id: int, uid: str) -> list[CalendarActionRead]:
         instructions=decrypt(row.instructions_encrypted), active=row.active, max_lateness_minutes=row.max_lateness_minutes) for row in actions]
 
 
-def _execution_state(row: CalendarTrigger, task: AgentTaskState | None, agent_id: int,
+def _execution_state(row: CalendarTrigger, work: AgentWorkState | None, agent_id: int,
                      run: ScheduledProcessRun | None) -> CalendarReminderState:
-    if task is not None and task.agent_id == agent_id:
+    if work is not None and work.agent_id == agent_id:
         states: dict[str, CalendarReminderState] = {"QUEUED": "queued", "RUNNING": "running", "WAITING": "waiting", "PAUSED": "paused"}
-        return "done" if task.status == "SUCCESS" else "error" if task.status in ("ERROR", "CANCELLED") else states.get(task.operational_state, "queued")
+        return "done" if work.status == "SUCCESS" else "error" if work.status in ("ERROR", "CANCELLED") else states.get(work.operational_state, "queued")
     if run is not None:
         match run.status:
             case "success": return "done"
@@ -725,15 +725,15 @@ async def execution_summaries(connection_id: int, occurrences: Sequence[Calendar
     # launch per action. Grid badges never need the encrypted dispatch snapshots.
     rows = (await get_db().execute(select(CalendarTrigger, func.count().over(
         partition_by=(CalendarTrigger.event_id, CalendarTrigger.recurrence_key)))
-        .options(load_only(CalendarTrigger.event_id, CalendarTrigger.recurrence_key, CalendarTrigger.task_id, CalendarTrigger.process_run_id,
+        .options(load_only(CalendarTrigger.event_id, CalendarTrigger.recurrence_key, CalendarTrigger.work_id, CalendarTrigger.process_run_id,
             CalendarTrigger.status, raiseload=True)).join(CalendarFeed, CalendarFeed.id == CalendarTrigger.calendar_id)
         .where(predicate).distinct(CalendarTrigger.event_id, CalendarTrigger.recurrence_key, CalendarTrigger.action_key)
         .order_by(CalendarTrigger.event_id, CalendarTrigger.recurrence_key, CalendarTrigger.action_key, CalendarTrigger.launch_number.desc()))).all()
-    tasks = await inspect_task_states(list({row.task_id for row, _ in rows if row.task_id}))
+    work_items = await inspect_work_states(list({row.work_id for row, _ in rows if row.work_id}))
     runs = await inspect_scheduled_runs({row.process_run_id for row, _ in rows if row.process_run_id}, connection.agent_id)
     result = {identity: CalendarExecutionSummary(event_id=identity[0], recurrence_key=identity[1], total=0) for identity in identities}
     for row, total in rows:
-        state = _execution_state(row, tasks.get(row.task_id) if row.task_id else None, connection.agent_id,
+        state = _execution_state(row, work_items.get(row.work_id) if row.work_id else None, connection.agent_id,
             runs.get(row.process_run_id) if row.process_run_id else None)
         summary = result[(row.event_id, row.recurrence_key)]
         summary.total = total
@@ -754,7 +754,7 @@ async def list_reminders(connection_id: int, *, skip: int = 0, limit: int = 50,
         query = query.where(CalendarTrigger.recurrence_key == recurrence_key)
     total = await get_db().scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = (await get_db().execute(query.order_by(CalendarTrigger.occurrence_at.desc(), CalendarTrigger.id).offset(skip).limit(limit))).all()
-    tasks = await inspect_task_states([row.task_id for row, _ in rows if row.task_id])
+    work_items = await inspect_work_states([row.work_id for row, _ in rows if row.work_id])
     runs = await inspect_scheduled_runs({row.process_run_id for row, _ in rows if row.process_run_id}, connection.agent_id)
     from .dispatch import DispatchSnapshot
     result: list[CalendarReminderRead] = []
@@ -762,15 +762,15 @@ async def list_reminders(connection_id: int, *, skip: int = 0, limit: int = 50,
         snapshot = DispatchSnapshot.model_validate_json(decrypt(row.dispatch_encrypted))
         event_data = snapshot.payload.get("event")
         summary = str(cast(dict[str, object], event_data).get("summary") or row.event_uid) if isinstance(event_data, dict) else row.event_uid
-        task = tasks.get(row.task_id) if row.task_id else None
+        work = work_items.get(row.work_id) if row.work_id else None
         run = runs.get(row.process_run_id) if row.process_run_id else None
-        state = _execution_state(row, task, connection.agent_id, run)
-        task_uri, task_status = None, None
-        if task is not None and task.agent_id == connection.agent_id:
-            task_uri, task_status = f"galaris://task/{row.task_id}", task.status
+        state = _execution_state(row, work, connection.agent_id, run)
+        work_uri, work_status = None, None
+        if work is not None and work.agent_id == connection.agent_id:
+            work_uri, work_status = f"galaris://work/{row.work_id}", work.status
         result.append(CalendarReminderRead(id=row.id, calendar_id=row.calendar_id, calendar_label=label,
             event_uid=row.event_uid, event_summary=summary, reminder_at=row.occurrence_at, dispatch_status=row.status,
-            task_uri=task_uri, task_status=task_status, state=state, treated=state == "done", event_id=row.event_id,
+            work_uri=work_uri, work_status=work_status, state=state, treated=state == "done", event_id=row.event_id,
             process_run_id=row.process_run_id if run and include_process_links else None,
             process_run_engine=run.engine if run and include_process_links else None,
             recurrence_key=row.recurrence_key, action_key=row.action_key, reason=row.error_message))
@@ -987,7 +987,7 @@ async def relaunch_execution(calendar_id: int, trigger_id: UUID, agent_id: int, 
     from uuid import uuid5
     from .crypto import digest
     from .dispatch import DispatchSnapshot
-    from app.agent import find_background_tasks
+    from app.agent import find_background_work_items
     feed, connection = await feed_context(calendar_id, require_active_connection=True)
     if connection.agent_id != agent_id or not feed.active or not feed.actions_enabled:
         raise PermissionError("Calendar actions are unavailable")
@@ -1002,18 +1002,18 @@ async def relaunch_execution(calendar_id: int, trigger_id: UUID, agent_id: int, 
     identity = uuid5(trigger_id, str(request_key))
     existing = await get_db().scalar(select(CalendarTrigger).where(CalendarTrigger.id == identity))
     if existing is not None:
-        return CalendarExecutionReceipt(id=identity, task_uri=f"galaris://task/{existing.task_id}" if existing.task_id else None,
+        return CalendarExecutionReceipt(id=identity, work_uri=f"galaris://work/{existing.work_id}" if existing.work_id else None,
             process_run_id=existing.process_run_id if can_launch_process else None, state=existing.status)
-    recovered = await find_background_tasks(agent_id, [f"calendar:{original.id}"])
-    task_id = original.task_id or recovered.get(f"calendar:{original.id}")
+    recovered = await find_background_work_items(agent_id, [f"calendar:{original.id}"])
+    work_id = original.work_id or recovered.get(f"calendar:{original.id}")
     if original.process_run_id:
         run = (await inspect_scheduled_runs([original.process_run_id], agent_id)).get(original.process_run_id)
         if run is None or not run.terminal:
             raise store.CalendarConflictError("The previous process is active or unavailable")
-    elif task_id:
-        task = (await inspect_task_states([task_id])).get(task_id)
-        if task is None or task.operational_state != "TERMINAL":
-            raise store.CalendarConflictError("The previous task is active or unavailable")
+    elif work_id:
+        work = (await inspect_work_states([work_id])).get(work_id)
+        if work is None or work.operational_state != "TERMINAL":
+            raise store.CalendarConflictError("The previous work item is active or unavailable")
     elif original.status not in ("error", "cancelled", "skipped"):
         raise store.CalendarConflictError("The original execution has not finished")
     content = await store.resource_content(event)
@@ -1038,4 +1038,4 @@ async def relaunch_execution(calendar_id: int, trigger_id: UUID, agent_id: int, 
         occurrence_at=datetime.now(timezone.utc), dispatch_encrypted=encrypt(snapshot.model_dump_json()), status="scheduled")
     get_db().add(row)
     await get_db().commit()
-    return CalendarExecutionReceipt(id=identity, task_uri=None, state="scheduled")
+    return CalendarExecutionReceipt(id=identity, work_uri=None, state="scheduled")

@@ -15,8 +15,8 @@ export interface LLMCall {
   id: string
   inference_attempt_id?: string | null
   api_token_label?: string | null
-  task_id?: string
-  task_attempt_id?: string
+  work_id?: string
+  work_attempt_id?: string
   agent_run_id?: string
   voice_turn_id?: string
   conversation_round_id?: string
@@ -30,8 +30,8 @@ export interface LLMCall {
   fallback_profile_id?: number | null
   fallback_from_llm_id?: number | null
   fallback_reason?: string | null
-  task_label?: string
-  task_status?: string
+  work_label?: string
+  work_status?: string
   agent_name?: string
   agent_code?: string
   process_label?: string

@@ -176,7 +176,7 @@ async def list_services(actor: AdministrationContext, search: str = "", kind: st
         raise AdministrationError("configuration_invalid", "Unknown Service kind filter.")
     if capability:
         columns = {"mcp": Service.mcp_config, "api": Service.rest_config, "file_share": Service.file_share_config, "messenger": Service.messenger_config,
-                   "listener": Service.listener_config, "mail": Service.mail_config, "calendar": Service.calendar_config, "task": Service.task_config}
+                   "listener": Service.listener_config, "mail": Service.mail_config, "calendar": Service.calendar_config, "work": Service.work_config}
         if capability not in columns:
             raise AdministrationError("configuration_invalid", "Unknown capability filter.")
         configured = columns[capability].is_not(None) & (columns[capability] != JSON.NULL) & (columns[capability] != {})

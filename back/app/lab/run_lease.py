@@ -36,10 +36,10 @@ async def keep_lease(work: RunClaim) -> AsyncGenerator[None]:
             if not await renew(work):
                 return
 
-    task = asyncio.create_task(heartbeat())
+    heartbeat_task = asyncio.create_task(heartbeat())
     try:
         yield
     finally:
-        task.cancel()
+        heartbeat_task.cancel()
         with suppress(asyncio.CancelledError):
-            await task
+            await heartbeat_task

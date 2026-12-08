@@ -10,6 +10,7 @@ from app.file_share.resource_contracts import (
     ResourceMutation,
     ResourceTransfer,
 )
+from app.services.contracts import ToolArgumentsRejectedError
 from app.services.mcp_loader import McpToolContext, load_mcp_tools, mcp_tool_names_by_service_code
 
 
@@ -46,12 +47,23 @@ def test_file_search_description_stays_transport_focused() -> None:
     assert "galaris:// supports name and text search" in definition.description
 
 
+@pytest.mark.parametrize("field", ["source", "destination"])
+def test_file_copy_reports_invalid_uri_before_dispatch(field):
+    definition = next(item for item in load_mcp_tools() if item.name == "file_copy")
+    validate = definition.validate_arguments
+    assert validate is not None
+    arguments = {"source": "console://synthetic.txt", "destination": "document://"}
+    validate(McpToolContext(agent_id=7, runtime="internal"), arguments)
+    with pytest.raises(ToolArgumentsRejectedError, match=f"Invalid {field} URI"):
+        validate(McpToolContext(agent_id=7, runtime="internal"), {**arguments, field: "relative/path.txt"})
+
+
 @pytest.mark.asyncio
 async def test_file_search_rejects_galaris_semantic_mode_with_actionable_guidance() -> None:
     with pytest.raises(RuntimeError, match="Retry with mode='text'"):
         await file_share_mcp.search_files(
             McpToolContext(agent_id=7, runtime="internal"),
-            "galaris://task/",
+            "galaris://work/",
             "deployment",
             mode="semantic",
         )
@@ -94,7 +106,7 @@ async def test_file_list_forwards_and_returns_the_pagination_cursor(
 
     result = await file_share_mcp.list_files(
         McpToolContext(agent_id=7, runtime="hermes"),
-        "galaris://task/",
+        "galaris://work/",
         recursive=False,
         max_entries=500,
         cursor="500",
@@ -102,7 +114,7 @@ async def test_file_list_forwards_and_returns_the_pagination_cursor(
 
     assert captured == {
         "ctx": resource_context,
-        "uri": "galaris://task/",
+        "uri": "galaris://work/",
         "recursive": False,
         "max_entries": 500,
         "cursor": "500",

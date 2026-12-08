@@ -41,7 +41,7 @@ never enter the stored editorial body.
 [Decision 0080](../../../project/decisions/0080-editorial-html.md) defines the scope.
 For editorial fields and `html` documents, the authoritative body is a UTF-8 `text/html` fragment with `content_profile_version: 1`.
 The `rich-text` profile covers all six Memory categories, Goal descriptions/tracking,
-Task objectives and Agent job descriptions/personalities. The `document` profile adds
+Work objectives and Agent job descriptions/personalities. The `document` profile adds
 attachment images, forms, CSS and JavaScript to ordinary working documents. Goal descriptions
 use `rich-text` in Goal-owned columns, without Documents or text history. Their sole tracking
 Document also uses `rich-text`, including in the library. Native binary/JSON/code resources and all skills
@@ -56,7 +56,7 @@ See [decision 0257](../../../project/decisions/0257-atomic-memory-facts-and-sour
 The content profile is independent of `toolbarMode` (`full` or `simple`). `DocumentEditor`
 enforces `full` for a document body in the library, Chat, previews and Goal tracking;
 the resource retains its own rights and content profile. Memories, Goal descriptions,
-Agent profiles, Task objectives and summaries use `simple`: essential text commands,
+Agent profiles, Work objectives and summaries use `simple`: essential text commands,
 inline and block code, checklists, tables, separators and Galaris links, with one wrapping
 row per group. Fullscreen, attachments and equation insertion remain in full mode.
 Common commands stay in the toolbar. Documents append actions specific to the selection
@@ -130,8 +130,8 @@ capabilities and fallback through the [format contract](document-formats.md).
 [Interactive HTML](document-apps.md) now allows forms and declared Dataset access inside
 an isolated document runtime; history and exports remain inert.
 
-The common Task, conversation and voice executor policy asks Agents to consider a Dataset
-for structured data reused across documents, calculations or Tasks: company details with
+The common Work, conversation and voice executor policy asks Agents to consider a Dataset
+for structured data reused across documents, calculations or work items: company details with
 share capital and currency, product catalogs, or comparable figures. Prefer a relevant
 existing Dataset and read its current data before drafting dependent content. Preserve
 units, dates, sources and uncertainty without inventing missing values or replacing an
@@ -141,7 +141,7 @@ policies and access rights still apply; a Dataset link does not automatically re
 previously saved prose.
 
 Create or revise a document when the requested outcome calls for durable authored content to
-retain, revise or share. A Task does not in itself require a document: self-contained answers and
+retain, revise or share. A work item does not in itself require a document: self-contained answers and
 completion confirmations stay in the conversation, operational state in the relevant business
 record. Do not add a document solely to record an action or demonstrate completion. Preserve the
 requested resource type; explain an unavailable operation instead of substituting a document.
@@ -155,7 +155,7 @@ resource ACLs; optional bridges can still be disabled.
 With the required functions available, search for and revise the relevant document.
 Create a new document only when the content needs a separate home, using
 `file_create(path="document://", name="Title", content="<p>HTML content.</p>")`.
-Its URI remains the reference across research, drafting, review, Tasks
+Its URI remains the reference across research, drafting, review, work items
 and conversations. Keep sources and links to related documents in it; media remain canonical
 resources or attachments. Conversations carry discussion and concise handoffs without maintaining
 a competing copy of the document body.
@@ -165,7 +165,7 @@ and merge repetition.
 Preserve useful facts, sources, qualifications, open questions, decision rationale and the
 meaning of contributions. Add distinct information; retain chronology when it serves the
 document, including journals, meeting minutes and audits. Revisions keep prior versions, so
-the body need not reproduce its edit history. Operational progress stays in Tasks or Goals
+the body need not reproduce its edit history. Operational progress stays in work items or Goals
 unless it is part of the requested document. Prefer a focused `file_edit`; a complete
 replacement with `file_write` requires reading all content needed to preserve it. Adapt
 concision to the purpose without systematic shortening or full rewrites. This editorial
@@ -288,8 +288,8 @@ sending `displayed_document_id`, never forwards an unloaded document and does no
 
 MCP sharing uses `document_sharing` to discover recipients and the current `lock_version`,
 then `document_share` with exactly one `agent_id`, `user_id` or `team_id`.
-To deliver a document to the human who requested the current root Task, the agent can
-pass `recipient="requester"`. Galaris resolves the recipient from the Task and defaults to
+To deliver a document to the human who requested the current root work item, the agent can
+pass `recipient="requester"`. Galaris resolves the recipient from the work item and defaults to
 `read` access.
 Access is `read`, `edit`, or `none` to remove that specific grant. Teams include their current
 human and AI members. Sharing changes neither the HTML nor its content revision:
@@ -308,7 +308,7 @@ block: if it lies outside that range, do not repeat it in the replacement. Check
 passage with its retained neighbours before submitting the edit.
 `expected_revision` is mandatory for edits, replacements and appends. Text replacement matches
 one unique occurrence in a text node, never an attribute. Immediate repeated appends by the
-same author/task are idempotent. Canonically unchanged saves do not create another revision.
+same author/work are idempotent. Canonically unchanged saves do not create another revision.
 
 Each revision retains its MIME and `content_images` manifest. Removing an image from the body
 does not remove its attachment. Explicit attachment deletion hides it from the current list,
@@ -405,10 +405,10 @@ make update
 ```
 
 The actions are `app.memory.editorial_html`, `app.agent.editorial_html` and
-`app.task.editorial_html`. They are triggered by their owned column deltas, process at most
+`app.work.editorial_html`. They are triggered by their owned column deltas, process at most
 500 objects per batch and remain deferred until their postconditions hold. Repeat synchronization
 for larger inventories. Memory preserves immutable source revisions; `objective_legacy_source`
-retains previous Task fields. Agent profiles are always HTML, without separate stored format
+retains previous work item fields. Agent profiles are always HTML, without separate stored format
 or legacy source columns. DbAdmin converts remaining profiles before removing these columns.
 Invalid legacy links become
 non-clickable with a warning and their original destination preserved in the source revision.
@@ -449,7 +449,7 @@ Replacing the editor requires no rewrite of stored documents or revisions.
 
 ## Business object references
 
-Tasks, Goals, Topics, discussions, text rounds, voice calls and voice turns can be copied
+Work items, Goals, Topics, discussions, text rounds, voice calls and voice turns can be copied
 from their context menus or detail views and pasted as titled links. The **Galaris link →
 Galaris objects** picker also searches these objects. Native URIs and URLs from this
 installation are normalized before insertion. The contextual toolbar offers the Link,
@@ -460,7 +460,7 @@ open their detail modal with the reader's current rights, keeping the containing
 in place.
 
 Cards are portable HTML snapshots of essential metadata: title, Agent, date, state and
-channel as applicable. Task, text-round and voice-turn cards never store a summary,
+channel as applicable. Work, text-round and voice-turn cards never store a summary,
 objective, transcript or response. Topic cards may include their description and keywords.
 Saved state does not refresh automatically; the modal reads the current resource.
 References neither create attachments nor grant access. The navigation identities

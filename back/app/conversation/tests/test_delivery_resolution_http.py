@@ -7,9 +7,9 @@ from sqlalchemy import select
 
 from app.agent.models import Agent, Title
 from app.connection import Connection
-from app.conversation.models import ConversationRound, ConversationTaskLink
+from app.conversation.models import ConversationRound, ConversationWorkLink
 from app.messenger.models import Room
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.services import ServiceModel
 from core.authorize.models import Assignment, Privilege, Role, RolePrivilege
 from core.database import get_db_session
@@ -50,16 +50,16 @@ async def test_resolution_requires_edit_privilege_and_owner_scope(client):
         db.add(room)
         await db.flush()
         round_ = ConversationRound(room_id=room.id, status="SUCCEEDED", delivery_state="DELIVERED")
-        work = Task(label="Preserved", agent_id=agent.id, status=TaskStatus.ERROR)
+        work = Work(label="Preserved", agent_id=agent.id, status=WorkStatus.ERROR)
         db.add_all([round_, work])
         await db.flush()
-        link = ConversationTaskLink(round_id=round_.id, task_id=work.id, action_key="http-test",
+        link = ConversationWorkLink(round_id=round_.id, work_id=work.id, action_key="http-test",
                                     notification_state="UNKNOWN", notification_attempt_count=1)
         db.add(link)
         await db.commit()
         url = f"/api/conversations/rounds/{round_.id}/delivery-resolution"
         payload = {"decision": "DELIVERED", "evidence": "Verified in the destination channel",
-                   "notification": {"kind": "task", "link_id": str(link.id), "attempt_number": 1}}
+                   "notification": {"kind": "work", "link_id": str(link.id), "attempt_number": 1}}
         emails = [user.email for user in users]
 
     assert (await client.post(url, json=payload)).status_code == 401
@@ -76,5 +76,5 @@ async def test_resolution_requires_edit_privilege_and_owner_scope(client):
             assert conflict.status_code == 409
         else:
             async with get_db_session() as db:
-                stored = await db.get(ConversationTaskLink, link.id)
+                stored = await db.get(ConversationWorkLink, link.id)
                 assert stored.notification_state == "UNKNOWN"

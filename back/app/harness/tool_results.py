@@ -200,7 +200,7 @@ def compact_tool_return(value: object, *, max_chars: int = 4_000) -> object:
     note = (
         "Galaris abbreviated only this model-facing preview; the original tool result "
         "remains in the execution history. Omitted content, list items and fields are not evidence of "
-        "empty or missing source data, a read error, or task completion. Use retained "
+        "empty or missing source data, a read error, or work completion. Use retained "
         "pagination controls to continue; increasing the requested size cannot prevent "
         "history compaction. Re-read only specific missing information and retain "
         "extracted facts in durable working resources."

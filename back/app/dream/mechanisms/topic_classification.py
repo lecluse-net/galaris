@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from loguru import logger
 from sqlalchemy import String, cast, exists, func, or_, select
 
-from app.conversation import ConversationTaskLink
+from app.conversation import ConversationWorkLink
 from app.messenger import (
     ChoiceOption,
     ChoiceRequest,
@@ -20,10 +20,10 @@ from app.messenger import (
     create_choice,
     messenger_for_agent_connection,
     register_choice_handler,
-    resolve_task_messaging,
+    resolve_work_messaging,
     Message,
 )
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.topic import TopicCandidate, TopicClassification, service as topic_service
 from app.topic.classifier import classify
 from core.database import get_db, get_db_session
@@ -31,7 +31,7 @@ from core.i18n import render_prompt, t
 from core.params import runtime_settings
 
 from ..contracts import DreamClaim, DreamPrepared
-from ..language import source_language, task_language
+from ..language import source_language, work_language
 from ..models import DreamReceipt
 from ..service import (
     claim_replayable_topic_application,
@@ -39,7 +39,7 @@ from ..service import (
     create_running_receipt,
     replayable_topic_application,
 )
-from .task_memory import safe_memory_text
+from .work_memory import safe_memory_text
 
 
 TopicCreationMode = Literal["forbid", "propose", "auto"]
@@ -47,14 +47,14 @@ TOPIC_APPROVAL_INTERACTION = "topic_creation_approval"
 _APPROVAL_TIMEOUT_SECONDS = 7 * 24 * 60 * 60
 
 
-def _task_activity(task: Task) -> str:
-    result = task.get_execution_result()
+def _work_activity(work: Work) -> str:
+    result = work.get_execution_result()
     sections = (
-        f"Label: {safe_memory_text(task.label)}",
-        f"Objective: {safe_memory_text(task.objective)}",
+        f"Label: {safe_memory_text(work.label)}",
+        f"Objective: {safe_memory_text(work.objective)}",
         f"Outcome: {safe_memory_text(result.result if result else '')}",
-        f"Feedback: {safe_memory_text(task.feedback)}",
-        f"Error: {safe_memory_text(task.last_error)}",
+        f"Feedback: {safe_memory_text(work.feedback)}",
+        f"Error: {safe_memory_text(work.last_error)}",
     )
     return "\n\n".join(
         section for section in sections if not section.endswith(": ")
@@ -106,7 +106,7 @@ def _allowed_topic_ids(payload: dict[str, Any]) -> set[UUID]:
 async def _assign_classification(
     *,
     payload: dict[str, Any],
-    subject: Task | Message,
+    subject: Work | Message,
     decision: TopicClassification | None = None,
 ) -> int:
     if subject.topic_id is not None:
@@ -114,8 +114,8 @@ async def _assign_classification(
     resolved_decision = decision or TopicClassification.model_validate(
         payload["decision"]
     )
-    if isinstance(subject, Task):
-        subject_language = task_language(subject)
+    if isinstance(subject, Work):
+        subject_language = work_language(subject)
     else:
         subject_language = source_language(payload.get("language"))
     topic = await topic_service.resolve_classification(
@@ -167,12 +167,12 @@ def _candidate_options(
 
 
 async def _approval_route(
-    subject: Task | Message,
+    subject: Work | Message,
 ) -> tuple[MessengerFacade, int, str, str | None, str | None] | None:
-    if isinstance(subject, Task):
+    if isinstance(subject, Work):
         if subject.ai or not subject.message_group_id:
             return None
-        messenger, _self_id = await resolve_task_messaging(subject)
+        messenger, _self_id = await resolve_work_messaging(subject)
         if messenger is None:
             return None
         data = subject.data if isinstance(subject.data, dict) else {}
@@ -209,7 +209,7 @@ async def _request_topic_approval(
     *,
     claim: DreamClaim,
     payload: dict[str, Any],
-    subject: Task | Message,
+    subject: Work | Message,
 ) -> int:
     route = await _approval_route(subject)
     if route is None:
@@ -276,7 +276,7 @@ async def apply_topic_classification(
     *,
     claim: DreamClaim,
     payload: dict[str, Any],
-    subject: Task | Message,
+    subject: Work | Message,
 ) -> int:
     if subject.topic_id is not None:
         return 0
@@ -343,8 +343,8 @@ async def _handle_topic_approval(
         logger.warning("Topic approval {} has an invalid subject", interaction.id)
         return
     subject_kind = str(interaction.metadata.get("subject_kind") or "")
-    if subject_kind == "task":
-        subject = await get_db().get(Task, subject_id)
+    if subject_kind == "work":
+        subject = await get_db().get(Work, subject_id)
     elif subject_kind == "message":
         subject = await get_db().get(Message, subject_id)
     else:
@@ -362,8 +362,8 @@ async def _handle_topic_approval(
         logger.warning("Topic approval {} became stale before application", interaction.id)
 
 
-class TaskTopicClassificationMechanism:
-    key = "topic.classify_task"
+class WorkTopicClassificationMechanism:
+    key = "topic.classify_work"
 
     async def is_available(self) -> bool:
         async with get_db_session():
@@ -376,26 +376,26 @@ class TaskTopicClassificationMechanism:
             scanned = exists(
                 select(DreamReceipt.id).where(
                     DreamReceipt.mechanism_key == self.key,
-                    DreamReceipt.subject_kind == "task",
-                    DreamReceipt.subject_id == cast(Task.id, String),
+                    DreamReceipt.subject_kind == "work",
+                    DreamReceipt.subject_id == cast(Work.id, String),
                 )
             )
             needs_replay = exists(
                 select(DreamReceipt.id).where(
                     DreamReceipt.mechanism_key == self.key,
-                    DreamReceipt.subject_kind == "task",
-                    DreamReceipt.subject_id == cast(Task.id, String),
+                    DreamReceipt.subject_kind == "work",
+                    DreamReceipt.subject_id == cast(Work.id, String),
                     replayable_topic_application(),
                 )
             )
             return int(
                 await get_db().scalar(
-                    select(func.count(Task.id)).where(
-                        Task.status.in_((TaskStatus.SUCCESS, TaskStatus.ERROR)),
-                        Task.topic_id.is_(None),
+                    select(func.count(Work.id)).where(
+                        Work.status.in_((WorkStatus.SUCCESS, WorkStatus.ERROR)),
+                        Work.topic_id.is_(None),
                         ~exists(
-                            select(ConversationTaskLink.task_id).where(
-                                ConversationTaskLink.task_id == Task.id
+                            select(ConversationWorkLink.work_id).where(
+                                ConversationWorkLink.work_id == Work.id
                             )
                         ),
                         or_(~scanned, needs_replay),
@@ -410,15 +410,15 @@ class TaskTopicClassificationMechanism:
             return retry
         replay = await claim_replayable_topic_application(
             self.key,
-            subject_kind="task",
+            subject_kind="work",
             eligibility=exists(
-                select(Task.id).where(
-                    cast(Task.id, String) == DreamReceipt.subject_id,
-                    Task.status.in_((TaskStatus.SUCCESS, TaskStatus.ERROR)),
-                    Task.topic_id.is_(None),
+                select(Work.id).where(
+                    cast(Work.id, String) == DreamReceipt.subject_id,
+                    Work.status.in_((WorkStatus.SUCCESS, WorkStatus.ERROR)),
+                    Work.topic_id.is_(None),
                     ~exists(
-                        select(ConversationTaskLink.task_id).where(
-                            ConversationTaskLink.task_id == Task.id
+                        select(ConversationWorkLink.work_id).where(
+                            ConversationWorkLink.work_id == Work.id
                         )
                     ),
                 )
@@ -427,54 +427,54 @@ class TaskTopicClassificationMechanism:
         if replay is not None:
             return replay
         async with get_db_session():
-            task = await get_db().scalar(
-                select(Task)
+            work = await get_db().scalar(
+                select(Work)
                 .where(
-                    Task.status.in_((TaskStatus.SUCCESS, TaskStatus.ERROR)),
-                    Task.topic_id.is_(None),
+                    Work.status.in_((WorkStatus.SUCCESS, WorkStatus.ERROR)),
+                    Work.topic_id.is_(None),
                     ~exists(
-                        select(ConversationTaskLink.task_id).where(
-                            ConversationTaskLink.task_id == Task.id
+                        select(ConversationWorkLink.work_id).where(
+                            ConversationWorkLink.work_id == Work.id
                         )
                     ),
                     ~exists(
                         select(DreamReceipt.id).where(
                             DreamReceipt.mechanism_key == self.key,
-                            DreamReceipt.subject_kind == "task",
-                            DreamReceipt.subject_id == cast(Task.id, String),
+                            DreamReceipt.subject_kind == "work",
+                            DreamReceipt.subject_id == cast(Work.id, String),
                         )
                     ),
                 )
-                .order_by(Task.created_at, Task.id)
+                .order_by(Work.created_at, Work.id)
                 .with_for_update(skip_locked=True)
                 .limit(1)
             )
-            if task is None:
+            if work is None:
                 return None
             claim = create_running_receipt(
                 mechanism_key=self.key,
-                subject_kind="task",
-                subject_id=str(task.id),
+                subject_kind="work",
+                subject_id=str(work.id),
             )
             await get_db().flush()
             return claim
 
     async def prepare(self, claim: DreamClaim) -> DreamPrepared:
-        task_id = UUID(claim.subject_id)
+        work_id = UUID(claim.subject_id)
         async with get_db_session():
-            task = await get_db().get(Task, task_id)
-            if task is None:
-                raise LookupError(f"Task {task_id} not found.")
-            activity = _task_activity(task)
+            work = await get_db().get(Work, work_id)
+            if work is None:
+                raise LookupError(f"Work {work_id} not found.")
+            activity = _work_activity(work)
             candidates = await topic_service.list_candidates(
                 activity=activity, limit=100
             )
-            language = task_language(task)
+            language = work_language(work)
             decision, cost = await classify(
                 activity=activity,
                 candidates=candidates,
-                task_id=task_id,
-                agent_id=task.agent_id,
+                work_id=work_id,
+                agent_id=work.agent_id,
                 language=language,
             )
             decision, _reused_id = await topic_service.prefer_reuse(decision)
@@ -490,20 +490,20 @@ class TaskTopicClassificationMechanism:
 
     async def apply(self, claim: DreamClaim, payload: dict[str, Any]) -> int:
         async with get_db_session():
-            task = await get_db().get(Task, UUID(claim.subject_id))
-            if task is None:
+            work = await get_db().get(Work, UUID(claim.subject_id))
+            if work is None:
                 return 0
             return await apply_topic_classification(
-                claim=claim, payload=payload, subject=task
+                claim=claim, payload=payload, subject=work
             )
 
 
 register_choice_handler(TOPIC_APPROVAL_INTERACTION, _handle_topic_approval)
 
-task_topic_classification_mechanism = TaskTopicClassificationMechanism()
+work_topic_classification_mechanism = WorkTopicClassificationMechanism()
 
 __all__ = [
     "TOPIC_APPROVAL_INTERACTION",
-    "TaskTopicClassificationMechanism",
-    "task_topic_classification_mechanism",
+    "WorkTopicClassificationMechanism",
+    "work_topic_classification_mechanism",
 ]

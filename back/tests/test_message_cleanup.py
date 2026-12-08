@@ -9,20 +9,20 @@ from app.llm.message_cleanup import clean_request_messages
 
 
 def _old_user_message(text: str, history_lines: list[str]) -> dict[str, Any]:
-    """Reproduce a user message built by build_task_prompt with Hermes context."""
+    """Reproduce a user message built by build_work_prompt with Hermes context."""
     history = "\n".join(f"- {line}" for line in history_lines)
     return {
         "role": "user",
         "content": (
             "<galaris_role>\nYou will embody a character named **Aster Test**.\n</galaris_role>\n"
             "<galaris_message_context>\n"
-            '{"task_id": "0f336215-a34a-4b37-9aa1-27421b5c9755",\n'
+            '{"work_id": "0f336215-a34a-4b37-9aa1-27421b5c9755",\n'
             ' "datetime": "2026-07-04T09:12:00+02:00", "weekday": "Saturday",\n'
             ' "user_name": "Nicolas", "user_id": "nicolas",\n'
             ' "location": "Caen", "platform": "talk", "room_id": "room-42",\n'
             ' "recent_attachments": "report.pdf (id 12)", "recent_images": "none"}\n'
             "</galaris_message_context>\n"
-            f"<message-or-task>\n{text}\n</message-or-task>\n\n"
+            f"<message-or-work>\n{text}\n</message-or-work>\n\n"
             "Recent messages in this room, for context — some may be missing from your own "
             "conversation history (posted by scheduled jobs or other agents). The current "
             "message is delivered separately.\n"
@@ -50,10 +50,10 @@ def _galaris_conversation() -> list[dict[str, Any]]:
             "content": (
                 "<galaris_role>\nYou will embody **Aster Test**.\n</galaris_role>\n"
                 "<galaris_message_context>\n"
-                '{"task_id": "6b1d8c1e-0d0f-4c34-9a58-1c1caa6a6d42",\n'
+                '{"work_id": "6b1d8c1e-0d0f-4c34-9a58-1c1caa6a6d42",\n'
                 ' "datetime": "Friday, July 04, 2026 at 10:00:00 (Local time)"}\n'
                 "</galaris_message_context>\n"
-                "<message-or-task>\nThanks, send it to Vega.\n</message-or-task>\n"
+                "<message-or-work>\nThanks, send it to Vega.\n</message-or-work>\n"
                 "<conversation_context>\n<history>\n- Nicolas: Write a weather report.\n"
                 "- Vega: I would like the report too\n</history>\n</conversation_context>"
             ),
@@ -95,11 +95,11 @@ def test_old_user_messages_lose_repeated_sections_and_keep_context_json() -> Non
         assert "Recent messages in this room" not in content
         # Only essential speaker and time information survives in the compressed line.
         assert "report.pdf" not in content
-        assert "task_id" not in content
+        assert "work_id" not in content
         assert "platform" not in content
         assert "location" not in content
         # The message tag is unwrapped into plain text below the compressed context.
-        assert "<message-or-task>" not in content
+        assert "<message-or-work>" not in content
         # Minimal JSON context leads with datetime, weekday, user_name, and user_id.
         context_json, _, body = content.partition("\n\n")
         context = json.loads(context_json)
@@ -119,10 +119,10 @@ def test_current_user_message_keeps_structure_and_prunes_known_history() -> None
     cleaned = clean_request_messages(_galaris_conversation())
 
     content = str(cleaned[-1]["content"])
-    # Preserve the current message structure, including task_id gateway correlation.
+    # Preserve the current message structure, including work_id gateway correlation.
     assert "<galaris_role>" in content
     assert "<galaris_message_context>" in content
-    assert '"task_id"' in content
+    assert '"work_id"' in content
     assert "Thanks, send it to Vega." in content
     # Remove a history line already present as a real message.
     assert "- Nicolas: Write a weather report." not in content
@@ -176,7 +176,7 @@ def test_tool_call_pairing_is_preserved() -> None:
             "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "search_web", "arguments": "{}"}}],
         },
         {"role": "tool", "tool_call_id": "c1", "content": ""},
-        {"role": "user", "content": "<message-or-task>\nWhat next?\n</message-or-task>"},
+        {"role": "user", "content": "<message-or-work>\nWhat next?\n</message-or-work>"},
     ]
 
     cleaned = clean_request_messages(messages)
@@ -193,7 +193,7 @@ def test_conversation_is_capped_to_most_recent_messages() -> None:
     # Fifty user/assistant turns plus a Galaris marker activate cleanup.
     messages: list[dict[str, Any]] = [{"role": "system", "content": "s"}]
     for i in range(50):
-        messages.append({"role": "user", "content": f"<message-or-task>\nmessage {i}\n</message-or-task>"})
+        messages.append({"role": "user", "content": f"<message-or-work>\nmessage {i}\n</message-or-work>"})
         messages.append({"role": "assistant", "content": f"response {i}"})
 
     cleaned = clean_request_messages(messages)
@@ -221,7 +221,7 @@ def test_cap_drops_orphan_tool_results(interleaved_user_message: bool) -> None:
     messages.extend([
         {"role": "assistant", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "search_web", "arguments": "{}"}}]},
         {"role": "tool", "tool_call_id": "c2", "content": "Recent result"},
-        *[{"role": "user", "content": f"<message-or-task>\nm{i}\n</message-or-task>"}
+        *[{"role": "user", "content": f"<message-or-work>\nm{i}\n</message-or-work>"}
           for i in range(26 if interleaved_user_message else 27)],
     ])
 

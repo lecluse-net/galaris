@@ -16,7 +16,7 @@ from core.util import ResourceUri, get_encryption_service, parse_resource_uri
 
 from .checkpoint_policy import InternalCheckpointPolicy
 from .claude_session import ClaudeSession
-from .task_tool_scope import CONSOLE_RECOVERY_TOOLS
+from .work_tool_scope import CONSOLE_RECOVERY_TOOLS
 from .tool_results import (
     compact_tool_return, document_creation_receipt, mcp_dispatch_attempt, mcp_operation_id, mcp_receipt_operation,
     native_document_creation_operation, native_document_creation_path,

@@ -35,7 +35,7 @@ async def operation_checkpoint(
                          **({claim: "started"} if claimed and claim else {})}
         row.updated_at = datetime.now(timezone.utc)
     data: dict[str, Any] = {
-        "agent_id": row.agent_id, "task_id": row.task_id, "input": dict(row.input),
+        "agent_id": row.agent_id, "work_id": row.work_id, "input": dict(row.input),
         "metadata": dict(row.checkpoint), "terminal": row.status in TERMINAL_STATUSES,
         "status": row.status, "output": row.output, "error": row.error,
         "claimed": claimed, "applied": not preserved,

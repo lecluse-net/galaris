@@ -26,13 +26,13 @@ The `chat.channel_enabled` connection setting controls the native channel for ea
 Chat functions, including voice on external bridges, follow their own permissions. The former
 local-loop `EmployeeMessenger` and its `galaris_messenger` Service remain removed.
 
-From a Task, `messenger_send_message_to_user` addresses an internal colleague with
-`agent:<ID>` or their canonical Messenger identity. The Task facade admits a child Task
+From a work item, `messenger_send_message_to_user` addresses an internal colleague with
+`agent:<ID>` or their canonical Messenger identity. The work item facade admits a child work item
 with the message converted from Markdown to HTML; the parent waits and resumes with its result,
 as with ordinary delegation. No human room is looked up or created for this exchange.
 The receipt returns the request URI, without claiming a reply or completed action. Contact
 and document permissions, human pauses and collaboration limits still apply.
-This path requires a current Task; it does not create a Task from a short conversation.
+This path requires a current work item; it does not create a work item from a short conversation.
 
 Each messaging connection has a protected local `services.management_scope` parameter:
 `none` denies peer contacts, `team` requires a shared team, and `all` permits other active
@@ -43,13 +43,13 @@ and the connections for the exact Service. The sender's scope determines which c
 they can contact. The recipient needs an active connection to that Service set to `team`
 or `all`. A sender set to `all` can contact a recipient set to `team` outside their teams,
 including on external channels when internal Chat is disabled. Human contacts and document
-ACLs remain independent; already admitted Tasks continue their lifecycle. Only a global
+ACLs remain independent; already admitted work items continue their lifecycle. Only a global
 human manager can change this parameter.
 
 The installed assistant identified by `galaris.agent_id` is a permanent exception: other agents
-cannot send or receive messages, files or delegated Tasks involving it. The explicit refusal
+cannot send or receive messages, files or delegated work items involving it. The explicit refusal
 applies even with a shared team, `all` scope or administrative rights, and survives renaming.
-Task agent origins are checked at admission and before each scheduler phase; an inherited human
+Work agent origins are checked at admission and before each scheduler phase; an inherited human
 administrator is not treated as the direct author. Human contacts keep their existing rules.
 See [decision 0268](../../../../project/decisions/0268-galaris-assistant-peer-isolation.md).
 
@@ -69,7 +69,7 @@ and prompt share this filter; execution rechecks permissions, document access an
 The `chat.document_show` event contains only the room and document IDs, changes no sharing grants
 and is not a read receipt. The client ignores other rooms and saves current edits before opening;
 the document API still enforces viewer access. The action lives in `app.conversation.mcp` with
-`task_enabled=False`: all Tasks, including those launched from Chat, and voice exclude this tool.
+`work_enabled=False`: all work items, including those launched from Chat, and voice exclude this tool.
 Memory provides document authorization through its adapter registered at bootstrap; its connection
 is not required.
 This descriptive context must not trigger automatic attachment redelivery; editing
@@ -98,7 +98,7 @@ projection has been rendered, then performs an atomic replacement: the two repre
 never displayed together, and no empty frame separates them.
 
 When ingesting a human conversation message, Messenger also freezes the `requester_user_id` derived from
-`MessengerUser.galaris_user_id`. Admitted rounds and Tasks propagate this snapshot. A personal
+`MessengerUser.galaris_user_id`. Admitted rounds and work items propagate this snapshot. A personal
 ChatGPT subscription can be used only when this identifier matches its owner; an identity not
 associated in “My Profile” remains refused, including in single-user mode. A later directory
 change does not alter the authority of historical messages. Message events carry
@@ -143,26 +143,26 @@ Messenger journal.
 
 HTTP also provides recovery of round states after reconnection.
 
-The Messenger right pane projects only Tasks directly linked to the room’s rounds, followed by all
+The Messenger right pane projects only work items directly linked to the room’s rounds, followed by all
 their transitive descendants. The recursive projection follows the `parent_id` hierarchy and
-`source_task_id` causality: a delegation to another agent therefore remains visible, along with
-all of its descendants, with no depth limit and no agent filter. The `/chat/rooms/{room_id}/tasks`
-endpoint requires both exact access to the room and an ordinary Task privilege. The pane consumes
-the canonical `task.create/update/delete/restore/cleanup` WebSocket events, then reconciles the tree
-over HTTP after each event batch and each reconnection. The `TaskDetail` view opens in a local
+`source_work_id` causality: a delegation to another agent therefore remains visible, along with
+all of its descendants, with no depth limit and no agent filter. The `/chat/rooms/{room_id}/work`
+endpoint requires both exact access to the room and an ordinary Work privilege. The pane consumes
+the canonical `work.create/update/delete/restore/cleanup` WebSocket events, then reconciles the tree
+over HTTP after each event batch and each reconnection. The `WorkDetail` view opens in a local
 modal within Messenger so as not to leave the conversation. No Messenger-specific tracking state
-is persisted. The API returns Tasks from newest to oldest in pages of ten; the pane loads the first
-chunk, then adds ten earlier Tasks when scrolling reaches the top.
+is persisted. The API returns work items from newest to oldest in pages of ten; the pane loads the first
+chunk, then adds ten earlier work items when scrolling reaches the top.
 
 This projection follows the message window actually loaded by the interface: the client sends the
-identifier of the oldest displayed message, and the Tasks, working documents, and Process
+identifier of the oldest displayed message, and the work items, working documents, and Process
 endpoints retain only rounds that touch the corresponding chronological slice. Progressive loading
 of a portion of history moves this boundary backward and extends all three lists; an old room
 therefore does not immediately expose all of its work history. Documents group the `document://`
-references from messages, successful tool traces, and active Working Sets from projected Tasks.
+references from messages, successful tool traces, and active Working Sets from projected work items.
 Their content and modification continue to go through the ACLs and optimistic revisions of
 `app.memory`. Processes group runs linked directly to visible rounds and those attached to the
-corresponding Task tree.
+corresponding Work tree.
 
 Document and Process lists also follow a newest-first order and load older items while scrolling,
 in chunks of ten, without any visible pagination control.
@@ -221,7 +221,7 @@ modification.
 
 The internal Messenger opens the override selector for the next message with `@topic`. The
 selector becomes empty again after each successful send. An explicit override exempts that message
-from Dream classification. The round and every Task it launches receive the effective Topic of
+from Dream classification. The round and every Work it launches receive the effective Topic of
 the last human triggering message. The agent response copies the Topic provenance of that message:
 it therefore remains aligned during streaming, after persistence, and after a room Topic change,
 while retaining any explicit override.
@@ -241,8 +241,8 @@ In the absence of a corresponding Dream decision, it appears as a manual assignm
 | Nextcloud Talk | Polling or signaling | Talk conversation to canonical message/call |
 | Telegram | Long polling | Bot API update to canonical message |
 | WhatsApp | Webhook push | Graph API to canonical message and delivery statuses |
-| Mail | IMAP polling | Incoming UID to canonical journal, then direct reading Task |
-| Internal | Galaris API + WebSocket per room | Native human message to foreground round; long work to linked Task |
+| Mail | IMAP polling | Incoming UID to canonical journal, then direct reading Work |
+| Internal | Galaris API + WebSocket per room | Native human message to foreground round; long work to linked Work |
 
 The native provider retains the technical kind `internal`, while its public Service is `chat`.
 Its attachment URIs therefore use the `chat://` scheme.
@@ -293,7 +293,7 @@ external transport
   → app.messenger.service
   → private projection of the human contact into Memory
   → human with exact connection + room: app.conversation
-  → AI identity or incomplete legacy entry: existing collaboration/Task
+  → AI identity or incomplete legacy entry: existing collaboration/Work
 ```
 
 The durable key for a message is `(connection_id, remote_message_id, direction)`. The connection
@@ -301,21 +301,21 @@ is part of the identity because one Service may represent multiple accounts. A d
 already `admitted` is acknowledged according to the protocol but does not retrigger business
 processing.
 
-Before any interaction, round, or Task, canonical admission applies a permanent rule to instant
+Before any interaction, round, or Work, canonical admission applies a permanent rule to instant
 messaging bridges: a message more than one hour old is marked `admitted` with the audited
 `dream_only` disposition, remains visible in the journal and eligible for Dream mechanisms, but
-does not trigger a Conversation or Task run. This rule also applies to crash recovery and complete
+does not trigger a Conversation or Work run. This rule also applies to crash recovery and complete
 history imports. Mail is explicitly exempt because its asynchronous contract is
-`inbound_admission="task"`.
+`inbound_admission="work"`.
 
-A Task resulting directly from an admission additionally retains the canonical message UUID in a
+A work item resulting directly from an admission additionally retains the canonical message UUID in a
 unique column. Journal status is therefore never the sole barrier: a redelivery after a crash
-between Task creation and the `admitted` acknowledgment finds the same Task and cannot duplicate
+between Work creation and the `admitted` acknowledgment finds the same Work and cannot duplicate
 the business effect. Conversation admission has the same guarantee through the durable unique link
 from the message to its round.
 
 During cutover from the old journal, DbAdmin closes historical entries that remain at `received`
-before listeners start. It also quarantines still-active Tasks and rounds whose creation is more
+before listeners start. It also quarantines still-active work items and rounds whose creation is more
 than one hour later than the canonical timestamp of the entry: because admission is synchronous,
 this gap proves historical readmission. Already-terminal results remain intact for auditing.
 
@@ -329,7 +329,7 @@ recent history, deduplicated by the canonical journal.
 A human entry with an exact connection and room is admitted directly from the canonical Messenger
 `Message`. The lock applies to its internal `Room`, and the message is linked to a frozen
 `ConversationRound` for that room. In a group, all authors share the same room but remain
-identified on their own message. The `app.conversation` scheduler is independent of the Task
+identified on their own message. The `app.conversation` scheduler is independent of the work item
 scheduler: a room runs only one round at a time, while different rooms may progress in parallel.
 
 The latest unprocessed message is the round’s LIFO anchor. All unconsumed incoming messages are
@@ -342,11 +342,11 @@ the switchover before Atlas removes them.
 
 The short controller is always internal and uses text level `low` in the agent’s sole effective
 profile. There is no fallback to the executor or to another profile. It does not depend on the
-executor driver and consumes no Task slot. Long work creates a linked Task that uses the ordinary
+executor driver and consumes no Work slot. Long work creates a linked Work that uses the ordinary
 scheduler and driver; a Process is launched without waiting. The conversational link projects the
-Task’s successful result after termination. Its permanent failure returns through a localized
+Work’s successful result after termination. Its permanent failure returns through a localized
 message exposing the persisted cause after common secrets are masked. This sending and terminal
-Process results use a notification state carried directly by the Task or Process link; no agent
+Process results use a notification state carried directly by the work item or Process link; no agent
 driver implicitly publishes its terminal text. In the event of a transport error after potential
 dispatch, delivery becomes `UNKNOWN` and is not blindly replayed.
 
@@ -354,7 +354,7 @@ Its dedicated prompt preserves the agent’s persona—identity, personality, po
 description—but replaces long-execution rules with a rapid-response policy. It receives the exact
 projection of native conversational functions as well as the identifiers, labels, and descriptions
 of assigned Processes. It responds directly after a few short calls, launches the corresponding
-Process if the need is already modeled, or otherwise creates an autonomous Task; it never blocks
+Process if the need is already modeled, or otherwise creates an autonomous Work; it never blocks
 the conversation while waiting for their result.
 
 For a human sender, the reply gate returns `EXEC standard` directly, without a model.
@@ -362,25 +362,25 @@ A separate correlation and Process-selection analysis runs only when the effecti
 configures Decision. It distinguishes negative conclusions from absent or uncertain analysis
 and passes exact references to the executor. Without a sufficient conclusion, the executor
 must identify the pending request or suitable Process itself. It remains responsible for
-applying replies and launching a Process or Task through canonical tools.
+applying replies and launching a Process or Work through canonical tools.
 The controller delivers a successful result without checking admission afterward or judging its wording.
 It passes execution errors to the scheduler, which retains its bounded retry and protections
 against repeated effects. A terminal error produces the fallback response with its category and
-details after masking common secret forms. The admitted Task retains the agent, room, and
+details after masking common secret forms. The admitted Work retains the agent, room, and
 ordinary driver; Hermes can execute it without participating in the internal conversation controller.
 
 Before admission, the controller strictly distinguishes an amendment from new work. An amendment
 retains the same artifact or primary target and substantially identical success criteria. A
 different target, repository, resource, deliverable, or independently verifiable result receives a
-new Task, even if the request stems from the same incident. The URI of an amended Task remains
-unique, but the round exposes its `TaskAmendment` as an audit lineage. When an amendment interrupts
+new work item, even if the request stems from the same incident. The URI of an amended Work remains
+unique, but the round exposes its `WorkAmendment` as an audit lineage. When an amendment interrupts
 an execution, the new dispatcher and executor see the merged objective; the checkpoint retains
 only its anti-replay effects journal and abandons the old provider history. A result or checkpoint
 bearing the fingerprint of a previous objective is refused before terminal persistence. The
 scheduler then closes the old attempt as canceled, without consuming a retry or recording an error
-on the revised Task.
+on the revised Work.
 
-Recent context exposes a bounded number of active Tasks and resources. Generic run labels are not
+Recent context exposes a bounded number of active work items and resources. Generic run labels are not
 used as the subject for memory recall: the request is built from the current human message and its
 structured identity.
 
@@ -388,11 +388,11 @@ The recent session is reconstructed from the canonical Messenger journal and ret
 entry, the internal UUIDs of the message, room, and files, the external identifiers, sender, and
 attachments. Each file remains nested within its message and carries the reference
 `<service.code>://<room-locator-provider>/<file-uuid-local>`; a message with no text containing only a
-file remains a complete chronological entry. This same projection is frozen in every Task admitted
+file remains a complete chronological entry. This same projection is frozen in every Work admitted
 from the round: a planner or driver therefore receives the complete authorized Messenger history,
 not only the latest text. An explicit request to attach a version already present is resolved by
 attachment UUID before the dispatcher, then the existing bytes are copied to the room. It creates
-no Task, and the admission service refuses any attempt to turn it into a new generation.
+no Work, and the admission service refuses any attempt to turn it into a new generation.
 
 When a human message admitted into a conversation carries one or more audio files, Messenger
 resolves the effective profile’s text level `low` before creating the round. If this model does not
@@ -409,7 +409,7 @@ handled separately: it adapts its length to the request and moment while maintai
 spoken phrasing, does not reread the transcription, and concludes with a goodbye only when the
 caller actually ends the conversation.
 
-Senders recognized as AI agents retain the Task collaboration workflow. A human entry without an
+Senders recognized as AI agents retain the work item collaboration workflow. A human entry without an
 exact reply address temporarily remains on the legacy path to avoid silent loss.
 
 Mail journals headers before advancing its IMAP cursor. The first poll establishes a baseline
@@ -419,16 +419,16 @@ exact addresses in the agent's Contacts are accepted and unknown senders require
 Explicit Enabled, Ask and Blocked policies take precedence; sending approval remains independent.
 When the Mail configuration changes, Galaris checks the original message headers and obtains
 a fresh authorization under the current policy before another read. The receipt and existing
-Task link are preserved.
-Mail declares a transport-specific `task` admission policy. Each newly authorized incoming email
-creates a Task with its exact `mail_get` reference and connection, even if IMAP prefetch fails.
+Work link are preserved.
+Mail declares a transport-specific `work` admission policy. Each newly authorized incoming email
+creates a work item with its exact `mail_get` reference and connection, even if IMAP prefetch fails.
 The sender remains the message author and observed contact. The LLM facade verifies the Mail origin
-using the journal and Task lineage.
-Messenger confirms admission once the Task exists. Resumption repairs authorized receipts that
-lack a durable Task and recognizes previously created Tasks, including soft-deleted ones. The
-journal resolves the link from the canonical message for users with Task read access to that
+using the journal and Work lineage.
+Messenger confirms admission once the work item exists. Resumption repairs authorized receipts that
+lack a durable Work and recognizes previously created work items, including soft-deleted ones. The
+journal resolves the link from the canonical message for users with Work read access to that
 agent. An SMTP reply requires an explicit and idempotent `mail_*` tool effect.
-The executor records the result on the Task. Incoming Mail Tasks do not offer Messenger tools.
+The executor records the result on the work item. Incoming Mail work items do not offer Messenger tools.
 
 Technical rooms created for these emails remain in the canonical journal but are excluded from the
 Chat projection, including in an agent’s view, so that an IMAP stream does not create a message
@@ -458,7 +458,7 @@ Voice control and deletion use `VOICE_HISTORY_CONTROL` with their own revocation
 procedure. Text deletion locks the round, immediately
 cancels its local worker if one exists, then deletes the durable row; a worker on another instance
 then loses its lease and interrupts its action at the next heartbeat. It removes the run from
-history without deleting canonical Messenger messages. Already-created Tasks and ProcessRuns are
+history without deleting canonical Messenger messages. Already-created work items and ProcessRuns are
 not deleted. `LLMCall`s remain in the global journal after their conversational key is detached;
 those still `running` are closed as `cancelled`, with their counters, costs, and partial outputs
 intact.
@@ -475,9 +475,9 @@ action always requests the target dataset, even when only one dataset exists; if
 user may create one before copying. A text round may feed only the **Conversational Executor**,
 and a voice turn only the **Voice Executor**. The case receives a working copy of the input and
 output, together with a standalone source snapshot containing all evidence persisted at transfer
-time. The benchmark never replays the turn, and its fake tools produce no real Task or Process.
+time. The benchmark never replays the turn, and its fake tools produce no real Work or Process.
 
-Phone calls are the parent rows of their turns, permanently displayed as subtasks and without an
+Phone calls are the parent rows of their turns, permanently displayed as delegated work items and without an
 accordion. Only a turn row is clickable; its modal contains only that turn, its transcription,
 response, and LLM calls. The voice page loads the turns for the calls on the current page in one
 grouped backend request. All traces remain linked by `conversation_round_id`.
@@ -505,7 +505,7 @@ portable remote history.
 
 After server-side resolution of the connection and actual kind, Messenger enriches the current
 sender with the AI identity directory. A non-empty human sender is projected through Memory’s
-public facade before resolving an interaction or creating a Task. A human response consumed by a
+public facade before resolving an interaction or creating a work item. A human response consumed by a
 choice therefore also creates a profile. Writing is fail-open: its failure is logged without a
 native identifier or content and never changes conversational processing.
 
@@ -518,7 +518,7 @@ connection, Service, room, agent, and sender. The conversational LLM may call
 question if the intent remains ambiguous. The command relocks the same scope, refuses any invented
 option, and returns resolution to the original idempotent handler. If the reference or option is
 rejected before capture, the model receives the reason and can finish the round. A redirection can
-therefore refuse an approval that has become obsolete and then amend the relevant Task in the same round.
+therefore refuse an approval that has become obsolete and then amend the relevant Work in the same round.
 
 Internal Chat also projects choice messages as structured titles, bodies, options and durable
 states, without domain metadata or processing tokens. Buttons are reserved for the human
@@ -527,7 +527,7 @@ connection, Service, agent and recipient, then calls the deterministic resolver 
 a round or LLM. Submitting the same choice twice is idempotent; a different or expired choice is
 rejected. Capturing a button answer also journals a human message containing the selected label,
 question and reference. It belongs to the history supplied to agents and to the canonical contact,
-without creating a round or Task. The message and decision commit together before the handler;
+without creating a round or Work. The message and decision commit together before the handler;
 retrying that handler does not duplicate the answer, even after a processing failure.
 State changes invalidate the message in other views, including after a textual reply.
 Canonical numbered text remains unchanged for external messengers; free-text-only interactions
@@ -542,7 +542,7 @@ remain distinct. Two channels converge automatically only when they carry the sa
 `galaris_user_id`. Administration may also explicitly merge two contacts belonging to the same
 agent: the addresses then become durable aliases of the retained contact, and future observations
 do not recreate the duplicate. This merge repoints sealed memories, Topic/contact scopes, memory
-edges, messages, rounds, and Tasks in one transaction before forgetting the old projection.
+edges, messages, rounds, and work items in one transaction before forgetting the old projection.
 
 In model context, human messages are attributed to the canonical contact label and UUID,
 both for the current input and projected history. Remote names and identifiers remain in the
@@ -557,7 +557,7 @@ without a `users`, `agents`, or `messenger_users` row. The normalized address is
 creation. The editing API accepts a name and explicit splits, never arbitrary attachment.
 A split moves the existing identity (preserving its UUID) into a new projection and retains
 at least one identity on the original contact. Both projections become manually managed;
-future observations respect their separation. Memories, messages, rounds, and Tasks remain
+future observations respect their separation. Memories, messages, rounds, and work items remain
 on the original contact. Native inline content and identities commit in one transaction;
 indexing and notifications happen after that commit. Checkbox-based merging remains the grouping operation.
 
@@ -568,7 +568,7 @@ The `app.memory.internal_user_identities` reconciler only removes existing inter
 whose contact already carries the matching user identity; contact IDs and links remain intact.
 
 Administration may also explicitly forget a contact. Memories sealed to that contact are forgotten
-along with their revisions and resources, references from messages, rounds, and Tasks are cleared,
+along with their revisions and resources, references from messages, rounds, and work items are cleared,
 and then the projection and its identities are purged. A new interaction with the same address
 creates a new contact and does not reactivate any forgotten data.
 
@@ -621,11 +621,11 @@ subsequent ones, and its new cursor is recorded only after the batch has been fu
 the canonical journal. A stop before recording replays the batch from the old cursor; the durable
 message constraint and call-event deduplication then prevent a second emission. This boundary
 acknowledges admission to the journal, not yet successful business processing by all consumers:
-generic journal → Task recovery and its dead-letter queue remain a separate effort.
+generic journal → Work recovery and its dead-letter queue remain a separate effort.
 
 The Matrix bridge optionally filters rooms, senders, and mentions. Automatic invitation acceptance
 is disabled by default, requires an allowlist, and refuses rooms announced as encrypted.
-Automated notices, edits, and echoes from the bot account do not enter the Task workflow. Replies
+Automated notices, edits, and echoes from the bot account do not enter the work item workflow. Replies
 retain `m.in_reply_to`; images, documents, videos, and audio remain canonical `File`s downloaded
 on demand. Because the bridge does not handle Megolm, any send to an encrypted room fails before
 transfer instead of emitting plaintext content.
@@ -634,21 +634,21 @@ transfer instead of emitting plaintext content.
 
 Before an agentic execution, `app.messenger.session` reconstructs a view bounded by
 `(connection_id, room_id)`. It reads the durable journal in canonical order, excludes the message
-that triggers the Task and every later line, then applies two configurable limits: message count
+that triggers the work item and every later line, then applies two configurable limits: message count
 and character count. Before this read, the connection is verified as belonging to the agent; a
 foreign or invalid reference produces no history. The cursor, scope, and truncation indicator
 accompany the snapshot.
 
 Upon admission, `app.conversation` persists this bounded historical projection in
-`Task.messages`, followed by the triggering message or messages. Plan children inherit the same
+`Work.messages`, followed by the triggering message or messages. Plan children inherit the same
 snapshot and cursor. When the journal contains the corresponding lines, it remains the
-authoritative source for reconstructing the projection at the same position; `Task.messages`
+authoritative source for reconstructing the projection at the same position; `Work.messages`
 serves as an inspectable trace and fallback if the journal is empty or no longer available. This
 rule prevents duplicates, prohibits future-message injection, and allows changing drivers without
 losing the conversation. The shared context provider then gives both drivers the same authorized
-turns. For a human Task whose contact is proven, this projection follows the canonical contact
+turns. For a human Work whose contact is proven, this projection follows the canonical contact
 across rooms and connections and excludes every other participant. It feeds a frozen capsule with
-the same contact’s Tasks, resources, and memories; Dream’s late Topic is not consulted. Without a
+the same contact’s work items, resources, and memories; Dream’s late Topic is not consulted. Without a
 proven contact, no collective room history is injected.
 
 The complete scope and journal cursor remain in server metadata. The context rendered to the model
@@ -670,12 +670,12 @@ external room ID is never used as a new transcript ID.
 An optional undeclared operation raises `NotSupported`; it is not simulated by a successful
 response.
 
-### Response from a Legacy Task
+### Response from a Legacy Work
 
-A Messenger Task persists an exact address:
+A Messenger Work persists an exact address:
 
 ```text
-Task.messenger_connection_id + Task.message_platform + Task.message_group_id
+Work.messenger_connection_id + Work.message_platform + Work.message_group_id
 ```
 
 The connection is the source of truth, the platform serves as a consistency check, and the room
@@ -684,28 +684,28 @@ rooms named `42` on two connections therefore share neither session, await, nor 
 connection remains server data and is never added to the context block visible to the model.
 
 This address provides the runtime with the context for attachments, interactions, and Messenger
-tools, but does not trigger any automatic terminal send. A direct legacy Messenger Task without a
-`ConversationTaskLink` can respond in the room only by explicitly executing a Messenger tool. The
+tools, but does not trigger any automatic terminal send. A direct legacy Messenger Work without a
+`ConversationWorkLink` can respond in the room only by explicitly executing a Messenger tool. The
 Internal, direct Hermes, and Hermes Kanban drivers all return their `ExecutionResult` without
 calling the transport themselves.
 
-A Task created by `app.conversation` also retains this address and its complete Messenger
-contract. Conversation and Task are two modes of the same agentic identity: its planner and
+A work item created by `app.conversation` also retains this address and its complete Messenger
+contract. Conversation and Work are two modes of the same agentic identity: its planner and
 interactions directly publish the initial planning notice, questions, and authorizations. Enabling
-each step does not publish a `Step x/y` message: durable progress remains viewable on the Task
+each step does not publish a `Step x/y` message: durable progress remains viewable on the work item
 without polluting the conversation. The terminal result is guaranteed by the conversational link,
 independently of the Harness: after `SUCCESS`, it is sent if the trace does not prove that this
 same result has already been delivered by Messenger; after `ERROR`, an alert is sent. A successful
 explicit delivery of the same result marks the notification `SKIPPED`, while a separate progress
 message does not suppress it. Processes launched by a round use the same durable notification
-principle without copying their content into an outbox. For a Task, claiming requires a released
+principle without copying their content into an outbox. For a work item, claiming requires a released
 lease and a final terminal attempt; it therefore ignores automatic retries and cancellations. An
 ambiguous delivery becomes `UNKNOWN` and is not replayed. A human retry carries a higher attempt
 number and re-arms the terminal projection.
 
 OneBot namespaces its rooms as `group:<id>` and `direct:<id>` before entering this contract. Old
 unprefixed IDs continue to be interpreted as groups to allow their delivery, but every new event or
-direct send explicitly retains its kind. The upgrade prefixes old persisted groups in Tasks, the
+direct send explicitly retains its kind. The upgrade prefixes old persisted groups in work items, the
 journal, interactions, and Hermes bindings; it does not attempt to invent a private room absent
 from old events.
 
@@ -747,7 +747,7 @@ matching nor a preferred channel; only observation of an incoming human message 
 projection. Protocols without a queryable directory, such as Telegram Bot or WhatsApp Cloud,
 produce no result until a dedicated technical cache is defined.
 
-For a new send, an explicit channel takes priority; otherwise preserve the Task's exact connection
+For a new send, an explicit channel takes priority; otherwise preserve the Work's exact connection
 (including a Goal's referrer connection) or the current conversation. Without a fixed route,
 the recipient's latest inbound message with an exact identity match selects the channel. Without
 a usable exchange, internal Chat is the default, followed by the oldest available connection.
@@ -820,12 +820,12 @@ The short greeting (“hello?” in French) is emitted only after actual receipt
 PCM frame. The transport must never invite the caller to speak while its incoming subscriber is
 still negotiating: as soon as the greeting is audible, listening is already operational.
 
-Each validated transcript creates a `ConversationRound` and an `AgentRunRequest(task_id=None)`:
-a spoken intervention is therefore not a Task and does not appear as an error when the user
+Each validated transcript creates a `ConversationRound` and an `AgentRunRequest(work_id=None)`:
+a spoken intervention is therefore not a work item and does not appear as an error when the user
 resumes speaking. `conversation_round_messages` links the round to its input and output messages;
 its two FKs cascade, without placing a conversational FK in the Messenger model.
 `conversation_round_id` correlates the agent run and its LLM calls without attaching them to a
-concurrent agent task.
+concurrent agent work.
 
 A technical error that ends the call is persisted on the session, including when it occurs before
 the first speaking turn. The supervision projection exposes it in the conversation details so the
@@ -835,8 +835,8 @@ An agent configured in `realtime` mode replaces this split with a persistent aud
 VAD commit still creates a `ConversationRound`, without inventing a transcript or textual
 objective: the audio is interpreted directly by the provider model. The room’s recent history is
 projected as an unreliable conversational transcript at the start of each new call. Relevant memory
-is injected at startup, `memory_search` completes context on demand, and `task_run` creates a
-durable Task through the agent port.
+is injected at startup, `memory_search` completes context on demand, and `work_run` creates a
+durable Work through the agent port.
 
 After the conversation, Dream may progressively extract durable facts from completed turns that
 have a textual `effective_objective`. This extraction is never on the Voice path. It associates
@@ -936,17 +936,17 @@ period. An expired `PENDING` interaction remains in the audit and can no longer 
 room or its message backlog; a `PROCESSING` interaction remains blocking until its idempotent
 handler resumes.
 
-In Dream rotation, classification of a claimable message always precedes classification of a Task.
+In Dream rotation, classification of a claimable message always precedes classification of a work item.
 This precedence does not reorder the other mechanisms among themselves and ends as soon as the
 message collector finds no claimable subject.
 
-A Task launched by a round immediately receives that round’s Topic and contact. The creation tool
+A work item launched by a round immediately receives that round’s Topic and contact. The creation tool
 rereads the persisted scope at effect time to cover concurrent classification. If classification
-of the message or Voice turn completes only after creation, applying it updates the derived Task
-in the same pass; no additional Dream turn is reserved for Task inheritance.
+of the message or Voice turn completes only after creation, applying it updates the derived Work
+in the same pass; no additional Dream turn is reserved for Work inheritance.
 
 The exact remote identity observed at entry is projected into a Memory contact and then copied onto
-the message, round, and derived Tasks. Voice transports populate this identity only when they prove
+the message, round, and derived work items. Voice transports populate this identity only when they prove
 a single remote participant. Multiple participants or an absent identity leave the contact null
 and disable memory capture for the turn, without heuristic cross-platform matching.
 

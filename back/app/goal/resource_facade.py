@@ -7,7 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import ColumnElement, String, cast, or_, select
 
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from core.database import get_db
 
 from . import goal_service
@@ -71,22 +71,22 @@ async def list_goal_resources(
 
 def _cycle_payload(
     cycle: GoalCycle,
-    task_label: str | None,
-    task_status: TaskStatus | str | None,
-    current_task_cost: float | None,
+    work_label: str | None,
+    work_status: WorkStatus | str | None,
+    current_work_cost: float | None,
 ) -> dict[str, Any]:
     item = GoalCycleRead.model_validate(cycle).model_copy(
         update={
-            "task_label": task_label,
-            "task_status": (
-                task_status.value
-                if isinstance(task_status, TaskStatus)
-                else str(task_status) if task_status is not None else None
+            "work_label": work_label,
+            "work_status": (
+                work_status.value
+                if isinstance(work_status, WorkStatus)
+                else str(work_status) if work_status is not None else None
             ),
-            "task_cost": (
-                float(current_task_cost or 0.0)
-                if cycle.task_finished_at is None and current_task_cost is not None
-                else float(cycle.task_cost or 0.0)
+            "work_cost": (
+                float(current_work_cost or 0.0)
+                if cycle.work_finished_at is None and current_work_cost is not None
+                else float(cycle.work_cost or 0.0)
             ),
         }
     )
@@ -101,9 +101,9 @@ async def read_goal_cycle_resource(
     actor_agent_id: int,
 ) -> dict[str, Any] | None:
     statement = (
-        select(GoalCycle, Task.label, Task.status, Task.cost)
+        select(GoalCycle, Work.label, Work.status, Work.cost)
         .join(Goal, Goal.id == GoalCycle.goal_id)
-        .outerjoin(Task, Task.id == GoalCycle.task_id)
+        .outerjoin(Work, Work.id == GoalCycle.work_id)
         .where(GoalCycle.id == cycle_id)
     )
     agent_ids = await readable_agents(actor_agent_id)
@@ -123,9 +123,9 @@ async def list_goal_cycle_resources(
     order: Literal["recent", "sequence"] = "recent",
 ) -> list[dict[str, Any]]:
     statement = (
-        select(GoalCycle, Task.label, Task.status, Task.cost)
+        select(GoalCycle, Work.label, Work.status, Work.cost)
         .join(Goal, Goal.id == GoalCycle.goal_id)
-        .outerjoin(Task, Task.id == GoalCycle.task_id)
+        .outerjoin(Work, Work.id == GoalCycle.work_id)
     )
     agent_ids = await readable_agents(actor_agent_id)
     if agent_ids is not None:
@@ -136,7 +136,7 @@ async def list_goal_cycle_resources(
     if normalized_query:
         pattern = f"%{normalized_query}%"
         matches: list[ColumnElement[bool]] = [Goal.title.ilike(pattern), GoalCycle.reason.ilike(pattern),
-            GoalCycle.progress_summary.ilike(pattern), Task.label.ilike(pattern), cast(GoalCycle.id, String).ilike(pattern)]
+            GoalCycle.progress_summary.ilike(pattern), Work.label.ilike(pattern), cast(GoalCycle.id, String).ilike(pattern)]
         if normalized_query.isdecimal() and int(normalized_query) <= 2_147_483_647:
             matches.append(GoalCycle.sequence == int(normalized_query))
         statement = statement.where(or_(*matches))

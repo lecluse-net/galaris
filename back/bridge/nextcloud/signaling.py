@@ -292,8 +292,8 @@ class TalkSignalingRoom:
         self._websocket: Any = None
         self._running = False
         self._delay = _RECONNECT_DELAY
-        self._ping_task: Optional["asyncio.Task[None]"] = None
-        self._catchup_task: Optional["asyncio.Task[None]"] = None
+        self._ping_work: Optional["asyncio.Task[None]"] = None
+        self._catchup_work: Optional["asyncio.Task[None]"] = None
 
     @property
     def is_running(self) -> bool:
@@ -308,7 +308,7 @@ class TalkSignalingRoom:
                 self._delay = _RECONNECT_DELAY  # Reset after a successful connection.
                 # After joining, catch up messages already posted through OCS because
                 # push only delivers future events. Run concurrently with the listener.
-                self._catchup_task = asyncio.create_task(
+                self._catchup_work = asyncio.create_task(
                     self._catch_up_backlog(), name=f"talk_sig_catchup_{self._room_token}"
                 )
                 await self._listen()
@@ -346,22 +346,22 @@ class TalkSignalingRoom:
             self._websocket = None
 
     async def _close_ping(self) -> None:
-        if self._ping_task is not None:
-            self._ping_task.cancel()
+        if self._ping_work is not None:
+            self._ping_work.cancel()
             try:
-                await self._ping_task
+                await self._ping_work
             except asyncio.CancelledError:
                 pass
-            self._ping_task = None
+            self._ping_work = None
 
     async def _close_catchup(self) -> None:
-        if self._catchup_task is not None:
-            self._catchup_task.cancel()
+        if self._catchup_work is not None:
+            self._catchup_work.cancel()
             try:
-                await self._catchup_task
+                await self._catchup_work
             except asyncio.CancelledError:
                 pass
-            self._catchup_task = None
+            self._catchup_work = None
 
     async def _catch_up_backlog(self) -> None:
         """Replay through OCS messages posted before the WebSocket was established.
@@ -423,7 +423,7 @@ class TalkSignalingRoom:
             self._room_token,
             sig_session,
         )
-        self._ping_task = asyncio.create_task(
+        self._ping_work = asyncio.create_task(
             self._keep_alive(), name=f"talk_sig_ping_{self._room_token}"
         )
 

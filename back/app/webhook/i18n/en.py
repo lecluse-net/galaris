@@ -1,9 +1,9 @@
 default = {
     "webhook": {
-        "task": {
+        "work": {
             "objective": "Process the ${source} webhook for ${agent_name}",
             "label": "Webhook ${source}",
-            "created": "Task created successfully for the ${source} webhook",
+            "created": "Work created successfully for the ${source} webhook",
         },
         "errors": {
             "invalid_payload": "The webhook payload must be UTF-8 text or a JSON object.",

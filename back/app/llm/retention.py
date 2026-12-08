@@ -131,7 +131,7 @@ def register_trace_release(
 
 async def preview_trace_retention(*, agent_ids: Collection[int] | None = None) -> dict[str, int]:
     """Count protection reasons without returning prompts or modifying rows."""
-    from app.task import protected_task_ids
+    from app.work import protected_work_ids
     from .llm_call_service import apply_agent_scope
 
     cutoff = _cutoff()
@@ -159,7 +159,7 @@ async def preview_trace_retention(*, agent_ids: Collection[int] | None = None) -
         ),
         (and_(LLMCall.conversation_round_id.is_not(None), ~conversation_released), "conversation"),
         (and_(LLMCall.process_run_id.is_not(None), ~process_released), "process"),
-        (LLMCall.task_id.in_(protected_task_ids()), "task"),
+        (LLMCall.work_id.in_(protected_work_ids()), "work"),
         else_="eligible",
     )
     statement = select(reason, func.count()).where(_has_details())
@@ -174,11 +174,11 @@ async def prune_traces(
 ) -> int:
     """Compact diagnostic payloads and optionally hide them from the log.
 
-    Calls tied to unregistered or unfinished consumers are retained. Task calls
+    Calls tied to unregistered or unfinished consumers are retained. Work calls
     are retained while their causal component has active work. Usage, costs,
     timings, errors, IDs, prompt excerpts and tool summaries survive.
     """
-    from app.task import protected_task_ids
+    from app.work import protected_work_ids
     from .llm_call_service import apply_agent_scope
 
     cutoff = _cutoff()
@@ -204,7 +204,7 @@ async def prune_traces(
                 LLMCall.process_run_id.in_(_releases["process_run"]())
                 if "process_run" in _releases else false(),
             ),
-            or_(LLMCall.task_id.is_(None), LLMCall.task_id.not_in(protected_task_ids())),
+            or_(LLMCall.work_id.is_(None), LLMCall.work_id.not_in(protected_work_ids())),
         )
     )
     if not hide:

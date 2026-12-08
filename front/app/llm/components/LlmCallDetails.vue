@@ -17,19 +17,19 @@
     <q-tab name="trace" class="llm-call-tab">
       <div class="llm-call-tab__content row items-center no-wrap">
         <q-icon name="hub" size="16px" />
-        <span>{{ $t('task.execution.thoughtSteps') }}</span>
+        <span>{{ $t('work.execution.thoughtSteps') }}</span>
       </div>
     </q-tab>
     <q-tab name="prompt" class="llm-call-tab">
       <div class="llm-call-tab__content row items-center no-wrap">
         <q-icon name="message" size="16px" />
-        <span>{{ $t('task.dispatch.prompt') }}</span>
+        <span>{{ $t('work.dispatch.prompt') }}</span>
       </div>
     </q-tab>
     <q-tab name="system-prompt" class="llm-call-tab">
       <div class="llm-call-tab__content row items-center no-wrap">
         <q-icon name="settings" size="16px" />
-        <span>{{ $t('task.dispatch.systemPrompt') }}</span>
+        <span>{{ $t('work.dispatch.systemPrompt') }}</span>
       </div>
     </q-tab>
     <q-tab name="response" class="llm-call-tab">
@@ -60,10 +60,10 @@
               <div class="timeline-header-left">
                 <q-icon :name="getStepIcon(step)" :color="getStepColor(step)" size="xs" class="q-mr-xs" />
                 <span v-if="stepKind(step) === 'thinking'" class="text-caption text-solaire-yellow">
-                  {{ $t('task.execution.thinking') }}
+                  {{ $t('work.execution.thinking') }}
                 </span>
                 <span v-else-if="step.type === 'tool'" class="tool-name text-body2">{{ step.tool_name }}</span>
-                <span v-else class="text-caption text-grey">{{ $t('task.execution.ai') }}</span>
+                <span v-else class="text-caption text-grey">{{ $t('work.execution.ai') }}</span>
               </div>
               <div class="timeline-header-right">
                 <span class="text-caption text-grey q-mr-sm">{{ truncateContent(step.content) }}</span>
@@ -148,8 +148,8 @@
                 <q-icon name="pending" color="grey-7" size="xs" class="q-mr-xs" />
                 <span class="text-caption text-grey">
                   {{ props.call.status === 'running'
-                    ? $t('task.execution.starting')
-                    : $t('task.execution.noTrace') }}
+                    ? $t('work.execution.starting')
+                    : $t('work.execution.noTrace') }}
                 </span>
               </div>
             </div>
@@ -168,7 +168,7 @@
         :visible-lines="24"
       />
       <div v-else class="text-grey text-center q-pa-md">
-        {{ $t('task.dispatch.noPrompt') }}
+        {{ $t('work.dispatch.noPrompt') }}
       </div>
     </q-tab-panel>
 
@@ -182,7 +182,7 @@
         :visible-lines="24"
       />
       <div v-else class="text-grey text-center q-pa-md">
-        {{ $t('task.dispatch.noSystemPrompt') }}
+        {{ $t('work.dispatch.noSystemPrompt') }}
       </div>
     </q-tab-panel>
 
@@ -219,7 +219,7 @@ const { t } = useI18n()
 
 const executionResult = computed(() => callExecutionResult(
   props.call,
-  t('task.llmCalls.toolPending'),
+  t('work.llmCalls.toolPending'),
   {
     contextTitle: t('llmCalls.context.title'),
     contextKey: t('llmCalls.context.key'),
@@ -312,8 +312,8 @@ const formatArgumentsToTable = (args: Record<string, unknown>): Array<{ name: st
 )
 
 const argumentColumns = computed(() => [
-  { name: 'name', label: t('task.execution.argument'), field: 'name', align: 'left' as const },
-  { name: 'value', label: t('task.execution.value'), field: 'value', align: 'left' as const },
+  { name: 'name', label: t('work.execution.argument'), field: 'name', align: 'left' as const },
+  { name: 'value', label: t('work.execution.value'), field: 'value', align: 'left' as const },
 ])
 </script>
 

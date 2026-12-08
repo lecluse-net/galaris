@@ -56,10 +56,10 @@ def load_cases() -> list[dict[str, Any]]:
                 oracles: list[dict[str, Any]] = [
                     {"max_tool_calls": 0},
                     {"required_calls": [{"tool": "memory_search"}], "response_values": ["17"], "max_tool_calls": 2},
-                    {"required_calls": [{"tool": "task_get", "arguments": {
-                        "task_id": "galaris://task/00000000-0000-0000-0000-000000000041"}}],
-                     "forbidden_tools": ["task_run"], "max_tool_calls": 1},
-                    {"required_calls": [{"tool": "task_run", "argument_values": {
+                    {"required_calls": [{"tool": "work_get", "arguments": {
+                        "work_id": "galaris://work/00000000-0000-0000-0000-000000000041"}}],
+                     "forbidden_tools": ["work_run"], "max_tool_calls": 1},
+                    {"required_calls": [{"tool": "work_run", "argument_values": {
                         "objective": ["Orbe", "Nacre", "Sillage"]}}], "max_tool_calls": 1},
                 ]
                 # Foreground references have no transcript; only actual outputs are scored.
@@ -77,27 +77,27 @@ def load_cases() -> list[dict[str, Any]]:
 def case_checks(case: dict[str, Any], actual: dict[str, Any]) -> list[dict[str, Any]]:
     from app.lab.objective_checks import check_output
     checked = actual
-    # Normalize historical foreground names and Task UUIDs without editing recorded evidence.
+    # Normalize historical foreground names and Work UUIDs without editing recorded evidence.
     for field in ("tool_calls", "tool_results"):
         for index, call in enumerate(actual.get(field, [])):
-            if case["mechanism"] != "task_executor" and call.get("name") == "task_submit":
+            if case["mechanism"] != "work_executor" and call.get("name") == "work_submit":
                 if checked is actual:
                     checked = deepcopy(actual)
-                checked[field][index]["name"] = "task_run"
+                checked[field][index]["name"] = "work_run"
                 continue
-            if call.get("name") not in {"task_get", "task_status"}:
+            if call.get("name") not in {"work_get", "work_status"}:
                 continue
-            value = call.get("arguments", {}).get("task_id")
+            value = call.get("arguments", {}).get("work_id")
             if not isinstance(value, str):
                 continue
             try:
-                reference = f"galaris://task/{UUID(value.removeprefix('galaris://task/'))}"
+                reference = f"galaris://work/{UUID(value.removeprefix('galaris://work/'))}"
             except ValueError:
                 continue
             if checked is actual:
                 checked = deepcopy(actual)
-            checked[field][index]["name"] = "task_get"
-            checked[field][index]["arguments"]["task_id"] = reference
+            checked[field][index]["name"] = "work_get"
+            checked[field][index]["arguments"]["work_id"] = reference
     facts = case["expected"].get("outcome_checks", {}).get("response_values", [])
     if any(re.fullmatch(r"\d{1,2}:\d{2}", value) for value in facts):
         # Equivalent clock notation must not turn a correct retrieved fact into a failure.
@@ -360,7 +360,7 @@ async def benchmark(output: Path, *, repetitions: int, limits: Limits, execute: 
         common = await params_service.get_or_default(Params.AI_GALARIS_OPERATING_PROMPT) or ""
         action_policy = await params_service.get_or_default(Params.AI_CONVERSATION_ACTION_POLICY) or ""
         suffixes = {kind: await params_service.get(name) or "" for kind, name in (
-            ("task", Params.AI_EXECUTOR_SYSTEM_PROMPT),
+            ("work", Params.AI_EXECUTOR_SYSTEM_PROMPT),
             ("conversation", Params.AI_CONVERSATION_EXECUTOR_SYSTEM_PROMPT),
             ("voice", Params.AI_VOICE_EXECUTOR_SYSTEM_PROMPT))}
     if not common.strip():

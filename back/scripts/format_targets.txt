@@ -1,5 +1,5 @@
 core/server_mode.py
-app/task/budget.py
+app/work/budget.py
 app/incident/retention.py
 app/llm/retention.py
 app/agent/planner_contracts.py
@@ -7,8 +7,8 @@ app/messenger/pdf_extract.py
 app/process/retention.py
 app/process/workers.py
 app/process/progress.py
-app/task/progress.py
-app/task/retention.py
+app/work/progress.py
+app/work/retention.py
 app/conversation/progress.py
 app/llm/embedding_events.py
 app/multimedia/checkpoints.py

@@ -20,7 +20,8 @@ from pydantic import ValidationError
 
 from app.agent.models import Agent
 from app.process.facade import validate_scheduled_process
-from app.task.models import Task, TaskStatus
+from app.services.contracts import ToolArgumentsRejectedError
+from app.work.models import Work, WorkStatus
 from core import websocket
 from core.database import get_db
 from core.i18n import tr
@@ -76,6 +77,10 @@ class GoalRevisionConflict(GoalConflictError):
     """The Goal changed since the client last loaded it."""
 
 
+class GoalStaleRevision(GoalRevisionConflict, ToolArgumentsRejectedError):
+    """The supplied revision was refused before changing the Goal."""
+
+
 class GoalProcessLaunchDenied(PermissionError):
     """The editor cannot configure a Process launch."""
 
@@ -109,17 +114,17 @@ async def get_access(
 @dataclass(frozen=True)
 class GoalMetrics:
     cycle_count: int = 0
-    task_cost: float = 0.0
+    work_cost: float = 0.0
     evaluation_cost: float = 0.0
-    last_task_finished_at: datetime | None = None
+    last_work_finished_at: datetime | None = None
     last_cycle_finished_at: datetime | None = None
-    current_task_id: UUID | None = None
+    current_work_id: UUID | None = None
     current_process_run_reference: UUID | None = None
     last_verdict: GoalVerdict | None = None
 
     @property
     def total_cost(self) -> float:
-        return self.task_cost + self.evaluation_cost
+        return self.work_cost + self.evaluation_cost
 
 
 def _assert_automatic_trigger_configuration(
@@ -143,15 +148,15 @@ def _assert_automatic_trigger_configuration(
         )
 
 
-def _effective_task_cost():
-    """Use the live Task cost until its immutable cycle snapshot is available."""
+def _effective_work_cost():
+    """Use the live Work cost until its immutable cycle snapshot is available."""
 
     return case(
         (
-            GoalCycle.task_finished_at.is_(None),
-            func.coalesce(Task.cost, GoalCycle.task_cost, 0.0),
+            GoalCycle.work_finished_at.is_(None),
+            func.coalesce(Work.cost, GoalCycle.work_cost, 0.0),
         ),
-        else_=GoalCycle.task_cost,
+        else_=GoalCycle.work_cost,
     )
 
 
@@ -236,12 +241,12 @@ async def _metrics_for(goal_ids: Sequence[UUID]) -> dict[UUID, GoalMetrics]:
             select(
                 GoalCycle.goal_id,
                 func.count(GoalCycle.id),
-                func.coalesce(func.sum(_effective_task_cost()), 0.0),
+                func.coalesce(func.sum(_effective_work_cost()), 0.0),
                 func.coalesce(func.sum(GoalCycle.judge_cost), 0.0),
-                func.max(GoalCycle.task_finished_at),
-                func.max(func.coalesce(GoalCycle.process_finished_at, GoalCycle.task_finished_at)),
+                func.max(GoalCycle.work_finished_at),
+                func.max(func.coalesce(GoalCycle.process_finished_at, GoalCycle.work_finished_at)),
             )
-            .outerjoin(Task, Task.id == GoalCycle.task_id)
+            .outerjoin(Work, Work.id == GoalCycle.work_id)
             .where(GoalCycle.goal_id.in_(goal_ids))
             .group_by(GoalCycle.goal_id)
         )
@@ -249,25 +254,25 @@ async def _metrics_for(goal_ids: Sequence[UUID]) -> dict[UUID, GoalMetrics]:
     metrics = {
         goal_id: GoalMetrics(
             cycle_count=int(cycle_count),
-            task_cost=float(task_cost),
+            work_cost=float(work_cost),
             evaluation_cost=float(judge_cost),
-            last_task_finished_at=last_task_finished,
+            last_work_finished_at=last_work_finished,
             last_cycle_finished_at=last_cycle_finished,
         )
-        for goal_id, cycle_count, task_cost, judge_cost, last_task_finished, last_cycle_finished in rows
+        for goal_id, cycle_count, work_cost, judge_cost, last_work_finished, last_cycle_finished in rows
     }
     latest_rows = (
         await db.execute(
-            select(GoalCycle.goal_id, GoalCycle.task_id, GoalCycle.process_run_reference, GoalCycle.verdict)
+            select(GoalCycle.goal_id, GoalCycle.work_id, GoalCycle.process_run_reference, GoalCycle.verdict)
             .where(GoalCycle.goal_id.in_(goal_ids))
             .distinct(GoalCycle.goal_id)
             .order_by(GoalCycle.goal_id, GoalCycle.sequence.desc())
         )
     ).all()
-    for goal_id, task_id, run_reference, verdict in latest_rows:
+    for goal_id, work_id, run_reference, verdict in latest_rows:
         metrics[goal_id] = replace(
             metrics.get(goal_id, GoalMetrics()),
-            current_task_id=task_id if verdict is None else None,
+            current_work_id=work_id if verdict is None else None,
             current_process_run_reference=run_reference if verdict is None else None,
             last_verdict=verdict,
         )
@@ -329,12 +334,12 @@ def _serialize_goal(
             "agent_code": goal.agent.code if goal.agent is not None else "",
             "referrer": _serialize_referrer(goal),
             "cycle_count": metrics.cycle_count,
-            "task_cost": metrics.task_cost,
+            "work_cost": metrics.work_cost,
             "evaluation_cost": metrics.evaluation_cost,
             "total_cost": metrics.total_cost,
-            "current_task_id": metrics.current_task_id,
+            "current_work_id": metrics.current_work_id,
             "current_process_run_reference": metrics.current_process_run_reference,
-            "last_task_finished_at": metrics.last_task_finished_at,
+            "last_work_finished_at": metrics.last_work_finished_at,
             "last_cycle_finished_at": metrics.last_cycle_finished_at,
             "last_verdict": metrics.last_verdict,
             "parent_title": goal.parent.title if goal.parent is not None else None,
@@ -423,22 +428,22 @@ async def get_detail(
 
 def _serialize_cycle(
     cycle: GoalCycle,
-    task_label: str | None,
-    task_status: TaskStatus | str | None,
-    current_task_cost: float | None,
+    work_label: str | None,
+    work_status: WorkStatus | str | None,
+    current_work_cost: float | None,
 ) -> GoalCycleRead:
     return GoalCycleRead.model_validate(cycle).model_copy(
         update={
-            "task_label": task_label,
-            "task_status": (
-                task_status.value
-                if isinstance(task_status, TaskStatus)
-                else str(task_status) if task_status is not None else None
+            "work_label": work_label,
+            "work_status": (
+                work_status.value
+                if isinstance(work_status, WorkStatus)
+                else str(work_status) if work_status is not None else None
             ),
-            "task_cost": (
-                float(current_task_cost or 0.0)
-                if cycle.task_finished_at is None and current_task_cost is not None
-                else float(cycle.task_cost or 0.0)
+            "work_cost": (
+                float(current_work_cost or 0.0)
+                if cycle.work_finished_at is None and current_work_cost is not None
+                else float(cycle.work_cost or 0.0)
             ),
         }
     )
@@ -473,8 +478,8 @@ async def list_cycles(
     )
     rows = (
         await db.execute(
-            select(GoalCycle, Task.label, Task.status, Task.cost)
-            .outerjoin(Task, Task.id == GoalCycle.task_id)
+            select(GoalCycle, Work.label, Work.status, Work.cost)
+            .outerjoin(Work, Work.id == GoalCycle.work_id)
             .where(GoalCycle.goal_id == goal_id)
             .order_by(GoalCycle.sequence.desc())
             .offset((page - 1) * page_size)
@@ -611,10 +616,10 @@ async def list_page(
     all_costs = await db.scalar(
         select(
             func.coalesce(
-                func.sum(_effective_task_cost() + GoalCycle.judge_cost), 0.0
+                func.sum(_effective_work_cost() + GoalCycle.judge_cost), 0.0
             )
         )
-        .outerjoin(Task, Task.id == GoalCycle.task_id)
+        .outerjoin(Work, Work.id == GoalCycle.work_id)
         .where(GoalCycle.goal_id.in_(filtered_ids))
     )
     summary = GoalSummary(
@@ -960,7 +965,7 @@ async def create(data: GoalCreate) -> GoalRead:
     await _emit(goal.id, "create")
 
     if data.active and data.cycle_delay_seconds is not None:
-        from app.task import scheduler
+        from app.work import scheduler
 
         scheduler.wake()
     result = await get_read(goal.id)
@@ -970,9 +975,9 @@ async def create(data: GoalCreate) -> GoalRead:
 
 def _assert_revision(goal: Goal, command: GoalCommand | GoalUpdate) -> None:
     if goal.revision != command.expected_revision:
-        raise GoalRevisionConflict(
+        raise GoalStaleRevision(
             f"Goal revision conflict: expected {command.expected_revision}, "
-            f"current {goal.revision}."
+            f"current {goal.revision}. Read the current Goal before retrying."
         )
 
 
@@ -1157,7 +1162,7 @@ async def update(
             goal.next_cycle_at = None
         else:
             last_cycle = await _last_cycle(goal.id)
-            finished_at = last_cycle.work_finished_at if last_cycle is not None else None
+            finished_at = last_cycle.cycle_finished_at if last_cycle is not None else None
             if (
                 last_cycle is not None
                 and last_cycle.verdict == GoalVerdict.CONTINUE
@@ -1199,7 +1204,7 @@ async def update(
         goal.revision += 1
     result = await _save(goal)
     if goal.status == GoalStatus.ACTIVE:
-        from app.task import scheduler
+        from app.work import scheduler
 
         scheduler.wake()
     return result
@@ -1242,7 +1247,7 @@ async def recover_obsolete_supervision_pause() -> bool:
     goal.pause_reason = None
     previous = await _last_cycle(goal.id)
     if goal.cycle_delay_seconds is not None:
-        finished = previous.task_finished_at if previous is not None else None
+        finished = previous.work_finished_at if previous is not None else None
         goal.next_cycle_at = (finished or datetime.now(timezone.utc)) + timedelta(
             seconds=max(0, goal.cycle_delay_seconds))
     await _save(goal)
@@ -1271,7 +1276,7 @@ async def resume(goal_id: UUID, command: GoalCommand) -> GoalRead | None:
         goal.next_cycle_at = None
     else:
         last_cycle = await _last_cycle(goal.id)
-        finished_at = last_cycle.work_finished_at if last_cycle is not None else None
+        finished_at = last_cycle.cycle_finished_at if last_cycle is not None else None
         if last_cycle is None and goal.cycle_delay_seconds is not None:
             goal.next_cycle_at = datetime.now(timezone.utc)
         elif (
@@ -1287,7 +1292,7 @@ async def resume(goal_id: UUID, command: GoalCommand) -> GoalRead | None:
     from .referrer_wait import resume_wait_for_goal
 
     await resume_wait_for_goal(goal)
-    from app.task import scheduler
+    from app.work import scheduler
 
     scheduler.wake()
     return result
@@ -1312,17 +1317,17 @@ async def complete(goal_id: UUID, command: GoalCommand) -> GoalRead | None:
         last_cycle.judge_finished_at = datetime.now(timezone.utc)
         last_cycle.clear_lease()
         await enqueue_child_triggers(last_cycle)
-        if last_cycle.task_id is not None:
-            retained_task = await get_db().scalar(
-                select(Task)
-                .where(Task.id == last_cycle.task_id)
+        if last_cycle.work_id is not None:
+            retained_work = await get_db().scalar(
+                select(Work)
+                .where(Work.id == last_cycle.work_id)
                 .with_for_update()
                 .execution_options(include_historized=True)
             )
-            if retained_task is not None:
-                from app.task import task_service
+            if retained_work is not None:
+                from app.work import work_service
 
-                task_service.release_retention(retained_task, "goal_judgement")
+                work_service.release_retention(retained_work, "goal_judgement")
     goal.status = GoalStatus.COMPLETED
     goal.completed_at = datetime.now(timezone.utc)
     goal.next_cycle_at = None
@@ -1366,7 +1371,7 @@ async def run_now(
     goal.pause_reason = None
     goal.last_error = None
     result = await _save(goal)
-    from app.task import scheduler
+    from app.work import scheduler
 
     scheduler.wake()
     return result

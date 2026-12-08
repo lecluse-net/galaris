@@ -76,18 +76,18 @@ async def test_cancelled_visual_preparation_finishes_before_temporary_files_are_
     async def send(_request):
         pytest.fail('A cancelled document reached the provider')
 
-    task = asyncio.create_task(route_documents(body(path, 'prepared'), SimpleNamespace(input_file=False, input_image=True), send))
+    work = asyncio.create_task(route_documents(body(path, 'prepared'), SimpleNamespace(input_file=False, input_image=True), send))
     try:
         async with asyncio.timeout(10):
             while not entered.is_set():
                 await asyncio.sleep(0.001)
-        task.cancel()
+        work.cancel()
         await asyncio.sleep(0)
-        assert not task.done()
+        assert not work.done()
     finally:
         released.set()
         with pytest.raises(asyncio.CancelledError):
-            await task
+            await work
     assert image_paths and all(not path.exists() for path in image_paths)
 
 
@@ -235,7 +235,7 @@ async def test_malformed_provider_batch_is_explicit_failure(tmp_path, monkeypatc
 async def test_text_only_harness_prepares_authorized_chat_pdf(inference_db, tmp_path, monkeypatch):
     db = inference_db
     from app.chat.tests.test_native_facade import _scope
-    from app.agent.contracts import TaskMessage
+    from app.agent.contracts import WorkMessage
     from app.file_share import ResourceContext
     from app.harness.media import prepare_native_inputs
     from app.messenger import create_internal_room, get_messenger
@@ -246,7 +246,7 @@ async def test_text_only_harness_prepares_authorized_chat_pdf(inference_db, tmp_
     room = await create_internal_room(actor_user_id=owner.id, agent_id=agent.id)
     messenger = await get_messenger(room.connection_id)
     path = tmp_path / 'source.pdf'; pdf(path, count=20)
-    message = TaskMessage.from_messenger(await messenger.upload_file(room.id, path.read_bytes(), name='source.pdf'))
+    message = WorkMessage.from_messenger(await messenger.upload_file(room.id, path.read_bytes(), name='source.pdf'))
     uri = message.attachments[0].uri
     inputs = await prepare_native_inputs(LLM(input_file=False, input_image=False),
         ResourceContext(agent.id, 'internal'), [message], [])

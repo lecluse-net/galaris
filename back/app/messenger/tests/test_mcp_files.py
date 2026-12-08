@@ -35,19 +35,19 @@ async def test_goal_referrer_user_id_bypasses_provider_user_search(
         async def search_users(self, query: str) -> list[object]:
             raise AssertionError("A pinned Goal recipient must stay exact")
 
-    task_data = AsyncMock(return_value={"goal_referrer_user_id": "human-42"})
-    monkeypatch.setattr(messenger_mcp, "_task_data", task_data)
-    task_id = uuid4()
+    work_data = AsyncMock(return_value={"goal_referrer_user_id": "human-42"})
+    monkeypatch.setattr(messenger_mcp, "_work_data", work_data)
+    work_id = uuid4()
 
-    user_id = await messenger_mcp._resolve_task_recipient_id(
-        task_id,
+    user_id = await messenger_mcp._resolve_work_recipient_id(
+        work_id,
         Messenger(),  # type: ignore[arg-type]
         "human-42",
         "en",
     )
 
     assert user_id == "human-42"
-    task_data.assert_awaited_once_with(task_id)
+    work_data.assert_awaited_once_with(work_id)
 
 
 @pytest.mark.asyncio

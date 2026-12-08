@@ -19,7 +19,7 @@ puis un répertoire dans l’arborescence ou dans la grille centrale.
 Le fil d’Ariane et le bouton de répertoire parent permettent de remonter. Les fichiers
 disposent d’une miniature lorsque leur format peut être rendu ; une icône reste
 disponible sinon. Cliquez sur un fichier pour afficher son aperçu, sur un Document,
-une tâche, un Dataset ou un échange pour ouvrir sa vue métier existante. Les formats
+un travail, un Dataset ou un échange pour ouvrir sa vue métier existante. Les formats
 sans lecteur intégré se téléchargent.
 
 Sur mobile, **Afficher les emplacements**, près du fil d’Ariane, ouvre l’arborescence.
@@ -176,7 +176,7 @@ Les pièces jointes se consultent ou se téléchargent depuis le lecteur ; le me
 permet de télécharger l’original `.eml`.
 
 Cette consultation exige `MAIL_ACCESS` ou `MAIL_EDIT`, en plus de l’accès à Fichiers, et respecte
-le périmètre des agents gérés. Elle ne marque pas les messages comme lus, ne crée pas de tâche
+le périmètre des agents gérés. Elle ne marque pas les messages comme lus, ne crée pas de travail
 et ne donne aucune autorisation de traitement à l’agent. Les dossiers Envoyés, Archives et
 Corbeille sont consultables par l’utilisateur. Les mails HTML sont présentés sous forme de texte,
 sans exécuter leur contenu ni charger leurs images distantes. La recherche dans Mail et les
@@ -192,12 +192,12 @@ Le paramètre Mail **Dossiers de messagerie autorisés** (`allowed_mailboxes`) s
 Un parent peut apparaître pour atteindre un sous-dossier autorisé, sans exposer ses propres
 messages. Une liste vide autorise tous les dossiers.
 
-Pour savoir si un e-mail reçu a déclenché une tâche ou suivre un envoi soumis à validation, ouvrez le [journal des mails](tasks.md#mail-journal).
+Pour savoir si un e-mail reçu a déclenché un travail ou suivre un envoi soumis à validation, ouvrez le [journal des mails](work.md#mail-journal).
 
 ## Rechercher dans les ressources indexées
 
 Une recherche d'agent dans `memory://` peut retrouver un souvenir personnel ou un
-passage d'un Document, d'un fichier documentaire, d'un e-mail admis ou d'une tâche
+passage d'un Document, d'un fichier documentaire, d'un e-mail admis ou d'un travail
 métier terminée. Chaque résultat suit les droits de sa source. Les e-mails suivent
 les droits du compte et les conditions de traitement du message. Un Document
 partagé devient consultable par ses lecteurs sans une nouvelle analyse par agent.
@@ -244,7 +244,7 @@ jusqu'à la disparition du dernier emplacement.
 Demandez à l’agent de convertir un fichier lisible en PDF. Son outil `file_to_pdf` accepte
 les images PNG/JPEG/WebP/GIF/TIFF/BMP, Word/Excel/PowerPoint, OpenDocument, RTF, HTML,
 SVG, Markdown et les contenus textuels (dont CSV, JSON et XML). Depuis le Chat, la demande
-de conversion passe par une tâche autorisée à utiliser `file_to_pdf`. L’outil crée un nouveau
+de conversion passe par un travail autorisée à utiliser `file_to_pdf`. L’outil crée un nouveau
 fichier avec sa propre URI, sans modèle génératif ni console.
 L’original reste intact et une destination existante n’est jamais remplacée.
 
@@ -258,8 +258,8 @@ Les archives, sons, vidéos, formats non pris en charge et fichiers corrompus so
 ## Documents volumineux transmis à un agent
 
 Pour lire un document HTML Galaris avec `file_read`, l’agent reprend à `next_offset`
-sur la même révision. Si une tâche relit la même page en boucle, le harnais lui indique
-le curseur exact. Un arrêt pour répétition affiche ce point de reprise dans la tâche.
+sur la même révision. Si un travail relit la même page en boucle, le harnais lui indique
+le curseur exact. Un arrêt pour répétition affiche ce point de reprise dans le travail.
 
 En mode automatique, Galaris estime localement la place du document dans le contexte
 du modèle choisi, en tenant compte de la conversation, des outils et de la réponse
@@ -272,7 +272,7 @@ La recherche combine mots et embeddings quand le modèle d'embedding est configu
 Sans embeddings disponibles, elle fonctionne par mots et indique cette limite.
 Les passages sélectionnés ne constituent pas une lecture exhaustive : pour analyser
 toutes les pages ou leurs figures, demandez une analyse complète. Elle s’exécute dans une
-tâche disposant de `document_analyze`. Les pages sans texte extractible sont signalées.
+travail disposant de `document_analyze`. Les pages sans texte extractible sont signalées.
 
 L'agent peut ensuite poser d'autres questions sur le même fichier avec
 `file_search(uri="file://…", query="question précise", mode="semantic")`, ou utiliser

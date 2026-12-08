@@ -2,17 +2,17 @@
 
 default = {
     "agent_dialogue": {
-        "galaris_peer_forbidden": "Interdit : les autres agents ne peuvent pas échanger de messages ou de tâches avec l’assistant Galaris.",
+        "galaris_peer_forbidden": "Interdit : les autres agents ne peuvent pas échanger de messages ou de travaux avec l’assistant Galaris.",
     },
     "executor": {
         # Prompt section tags use pseudo-HTML slugs without spaces or accents.
         # They are structural and must remain identical in French and English.
         "section_message_context": "galaris_message_context",
-        "section_objectives": "message-or-task",
+        "section_objectives": "message-or-work",
         "section_shared_context": "plan-shared-context",
     },
     "prompts": {
-        "planner_notice": "🛠️ Je vais traiter ta demande en arrière-plan, en {steps} étape(s). Avant de lancer les sous-tâches, voici comment j'ai compris le besoin et pourquoi je m'y prends comme ça :\n\n{details}",
+        "planner_notice": "🛠️ Je vais traiter ta demande en arrière-plan, en {steps} étape(s). Avant de lancer les travaux délégués, voici comment j'ai compris le besoin et pourquoi je m'y prends comme ça :\n\n{details}",
         "planner_notice_understanding": "🎯 Ce que j'ai compris",
         "planner_notice_strategy": "🧭 Mon approche",
         "planner_notice_rationale": "🔎 Pourquoi ce plan",
@@ -29,21 +29,21 @@ default = {
         "completed": "Terminé",
         "failed": "Échec",
         "failed_step": "Échec : {label}",
-        "failed_notice": "La tâche s’est arrêtée avant son terme. Ouvre le détail d’exécution pour consulter l’étape en échec et la relancer sans risque.",
+        "failed_notice": "Le travail s’est arrêtée avant son terme. Ouvre le détail d’exécution pour consulter l’étape en échec et la relancer sans risque.",
         "recovered_blocker": "blocage récupéré",
-        "delivery_pending": "Le fichier final `{filename}` a été produit, mais sa livraison a échoué. Tu peux réessayer uniquement la livraison depuis le détail de la tâche.",
+        "delivery_pending": "Le fichier final `{filename}` a été produit, mais sa livraison a échoué. Tu peux réessayer uniquement la livraison depuis le détail de le travail.",
         "step": "Étape {number}",
         "skipped_after_failure": "IGNORÉE : cette étape n'a pas été exécutée, car l'étape précédente « {label} » a échoué ou signalé un blocage.",
         "no_result": "(aucun résultat)",
         "step_result_truncated": "[compte-rendu d'étape tronqué : {kept} premiers caractères sur {total}]",
         "planning_error": "Erreur de planification : {error}",
         "decomposition_error": "Échec de la décomposition de l’objectif : {error}",
-        "scope_target_question": "Quelle destination cette tâche doit-elle utiliser ? Merci de fournir sa référence exacte.",
+        "scope_target_question": "Quelle destination ce travail doit-elle utiliser ? Merci de fournir sa référence exacte.",
     },
     "agent_runtime": {
-        "manual_call_recovery_prompt": "DEMANDE UTILISATEUR — l’appel modèle courant a été interrompu. Poursuis la même tâche dans son budget initial. Change d’approche : identifie l’incertitude restante et résous-la avec la plus petite action autorisée utile, ou explique un blocage précis. Réutilise les observations et résultats d’outils acquis ; ne répète pas les écritures ou livraisons terminées. Abandonne le raisonnement interrompu et les arguments d’outils non exécutés. N’affirme jamais avoir terminé sans preuve enregistrée.",
+        "manual_call_recovery_prompt": "DEMANDE UTILISATEUR — l’appel modèle courant a été interrompu. Poursuis la même travail dans son budget initial. Change d’approche : identifie l’incertitude restante et résous-la avec la plus petite action autorisée utile, ou explique un blocage précis. Réutilise les observations et résultats d’outils acquis ; ne répète pas les écritures ou livraisons terminées. Abandonne le raisonnement interrompu et les arguments d’outils non exécutés. N’affirme jamais avoir terminé sans preuve enregistrée.",
         "reasoning_recovery_prompt": "AVIS SYSTÈME — un raisonnement répétitif sans progrès a été interrompu. Change d’approche maintenant : identifie l’hypothèse non résolue et vérifie-la par la plus petite action utile avec un outil autorisé. Relis la compétence ou le schéma pertinent si nécessaire. Utilise les observations et résultats d’outils existants ; ne répète pas les écritures ou livraisons terminées. Si des consignes se contredisent, suis l’étape courante et rapporte le blocage précis au lieu de reconsidérer indéfiniment. Abandonne le raisonnement répété. Les outils restent disponibles dans le budget initial. N’affirme jamais avoir terminé sans preuve enregistrée.",
-        "reasoning_recovery_exhausted": "Le modèle reste bloqué après deux changements d’approche guidés. Le travail effectué et les résultats d’outils ont été conservés. La tâche reste inachevée ; examine la contrainte non résolue ou la configuration du modèle avant de relancer.",
+        "reasoning_recovery_exhausted": "Le modèle reste bloqué après deux changements d’approche guidés. Le travail effectué et les résultats d’outils ont été conservés. Le travail reste inachevée ; examine la contrainte non résolue ou la configuration du modèle avant de relancer.",
         "not_initialized": "L’agent n’est pas initialisé. Appelez init() avant run().",
         "provider_file": "Fichier produit par le fournisseur : ${file_id}",
         "file_destination_unavailable": "Le modèle a produit un fichier sans destination de ressource writable ; utilisez un outil fichier avec une URI provider exacte.",
@@ -58,8 +58,8 @@ default = {
         "repeated_success_guidance": "AVIS SYSTÈME — ${tool_name} a répété trois fois la même opération sans progrès nouveau. Utilise les résultats enregistrés au lieu de recommencer. Change d’approche : relis les compétences pertinentes, vérifie le schéma de l’outil et ses arguments, ou utilise une autre méthode autorisée. Les outils restent disponibles dans le run et le budget courants. Si tu ne peux pas poursuivre, explique l’opération répétée et ce qui reste bloqué. Ces appels réussis ne sont pas trois erreurs ; n’affirme pas avoir terminé sans preuve enregistrée.",
         "repeated_document_read_guidance": "AVIS SYSTÈME — file_read a déjà renvoyé la même page entre les offsets ${start} et ${end}. Utilise les blocs déjà reçus. ${continuation}",
         "document_read_continue": "Pour poursuivre la lecture, appelle file_read sur ${uri}, revision=${revision}, avec offset=${offset}.",
-        "document_read_complete": "La page renvoyée atteint la fin du document. Poursuis la tâche avec le résultat enregistré.",
-        "document_read_stopped": "La tâche s’est arrêtée après plusieurs lectures de la même page à offset=${offset}. ${continuation}",
+        "document_read_complete": "La page renvoyée atteint la fin du document. Poursuis le travail avec le résultat enregistré.",
+        "document_read_stopped": "Le travail s’est arrêtée après plusieurs lectures de la même page à offset=${offset}. ${continuation}",
     },
     "janus": {
         "agent_list_heading": "Voici les agents disponibles :",
@@ -77,7 +77,7 @@ default = {
         "agent_missing": "L'agent @{code} n'existe plus.",
     },
     "agent_api": {
-        "openai_task": {
+        "openai_work": {
             "label": "Demande de conversation OpenAI pour ${agent_code}",
             "objective": "Répondre à ce message : ${message}",
         },
@@ -118,7 +118,7 @@ default = {
                 "Aucun LLM d’exécution n’est configuré pour l’agent ${agent_code} "
                 "(effort=${effort})."
             ),
-            "task_not_found": "Tâche ${task_id} introuvable",
+            "work_not_found": "Travail ${work_id} introuvable",
         },
     },
     "agent_directory": {

@@ -93,7 +93,7 @@ def _captions(text: str, source: Literal["external_subtitles", "embedded_subtitl
 async def prepare_video_transcript(
     source: Path, directory: Path, *, context: ResourceContext, materialized: MaterializedResource, has_audio: bool,
     tracks: list[SubtitleTrack], subtitles_path: Path | None = None,
-    subtitles_format: str = "", language: str = "", task_id: UUID | None = None,
+    subtitles_format: str = "", language: str = "", work_id: UUID | None = None,
 ) -> VideoTranscript:
     """Prefer supplied captions, then embedded text, then a dedicated STT resource.
 
@@ -132,7 +132,7 @@ async def prepare_video_transcript(
                 for chunk in chunks:
                     text = await transcription_service.transcribe_audio_file(
                         chunk.path, filename=chunk.path.name, mime_type="audio/mpeg",
-                        agent_id=context.agent_id, language=language, task_id=task_id,
+                        agent_id=context.agent_id, language=language, work_id=work_id,
                     )
                     segments.append(TranscriptSegment(chunk.index, chunk.start_seconds, chunk.end_seconds, text))
                     if len(_render_speech(segments)) > MAX_TRANSCRIPT_CHARS:

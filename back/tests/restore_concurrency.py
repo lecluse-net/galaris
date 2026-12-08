@@ -22,7 +22,7 @@ async def write_worker(worker: int, agent_id: int) -> None:
         async with get_db_session():
             document = await document_service.create_document(
                 owner_agent_id=agent_id, title=f'Restore concurrent {worker}/{index}',
-                content=content, task_id=None,
+                content=content, work_id=None,
             )
             identifier = str(document.id)
         # Immutable file/DB pair: quiescence must await the whole operation,

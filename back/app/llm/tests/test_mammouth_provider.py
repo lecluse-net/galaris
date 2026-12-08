@@ -189,7 +189,7 @@ def test_invalid_image_outputs_are_rejected(url):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation,mime,part_type", [("audio_read", "audio/wav", "input_audio"), ("video_read", "video/mp4", "video_url")])
+@pytest.mark.parametrize("operation,mime,part_type", [("audio_listen", "audio/mpeg", "input_audio"), ("video_read", "video/mp4", "video_url")])
 async def test_media_analysis_encodes_canonical_materialized_bytes(monkeypatch, tmp_path, operation, mime, part_type):
     transport = AsyncMock(return_value={"choices": [{"message": {"content": "Bird singing near waves"}}]})
     monkeypatch.setattr(multimedia, "media_json", transport)
@@ -204,8 +204,8 @@ async def test_media_analysis_encodes_canonical_materialized_bytes(monkeypatch, 
     part = args.kwargs["body"]["messages"][0]["content"][1]
     assert part["type"] == part_type
     encoded = base64.b64encode(b"media").decode()
-    if operation == "audio_read":
-        assert part["input_audio"] == {"data": encoded, "format": "wav"}
+    if operation == "audio_listen":
+        assert part["input_audio"] == {"data": encoded, "format": "mp3"}
     else:
         assert part["video_url"]["url"] == f"data:video/mp4;base64,{encoded}"
     assert result.text == "Bird singing near waves" and result.cost is None
@@ -215,7 +215,7 @@ async def test_media_analysis_encodes_canonical_materialized_bytes(monkeypatch, 
 async def test_media_refuses_unsupported_formats_and_empty_answers(monkeypatch, tmp_path):
     transport = AsyncMock(return_value={"choices": []})
     monkeypatch.setattr(multimedia, "media_json", transport)
-    request = MediaRequest(operation="audio_read", model="gemini-3.1-pro-preview", prompt="Identify sounds")
+    request = MediaRequest(operation="audio_listen", model="gemini-3.1-pro-preview", prompt="Identify sounds")
     source = tmp_path / "source"
     source.write_bytes(b"audio")
     with pytest.raises(ValueError, match="WAV or MP3"):

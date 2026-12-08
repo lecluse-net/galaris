@@ -634,9 +634,9 @@ async def _merge_items(canonical: MemoryItem, duplicate: MemoryItem, finding_id:
         delete(MemoryTopicContactItem).where(MemoryTopicContactItem.item_id == duplicate.id)
     )
     for usage in await db.scalars(select(MemoryUsage).where(MemoryUsage.item_id == duplicate.id)):
-        repeated = None if usage.task_id is None else await db.scalar(select(MemoryUsage.id).where(
+        repeated = None if usage.work_id is None else await db.scalar(select(MemoryUsage.id).where(
             MemoryUsage.item_id == canonical.id, MemoryUsage.agent_id == usage.agent_id,
-            MemoryUsage.task_id == usage.task_id, MemoryUsage.access_kind == usage.access_kind,
+            MemoryUsage.work_id == usage.work_id, MemoryUsage.access_kind == usage.access_kind,
         ))
         if repeated is not None:
             await db.delete(usage)

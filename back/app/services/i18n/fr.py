@@ -61,8 +61,8 @@ default: dict[str, object] = {
         "recipient": "Destinataire",
         "calendar_id": "Agenda",
         "event_id": "Événement",
-        "task_id": "Tâche",
-        "objective": "Objectif de la tâche",
+        "work_id": "Travail",
+        "objective": "Objectif de le travail",
         "process_code": "Processus",
         "workflow_id": "Processus",
         "process_outline": "Parcours proposé",
@@ -83,9 +83,9 @@ default: dict[str, object] = {
             "goal_delete": "Supprimer un objectif",
             "goal_update_suivi": "Remplacer le texte de suivi d’un objectif",
             "goal_run_now": "Lancer un cycle d’objectif dès que possible",
-            "task_run": "Lancer une tâche",
-            "task_stop": "Arrêter une tâche",
-            "task_cancel": "Arrêter une tâche",
+            "work_run": "Lancer un travail",
+            "work_stop": "Arrêter un travail",
+            "work_cancel": "Arrêter un travail",
             "document_share": "Modifier les droits d’accès à un document",
             "process_start": "Lancer un processus",
             "process_create": "Créer un processus",
@@ -195,14 +195,14 @@ default: dict[str, object] = {
         "call_failure_hints": {
             "scope_clarification": (
                 "Aucun effet n’a eu lieu. Ne réessayez pas sur cette cible avec d’autres arguments ou un autre outil. "
-                "Le demandeur doit autoriser explicitement son URI exacte par un amendement de la tâche racine. "
-                "Si cette tâche est terminée, elle ne peut plus être amendée : demandez une nouvelle tâche autorisant explicitement les cibles restantes. "
+                "Le demandeur doit autoriser explicitement son URI exacte par un amendement de le travail racine. "
+                "Si ce travail est terminée, elle ne peut plus être amendée : demandez une nouveau travail autorisant explicitement les cibles restantes. "
                 "Si cette étape exige l’action, signalez BLOCKED avec la cible et l’autorisation manquante ; "
                 "ne créez pas de document de remplacement pour contourner la restriction."
             ),
             "scope_denied": (
                 "Aucun effet n’a eu lieu. Ne réessayez pas en changeant les arguments ou les services. "
-                "Inspectez la tâche actuelle et replanifiez selon son périmètre autorisé courant ; "
+                "Inspectez le travail actuelle et replanifiez selon son périmètre autorisé courant ; "
                 "arrêtez et signalez le blocage si le refus persiste."
             ),
             "actionable": "Appliquez la correction indiquée dans la cause avant de réessayer.",

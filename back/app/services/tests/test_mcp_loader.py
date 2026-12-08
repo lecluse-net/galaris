@@ -124,19 +124,19 @@ async def test_execute_native_tool_reuses_authorization_and_effect_projection(
         projection,
     )
     monkeypatch.setattr(resource_effects, "record_tool_resources", effects)
-    from app.agent.task_port import task_port
+    from app.agent.work_port import work_port
     from app.agent import ScopePreflightV1
     # This projection unit replaces persistence; real pre-effect ordering and
-    # rollback are covered in task/tests/test_execution_scope.py.
+    # rollback are covered in work/tests/test_execution_scope.py.
     scope_decision = AsyncMock(return_value=ScopePreflightV1(tool_name=definition.name,
         decision="allow_and_record", reason="Synthetic projection unit."))
-    monkeypatch.setattr(task_port, "record_scope_preflight", scope_decision)
-    task_id = uuid4()
+    monkeypatch.setattr(work_port, "record_scope_preflight", scope_decision)
+    work_id = uuid4()
 
     result = await mcp_loader.execute_native_mcp_tool(
         7,
         runtime="internal",
-        task_id=task_id,
+        work_id=work_id,
         tool_name="messenger_room_send_file",
         arguments={"room_id": "room-1"},
     )
@@ -145,18 +145,18 @@ async def test_execute_native_tool_reuses_authorization_and_effect_projection(
     assert observed["room_id"] == "room-1"
     ctx = observed["ctx"]
     assert isinstance(ctx, mcp_loader.McpToolContext)
-    assert ctx.task_id == task_id
+    assert ctx.work_id == work_id
     projection.assert_any_await(
         7,
         runtime="internal",
         allowed_tool_names={"messenger_room_send_file"},
-        task_id=task_id,
+        work_id=work_id,
         resources=None,
     )
     assert projection.await_count == 2
     projection.assert_awaited_with(
         7, runtime="internal", conversation_only=False,
-        allowed_tool_names={"messenger_room_send_file"}, resources={}, task_id=task_id,
+        allowed_tool_names={"messenger_room_send_file"}, resources={}, work_id=work_id,
     )
     effects.assert_awaited_once()
     assert scope_decision.await_count == 2
@@ -211,7 +211,7 @@ async def test_parallel_mounts_of_one_native_definition_keep_the_callers_context
 
     async def schemes(ctx: mcp_loader.McpToolContext) -> str:
         await barrier.wait()
-        return f"{ctx.agent_id}/{ctx.task_id}/{ctx.resource('marker')}"
+        return f"{ctx.agent_id}/{ctx.work_id}/{ctx.resource('marker')}"
 
     definition = mcp_loader.McpToolDefinition(service_code="file_sharing", name="file_schemes",
         description="Synthetic file schemes.", required_capabilities=frozenset(), function=schemes)
@@ -223,11 +223,11 @@ async def test_parallel_mounts_of_one_native_definition_keep_the_callers_context
     monkeypatch.setattr("app.agent.effective_capabilities", AsyncMock(return_value=frozenset({"execute"})))
     monkeypatch.setattr("app.services.resource_effects.record_tool_resources", AsyncMock())
 
-    async def invoke(index, agent, task):
-        server = mcp_loader.build_galaris_fastmcp(agent, task_id=task, resources={"marker": index})
+    async def invoke(index, agent, work):
+        server = mcp_loader.build_galaris_fastmcp(agent, work_id=work, resources={"marker": index})
         async with Client(server) as client:
             result = await client.call_tool("file_schemes", {})
-            assert result.content[0].text == f"{agent}/{task}/{index}"
+            assert result.content[0].text == f"{agent}/{work}/{index}"
 
     async with asyncio.timeout(10):
         await asyncio.gather(*(invoke(index, *caller) for index, caller in enumerate(callers)))
@@ -400,7 +400,7 @@ async def test_recoverable_native_tool_error_keeps_its_actionable_message(monkey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("language", ["en", "fr", "zh"])
-async def test_internal_peer_message_without_task_reports_rejection_before_effect(monkeypatch, language):
+async def test_internal_peer_message_without_work_reports_rejection_before_effect(monkeypatch, language):
     from app.messenger import mcp
     from app.services import mcp_loader
     from app.services.contracts import ToolExecutionContext, tool_execution
@@ -411,7 +411,7 @@ async def test_internal_peer_message_without_task_reports_rejection_before_effec
     monkeypatch.setattr(mcp_loader, "context_language", AsyncMock(return_value=language))
     monkeypatch.setattr(mcp, "_context_language", AsyncMock(return_value=language))
     peer_request = AsyncMock()
-    monkeypatch.setattr("app.task.facade.request_peer_message", peer_request)
+    monkeypatch.setattr("app.work.facade.request_peer_message", peer_request)
     journal = AsyncMock()
     monkeypatch.setattr("core.failure_journal.record_failure_event", journal)
     definition = mcp_loader.McpToolDefinition(
@@ -428,8 +428,8 @@ async def test_internal_peer_message_without_task_reports_rejection_before_effec
     assert result.is_error
     assert execution.outcome == "rejected"
     message = " ".join(part.text for part in result.content)
-    assert mcp._message(language, "peer_task_required") in message
-    assert "task_run" in message
+    assert mcp._message(language, "peer_work_required") in message
+    assert "work_run" in message
     assert journal.await_args.args[0].error_code == "actionable"
     peer_request.assert_not_awaited()
     messenger.send_to_user.assert_not_awaited()
@@ -443,10 +443,10 @@ def test_mcp_loader_discovers_decorated_tools_by_service_code() -> None:
 
     assert "search_web" in names["browser"]
     assert {
-        "task_get",
-        "task_run",
-        "task_cancel",
-    } <= set(names["task"])
+        "work_get",
+        "work_run",
+        "work_cancel",
+    } <= set(names["work"])
     assert {"agent_list", "agent_get", "team_list", "team_members"} <= set(names["agent"])
     assert "services_list" in names["service"]
     assert {"agent_list", "agent_get", "services_list"}.isdisjoint(names["galaris"])
@@ -470,10 +470,10 @@ def test_mcp_loader_discovers_decorated_tools_by_service_code() -> None:
         "dataset_query",
     } == set(names["file_sharing"])
     assert {
-        "task",
-        "task_list_running",
-        "task_list_paused",
-        "tasks",
+        "work",
+        "work_list_running",
+        "work_list_paused",
+        "work_items",
         "goal_list",
         "goal_get",
         "goal_get_suivi",
@@ -726,8 +726,8 @@ async def test_enabled_native_definition_projection_applies_every_visibility_fil
 ) -> None:
     from app.services import mcp_loader
 
-    _catalog_connections(monkeypatch, {code: {} for code in ("task", "file_sharing", "process")},
-                         disabled={1: {"task_cancel"}})
+    _catalog_connections(monkeypatch, {code: {} for code in ("work", "file_sharing", "process")},
+                         disabled={1: {"work_cancel"}})
 
     definitions = await mcp_loader.list_enabled_native_mcp_definitions(
         42,
@@ -736,7 +736,7 @@ async def test_enabled_native_definition_projection_applies_every_visibility_fil
             "file_list",
             "process_analyze_run",
             "process_start",
-            "task_cancel",
+            "work_cancel",
         },
     )
 
@@ -772,7 +772,7 @@ async def test_conversation_projection_intersects_builtin_allowlist_and_function
     from app.connection import facade as connections
 
     _catalog_connections(monkeypatch, {
-        code: {} for code in ("galaris", "chat", "memory", "document", "file_sharing", "process", "agent", "task", "skills", "service", "topic")
+        code: {} for code in ("galaris", "chat", "memory", "document", "file_sharing", "process", "agent", "work", "skills", "service", "topic")
     }, disabled={4: {"document_sharing"}} if revoked else {})
     monkeypatch.setattr(connections, "get_management_scope", AsyncMock(return_value=service_scope))
 
@@ -782,16 +782,16 @@ async def test_conversation_projection_intersects_builtin_allowlist_and_function
         allowed_tool_names={
             "agent_list",
             "agent_get",
-            "task_get",
-            "task_submit",
-            "task_resume",
-            "task_retry",
+            "work_get",
+            "work_submit",
+            "work_resume",
+            "work_retry",
             "file_search",
             "document_sharing",
             "process_start",
             "process_start_conversation",
             "process_admin_get",
-            "task_run",
+            "work_run",
             "document_analyze",
             "document_analysis_get",
             "document_analysis_cancel",
@@ -822,9 +822,9 @@ async def test_conversation_projection_intersects_builtin_allowlist_and_function
     assert {definition.name for definition in definitions} == {
         "agent_list",
         "agent_get",
-        "task_get",
-        "task_run",
-        "task_resume",
+        "work_get",
+        "work_run",
+        "work_resume",
         "file_search",
         "process_start_conversation",
         "document_sharing",
@@ -842,20 +842,26 @@ async def test_conversation_projection_intersects_builtin_allowlist_and_function
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("audio_model_available", [False, True])
+@pytest.mark.parametrize("transcription_model_available", [False, True])
 async def test_multimedia_conversation_exposes_readers_with_the_applicable_media_model(
-    monkeypatch: pytest.MonkeyPatch, audio_model_available: bool,
+    monkeypatch: pytest.MonkeyPatch, audio_model_available: bool, transcription_model_available: bool,
 ) -> None:
     from app.services import mcp_loader
 
     _catalog_connections(monkeypatch, {"multimedia": {}})
-    available = {"audio_read"} if audio_model_available else set()
+    available = {"audio_listen"} if audio_model_available else set()
     model_lookup = AsyncMock(return_value=frozenset(available))
     monkeypatch.setattr("app.llm.available_media_functions", model_lookup)
+    transcription_lookup = AsyncMock(return_value=transcription_model_available)
+    monkeypatch.setattr("app.llm.transcription_service.transcription_available_for_agent", transcription_lookup)
 
     definitions = await mcp_loader.list_enabled_native_mcp_definitions(42, runtime="internal", conversation_only=True)
 
-    assert {definition.name for definition in definitions} == {"image_read", "audio_transcribe"} | available
-    model_lookup.assert_awaited_once_with(42, candidates={"audio_read"})
+    assert {definition.name for definition in definitions} == {"image_read"} | available | (
+        {"audio_transcribe"} if transcription_model_available else set()
+    )
+    model_lookup.assert_awaited_once_with(42, candidates={"audio_listen"})
+    transcription_lookup.assert_awaited_once_with(42)
 
 
 @pytest.mark.asyncio
@@ -878,34 +884,34 @@ async def test_chat_exposes_voice_call_controls_but_excludes_inspection_in_conve
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("conversation", [True, False])
-async def test_task_run_shares_its_name_and_preserves_contextual_replay_policy(monkeypatch, conversation):
+async def test_work_run_shares_its_name_and_preserves_contextual_replay_policy(monkeypatch, conversation):
     from fastmcp import Client
     from app.services import mcp_loader
 
-    _catalog_connections(monkeypatch, {"task": {}})
+    _catalog_connections(monkeypatch, {"work": {}})
     server = await mcp_loader.build_agent_galaris_fastmcp(
-        42, conversation_only=conversation, allowed_tool_names={"task_run", "task_submit"},
+        42, conversation_only=conversation, allowed_tool_names={"work_run", "work_submit"},
     )
     async with Client(server) as client:
         (tool,) = await client.list_tools()
 
-    assert tool.name == "task_run"
+    assert tool.name == "work_run"
     assert tool.input_schema["required"] == ["objective"]
     assert bool(tool.annotations and tool.annotations.idempotent_hint) == conversation
 
 
 @pytest.mark.asyncio
-async def test_task_projection_excludes_conversation_control_tools(
+async def test_work_projection_excludes_conversation_control_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.services import mcp_loader
 
-    _catalog_connections(monkeypatch, {"task": {}})
+    _catalog_connections(monkeypatch, {"work": {}})
 
     definitions = await mcp_loader.list_enabled_native_mcp_definitions(
         42,
         runtime="internal",
-        allowed_tool_names={"task_submit", "task_list", "task_pause", "task_resume", "task_retry"},
+        allowed_tool_names={"work_submit", "work_list", "work_pause", "work_resume", "work_retry"},
     )
 
     assert definitions == ()
@@ -1003,7 +1009,7 @@ async def test_conversation_aggregate_skips_unchecked_external_mcp(
     native_builder.assert_awaited_once_with(
         42,
         runtime="internal",
-        task_id=None,
+        work_id=None,
         resources=ANY,
         allowed_tool_names=None,
         conversation_only=True,
@@ -1035,7 +1041,7 @@ async def test_mcp_loader_filters_by_tool_and_runtime() -> None:
     internal_mcp = build_galaris_fastmcp(
         1,
         runtime="internal",
-        enabled_service_codes={"chat", "galaris", "file_sharing", "task", "process", "document"},
+        enabled_service_codes={"chat", "galaris", "file_sharing", "work", "process", "document"},
     )
     internal_tools = {tool.name: tool for tool in await internal_mcp.list_tools()}
     internal_names = set(internal_tools)
@@ -1043,7 +1049,7 @@ async def test_mcp_loader_filters_by_tool_and_runtime() -> None:
     hermes_mcp = build_galaris_fastmcp(
         1,
         runtime="hermes",
-        enabled_service_codes={"chat", "galaris", "file_sharing", "task", "process", "document"},
+        enabled_service_codes={"chat", "galaris", "file_sharing", "work", "process", "document"},
     )
     hermes_names = {tool.name for tool in await hermes_mcp.list_tools()}
 

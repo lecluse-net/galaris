@@ -1,4 +1,4 @@
-"""Verify embedded inference and managed task routing in an isolated backend image."""
+"""Verify embedded inference and managed work routing in an isolated backend image."""
 
 from __future__ import annotations
 
@@ -34,17 +34,17 @@ if TYPE_CHECKING:
 
 ACTIVE_INPUTS = ("SYNTHETIC-FROZEN-A", "SYNTHETIC-FROZEN-B")
 AFTER_ROLLBACK = "SYNTHETIC-ROLLBACK-CHAT"
-TASK_INPUT = "SYNTHETIC-CLAUDE-TASK"
+WORK_INPUT = "SYNTHETIC-CLAUDE-WORK"
 INTERNAL_CHAT_INPUT = "SYNTHETIC-PYDANTIC-CHAT"
-INTERNAL_TASK_INPUT = "SYNTHETIC-PYDANTIC-TASK"
+INTERNAL_WORK_INPUT = "SYNTHETIC-PYDANTIC-WORK"
 MANAGED_PROVIDERS = ("codex", "deepseek_harness")
 MANAGED_CHATS = {provider: f"SYNTHETIC-MANAGED-CHAT-{provider}" for provider in MANAGED_PROVIDERS}
-MANAGED_TASKS = {provider: f"SYNTHETIC-MANAGED-TASK-{provider}" for provider in MANAGED_PROVIDERS}
-INPUTS = (*ACTIVE_INPUTS, AFTER_ROLLBACK, TASK_INPUT, INTERNAL_CHAT_INPUT, INTERNAL_TASK_INPUT, *MANAGED_CHATS.values())
-LINKED_TASK_INPUTS = {driver: f"SYNTHETIC-LINKED-{driver}-INPUT"
+MANAGED_WORK_ITEMS = {provider: f"SYNTHETIC-MANAGED-WORK-{provider}" for provider in MANAGED_PROVIDERS}
+INPUTS = (*ACTIVE_INPUTS, AFTER_ROLLBACK, WORK_INPUT, INTERNAL_CHAT_INPUT, INTERNAL_WORK_INPUT, *MANAGED_CHATS.values())
+LINKED_WORK_INPUTS = {driver: f"SYNTHETIC-LINKED-{driver}-INPUT"
                       for driver in ("internal", "claude_embedded", *MANAGED_PROVIDERS)}
-TOOL_TASK_INPUTS = {driver: f"SYNTHETIC-TOOL-MISSION-{driver}-INPUT" for driver in LINKED_TASK_INPUTS}
-REVIEW_TASK_INPUTS = {decision: {driver: f"SYNTHETIC-TASK-{decision}-{driver}-INPUT"
+TOOL_WORK_INPUTS = {driver: f"SYNTHETIC-TOOL-MISSION-{driver}-INPUT" for driver in LINKED_WORK_INPUTS}
+REVIEW_WORK_INPUTS = {decision: {driver: f"SYNTHETIC-WORK-{decision}-{driver}-INPUT"
                                for driver in ("internal", "claude_embedded")} for decision in ("approved", "denied")}
 ANSWER = "Synthetic embedded harness image verified."
 DEEP_LITERAL = "/help"
@@ -53,11 +53,11 @@ DEEP_FOLLOWUP = "SYNTHETIC-DEEP-FOLLOWUP"
 LATE_OVERLOAD = "SYNTHETIC-LATE-OVERLOAD"
 LOAD_CANCEL = "SYNTHETIC-LOAD-DEEP-CANCEL-INPUT"
 CRASH_STREAM = "SYNTHETIC-DEEP-STREAM-DURING-CRASH"
-CRASH_TASK = "SYNTHETIC-TASK-DOCUMENT-DURING-CRASH"
+CRASH_WORK = "SYNTHETIC-WORK-DOCUMENT-DURING-CRASH"
 CRASH_DOCUMENT = "Synthetic document before worker crash"
 CRASH_CONTENT = "<p>Synthetic inventory: 42 items.</p>"
-TASK_ACKNOWLEDGEMENT = "The qualification task was submitted."
-TASK_DECLINED = "The qualification task was declined."
+WORK_ACKNOWLEDGEMENT = "The qualification work was submitted."
+WORK_DECLINED = "The qualification work was declined."
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +77,7 @@ class BlockedStream:
 @dataclass(frozen=True, slots=True)
 class ManagedRun:
     provider: str
-    task_id: str
+    work_id: str
     agent_id: int
 
 
@@ -108,14 +108,14 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
                  blocked_streams: dict[str, BlockedStream],
                  managed_runs: dict[str, ManagedRun], *, real_managed: bool) -> FastAPI:
     provider = FastAPI()
-    linked_inputs = frozenset(LINKED_TASK_INPUTS.values())
-    tool_inputs = frozenset(TOOL_TASK_INPUTS.values())
-    review_inputs = frozenset(marker for cases in REVIEW_TASK_INPUTS.values() for marker in cases.values())
+    linked_inputs = frozenset(LINKED_WORK_INPUTS.values())
+    tool_inputs = frozenset(TOOL_WORK_INPUTS.values())
+    review_inputs = frozenset(marker for cases in REVIEW_WORK_INPUTS.values() for marker in cases.values())
     agent_tool_inputs = tool_inputs | review_inputs
-    direct_managed_inputs = frozenset(MANAGED_TASKS.values()) if real_managed else frozenset[str]()
+    direct_managed_inputs = frozenset(MANAGED_WORK_ITEMS.values()) if real_managed else frozenset[str]()
 
     def managed_markers(code: str) -> tuple[str, ...]:
-        return MANAGED_TASKS[code], LINKED_TASK_INPUTS[code], TOOL_TASK_INPUTS[code]
+        return MANAGED_WORK_ITEMS[code], LINKED_WORK_INPUTS[code], TOOL_WORK_INPUTS[code]
 
     def managed_answer(code: str) -> str:
         return f"Ran in {code}."
@@ -124,9 +124,9 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
     async def complete(request: Request) -> JSONResponse | StreamingResponse:
         body: dict[str, Any] = await request.json()
         prompt = json.dumps(body["messages"])
-        matches = [marker for marker in REVIEW_TASK_INPUTS["denied"].values() if marker in prompt]
+        matches = [marker for marker in REVIEW_WORK_INPUTS["denied"].values() if marker in prompt]
         if not matches:
-            matches = [marker for marker in REVIEW_TASK_INPUTS["approved"].values() if marker in prompt]
+            matches = [marker for marker in REVIEW_WORK_INPUTS["approved"].values() if marker in prompt]
         if not matches:
             matches = [marker for marker in tool_inputs if marker in prompt]
         if not matches:
@@ -139,7 +139,7 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
                            for message in body["messages"])
                 matches = [DEEP_FOLLOWUP]
             else:
-                matches = [marker for marker in (DEEP_LITERAL, LATE_OVERLOAD, CRASH_STREAM, CRASH_TASK) if marker in prompt]
+                matches = [marker for marker in (DEEP_LITERAL, LATE_OVERLOAD, CRASH_STREAM, CRASH_WORK) if marker in prompt]
         if len(matches) != 1 or (not real_managed and not body.get("stream")):
             raise ValueError(f"Unexpected provider request: markers={matches}, streaming={body.get('stream')}")
         marker = matches[0]
@@ -148,8 +148,8 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
         if marker == DEEP_LITERAL:
             delta["content"] = DEEP_REPLY
         finish_reason = "stop"
-        if marker == CRASH_TASK:
-            if any(item.prompt_marker == CRASH_TASK for item in receipts):
+        if marker == CRASH_WORK:
+            if any(item.prompt_marker == CRASH_WORK for item in receipts):
                 from app.document import Document
                 from core.database import get_db_session
 
@@ -173,7 +173,7 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
             name: str | None = None
             arguments: dict[str, object] = {}
             if objective_tool:
-                purpose = "conversation.task_objective"
+                purpose = "conversation.work_objective"
                 name, arguments = objective_tool, {
                     "label": marker, "objective": f"<p>Return the qualification result for {marker}.</p>",
                     "write_targets": [],
@@ -187,19 +187,19 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
                 has_tool_result = (any(message["role"] == "tool" for message in body["messages"])
                                    or resumed_authorization)
                 if not has_tool_result:
-                    [name] = [name for name in functions if name == "task_run" or name.endswith("__task_run")]
+                    [name] = [name for name in functions if name == "work_run" or name.endswith("__work_run")]
                     arguments = {"label": marker, "objective": f"<p>Return the qualification result for {marker}.</p>",
                                  "mode": "exec", "disposition": "CREATE_NEW"}
                 else:
-                    if marker in review_inputs and "mcp__galaris__task_run" in functions and not resumed_authorization:
+                    if marker in review_inputs and "mcp__galaris__work_run" in functions and not resumed_authorization:
                         delta["content"] = "Waiting for the qualification decision."
                     else:
-                        delta["content"] = (TASK_DECLINED if marker in REVIEW_TASK_INPUTS["denied"].values()
-                                            else TASK_ACKNOWLEDGEMENT)
+                        delta["content"] = (WORK_DECLINED if marker in REVIEW_WORK_INPUTS["denied"].values()
+                                            else WORK_ACKNOWLEDGEMENT)
             else:
                 purpose = "agent.exec"
                 delta["content"] = (managed_answer("deepseek_harness") if real_managed and
-                                    marker == TOOL_TASK_INPUTS["deepseek_harness"] else f"Qualification result for {marker}.")
+                                    marker == TOOL_WORK_INPUTS["deepseek_harness"] else f"Qualification result for {marker}.")
             if name is not None:
                 delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_{uuid4().hex}",
                          "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}
@@ -293,7 +293,7 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
         assert body["model"] == f"synthetic-{code}"
         actor = sha256(request.headers["x-galaris-run-context"].encode()).hexdigest()
         assert actor not in managed_runs
-        managed_runs[actor] = ManagedRun(code, request.headers["x-galaris-task-id"],
+        managed_runs[actor] = ManagedRun(code, request.headers["x-galaris-work-id"],
                                          int(request.headers["x-galaris-agent-id"]))
         return {"runtime_run_id": actor}
 
@@ -301,7 +301,7 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
     async def read_managed(code: str, actor: str, request: Request) -> dict[str, str | bool]:
         assert actor == sha256(request.headers["x-galaris-run-context"].encode()).hexdigest()
         run = managed_runs[actor]
-        assert run.provider == code and run.task_id == request.headers["x-galaris-task-id"]
+        assert run.provider == code and run.work_id == request.headers["x-galaris-work-id"]
         return {"status": "completed", "stopped": True, "success": True, "result": managed_answer(code)}
 
     return provider
@@ -403,10 +403,10 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
     from app.connection import Connection
     from app.connection.connection_service import set_connection_function_state
     from app.connection.models import ConnectionFunctionState
-    from app.conversation import ConversationRoundAttempt, ConversationTaskLink
+    from app.conversation import ConversationRoundAttempt, ConversationWorkLink
     from app.services import ServiceModel
     from app.services.authorization_models import ActionAuthorization
-    from app.task import Task
+    from app.work import Work
     from core.database import get_db_session
     from core.params import Params
 
@@ -442,20 +442,20 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
 
             return await poll(completed, timeout=45)
 
-        async def managed_call(code: str, task_id: str, agent_id: int, metadata: dict[str, Any],
+        async def managed_call(code: str, work_id: str, agent_id: int, metadata: dict[str, Any],
                                round_id: str | None = None) -> dict[str, Any] | None:
-            calls = await request("GET", "/api/llm-calls", params={"task_id": task_id})
+            calls = await request("GET", "/api/llm-calls", params={"work_id": work_id})
             execution_calls = [call for call in calls if call["purpose"] == "agent.exec"]
             if not real_managed:
-                assert managed_runs[metadata["runtime_run_id"]] == ManagedRun(code, task_id, agent_id)
+                assert managed_runs[metadata["runtime_run_id"]] == ManagedRun(code, work_id, agent_id)
                 assert not execution_calls
                 return None
             [call] = execution_calls
             assert metadata["runtime_run_id"] and metadata["attempt_id"]
-            assert call["task_id"] == task_id and call["agent_id"] == agent_id and call["llm_id"] == model
-            assert call["agent_run_id"] == metadata["run_id"] and call["task_attempt_id"] == metadata["attempt_id"]
+            assert call["work_id"] == work_id and call["agent_id"] == agent_id and call["llm_id"] == model
+            assert call["agent_run_id"] == metadata["run_id"] and call["work_attempt_id"] == metadata["attempt_id"]
             assert call["purpose"] == "agent.exec" and call["status"] == "completed" and call["total_tokens"] == 16
-            assert call["conversation_round_id"] == round_id, (code, task_id, call["conversation_round_id"], round_id)
+            assert call["conversation_round_id"] == round_id, (code, work_id, call["conversation_round_id"], round_id)
             return call
 
         old = await asyncio.gather(*(submit(marker) for marker in ACTIVE_INPUTS))
@@ -469,86 +469,86 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
         finally:
             release.set()
 
-        async def submit_task(marker: str, agent_id: int) -> str:
-            task_id: str = (await request("POST", "/api/tasks", json={
+        async def submit_work(marker: str, agent_id: int) -> str:
+            work_id: str = (await request("POST", "/api/work", json={
                 "agent_id": agent_id, "label": marker, "objective": f"<p>{marker}</p>",
                 "forced_route": "EXEC", "forced_effort": "standard",
             }))["id"]
-            await request("POST", f"/api/tasks/{task_id}/run")
-            return task_id
+            await request("POST", f"/api/work/{work_id}/run")
+            return work_id
 
-        task = await submit_task(TASK_INPUT, agent)
+        work = await submit_work(WORK_INPUT, agent)
         expected = [*zip(ACTIVE_INPUTS, old, ("internal", "internal"), strict=True),
-                    (AFTER_ROLLBACK, new, "internal"), (TASK_INPUT, task, "claude_embedded")]
+                    (AFTER_ROLLBACK, new, "internal"), (WORK_INPUT, work, "claude_embedded")]
         internal_agent = comparison_agents["internal"]
-        owners = {INTERNAL_CHAT_INPUT: internal_agent, INTERNAL_TASK_INPUT: internal_agent}
-        managed_tasks: dict[str, str] = {}
+        owners = {INTERNAL_CHAT_INPUT: internal_agent, INTERNAL_WORK_INPUT: internal_agent}
+        managed_work_items: dict[str, str] = {}
         journal: list[dict[str, str]] = []
         expected.extend(((INTERNAL_CHAT_INPUT, await submit(INTERNAL_CHAT_INPUT, internal_agent), "internal"),
-                         (INTERNAL_TASK_INPUT, await submit_task(INTERNAL_TASK_INPUT, internal_agent), "internal")))
+                         (INTERNAL_WORK_INPUT, await submit_work(INTERNAL_WORK_INPUT, internal_agent), "internal")))
         for provider, enable in (("codex", Params.HARNESS_CODEX_ENABLED), ("deepseek_harness", Params.HARNESS_DEEPSEEK_ENABLED)):
             await request("PUT", f"/api/params/{enable}", json={"value": "true"})
             agent_id = comparison_agents[provider]
             marker = MANAGED_CHATS[provider]
             expected.append((marker, await submit(marker, agent_id), "internal"))
             owners[marker] = agent_id
-            task_id = await submit_task(MANAGED_TASKS[provider], agent_id)
-            row = await terminal(f"/api/tasks/{task_id}", "SUCCESS")
+            work_id = await submit_work(MANAGED_WORK_ITEMS[provider], agent_id)
+            row = await terminal(f"/api/work/{work_id}", "SUCCESS")
             execution: dict[str, Any] = row["execution_result"]
             metadata: dict[str, Any] = execution["metadata"]
             assert metadata["driver_code"] == "openai_messages" and metadata["agent_id"] == agent_id
             assert execution["result"] == f"Ran in {provider}."
-            if call := await managed_call(provider, task_id, agent_id, metadata):
-                marker = MANAGED_TASKS[provider]
+            if call := await managed_call(provider, work_id, agent_id, metadata):
+                marker = MANAGED_WORK_ITEMS[provider]
                 [receipt] = [item for item in receipts if item.prompt_marker == marker and item.purpose == "agent.exec"]
                 assert call["upstream_request_id"] == receipt.identifier
-                journal.append({"marker": marker, "driver": provider, "operation": task_id, "call": call["id"],
+                journal.append({"marker": marker, "driver": provider, "operation": work_id, "call": call["id"],
                                 "purpose": call["purpose"], "upstream_request_id": receipt.identifier})
-            managed_tasks[provider] = task_id
-        assert len(managed_runs) == (0 if real_managed else len(managed_tasks))
+            managed_work_items[provider] = work_id
+        assert len(managed_runs) == (0 if real_managed else len(managed_work_items))
         for marker, identifier, driver in expected:
             agent_id = owners.get(marker, agent)
-            is_task = marker in (TASK_INPUT, INTERNAL_TASK_INPUT)
-            path = f"/api/tasks/{identifier}" if is_task else f"/api/conversations/rounds/{identifier}"
-            row = await terminal(path, "SUCCESS" if is_task else "SUCCEEDED")
+            is_work = marker in (WORK_INPUT, INTERNAL_WORK_INPUT)
+            path = f"/api/work/{identifier}" if is_work else f"/api/conversations/rounds/{identifier}"
+            row = await terminal(path, "SUCCESS" if is_work else "SUCCEEDED")
             execution: dict[str, Any] = row["execution_result"]
             metadata: dict[str, Any] = execution["metadata"]
             assert metadata["driver_code"] == driver and metadata["agent_id"] == agent_id
-            if is_task:
+            if is_work:
                 assert execution["result"] == ANSWER
             else:
                 assert row["response_text"] == ANSWER
-            owner = "task_id" if is_task else "conversation_round_id"
+            owner = "work_id" if is_work else "conversation_round_id"
             calls = await request("GET", "/api/llm-calls", params={owner: identifier})
             assert len(calls) == 1, f"Unexpected physical call count for {marker}"
             call = calls[0]
             assert call[owner] == identifier and call["agent_run_id"] == metadata["run_id"]
             assert call["llm_id"] == model and call["agent_id"] == agent_id and call["total_tokens"] == 16
-            assert call["purpose"] == ("agent.exec" if is_task else "conversation.text")
-            if is_task:
-                assert call["task_attempt_id"] == metadata["attempt_id"] and call["task_attempt_id"]
+            assert call["purpose"] == ("agent.exec" if is_work else "conversation.text")
+            if is_work:
+                assert call["work_attempt_id"] == metadata["attempt_id"] and call["work_attempt_id"]
             if driver == "internal":
                 assert call["correlation_ref"] is None
             else:
-                assert is_task and call["correlation_ref"] == f"task:{identifier}:attempt:{metadata['attempt_id']}"
+                assert is_work and call["correlation_ref"] == f"work:{identifier}:attempt:{metadata['attempt_id']}"
             assert [item.identifier for item in receipts if item.prompt_marker == marker] == [call["upstream_request_id"]]
             journal.append({"marker": marker, "driver": driver, "operation": identifier, "call": call["id"],
                             "purpose": call["purpose"], "upstream_request_id": call["upstream_request_id"]})
-        assert len(receipts) == len(journal) == len(expected) + (len(managed_tasks) if real_managed else 0)
+        assert len(receipts) == len(journal) == len(expected) + (len(managed_work_items) if real_managed else 0)
         linked: dict[str, dict[str, str]] = {}
-        task_connections: dict[int, int] = {}
+        work_connections: dict[int, int] = {}
         async with get_db_session() as db:
-            task_service_id = await db.scalar(select(ServiceModel.id).where(ServiceModel.code == "task"))
-            assert task_service_id is not None
+            work_service_id = await db.scalar(select(ServiceModel.id).where(ServiceModel.code == "work"))
+            assert work_service_id is not None
             for agent_id in (agent, *comparison_agents.values()):
-                task_connection = Connection(service_id=task_service_id, agent_id=agent_id, active=True)
-                db.add(task_connection)
+                work_connection = Connection(service_id=work_service_id, agent_id=agent_id, active=True)
+                db.add(work_connection)
                 await db.flush()
-                task_connections[agent_id] = task_connection.id
-                db.add(ConnectionFunctionState(connection_id=task_connection.id, function_name="task_run",
+                work_connections[agent_id] = work_connection.id
+                db.add(ConnectionFunctionState(connection_id=work_connection.id, function_name="work_run",
                                                state="enabled", enabled=True))
 
-        async def answer_task_request(round_id: str, marker: str, *, allow: bool) -> str:
+        async def answer_work_request(round_id: str, marker: str, *, allow: bool) -> str:
             round_path = f"/api/conversations/rounds/{round_id}"
             parked = await terminal(round_path, "WAITING_APPROVAL")
             assert not parked["response_text"] and not parked["effect_started"]
@@ -558,9 +558,9 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                 async with get_db_session() as db:
                     row = await db.get(ActionAuthorization, UUID(authorization_id))
                     assert row is not None and row.status == "pending"
-                    assert row.context_key == f"round:{round_id}" and row.capability_name == "task_run"
-                    assert await db.scalar(select(Task.id).where(Task.label == marker)) is None
-                    assert await db.scalar(select(ConversationTaskLink.id).where(ConversationTaskLink.round_id == UUID(round_id))) is None
+                    assert row.context_key == f"round:{round_id}" and row.capability_name == "work_run"
+                    assert await db.scalar(select(Work.id).where(Work.label == marker)) is None
+                    assert await db.scalar(select(ConversationWorkLink.id).where(ConversationWorkLink.round_id == UUID(round_id))) is None
                     return str(row.interaction_id) if row.interaction_id is not None else None
 
             interaction = await poll(pending_room_choice, timeout=30)
@@ -581,19 +581,19 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                     evidence["driver"] = actual_driver
                 journal.append(evidence)
 
-        launch_inputs = {"directive": LINKED_TASK_INPUTS, "tool": TOOL_TASK_INPUTS, **REVIEW_TASK_INPUTS}
+        launch_inputs = {"directive": LINKED_WORK_INPUTS, "tool": TOOL_WORK_INPUTS, **REVIEW_WORK_INPUTS}
         cases = [(launch, driver, marker) for launch, inputs in launch_inputs.items() for driver, marker in inputs.items()]
         for launch, driver, marker in cases:
             agent_id = agent if driver == "claude_embedded" else comparison_agents[driver]
             directive = launch == "directive"
-            reviewed = launch in REVIEW_TASK_INPUTS
+            reviewed = launch in REVIEW_WORK_INPUTS
             if reviewed:
                 async with get_db_session():
-                    await set_connection_function_state(task_connections[agent_id], "task_run", "ask")
-            question = (f"@task @exec @standard Return the qualification result for {marker}." if directive
-                        else f"Please submit a background task to return the qualification result for {marker}.")
+                    await set_connection_function_state(work_connections[agent_id], "work_run", "ask")
+            question = (f"@work @exec @standard Return the qualification result for {marker}." if directive
+                        else f"Please submit a background work to return the qualification result for {marker}.")
             round_id = await submit(marker, agent_id, text=question)
-            authorization_id = await answer_task_request(round_id, marker, allow=launch == "approved") if reviewed else None
+            authorization_id = await answer_work_request(round_id, marker, allow=launch == "approved") if reviewed else None
             round_row = await terminal(f"/api/conversations/rounds/{round_id}", "SUCCEEDED")
             chat_driver = "internal"
             round_metadata = round_row["execution_result"]["metadata"]
@@ -605,13 +605,13 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
             call_owners: list[tuple[dict[str, Any], str, str | None]] = []
             for chat_call in conversation_calls:
                 assert chat_call["agent_run_id"] == chat_call["conversation_round_id"] == round_id
-                assert chat_call["task_id"] is None and chat_call["task_attempt_id"] is None
+                assert chat_call["work_id"] is None and chat_call["work_attempt_id"] is None
                 call_owners.append((chat_call, round_id, chat_driver))
             case_key = driver if directive else f"{launch}:{driver}"
             if authorization_id is not None:
                 async with get_db_session() as db:
                     [authorization] = await db.scalars(select(ActionAuthorization).where(
-                        ActionAuthorization.context_key == f"round:{round_id}", ActionAuthorization.capability_name == "task_run"))
+                        ActionAuthorization.context_key == f"round:{round_id}", ActionAuthorization.capability_name == "work_run"))
                     assert str(authorization.id) == authorization_id
                     assert authorization.status == ("denied" if launch == "denied" else "completed")
                     attempts = list((await db.scalars(select(ConversationRoundAttempt)
@@ -619,10 +619,10 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                         .order_by(ConversationRoundAttempt.attempt_number))).all())
                     assert [attempt.status for attempt in attempts] == ["WAITING_APPROVAL", "SUCCESS"]
             if launch == "denied":
-                assert round_row["response_text"] == TASK_DECLINED and len(round_calls) == expected_conversation_calls
+                assert round_row["response_text"] == WORK_DECLINED and len(round_calls) == expected_conversation_calls
                 async with get_db_session() as db:
-                    assert await db.scalar(select(Task.id).where(Task.label == marker)) is None
-                    assert await db.scalar(select(ConversationTaskLink.id).where(ConversationTaskLink.round_id == UUID(round_id))) is None
+                    assert await db.scalar(select(Work.id).where(Work.label == marker)) is None
+                    assert await db.scalar(select(ConversationWorkLink.id).where(ConversationWorkLink.round_id == UUID(round_id))) is None
                 record_linked_calls(marker, agent_id, call_owners)
                 assert authorization_id is not None
                 linked[case_key] = {"round": round_id, "conversation_driver": chat_driver, "authorization": authorization_id}
@@ -632,22 +632,22 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
             if directive:
                 assert round_metadata["deterministic_control"] is True
             else:
-                assert round_row["response_text"] == TASK_ACKNOWLEDGEMENT
+                assert round_row["response_text"] == WORK_ACKNOWLEDGEMENT
                 assert round_metadata.get("deterministic_control") is not True
                 took_action = [item for item in round_row["execution_result"]["messages"] if item["type"] == "tool"]
-                submitted = [item for item in took_action if str(item["tool_name"]).endswith("task_run") and item["success"] is True]
+                submitted = [item for item in took_action if str(item["tool_name"]).endswith("work_run") and item["success"] is True]
             async with get_db_session() as db:
-                link_id, task_uuid = (await db.execute(select(ConversationTaskLink.id, ConversationTaskLink.task_id)
-                    .where(ConversationTaskLink.round_id == UUID(round_id)))).one()
-            task_id = str(task_uuid)
+                link_id, work_uuid = (await db.execute(select(ConversationWorkLink.id, ConversationWorkLink.work_id)
+                    .where(ConversationWorkLink.round_id == UUID(round_id)))).one()
+            work_id = str(work_uuid)
             if not directive:
-                [task_receipt] = submitted
-                assert task_id in json.dumps(task_receipt)
-            task_row = await terminal(f"/api/tasks/{task_id}", "SUCCESS")
+                [work_receipt] = submitted
+                assert work_id in json.dumps(work_receipt)
+            work_row = await terminal(f"/api/work/{work_id}", "SUCCESS")
 
             async def delivered(link_id: UUID = link_id, driver: str = driver) -> str | None:
                 async with get_db_session() as db:
-                    link = await db.get(ConversationTaskLink, link_id)
+                    link = await db.get(ConversationWorkLink, link_id)
                     assert link is not None and link.notification_state != "UNKNOWN", (driver, link_id)
                     if link.notification_state == "DELIVERED":
                         assert link.notification_message_id is not None
@@ -655,7 +655,7 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                     return None
 
             message_id = await poll(delivered, timeout=45)
-            execution = task_row["execution_result"]
+            execution = work_row["execution_result"]
             metadata = execution["metadata"]
             managed = driver in MANAGED_PROVIDERS
             result = f"Ran in {driver}." if managed else f"Qualification result for {marker}."
@@ -665,43 +665,43 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                               and result in message["text"]]
             assert notification["id"] == message_id
 
-            [objective_call] = [call for call in round_calls if call["purpose"] == "conversation.task_objective"]
+            [objective_call] = [call for call in round_calls if call["purpose"] == "conversation.work_objective"]
             assert objective_call["agent_run_id"] == objective_call["conversation_round_id"] == round_id
-            assert objective_call["task_id"] is None and objective_call["task_attempt_id"] is None
+            assert objective_call["work_id"] is None and objective_call["work_attempt_id"] is None
             call_owners.append((objective_call, round_id, None))
-            task_calls = await request("GET", "/api/llm-calls", params={"task_id": task_id})
-            dispatch_calls = [call for call in task_calls if call["purpose"] == "agent.dispatch"]
+            work_calls = await request("GET", "/api/llm-calls", params={"work_id": work_id})
+            dispatch_calls = [call for call in work_calls if call["purpose"] == "agent.dispatch"]
             assert len(dispatch_calls) == (0 if directive else 1)
             for dispatched in dispatch_calls:
-                assert dispatched["task_id"] == task_id and dispatched["task_attempt_id"]
+                assert dispatched["work_id"] == work_id and dispatched["work_attempt_id"]
                 assert dispatched["conversation_round_id"] == round_id
-                call_owners.append((dispatched, task_id, None))
+                call_owners.append((dispatched, work_id, None))
             if managed:
                 assert metadata["driver_code"] == "openai_messages"
-                if exec_call := await managed_call(driver, task_id, agent_id, metadata, round_id):
-                    call_owners.append((exec_call, task_id, driver))
+                if exec_call := await managed_call(driver, work_id, agent_id, metadata, round_id):
+                    call_owners.append((exec_call, work_id, driver))
             else:
-                [exec_call] = [call for call in task_calls if call["purpose"] == "agent.exec"]
+                [exec_call] = [call for call in work_calls if call["purpose"] == "agent.exec"]
                 assert metadata["driver_code"] == driver and exec_call["purpose"] == "agent.exec"
                 assert exec_call["agent_run_id"] == metadata["run_id"]
-                assert exec_call["task_id"] == task_id and exec_call["task_attempt_id"] == metadata["attempt_id"]
+                assert exec_call["work_id"] == work_id and exec_call["work_attempt_id"] == metadata["attempt_id"]
                 assert exec_call["conversation_round_id"] == round_id
                 if driver == "claude_embedded":
-                    assert exec_call["correlation_ref"] == f"task:{task_id}:attempt:{metadata['attempt_id']}"
-                call_owners.append((exec_call, task_id, driver))
+                    assert exec_call["correlation_ref"] == f"work:{work_id}:attempt:{metadata['attempt_id']}"
+                call_owners.append((exec_call, work_id, driver))
             record_linked_calls(marker, agent_id, call_owners)
-            linked[case_key] = {"round": round_id, "task": task_id, "notification": message_id,
-                               "conversation_driver": chat_driver, "task_driver": metadata["driver_code"]}
+            linked[case_key] = {"round": round_id, "work": work_id, "notification": message_id,
+                               "conversation_driver": chat_driver, "work_driver": metadata["driver_code"]}
             if authorization_id is not None:
                 linked[case_key]["authorization"] = authorization_id
         assert len(managed_runs) == (0 if real_managed else 3 * len(MANAGED_PROVIDERS))
         assert len(receipts) == len(journal) == len({item["call"] for item in journal})
         assert {item["upstream_request_id"] for item in journal} == {receipt.identifier for receipt in receipts}
-        return journal, managed_tasks, linked
+        return journal, managed_work_items, linked
 
 
-async def submit_claude_task(client: httpx.AsyncClient, agent: int, marker: str) -> UUID:
-    created = await client.post("/api/tasks", json={
+async def submit_claude_work(client: httpx.AsyncClient, agent: int, marker: str) -> UUID:
+    created = await client.post("/api/work", json={
         "agent_id": agent, "label": marker, "objective": f"<p>{marker}</p>",
         "forced_route": "EXEC", "forced_effort": "standard",
     })
@@ -709,11 +709,11 @@ async def submit_claude_task(client: httpx.AsyncClient, agent: int, marker: str)
     return UUID(created.json()["id"])
 
 
-async def wait_for_claude_task(
-    client: httpx.AsyncClient, task_id: UUID, agent: int, *, timeout: float,
+async def wait_for_claude_work(
+    client: httpx.AsyncClient, work_id: UUID, agent: int, *, timeout: float,
 ) -> dict[str, Any]:
     async def completed() -> dict[str, Any] | None:
-        response = await client.get(f"/api/tasks/{task_id}")
+        response = await client.get(f"/api/work/{work_id}")
         response.raise_for_status()
         row = response.json()
         if row["status"] in ("CREATE", "DISPATCH", "PLAN", "EXEC"):
@@ -727,14 +727,14 @@ async def wait_for_claude_task(
     return await poll(completed, timeout=timeout)
 
 
-async def qualified_task_calls(
-    task_id: UUID, model: int, agent: int, receipts: list[Receipt], *, run_id: UUID, expected_attempts: list[UUID],
+async def qualified_work_calls(
+    work_id: UUID, model: int, agent: int, receipts: list[Receipt], *, run_id: UUID, expected_attempts: list[UUID],
 ) -> list[dict[str, str]]:
     from app.llm.models import LLMCall
     from core.database import get_db_session
 
     async with get_db_session() as db:
-        calls = (await db.scalars(select(LLMCall).where(LLMCall.task_id == task_id))).all()
+        calls = (await db.scalars(select(LLMCall).where(LLMCall.work_id == work_id))).all()
     by_receipt = {call.upstream_request_id: call for call in calls}
     assert len(calls) == len(by_receipt) == len(receipts) == len(expected_attempts)
     rows: list[dict[str, str]] = []
@@ -743,8 +743,8 @@ async def qualified_task_calls(
         assert call.status == "completed" and call.total_tokens == 16
         assert call.llm_id == model and call.agent_id == agent and call.purpose == "agent.exec"
         assert call.agent_run_id == run_id
-        assert call.task_attempt_id == attempt and call.correlation_ref == f"task:{task_id}:attempt:{attempt}"
-        rows.append({"marker": receipt.prompt_marker, "driver": "claude_embedded", "operation": str(task_id),
+        assert call.work_attempt_id == attempt and call.correlation_ref == f"work:{work_id}:attempt:{attempt}"
+        rows.append({"marker": receipt.prompt_marker, "driver": "claude_embedded", "operation": str(work_id),
                      "call": str(call.id), "purpose": str(call.purpose), "upstream_request_id": receipt.identifier})
     return rows
 
@@ -753,16 +753,16 @@ async def exercise_smoke(origin: str, agent: int, model: int, token: str, receip
     async with httpx.AsyncClient(base_url=origin, timeout=15, trust_env=False, headers={
         "Authorization": f"Bearer {token}", "X-Editorial-Profile-Version": "1",
     }) as client:
-        task_id = await submit_claude_task(client, agent, TASK_INPUT)
-        result = await wait_for_claude_task(client, task_id, agent, timeout=35)
+        work_id = await submit_claude_work(client, agent, WORK_INPUT)
+        result = await wait_for_claude_work(client, work_id, agent, timeout=35)
     [receipt] = receipts
-    assert receipt.prompt_marker == TASK_INPUT
-    return await qualified_task_calls(task_id, model, agent, receipts, run_id=UUID(result["metadata"]["run_id"]),
+    assert receipt.prompt_marker == WORK_INPUT
+    return await qualified_work_calls(work_id, model, agent, receipts, run_id=UUID(result["metadata"]["run_id"]),
                                       expected_attempts=[UUID(result["metadata"]["attempt_id"])])
 
 
 @asynccontextmanager
-async def recovery_backend(*, crash: Literal["deep", "task"] | None = None) -> AsyncGenerator[asyncio.subprocess.Process]:
+async def recovery_backend(*, crash: Literal["deep", "work"] | None = None) -> AsyncGenerator[asyncio.subprocess.Process]:
     from core import settings
 
     worker = await asyncio.create_subprocess_exec(
@@ -796,7 +796,7 @@ async def recovery_backend(*, crash: Literal["deep", "task"] | None = None) -> A
                 raise
 
 
-async def run_recovery_backend(*, crash: Literal["deep", "task"] | None) -> None:
+async def run_recovery_backend(*, crash: Literal["deep", "work"] | None) -> None:
     from main import app
 
     if crash == "deep":
@@ -810,13 +810,13 @@ async def run_recovery_backend(*, crash: Literal["deep", "task"] | None) -> None
             await persist(submission_id, *args, **kwargs)
 
         deep._persist = kill_after_delivery  # pyright: ignore[reportPrivateUsage]
-    elif crash == "task":
+    elif crash == "work":
         from app.services import McpToolContext, resource_effects
 
         record_resources = resource_effects.record_tool_resources
 
         async def kill_before_receipt(ctx: McpToolContext, tool_name: str, arguments: dict[str, Any], result: Any) -> None:
-            if ctx.task_id is not None and tool_name == "file_create" and arguments.get("name") == CRASH_DOCUMENT:
+            if ctx.work_id is not None and tool_name == "file_create" and arguments.get("name") == CRASH_DOCUMENT:
                 os.kill(os.getpid(), signal.SIGKILL)
             await record_resources(ctx, tool_name, arguments, result)
 
@@ -964,18 +964,18 @@ async def exercise_recovery(
                   "provider_permit_recovery_seconds": round(permit_recovery_seconds, 3), "delivered_replies": 1}
 
 
-async def exercise_task_effect_recovery(
+async def exercise_work_effect_recovery(
     agent: int, model: int, token: str, receipts: list[Receipt], binary: Path,
 ) -> tuple[list[dict[str, str]], dict[str, float | int]]:
     from app.connection import Connection, ConnectionFunctionState
     from app.document import Document
     from app.services import ServiceModel
-    from app.task import Task, parse_working_set
-    from app.task.models import TaskAttempt
+    from app.work import Work, parse_working_set
+    from app.work.models import WorkAttempt
     from core.database import get_db_session
     from core.params import Params, params_service
 
-    def document_effect(attempt: TaskAttempt) -> dict[str, object]:
+    def document_effect(attempt: WorkAttempt) -> dict[str, object]:
         assert attempt.data is not None
         [effect] = cast(list[dict[str, object]], attempt.data["agent_checkpoint"]["data"]["effects"])
         assert effect["tool_name"] == "file_create"
@@ -997,15 +997,15 @@ async def exercise_task_effect_recovery(
                                            state="enabled", enabled=True))
         else:
             policy.state, policy.enabled = "enabled", True
-        assert await params_service.set(Params.TASK_SCHEDULER_LEASE_SECONDS, "30")
+        assert await params_service.set(Params.WORK_SCHEDULER_LEASE_SECONDS, "30")
 
     start = len(receipts)
     documents = select(Document).where(Document.owner_agent_id == agent, Document.title == CRASH_DOCUMENT)
     async with httpx.AsyncClient(base_url="http://127.0.0.1:8000", timeout=15, trust_env=False, headers={
         "Authorization": f"Bearer {token}", "X-Editorial-Profile-Version": "1",
     }) as client:
-        async with recovery_backend(crash="task") as worker:
-            task_id = await submit_claude_task(client, agent, CRASH_TASK)
+        async with recovery_backend(crash="work") as worker:
+            work_id = await submit_claude_work(client, agent, CRASH_WORK)
             exit_code = await asyncio.wait_for(worker.wait(), timeout=40)
             assert exit_code == -signal.SIGKILL, exit_code
             crashed_at = monotonic()
@@ -1018,9 +1018,9 @@ async def exercise_task_effect_recovery(
             [created] = (await db.scalars(documents)).all()
             document_id = created.id
             assert created.content == CRASH_CONTENT
-            abandoned = await db.get(Task, task_id)
+            abandoned = await db.get(Work, work_id)
             assert abandoned is not None and abandoned.status.value == "EXEC" and abandoned.lease_token is not None
-            initial = await db.scalar(select(TaskAttempt).where(TaskAttempt.lease_token == abandoned.lease_token))
+            initial = await db.scalar(select(WorkAttempt).where(WorkAttempt.lease_token == abandoned.lease_token))
             assert initial is not None
             attempt = initial.id
             effect = document_effect(initial)
@@ -1029,7 +1029,7 @@ async def exercise_task_effect_recovery(
 
         async with recovery_backend() as replacement:
             assert replacement.pid != worker.pid
-            result = await wait_for_claude_task(client, task_id, agent, timeout=90)
+            result = await wait_for_claude_work(client, work_id, agent, timeout=90)
             resumed_attempt = UUID(result["metadata"]["attempt_id"])
             assert resumed_attempt != attempt
             recovery_seconds = monotonic() - crashed_at
@@ -1038,17 +1038,17 @@ async def exercise_task_effect_recovery(
     async with get_db_session() as db:
         [created] = (await db.scalars(documents)).all()
         assert created.id == document_id and created.content == CRASH_CONTENT
-        completed = await db.get(Task, task_id)
+        completed = await db.get(Work, work_id)
         assert completed is not None
-        resumed = await db.get(TaskAttempt, resumed_attempt)
-        assert resumed is not None and resumed.task_id == task_id
+        resumed = await db.get(WorkAttempt, resumed_attempt)
+        assert resumed is not None and resumed.work_id == work_id
         effect = document_effect(resumed)
         assert effect["status"] == "completed" and effect["operation_id"] == operation
         assert uri in {item.reference for item in parse_working_set(completed).active()}
     [tool] = [message for message in result["messages"] if message["type"] == "tool" and message["tool_name"] == "file_create"]
     assert tool["success"] is True and uri in json.dumps(tool["tool_result"])
-    assert [receipt.prompt_marker for receipt in receipts[start:]] == [CRASH_TASK, CRASH_TASK]
-    rows = await qualified_task_calls(task_id, model, agent, receipts[start:], run_id=UUID(result["metadata"]["run_id"]),
+    assert [receipt.prompt_marker for receipt in receipts[start:]] == [CRASH_WORK, CRASH_WORK]
+    rows = await qualified_work_calls(work_id, model, agent, receipts[start:], run_id=UUID(result["metadata"]["run_id"]),
                                      expected_attempts=[attempt, resumed_attempt])
     return rows, {"worker_exit_code": exit_code, "recovery_seconds": round(recovery_seconds, 3), "documents": 1}
 
@@ -1069,7 +1069,7 @@ def claude_processes(binary: Path) -> tuple[int, int]:
 
 async def exercise_load(
     origin: str, agent: int, model: int, token: str, receipts: list[Receipt], binary: Path,
-    tasks: tuple[str, ...], deep: tuple[str, ...], cancel_ready: asyncio.Event, disconnected: asyncio.Event,
+    work_items: tuple[str, ...], deep: tuple[str, ...], cancel_ready: asyncio.Event, disconnected: asyncio.Event,
 ) -> tuple[list[dict[str, str]], dict[str, float | int]]:
     from app.llm.models import LLMCall
     from core import settings
@@ -1105,15 +1105,15 @@ async def exercise_load(
             response.raise_for_status()
             return response.json() if response.content else None
 
-        async def task(marker: str) -> tuple[str, dict[str, Any]]:
+        async def work(marker: str) -> tuple[str, dict[str, Any]]:
             submitted[marker] = monotonic()
-            # Creating an unpaused assigned Task makes it runnable. Manual
+            # Creating an unpaused assigned Work makes it runnable. Manual
             # RUN would interrupt other actions for the same agent.
-            created = await request("POST", "/api/tasks", json={
+            created = await request("POST", "/api/work", json={
                 "agent_id": agent, "label": marker, "objective": f"<p>{marker}</p>",
                 "forced_route": "EXEC", "forced_effort": "standard",
             })
-            path = f"/api/tasks/{created['id']}"
+            path = f"/api/work/{created['id']}"
 
             async def terminal() -> dict[str, Any] | None:
                 row: dict[str, Any] = await request("GET", path)
@@ -1168,7 +1168,7 @@ async def exercise_load(
         try:
             async with asyncio.TaskGroup() as group:
                 group.create_task(sample())
-                jobs = [*(group.create_task(task(marker)) for marker in tasks),
+                jobs = [*(group.create_task(work(marker)) for marker in work_items),
                         *(group.create_task(submission(marker)) for marker in (*deep, LOAD_CANCEL))]
                 try:
                     rows = dict(await asyncio.gather(*jobs))
@@ -1183,7 +1183,7 @@ async def exercise_load(
     assert claude_processes(binary) == (0, 0), "A completed or interrupted run left a Claude process"
     async with get_db_session() as db:
         calls = (await db.scalars(select(LLMCall).where(
-            LLMCall.task_id.in_([UUID(rows[marker]["id"]) for marker in tasks]) |
+            LLMCall.work_id.in_([UUID(rows[marker]["id"]) for marker in work_items]) |
             LLMCall.deep_submission_id.in_([UUID(rows[marker]["id"]) for marker in (*deep, LOAD_CANCEL)]),
         ))).all()
     by_receipt = {call.upstream_request_id: call for call in calls}
@@ -1195,10 +1195,10 @@ async def exercise_load(
         call = by_receipt[receipt.identifier]
         assert call.llm_id == model and call.agent_id == agent
         assert call.status == ("cancelled" if marker == LOAD_CANCEL else "completed"), (marker, call.status)
-        if marker in tasks:
+        if marker in work_items:
             metadata = row["execution_result"]["metadata"]
-            assert call.purpose == "agent.exec" and str(call.task_id) == row["id"]
-            assert str(call.task_attempt_id) == metadata["attempt_id"] and str(call.agent_run_id) == metadata["run_id"]
+            assert call.purpose == "agent.exec" and str(call.work_id) == row["id"]
+            assert str(call.work_attempt_id) == metadata["attempt_id"] and str(call.agent_run_id) == metadata["run_id"]
         else:
             assert call.purpose == "conversation.deep" and str(call.deep_submission_id) == row["id"]
             assert str(call.deep_session_id) == row["session_id"]
@@ -1212,8 +1212,8 @@ async def exercise_load(
     return journal, {**peaks, "cli_process_limit": settings.CLAUDE_MAX_PROCESSES,
                      "cli_slot_max_wait_seconds": round(max(cli_waits.values()), 3),
                      "provider_slot_max_wait_seconds": round(max(provider_waits.values()), 3),
-                     "tasks_completed": len(tasks), "deep_completed": len(deep), "deep_interrupted": 1,
-                     "task_max_wait_seconds": round(max(waits[marker] for marker in tasks), 3),
+                     "work_items_completed": len(work_items), "deep_completed": len(deep), "deep_interrupted": 1,
+                     "work_max_wait_seconds": round(max(waits[marker] for marker in work_items), 3),
                      "deep_max_wait_seconds": round(max(waits[marker] for marker in (*deep, LOAD_CANCEL)), 3),
                      "deep_stop_seconds": round(stop_seconds, 3),
                      "wall_seconds": round(monotonic() - started, 3)}
@@ -1252,10 +1252,10 @@ async def main() -> None:
         raise ValueError("Select the full or smoke image qualification")
     batch_size = int(os.environ.get("QUALIFICATION_BATCH_SIZE", "0"))
     if batch_size and not 2 <= batch_size <= 24:
-        raise ValueError("The load batch must contain between 2 and 24 successful tasks and rooms")
-    tasks = tuple(f"SYNTHETIC-LOAD-TASK-{index:02d}-INPUT" for index in range(batch_size))
+        raise ValueError("The load batch must contain between 2 and 24 successful work_items and rooms")
+    work_items = tuple(f"SYNTHETIC-LOAD-WORK-{index:02d}-INPUT" for index in range(batch_size))
     deep = tuple(f"SYNTHETIC-LOAD-DEEP-{index:02d}-INPUT" for index in range(batch_size))
-    load_inputs = frozenset((*tasks, *deep, LOAD_CANCEL)) if batch_size else frozenset[str]()
+    load_inputs = frozenset((*work_items, *deep, LOAD_CANCEL)) if batch_size else frozenset[str]()
     blocked_streams = {LOAD_CANCEL: BlockedStream(), CRASH_STREAM: BlockedStream()}
     load_metrics: dict[str, float | int] = {}
     managed_images = {provider: image for provider in MANAGED_PROVIDERS
@@ -1264,11 +1264,11 @@ async def main() -> None:
         raise ValueError("Select both real managed runtime images for this qualification")
     real_managed = bool(managed_images)
     if mode == "smoke" and (batch_size or real_managed):
-        raise ValueError("The smoke qualification runs only the embedded Claude Task")
-    managed_tasks: dict[str, str] = {}
+        raise ValueError("The smoke qualification runs only the embedded Claude Work")
+    managed_work_items: dict[str, str] = {}
     linked: dict[str, dict[str, str]] = {}
     crash_metrics: dict[str, float | int] = {}
-    task_crash_metrics: dict[str, float | int] = {}
+    work_crash_metrics: dict[str, float | int] = {}
     async with server(provider_app(receipts, release, load_inputs, blocked_streams,
                                    managed_runs, real_managed=real_managed)) as model_url:
         agent, model, token = await seed(model_url)
@@ -1277,16 +1277,16 @@ async def main() -> None:
             if mode == "smoke":
                 journal = await exercise_smoke(origin, agent, model, token, receipts)
             else:
-                journal, managed_tasks, linked = await exercise(origin, agent, model, token, receipts, release,
+                journal, managed_work_items, linked = await exercise(origin, agent, model, token, receipts, release,
                                                                 comparison_agents, managed_runs, real_managed=real_managed)
             if batch_size:
                 load_journal, load_metrics = await exercise_load(origin, agent, model, token, receipts, binary,
-                                                               tasks, deep, blocked_streams[LOAD_CANCEL].ready,
+                                                               work_items, deep, blocked_streams[LOAD_CANCEL].ready,
                                                                blocked_streams[LOAD_CANCEL].disconnected)
                 journal.extend(load_journal)
         if mode == "full":
-            recovered_tasks, task_crash_metrics = await exercise_task_effect_recovery(agent, model, token, receipts, binary)
-            journal.extend(recovered_tasks)
+            recovered_work_items, work_crash_metrics = await exercise_work_effect_recovery(agent, model, token, receipts, binary)
+            journal.extend(recovered_work_items)
             recovered, crash_metrics = await exercise_recovery(agent, model, token, receipts, binary, blocked_streams[CRASH_STREAM])
             journal.extend(recovered)
     assert len(receipts) == len(journal) == len({operation["call"] for operation in journal})
@@ -1299,11 +1299,11 @@ async def main() -> None:
                       "elapsed_seconds": round(monotonic() - start, 3), "provider_receipts": len(receipts),
                       "unique_journal_calls": len(journal), "operations": journal,
                       "conversation_workers": settings.CONVERSATION_WORKER_CONCURRENCY, "claude_load": load_metrics,
-                      "deep_crash": crash_metrics, "task_crash": task_crash_metrics,
-                      "managed_tasks": managed_tasks,
-                      "linked_tasks": {key: value for key, value in linked.items() if ":" not in key},
-                      "tool_tasks": {key.removeprefix("tool:"): value for key, value in linked.items() if key.startswith("tool:")},
-                      "reviewed_tools": {key: value for key, value in linked.items() if key.split(":", 1)[0] in REVIEW_TASK_INPUTS},
+                      "deep_crash": crash_metrics, "work_crash": work_crash_metrics,
+                      "managed_work_items": managed_work_items,
+                      "linked_work_items": {key: value for key, value in linked.items() if ":" not in key},
+                      "tool_work_items": {key.removeprefix("tool:"): value for key, value in linked.items() if key.startswith("tool:")},
+                      "reviewed_tools": {key: value for key, value in linked.items() if key.split(":", 1)[0] in REVIEW_WORK_INPUTS},
                       "managed_images": managed_images}))
 
 
@@ -1312,9 +1312,9 @@ if __name__ == "__main__":
         case ["--recovery-deep"]:
             qualification_revision()
             asyncio.run(run_recovery_backend(crash="deep"))
-        case ["--recovery-task"]:
+        case ["--recovery-work"]:
             qualification_revision()
-            asyncio.run(run_recovery_backend(crash="task"))
+            asyncio.run(run_recovery_backend(crash="work"))
         case ["--recovery-restart"]:
             qualification_revision()
             asyncio.run(run_recovery_backend(crash=None))

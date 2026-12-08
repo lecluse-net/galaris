@@ -19,7 +19,7 @@ async def test_full_run_cost_includes_failures_orphan_calls_and_survives_trace_c
     from unittest.mock import AsyncMock
     from app.llm import llm_call_service
     monkeypatch.setattr(llm_call_service.websocket, "emit", AsyncMock())
-    dataset = LabEvaluationDataset(name="Synthetic accounting", mechanism="task_executor")
+    dataset = LabEvaluationDataset(name="Synthetic accounting", mechanism="work_executor")
     db.add(dataset)
     await db.flush()
     run = LabEvaluationRun(dataset_id=dataset.id, status="completed", total_cases=2)
@@ -63,7 +63,7 @@ async def test_late_provider_receipt_replaces_an_unknown_terminal_snapshot(db, m
     from unittest.mock import AsyncMock
     from app.llm import llm_call_service
     monkeypatch.setattr(llm_call_service.websocket, "emit", AsyncMock())
-    dataset = LabEvaluationDataset(name="Synthetic late receipt", mechanism="task_executor")
+    dataset = LabEvaluationDataset(name="Synthetic late receipt", mechanism="work_executor")
     db.add(dataset)
     await db.flush()
     run = LabEvaluationRun(dataset_id=dataset.id, status="completed", total_cases=1)

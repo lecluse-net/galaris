@@ -93,7 +93,7 @@ async def create_conversation_room_document(
         owner_agent_id=agent_id,
         title=title,
         content="",
-        task_id=None,
+        work_id=None,
         keywords=[],
         metadata={"conversation_room_id": str(room_id)},
     )

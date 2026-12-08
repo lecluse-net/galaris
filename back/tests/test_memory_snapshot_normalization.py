@@ -33,7 +33,7 @@ async def test_snapshot_cutover_is_atomic_idempotent_and_preserves_authored_cont
         managed_source_kind="synthetic", managed_source_ref="synthetic:preference", read_only=True, metadata_={
             "memory_type": "core", "confirmed": True, "temporal": {"month": 9},
         })
-    receipt = DreamReceipt(mechanism_key="memory.extract_task", subject_kind="task",
+    receipt = DreamReceipt(mechanism_key="memory.extract_work", subject_kind="work",
         subject_id="synthetic-subject", prepared_payload={
             "operations": [{"action": "CREATE", "title": "Synthetic fact",
                             "content": "<p>Preserved source content</p>", "memory_type": "semantic"}],
@@ -97,7 +97,7 @@ async def test_snapshot_cutover_preserves_json_content_keywords_and_other_lab_me
         visibility="public", source_managed=True, managed_source_kind="synthetic",
         managed_source_ref="synthetic:json", read_only=True,
         metadata_={"memory_type": "semantic", "authored": authored, "schema": authored_schema})
-    receipt = DreamReceipt(mechanism_key="memory.extract_task", subject_kind="task",
+    receipt = DreamReceipt(mechanism_key="memory.extract_work", subject_kind="work",
         subject_id="synthetic-json-subject", prepared_payload={
             "operations": [{"action": "CREATE", "title": "Synthetic JSON fact",
                             "content": encoded, "memory_type": "semantic"}],

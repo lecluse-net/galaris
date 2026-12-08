@@ -139,8 +139,9 @@ async def test_chat_tool_rename_keeps_global_and_local_policies(db):
 @pytest.mark.parametrize(("code", "old", "new"), [
     ("service", "service_admin_connection_list", "service_connection_list"),
     ("process", "conversation_process_start", "process_start_conversation"),
-    ("task", "conversation_task_submit", "task_run"),
-    ("task", "task_work_update", "task_update"),
+    ("work", "conversation_work_submit", "work_run"),
+    ("work", "work_progress_update", "work_update"),
+    ("multimedia", "audio_read", "audio_listen"),
 ])
 async def test_domain_tool_rename_preserves_policies_and_invalidates_pending_approval(db, code, old, new):
     agents, _ = await _legacy(db)
@@ -163,69 +164,69 @@ async def test_domain_tool_rename_preserves_policies_and_invalidates_pending_app
 
 
 @pytest.mark.asyncio
-async def test_task_run_merge_intersects_permissions_and_respects_new_grants(db):
+async def test_work_run_merge_intersects_permissions_and_respects_new_grants(db):
     from core.params import Param, Params
 
     agents, _ = await _legacy(db)
-    service_id = await db.scalar(select(Service.id).where(Service.code == "task"))
+    service_id = await db.scalar(select(Service.id).where(Service.code == "work"))
     first, second = (await db.scalars(select(Connection).where(
         Connection.service_id == service_id, Connection.agent_id.in_([agent.id for agent in agents]),
     ).order_by(Connection.agent_id))).all()
-    marker = await db.get(Param, Params.TASK_RUN_POLICIES_MERGED)
+    marker = await db.get(Param, Params.WORK_RUN_POLICIES_MERGED)
     marker.value = None
     db.add_all([
-        ConnectionFunctionState(connection_id=first.id, function_name="task_run", state="enabled", enabled=True),
-        ConnectionFunctionState(connection_id=second.id, function_name="task_submit", state="disabled", enabled=False),
+        ConnectionFunctionState(connection_id=first.id, function_name="work_run", state="enabled", enabled=True),
+        ConnectionFunctionState(connection_id=second.id, function_name="work_submit", state="disabled", enabled=False),
     ])
-    old = await _completed_action(db, first, "task_run")
+    old = await _completed_action(db, first, "work_run")
     old.status = "approved"
     await db.flush()
 
     await sync_mandatory_services()
-    assert (await connections.resolve_function(first, "task_run"))["effective_state"] == "ask"
-    assert (await connections.resolve_function(second, "task_run"))["effective_state"] == "disabled"
+    assert (await connections.resolve_function(first, "work_run"))["effective_state"] == "ask"
+    assert (await connections.resolve_function(second, "work_run"))["effective_state"] == "disabled"
     assert old.status == "invalidated"
     assert marker.value == "true"
-    await connections.set_connection_function_state(first.id, "task_run", "enabled", commit=False)
+    await connections.set_connection_function_state(first.id, "work_run", "enabled", commit=False)
     await sync_mandatory_services()
-    assert (await connections.resolve_function(first, "task_run"))["effective_state"] == "enabled"
-    assert (await connections.resolve_function(second, "task_run"))["effective_state"] == "disabled"
+    assert (await connections.resolve_function(first, "work_run"))["effective_state"] == "enabled"
+    assert (await connections.resolve_function(second, "work_run"))["effective_state"] == "disabled"
 
 
 @pytest.mark.asyncio
-async def test_task_tool_merge_retains_stricter_effective_policies_on_replay(db):
+async def test_work_tool_merge_retains_stricter_effective_policies_on_replay(db):
     agents, _ = await _legacy(db)
-    service_id = await db.scalar(select(Service.id).where(Service.code == "task"))
+    service_id = await db.scalar(select(Service.id).where(Service.code == "work"))
     first, second = (await db.scalars(select(Connection).where(
         Connection.service_id == service_id, Connection.agent_id.in_([agent.id for agent in agents]),
     ).order_by(Connection.agent_id))).all()
     db.add_all([
-        ServiceFunctionState(service_id=service_id, function_name="task_status", state="disabled", enabled=False),
-        ServiceFunctionState(service_id=service_id, function_name="task_retry", state="ask", enabled=False),
-        ServiceFunctionState(service_id=service_id, function_name="task_stop", state="enabled", enabled=True),
-        ServiceFunctionState(service_id=service_id, function_name="task_stop_conversation", state="ask", enabled=False),
-        ConnectionFunctionState(connection_id=first.id, function_name="task_get", state="enabled", enabled=True),
-        ConnectionFunctionState(connection_id=first.id, function_name="task_resume", state="disabled", enabled=False),
-        ConnectionFunctionState(connection_id=second.id, function_name="task_get", state="ask", enabled=False),
-        ConnectionFunctionState(connection_id=second.id, function_name="task_status", state="enabled", enabled=True),
-        ConnectionFunctionState(connection_id=second.id, function_name="task_stop_conversation", state="enabled", enabled=True),
+        ServiceFunctionState(service_id=service_id, function_name="work_status", state="disabled", enabled=False),
+        ServiceFunctionState(service_id=service_id, function_name="work_retry", state="ask", enabled=False),
+        ServiceFunctionState(service_id=service_id, function_name="work_stop", state="enabled", enabled=True),
+        ServiceFunctionState(service_id=service_id, function_name="work_stop_conversation", state="ask", enabled=False),
+        ConnectionFunctionState(connection_id=first.id, function_name="work_get", state="enabled", enabled=True),
+        ConnectionFunctionState(connection_id=first.id, function_name="work_resume", state="disabled", enabled=False),
+        ConnectionFunctionState(connection_id=second.id, function_name="work_get", state="ask", enabled=False),
+        ConnectionFunctionState(connection_id=second.id, function_name="work_status", state="enabled", enabled=True),
+        ConnectionFunctionState(connection_id=second.id, function_name="work_stop_conversation", state="enabled", enabled=True),
     ])
-    old_stop = await _completed_action(db, first, "task_stop")
+    old_stop = await _completed_action(db, first, "work_stop")
     old_stop.status = "approved"
     await db.flush()
 
     for _ in range(2):
         await sync_mandatory_services()
-        assert (await connections.resolve_function(first, "task_get"))["effective_state"] == "disabled"
-        assert (await connections.resolve_function(second, "task_get"))["effective_state"] == "ask"
-        assert (await connections.resolve_function(first, "task_cancel"))["effective_state"] == "ask"
-        assert (await connections.resolve_function(second, "task_cancel"))["effective_state"] == "enabled"
-        assert (await connections.resolve_function(first, "task_resume"))["effective_state"] == "disabled"
-        assert (await connections.resolve_function(second, "task_resume"))["effective_state"] == "ask"
+        assert (await connections.resolve_function(first, "work_get"))["effective_state"] == "disabled"
+        assert (await connections.resolve_function(second, "work_get"))["effective_state"] == "ask"
+        assert (await connections.resolve_function(first, "work_cancel"))["effective_state"] == "ask"
+        assert (await connections.resolve_function(second, "work_cancel"))["effective_state"] == "enabled"
+        assert (await connections.resolve_function(first, "work_resume"))["effective_state"] == "disabled"
+        assert (await connections.resolve_function(second, "work_resume"))["effective_state"] == "ask"
     assert set(await db.scalars(select(ServiceFunctionState.function_name).where(
         ServiceFunctionState.service_id == service_id,
-    ))) == {"task_get", "task_cancel", "task_resume"}
-    assert (old_stop.status, old_stop.capability_name) == ("invalidated", "task_stop")
+    ))) == {"work_get", "work_cancel", "work_resume"}
+    assert (old_stop.status, old_stop.capability_name) == ("invalidated", "work_stop")
 
 
 @pytest.mark.asyncio
@@ -343,7 +344,7 @@ async def test_catalogue_merge_preserves_independent_media_and_search_access(db)
     for code, name, expected in (
         ("multimedia", "audio_transcribe", ["enabled", "disabled"]),
         ("multimedia", "image_read", ["disabled", "ask"]),
-        ("multimedia", "audio_read", ["disabled", "enabled"]),
+        ("multimedia", "audio_listen", ["disabled", "enabled"]),
         ("browser", "search_web", ["ask", "disabled"]),
         ("browser", "browser_open", ["disabled", "ask"]),
     ):
@@ -371,21 +372,21 @@ async def test_split_transfers_function_overrides_without_changing_other_functio
     await db.flush()
     services = {row.code: row.id for row in await db.scalars(select(Service))}
     targets = [("galaris", "agent", "team_members"), ("galaris", "contact", "contact_update"),
-               ("galaris", "document", "document_analysis_get"), ("galaris", "task", "task_run"),
+               ("galaris", "document", "document_analysis_get"), ("galaris", "work", "work_run"),
                ("conversation", "process", "process_pending"),
-               ("conversation", "task", "task_list"), ("conversation", "document", "document_show")]
+               ("conversation", "work", "work_list"), ("conversation", "document", "document_show")]
     for source, _, name in targets:
         origin = await db.scalar(select(Connection).where(Connection.service_id == services[source],
                                                           Connection.agent_id == agents[0].id))
         db.add(ConnectionFunctionState(connection_id=origin.id, function_name=name, state="disabled", enabled=False))
-        if name == "task_list":
+        if name == "work_list":
             history = await _completed_action(db, origin, name)
     await db.flush()
 
     for _ in range(2):
         await move_galaris_function_policies(db)
     await db.refresh(history)
-    assert history.status == "completed" and history.service_id == services["task"]
+    assert history.status == "completed" and history.service_id == services["work"]
 
     for _, code, name in targets:
         for agent, expected in zip(agents, ("disabled", "default"), strict=True):

@@ -69,8 +69,8 @@ async def test_action_response_cannot_cross_agent_connections(monkeypatch, other
         owner.incoming.put_nowait(json.dumps(forged))
         assert await asyncio.wait_for(call, 1) == forged
     finally:
-        for task in [*endpoints, *([call] if call is not None else [])]:
-            task.cancel()
+        for work in [*endpoints, *([call] if call is not None else [])]:
+            work.cancel()
         await asyncio.gather(*endpoints, *([call] if call is not None else []), return_exceptions=True)
 
 
@@ -234,7 +234,7 @@ async def test_event_worker_is_bounded_and_cleaned_up(monkeypatch, ending):
 
     monkeypatch.setattr(router, "_dispatch_onebot_event", stalled)
     socket = AdapterSocket()
-    task = asyncio.create_task(router.onebot_endpoint(socket, "qq", "700"))
+    work = asyncio.create_task(router.onebot_endpoint(socket, "qq", "700"))
     try:
         await socket.accepted.wait()
         socket.incoming.put_nowait(json.dumps(_event().model_dump()))
@@ -242,20 +242,20 @@ async def test_event_worker_is_bounded_and_cleaned_up(monkeypatch, ending):
         if ending == "overflow":
             for _ in range(100):
                 socket.incoming.put_nowait(json.dumps(_event().model_dump()))
-            await asyncio.wait_for(task, 1)
+            await asyncio.wait_for(work, 1)
             assert socket.closed == 1013
         else:
             from fastapi import WebSocketDisconnect
             socket.incoming.put_nowait(WebSocketDisconnect())
             await asyncio.sleep(0)
-            task.cancel()
-            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 1)
+            work.cancel()
+            await asyncio.wait_for(asyncio.gather(work, return_exceptions=True), 1)
         assert stopped.is_set()
     finally:
-        task.cancel()
+        work.cancel()
         for worker in workers:
             worker.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(work, return_exceptions=True)
         await asyncio.gather(*workers, return_exceptions=True)
 
 

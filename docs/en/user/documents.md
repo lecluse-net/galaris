@@ -10,9 +10,9 @@ A folder can automatically grant additional access to your documents and expose 
 <a id="find-deliverable"></a>
 ## Find a document produced by an agent
 
-Looking for a document mentioned in a conversation or Task report?
+Looking for a document mentioned in a conversation or Work report?
 
-1. Open the link in the agent’s reply or in the Task result. The document opens with your account’s permissions.
+1. Open the link in the agent’s reply or in the work item result. The document opens with your account’s permissions.
 2. If you only have the title, open **Knowledge → Documents** and search the list. Check the **Owner** filter. A document created by an agent may belong to that agent. Documents without a folder appear in the unclassified list.
 3. If the agent created a private document, ask it to share the document with you for reading, or for writing if you plan to edit it together. Once sharing is confirmed, open the same link again. [Choose sharing rights](rich-content.md#share-document)
 
@@ -620,7 +620,7 @@ preserves useful information and can add distinct material; prior versions remai
 revisions. Specify when you need a chronological journal or meeting minutes: that chronology
 then remains relevant in the document.
 
-To receive a private document created by the agent in your Task, ask the agent to share it
+To receive a private document created by the agent in your work item, ask the agent to share it
 with you for reading or editing. Once sharing is confirmed, you can open the link.
 
 The [rich content guide](rich-content.md) covers editing, links and cards, attachments,

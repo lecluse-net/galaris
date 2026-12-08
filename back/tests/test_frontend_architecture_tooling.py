@@ -64,7 +64,7 @@ def test_frontend_import_parser_handles_static_dynamic_and_exports() -> None:
     imports = frontend_import_specifiers(
         """
 import { ref } from 'vue'
-import type { Task } from '@/app/task/types'
+import type { Work } from '@/app/work/types'
 export { api } from '@/core/api'
 const page = import('@/app/agent/pages/index.vue')
 """
@@ -72,7 +72,7 @@ const page = import('@/app/agent/pages/index.vue')
 
     assert imports == [
         "@/app/agent/pages/index.vue",
-        "@/app/task/types",
+        "@/app/work/types",
         "@/core/api",
         "vue",
     ]

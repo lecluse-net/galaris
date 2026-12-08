@@ -386,10 +386,10 @@ async def observe(query: Query, variant: str, agent: AgentSnapshot, db):
     savepoint = await db.begin_nested()
     try:
         started = time.perf_counter()
-        request = AgentContextRequest(task_id=None, agent=agent, label="Conversation", objective=query.message,
+        request = AgentContextRequest(work_id=None, agent=agent, label="Conversation", objective=query.message,
                                       messenger_connection_id=1, message_platform="synthetic", message_group_id=query.world_id,
                                       contact_memory_item_id=UUID(query.contact_id),
-                                      fallback_history=tuple(query.history), task_data={"sender_is_ai": False})
+                                      fallback_history=tuple(query.history), work_data={"sender_is_ai": False})
         context = await agent_context.build_agent_run_context(request)
         latency = (time.perf_counter() - started) * 1000
         errors = {key: value for key, value in context.metadata.items() if key.endswith("_error")}

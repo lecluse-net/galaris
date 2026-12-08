@@ -16,7 +16,7 @@ from app.memory import MemoryItem
 from app.messenger import Message, Room
 from app.skill import resource_facade, skill_service, storage
 from app.skill.models import AgentSkill, AgentSkillCategory, Skill, SkillCategory
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.services import ServiceModel
 from app.topic import Topic, service as topics
 from core.team import service as teams
@@ -65,7 +65,7 @@ async def test_team_selectors_keep_labels_avatars_activity_and_limits(db, view):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mechanism", ["dispatcher", "task_analysis"])
+@pytest.mark.parametrize("mechanism", ["dispatcher", "work_analysis"])
 async def test_run_lists_omit_frozen_cases_without_changing_public_runs_or_workers(db, mechanism):
     dataset = LabEvaluationDataset(mechanism=mechanism, name=f"Synthetic selector {mechanism}")
     db.add(dataset)
@@ -103,36 +103,36 @@ async def test_run_lists_omit_frozen_cases_without_changing_public_runs_or_worke
 
 
 @pytest.mark.asyncio
-async def test_dispatcher_picker_joins_only_public_task_and_agent_fields(db, read_actors):
+async def test_dispatcher_picker_joins_only_public_work_and_agent_fields(db, read_actors):
     owner, peer = read_actors
     owner_id = owner.id
     now = datetime.now(timezone.utc)
-    tasks = [Task(agent_id=owner.id, label=f"Synthetic dispatch {index}", objective=f"<p>Objective {index}</p>",
-                  status=TaskStatus.SUCCESS, data={"synthetic": "x" * 50000}, execution_result={"result": "x" * 50000},
+    work_items = [Work(agent_id=owner.id, label=f"Synthetic dispatch {index}", objective=f"<p>Objective {index}</p>",
+                  status=WorkStatus.SUCCESS, data={"synthetic": "x" * 50000}, execution_result={"result": "x" * 50000},
                   dispatch_result={"route": "DIRECT", "trace": "x" * 50000}, updated_at=now - timedelta(seconds=index))
              for index in range(21)]
-    db.add_all([*tasks, Task(agent_id=peer.id, label="Other dispatch", dispatch_result={}), Task(agent_id=owner.id, label="No dispatch")])
+    db.add_all([*work_items, Work(agent_id=peer.id, label="Other dispatch", dispatch_result={}), Work(agent_id=owner.id, label="No dispatch")])
     await db.flush()
-    identities = [task.id for task in tasks]
-    unassigned = Task(label="Synthetic unassigned", agent_id=None, dispatch_result={"route": "DIRECT"})
-    deleted = Task(label="Synthetic deleted", agent_id=owner_id, dispatch_result={"route": "DIRECT"})
+    identities = [work.id for work in work_items]
+    unassigned = Work(label="Synthetic unassigned", agent_id=None, dispatch_result={"route": "DIRECT"})
+    deleted = Work(label="Synthetic deleted", agent_id=owner_id, dispatch_result={"route": "DIRECT"})
     deleted.soft_delete()
     db.add_all([unassigned, deleted])
     await db.flush()
     unassigned_id, deleted_id = unassigned.id, deleted.id
     await db.commit()
-    async with measured(db, "selectors-dispatcher", {Task: ("data", "execution_result", "dispatch_result"), Agent: ("avatar",)}) as report:
-        result = await dispatcher.list_task_candidates(agent_ids=[owner_id])
-    assert [item.task_id for item in result] == identities
+    async with measured(db, "selectors-dispatcher", {Work: ("data", "execution_result", "dispatch_result"), Agent: ("avatar",)}) as report:
+        result = await dispatcher.list_work_candidates(agent_ids=[owner_id])
+    assert [item.work_id for item in result] == identities
     assert all(item.agent_name == "Synthetic 0" and item.driver == "internal" for item in result)
     assert [item.objective for item in result] == [f"<p>Objective {index}</p>" for index in range(21)]
-    assert await dispatcher.list_task_candidates(agent_ids=[]) == []
-    assert [item.task_id for item in await dispatcher.list_task_candidates(search="Objective 20", agent_ids=[owner_id])] == [identities[-1]]
-    assert await dispatcher.list_task_candidates(agent_ids=[owner_id], limit=10) == result[:10]
-    all_items = await dispatcher.list_task_candidates(limit=500)
-    orphan = next(item for item in all_items if item.task_id == unassigned_id)
+    assert await dispatcher.list_work_candidates(agent_ids=[]) == []
+    assert [item.work_id for item in await dispatcher.list_work_candidates(search="Objective 20", agent_ids=[owner_id])] == [identities[-1]]
+    assert await dispatcher.list_work_candidates(agent_ids=[owner_id], limit=10) == result[:10]
+    all_items = await dispatcher.list_work_candidates(limit=500)
+    orphan = next(item for item in all_items if item.work_id == unassigned_id)
     assert orphan.agent_name is None and orphan.driver is None
-    assert deleted_id not in {item.task_id for item in all_items}
+    assert deleted_id not in {item.work_id for item in all_items}
     assert report["queries"] == 1 and report["bytes"] == 0, report
 
 
@@ -144,7 +144,7 @@ def contact(index):
 
 
 @pytest.mark.asyncio
-async def test_memory_source_picker_preserves_task_and_round_scope_search_and_order(db, read_actors):
+async def test_memory_source_picker_preserves_work_and_round_scope_search_and_order(db, read_actors):
     owner, peer = read_actors
     owner_id = owner.id
     now = datetime.now(timezone.utc)
@@ -158,23 +158,23 @@ async def test_memory_source_picker_preserves_task_and_round_scope_search_and_or
     room = Room(connection_id=connection.id, external_id="synthetic-source-room", label="Synthetic Room", conversation_type="text")
     db.add(room)
     await db.flush()
-    tasks = [Task(agent_id=owner.id, label=f"Synthetic memory {index}", objective=f"Objective {index}", topic_id=topic.id,
-                  status=TaskStatus.SUCCESS, data={"unused": "x" * 50000}, execution_result={"unused": "x" * 50000},
+    work_items = [Work(agent_id=owner.id, label=f"Synthetic memory {index}", objective=f"Objective {index}", topic_id=topic.id,
+                  status=WorkStatus.SUCCESS, data={"unused": "x" * 50000}, execution_result={"unused": "x" * 50000},
                   created_at=now - timedelta(seconds=2 * index)) for index in range(8)]
     rounds = [ConversationRound(room_id=room.id, topic_id=topic.id, contact_memory_item_id=item.id, status="SUCCEEDED",
                                  effective_objective=f"Round {index}", execution_result={"unused": "x" * 50000},
                                  encrypted_checkpoint="synthetic-opaque-" * 5000, created_at=now - timedelta(seconds=2 * index + 1))
               for index in range(7)]
-    db.add_all([*tasks, *rounds, Task(agent_id=peer.id, label="Other source", status=TaskStatus.SUCCESS, topic_id=topic.id),
-                Task(agent_id=owner.id, label="Failed source", status=TaskStatus.ERROR, topic_id=topic.id)])
+    db.add_all([*work_items, *rounds, Work(agent_id=peer.id, label="Other source", status=WorkStatus.SUCCESS, topic_id=topic.id),
+                Work(agent_id=owner.id, label="Failed source", status=WorkStatus.ERROR, topic_id=topic.id)])
     await db.flush()
-    expected = sorted([(task.id, task.created_at) for task in tasks] + [(row.id, row.created_at) for row in rounds], key=lambda pair: pair[1], reverse=True)
+    expected = sorted([(work.id, work.created_at) for work in work_items] + [(row.id, row.created_at) for row in rounds], key=lambda pair: pair[1], reverse=True)
     round_id, connection_id, room_id = rounds[-1].id, connection.id, room.id
     await db.commit()
-    async with measured(db, "selectors-memory", {Task: ("data", "execution_result"), ConversationRound: ("execution_result", "encrypted_checkpoint")}) as report:
+    async with measured(db, "selectors-memory", {Work: ("data", "execution_result"), ConversationRound: ("execution_result", "encrypted_checkpoint")}) as report:
         result = await mechanisms.list_source_candidates("memory_extraction", agent_ids=[owner_id])
     assert [item.source_id for item in result] == [pair[0] for pair in expected]
-    assert {item.source_kind for item in result} == {"task", "conversation_round"}
+    assert {item.source_kind for item in result} == {"work", "conversation_round"}
     assert all(item.label == "Messenger · Synthetic Room" for item in result if item.source_kind == "conversation_round")
     assert len(await mechanisms.list_source_candidates("memory_extraction", search="Objective 7", agent_ids=[owner_id])) == 1
     assert len(await mechanisms.list_source_candidates("memory_extraction", search="Round 6", agent_ids=[owner_id])) == 1
@@ -207,8 +207,8 @@ async def test_topic_participants_do_not_fetch_contact_payloads_and_deduplicate(
     await db.flush()
     topic_id = topic.id
     expected = [(item.id, (str(item.metadata_.get("display_name") or "").strip() or str(item.metadata_.get("user_id") or "").strip() or item.title), str(item.metadata_.get("user_id") or "").strip()) for item in items]
-    db.add_all([Task(agent_id=owner.id, label=f"Synthetic participant {index}", topic_id=topic.id, contact_memory_item_id=item.id) for index, item in enumerate(items)])
-    db.add(Task(agent_id=owner.id, label="Synthetic duplicate", topic_id=topic.id, contact_memory_item_id=items[0].id))
+    db.add_all([Work(agent_id=owner.id, label=f"Synthetic participant {index}", topic_id=topic.id, contact_memory_item_id=item.id) for index, item in enumerate(items)])
+    db.add(Work(agent_id=owner.id, label="Synthetic duplicate", topic_id=topic.id, contact_memory_item_id=items[0].id))
     await db.commit()
     async with measured(db, "selectors-topic-contacts", {MemoryItem: ("memory_content", "metadata_")}) as report:
         page = await topics.list_page(skip=0, limit=50, search="Synthetic participant", agent_ids=[owner_id])

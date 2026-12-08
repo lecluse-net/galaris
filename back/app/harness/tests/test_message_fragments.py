@@ -14,13 +14,13 @@ from app.harness.runtime import Agent, _StreamState
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("producing_arguments", [True, False])
-async def test_tool_argument_stream_keeps_task_alive_without_claiming_tool_execution(monkeypatch, producing_arguments):
+async def test_tool_argument_stream_keeps_work_alive_without_claiming_tool_execution(monkeypatch, producing_arguments):
     from pydantic_ai.messages import ToolCallPartDelta
-    from app.task import scheduler
-    from app.task.models import TaskStatus
+    from app.work import scheduler
+    from app.work.models import WorkStatus
 
-    task_id = uuid4()
-    agent = Agent(cast(Any, SimpleNamespace()), task_id=task_id)
+    work_id = uuid4()
+    agent = Agent(cast(Any, SimpleNamespace()), work_id=work_id)
     messages = []
 
     async def events():
@@ -31,7 +31,7 @@ async def test_tool_argument_stream_keeps_task_alive_without_claiming_tool_execu
             ))
 
     async def progress():
-        scheduler.notify_task_activity(task_id)
+        scheduler.notify_work_activity(work_id)
 
     async def action(*_args):
         async for message in agent._emit_stream_messages(
@@ -47,8 +47,8 @@ async def test_tool_argument_stream_keeps_task_alive_without_claiming_tool_execu
     monkeypatch.setattr(scheduler, "_heartbeat_lease", heartbeat)
     monkeypatch.setattr(scheduler, "_complete_claim", complete)
     monkeypatch.setattr(scheduler, "_fail_claim", fail)
-    monkeypatch.setattr(scheduler, "runtime_settings", SimpleNamespace(TASK_ACTION_TIMEOUT_SECONDS=0.12))
-    await scheduler._run_claimed_action(task_id, TaskStatus.DISPATCH, uuid4())
+    monkeypatch.setattr(scheduler, "runtime_settings", SimpleNamespace(WORK_ACTION_TIMEOUT_SECONDS=0.12))
+    await scheduler._run_claimed_action(work_id, WorkStatus.DISPATCH, uuid4())
     assert messages == []  # Argument generation is neither a tool result nor a user message.
     if producing_arguments:
         complete.assert_awaited_once()
@@ -130,7 +130,7 @@ async def test_raw_thinking_is_live_without_replaying_completion_or_provider_met
         yield PartEndEvent(index=0, part=final)
         yield PartStartEvent(index=0, part=ThinkingPart(content="", provider_details={"raw_content": ["New thought."]}))
 
-    agent = Agent(cast(Any, SimpleNamespace()), task_id=uuid4())
+    agent = Agent(cast(Any, SimpleNamespace()), work_id=uuid4())
     async for message in agent._emit_stream_messages(events(), _StreamState(), None):
         result.add_message(message.model_copy(deep=True))
     assert [message.content for message in result.messages] == ["Review this.\n\nThen verify.", "New thought."]
@@ -153,9 +153,9 @@ async def test_reasoning_end_can_complete_but_never_repeat_or_truncate_a_message
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("task", [False, True])
+@pytest.mark.parametrize("work", [False, True])
 @pytest.mark.parametrize("thinking", [False, True])
-async def test_completion_is_explicit_for_tasks_and_chat_keeps_live_fragments(task, thinking):
+async def test_completion_is_explicit_for_work_items_and_chat_keeps_live_fragments(work, thinking):
     result = AIResult(prompt="")
 
     async def events() -> AsyncIterator[Any]:
@@ -163,19 +163,19 @@ async def test_completion_is_explicit_for_tasks_and_chat_keeps_live_fragments(ta
         delta_type = ThinkingPartDelta if thinking else TextPartDelta
         yield PartStartEvent(index=0, part=part_type(content="Samp"))
         assert result.messages[0].content == "Samp"
-        assert result.messages[0].stream_complete is (False if task else None)
+        assert result.messages[0].stream_complete is (False if work else None)
         yield PartDeltaEvent(index=0, delta=delta_type(content_delta="le image."))
         assert result.messages[0].content == "Sample image."
-        assert result.messages[0].stream_complete is (False if task else None)
+        assert result.messages[0].stream_complete is (False if work else None)
         yield PartEndEvent(index=0, part=part_type(content="Sample image."))
 
-    agent = Agent(cast(Any, SimpleNamespace()), task_id=uuid4() if task else None)
+    agent = Agent(cast(Any, SimpleNamespace()), work_id=uuid4() if work else None)
     emitted = []
     async for message in agent._emit_stream_messages(events(), _StreamState(), None):
         emitted.append(message.model_copy(deep=True))
         result.add_message(message.model_copy(deep=True))
-    assert [message.content for message in emitted] == ["Samp", "le image."] + ([""] if task else [])
+    assert [message.content for message in emitted] == ["Samp", "le image."] + ([""] if work else [])
     assert len(result.messages) == 1
-    assert result.messages[0].stream_complete is (True if task else None)
+    assert result.messages[0].stream_complete is (True if work else None)
     assert result.messages[0].content == "Sample image."
     assert result.result == ("" if thinking else "Sample image.")

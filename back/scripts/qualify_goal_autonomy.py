@@ -46,14 +46,14 @@ async def trial(output: Path, *, max_cost: float, prompt_file: Path | None = Non
             if total_cost >= max_cost:
                 break
             message = (f"GOAL DESCRIPTION:\n{case['goal']}\nCURRENT DURABLE TRACKING (HTML):\n"
-                       f"{case['tracking']}\nLATEST TASK STATUS: SUCCESS\nLATEST TASK RESULT:\n{case['result']}")
+                       f"{case['tracking']}\nLATEST WORK STATUS: SUCCESS\nLATEST WORK RESULT:\n{case['result']}")
             if prompt_file is None:
                 message += "\n\n" + goal_judgement_runtime_instructions()
             started = time.monotonic()
             try:
                 async with asyncio.timeout(60):
                     inference = await evaluate_goal(llm=llm, system_prompt=prompt,
-                        prompt=message, task_id=None, agent_id=None,
+                        prompt=message, work_id=None, agent_id=None,
                         purpose=LLMCallPurpose.LAB_MECHANISM_RUN)
                 total_cost += inference.cost
                 actual = inference.output.model_dump(mode="json")

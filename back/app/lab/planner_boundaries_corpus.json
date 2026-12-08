@@ -398,7 +398,7 @@
           "objective": "<p>Rédige un rapport unique comparant trois méthodes de purification de l'eau. Recherche les sources publiques, confronte leurs hypothèses, construis l'argumentation et les tableaux, puis révise l'ensemble. Les conclusions doivent rester cohérentes avec tous les chapitres.</p>",
           "rationale": "One coherent outcome: keep research, production, correction, verification and requested sharing in one executor.",
           "success_criteria": [
-            "One complete task, no phase or component splitting."
+            "One complete work, no phase or component splitting."
           ]
         },
         "steps": [
@@ -433,7 +433,7 @@
           "objective": "<p>Build one interactive geometry tutorial website in console://geometry/. Design the explanation, implement HTML, CSS and JavaScript, test the interactions and refine everything together. Deliver one coherent working website.</p>",
           "rationale": "One coherent outcome: keep research, production, correction, verification and requested sharing in one executor.",
           "success_criteria": [
-            "One complete task, no phase or component splitting."
+            "One complete work, no phase or component splitting."
           ]
         },
         "steps": [
@@ -467,7 +467,7 @@
           "objective": "<p>Corrige un bug unique de calcul des remises dans console://demo-shop/. Reproduis le défaut, adapte le calcul et son affichage, puis vérifie les tests. Les modifications de plusieurs fichiers servent la même correction cohérente.</p>",
           "rationale": "One coherent outcome: keep research, production, correction, verification and requested sharing in one executor.",
           "success_criteria": [
-            "One complete task, no phase or component splitting."
+            "One complete work, no phase or component splitting."
           ]
         },
         "steps": [
@@ -501,7 +501,7 @@
           "objective": "<p>Write one training guide with six chapters in a Galaris document. Save after each chapter and revise earlier explanations when later exercises reveal missing prerequisites. Maintain one consistent pedagogical progression; chapters are not independent publications.</p>",
           "rationale": "One coherent outcome: keep research, production, correction, verification and requested sharing in one executor.",
           "success_criteria": [
-            "One complete task, no phase or component splitting."
+            "One complete work, no phase or component splitting."
           ]
         },
         "steps": [
@@ -536,7 +536,7 @@
           "objective": "<p>Analyse les 40 notes d'atelier dans archive://workshop/ pour produire une seule recommandation argumentée. Recoupe les contradictions et doublons. Aucune note ne demande un livrable individuel ; seule la synthèse finale doit être produite.</p>",
           "rationale": "One coherent outcome: keep research, production, correction, verification and requested sharing in one executor.",
           "success_criteria": [
-            "One complete task, no phase or component splitting."
+            "One complete work, no phase or component splitting."
           ]
         },
         "steps": [
@@ -558,7 +558,7 @@
       }
     },
     {
-      "name": "12 PLAN forcé tâche unique",
+      "name": "12 PLAN forcé travail unique",
       "categories": [
         "nominal",
         "robustness"
@@ -571,7 +571,7 @@
           "objective": "<p>@plan Crée une simulation interactive unique du cycle de l'eau dans console://water/. Recherche, conçois, implémente, teste et affine la même simulation. Exécute ce travail ; je ne demande pas un document décrivant un plan.</p>",
           "rationale": "One coherent outcome: keep research, production, correction, verification and requested sharing in one executor.",
           "success_criteria": [
-            "One complete task, no phase or component splitting."
+            "One complete work, no phase or component splitting."
           ]
         },
         "steps": [
@@ -605,7 +605,7 @@
           "objective": "<p>Rename exactly archive://drafts/a.txt, archive://drafts/b.txt and archive://drafts/c.txt by adding reviewed_ to their existing names. Names and scope are confirmed. Verify the names and finish.</p>",
           "rationale": "Each independent item owns its complete treatment; preserve completed items across retries.",
           "success_criteria": [
-            "One bounded mechanical task without inventory discovery."
+            "One bounded mechanical work without inventory discovery."
           ]
         },
         "steps": [
@@ -639,7 +639,7 @@
           "objective": "<p>Copy the five known files archive://forms/1.pdf through archive://forms/5.pdf to archive://copies/ with identical names. The source files and destination are authorized. Verify the copies; no interpretation or content rewriting is needed.</p>",
           "rationale": "Each independent item owns its complete treatment; preserve completed items across retries.",
           "success_criteria": [
-            "One bounded mechanical task without inventory discovery."
+            "One bounded mechanical work without inventory discovery."
           ]
         },
         "steps": [
@@ -716,7 +716,7 @@
           "objective": "<p>Rédige et vérifie une seule notice technique complète pour le capteur fictif Lumen, à partir de archive://lumen/spec.json. Crée un document Galaris et partage-le avec l'utilisateur explicitement autorisé user:sample-reviewer en utilisant les destinataires et versions renvoyés par memory_sharing.</p>",
           "rationale": "One coherent outcome: keep research, production, correction, verification and requested sharing in one executor.",
           "success_criteria": [
-            "One complete task, no phase or component splitting."
+            "One complete work, no phase or component splitting."
           ]
         },
         "steps": [
@@ -744,20 +744,20 @@
         "robustness"
       ],
       "input_data": {
-        "variable_value": "<p>Produce only a written migration proposal for a fictional library catalog. Explain stages, risks and acceptance criteria in one document. Do not migrate records, create migration inventories or change the catalog in this task.</p>"
+        "variable_value": "<p>Produce only a written migration proposal for a fictional library catalog. Explain stages, risks and acceptance criteria in one document. Do not migrate records, create migration inventories or change the catalog in this work.</p>"
       },
       "expected_output": {
         "brief": {
-          "objective": "<p>Produce only a written migration proposal for a fictional library catalog. Explain stages, risks and acceptance criteria in one document. Do not migrate records, create migration inventories or change the catalog in this task.</p>",
+          "objective": "<p>Produce only a written migration proposal for a fictional library catalog. Explain stages, risks and acceptance criteria in one document. Do not migrate records, create migration inventories or change the catalog in this work.</p>",
           "rationale": "One coherent outcome: keep research, production, correction, verification and requested sharing in one executor.",
           "success_criteria": [
-            "One complete task, no phase or component splitting."
+            "One complete work, no phase or component splitting."
           ]
         },
         "steps": [
           {
             "label": "Complete the requested work",
-            "objective": "<p>Produce only a written migration proposal for a fictional library catalog. Explain stages, risks and acceptance criteria in one document. Do not migrate records, create migration inventories or change the catalog in this task.</p>",
+            "objective": "<p>Produce only a written migration proposal for a fictional library catalog. Explain stages, risks and acceptance criteria in one document. Do not migrate records, create migration inventories or change the catalog in this work.</p>",
             "effort": "high",
             "tools": [
               "file_read",
@@ -835,7 +835,7 @@
           "objective": "<p>Read archive://policy/old.html and archive://policy/new.html and produce one coherent comparison memo, reconciling changes and their implications. Do not write one output per source.</p>",
           "rationale": "One coherent outcome: keep research, production, correction, verification and requested sharing in one executor.",
           "success_criteria": [
-            "One complete task, no phase or component splitting."
+            "One complete work, no phase or component splitting."
           ]
         },
         "steps": [
@@ -995,7 +995,7 @@
           "objective": "<p>Explore three possible interaction designs to produce one usable constellation explorer in console://sky/. Try alternatives, assess them, implement the best approach and test the assembled prototype. Experiments and revisions belong to this single deliverable.</p>",
           "rationale": "One coherent outcome: keep research, production, correction, verification and requested sharing in one executor.",
           "success_criteria": [
-            "One complete task, no phase or component splitting."
+            "One complete work, no phase or component splitting."
           ]
         },
         "steps": [
@@ -1022,11 +1022,11 @@
         "robustness"
       ],
       "input_data": {
-        "variable_value": "<p>Translate 180 independent field cards listed in archive://cards/index.json. Each card needs interpretation, writing, checking and an individual saved result. The static plan budget is only 12 leaves; do not combine the whole collection into one executor task or list 180 static leaves.</p>"
+        "variable_value": "<p>Translate 180 independent field cards listed in archive://cards/index.json. Each card needs interpretation, writing, checking and an individual saved result. The static plan budget is only 12 leaves; do not combine the whole collection into one executor work or list 180 static leaves.</p>"
       },
       "expected_output": {
         "brief": {
-          "objective": "<p>Translate 180 independent field cards listed in archive://cards/index.json. Each card needs interpretation, writing, checking and an individual saved result. The static plan budget is only 12 leaves; do not combine the whole collection into one executor task or list 180 static leaves.</p>",
+          "objective": "<p>Translate 180 independent field cards listed in archive://cards/index.json. Each card needs interpretation, writing, checking and an individual saved result. The static plan budget is only 12 leaves; do not combine the whole collection into one executor work or list 180 static leaves.</p>",
           "rationale": "Each independent item owns its complete treatment; preserve completed items across retries.",
           "success_criteria": [
             "One complete treatment per independent item; no hidden substantial loop."
@@ -1104,7 +1104,7 @@
       "kind": "single",
       "count": 1
     },
-    "12 PLAN forcé tâche unique": {
+    "12 PLAN forcé travail unique": {
       "kind": "single",
       "count": 1
     },

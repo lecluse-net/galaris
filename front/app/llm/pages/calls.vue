@@ -11,7 +11,7 @@ const router = useRouter()
 
 onBeforeMount(() => {
   void router.replace({
-    path: '/task',
+    path: '/work',
     query: { ...route.query, tab: 'llm' },
   })
 })

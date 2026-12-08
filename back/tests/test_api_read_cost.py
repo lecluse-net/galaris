@@ -36,7 +36,7 @@ async def test_http_reads_stay_bounded_and_revocations_remain_visible(client, tm
             user = User(email='sql-audit@example.com', hashed_password=encrypt_password('synthetic-audit-password'), is_active=True)
             outsider = User(email='sql-audit-other@example.com', hashed_password='unused', is_active=True)
             rights = list(await db.scalars(select(Privilege).where(Privilege.code.in_([
-                'AGENT_ACCESS', 'DOCUMENT_ACCESS', 'DOCUMENT_EDIT', 'GOAL_ACCESS', 'GOAL_EDIT', 'TASK_ACCESS',
+                'AGENT_ACCESS', 'DOCUMENT_ACCESS', 'DOCUMENT_EDIT', 'GOAL_ACCESS', 'GOAL_EDIT', 'WORK_ACCESS',
             ]))))
             assert len(rights) == 6
             role = Role(code='sql-audit-reader', privileges=rights)

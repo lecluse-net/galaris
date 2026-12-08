@@ -3,7 +3,7 @@
 # Galaris — detailed feature and concept catalogue
 
 Galaris is a self-hosted platform for building a team of AI agents, giving them tools to act and
-following their work over time. Conversations, tasks, goals, documents, memory, models and
+following their work over time. Conversations, work items, goals, documents, memory, models and
 integrations form a common system. An agent can converse, consult authorized information,
 produce deliverables, involve colleagues, trigger external workflows and retain useful knowledge.
 
@@ -29,7 +29,7 @@ Release checks appear under [Operations](#exploitation). The [plan register](../
 7. [Conversations and native chat](#chat)
 8. [External messaging and contacts](#messageries)
 9. [Voice and live calls](#voix)
-10. [Tasks, planning and collaboration](#taches)
+10. [work items, planning and collaboration](#taches)
 11. [Durable goals](#objectifs)
 12. [Memory and knowledge retrieval](#memoire)
 13. [Documents, mind maps, Datasets and applications](#documents)
@@ -72,10 +72,10 @@ Release checks appear under [Operations](#exploitation). The [plan register](../
 | **Skill** | Packaged instructions and resources | Describes a reusable method, possibly with files; grants no Service permissions. |
 | **Conversation / room** | An exchange on a channel | Retains messages, authors, files, topics and resulting work. |
 | **Round** | Processing of incoming messages | Aggregates input, executes a short response and records actions, attempts and deliveries. |
-| **Task** | Work with an identifiable result | Retains a self-contained objective, agent, optional steps, attempts and durable result. |
-| **Plan / subtask** | Real decomposition of work | Each step becomes tracked work with dependencies, criteria and deliverables. |
+| **Work** | Work with an identifiable result | Retains a self-contained objective, agent, optional steps, attempts and durable result. |
+| **Plan / child work item** | Real decomposition of work | Each step becomes tracked work with dependencies, criteria and deliverables. |
 | **Goal** | Objective pursued over cycles | Triggers work by frequency or parent goal, evaluates progress and maintains follow-up. |
-| **Goal cycle** | Work-and-evaluation pass | Links a Task to a verdict and prepares the next Goal step. |
+| **Goal cycle** | Work-and-evaluation pass | Links a work item to a verdict and prepares the next Goal step. |
 | **Process** | Internal BPMN or external business workflow | Owns its definition and tracked runs; the native engine coordinates AI, humans, tools, code, branches and child Processes. |
 | **Process actor** | Named human or agent role | Assigns activities to executors; input/output variables define each activity's contract. |
 | **Code repository** | Git checkout on the SSH Console | Opens in VS Code OSS from chat, with its own rights and a `galaris://code/<uuid>` reference. |
@@ -87,7 +87,7 @@ Release checks appear under [Operations](#exploitation). The [plan register](../
 | **Application in a document** | HTML, CSS and JavaScript running in the page | Forms, simulators and visualizations; Dataset access requires reader rights and personal consent for the document revision. |
 | **Personal document folder** | User-specific classification with a stable reference | Organizes accessible documents; automatic sharing can grant additional rights on its owner's documents without changing anyone else's organization. |
 | **Attachment memory** | A file's textual/documentary companion | Retains attachment identity, metadata, descriptions and links to documents using it. |
-| **Topic** | Subject shared across activities | Links conversations, tasks, documents, memories and participants beyond one channel. |
+| **Topic** | Subject shared across activities | Links conversations, work items, documents, memories and participants beyond one channel. |
 | **Contact** | Person observed by an agent | Links messaging identities and knowledge within the agent's scope. |
 | **Resource URI** | Canonical object/file address | Lets tools read and transmit the same resource without inventing local paths. |
 | **Dream** | Platform background work | Classifies topics, extracts knowledge and maintains memory. |
@@ -101,11 +101,11 @@ Release checks appear under [Operations](#exploitation). The [plan register](../
 flowchart TD
     H[Human or external event] --> C[Conversation]
     C --> R[Short reply]
-    C --> T[Durable Task]
+    C --> T[Durable Work]
     H --> G[Goal]
     G --> Y[Cycle]
     Y --> T
-    T --> P[Plan and subtasks]
+    T --> P[Plan and child_work_items]
     T --> O[Services and colleagues]
     C --> X[BPMN or external process]
     O --> X
@@ -141,7 +141,7 @@ transport result. Resource origins, executed tools, results and available delive
   messaging, skills and processes, respecting rights and existing configuration.
 - **Guided first mission:** once essential setup is complete, Welcome offers a notes summary,
   project presentation or work plan with editable synthetic examples. It creates a conversation,
-  submits a durable Task to the chosen agent and retains progress in the browser tab. Sending
+  submits a durable Work to the chosen agent and retains progress in the browser tab. Sending
   again uses the same message identity. Completed work and an available document to review are
   distinct; no rights or Services are enabled, and ordinary model costs apply.
 - **Contextual help:** explains domain concepts/workflows. Closing or selecting “Got it”
@@ -155,7 +155,7 @@ transport result. Resource origins, executed tools, results and available delive
 - **Responsive UI:** mobile below 1024 CSS pixels, desktop above; panels/forms/editors adapt.
 - **Installable PWA:** Android/iPhone home-screen installation and persistent sessions.
   Updates renew interface cache and reload tabs while preserving sessions.
-- **Live updates:** messages, activity, Tasks, LLM calls and Dream use events; subscriptions
+- **Live updates:** messages, activity, work items, LLM calls and Dream use events; subscriptions
   target active authorized consumers and restore/resynchronize after reconnect.
   Page startup groups subscription requests to preserve live Chat updates while opening views.
 - **Search/filter/pagination:** domain-specific text, agent, state, period, topic, owner and
@@ -166,7 +166,7 @@ transport result. Resource origins, executed tools, results and available delive
   timeout from network failure.
 - **Long operations:** no general client HTTP deadline for Lab, document transfers or harness
   work; explicit cancellation remains. Old-session responses are rejected; server/provider/proxy limits apply.
-- **Resource opening:** authorized links, Task references and attachments open appropriate
+- **Resource opening:** authorized links, Work references and attachments open appropriate
   details/viewers; relevant inspectors allow copying references and JSON.
 - **Browser history:** Back/Forward restores visited conversations, Documents, Datasets and file
   locations on desktop and mobile. Drafts are protected and late responses from an old location
@@ -176,7 +176,7 @@ transport result. Resource origins, executed tools, results and available delive
   Credits also list the technologies used and their licences.
 - **Documented navigation:** screen/tab guide and generated frontend routes, FR/EN labels and
   visibility conditions; product-aware agents can use them to guide users.
-- **Shared context menus:** applicable conversation, message, Document, file, Task, Goal and Topic
+- **Shared context menus:** applicable conversation, message, Document, file, Work, Goal and Topic
   actions support right-click/keyboard while respecting selections, typing and rights. Outside
   clicks close the menu chain without blocking the clicked target.
 - **Development visual reference:** Developers shows palette, components, icons, states and editors
@@ -276,7 +276,7 @@ language and remain administrator-owned: renames, deletions and moves survive sy
 Categories grant no access. The [privilege guide](../admin/privileges.md) lists codes, scopes
 and the one-time preservation of existing role grants.
 
-Composite views retain each source domain's rights: a Topic, preview or linked Task does not
+Composite views retain each source domain's rights: a Topic, preview or linked Work does not
 open otherwise forbidden history, Documents or Datasets. Read and edit privileges can be delegated
 separately, including settings by function. Approval also requires the designated responder's
 current decision privilege; restoring revoked rights does not replay an earlier answer.
@@ -290,7 +290,7 @@ current decision privilege; restoring revoked rights does not replay an earlier 
   administrators may contact them. Each messaging connection can block agent-to-agent exchanges,
   restrict them to shared teams (the default), or allow a wider scope.
 - Rights are not transitive through a third member and do not expose others' private conversations.
-- Revocation blocks new exchanges/affected response fragments; admitted Tasks keep their lifecycle.
+- Revocation blocks new exchanges/affected response fragments; admitted work items keep their lifecycle.
 - Team document shares follow current membership and remain separate from chat rights.
 
 Native calls also require `CHAT_CALL` in a personal conversation; teams are not their sole control.
@@ -301,7 +301,7 @@ Sources: [accounts](../../../back/core/user/router.py), [authorization](../../..
 <a id="agents"></a>
 ## 4. Agent identity and management
 
-An agent retains identity through conversations, Tasks and model changes. Its profile includes:
+An agent retains identity through conversations, work items and model changes. Its profile includes:
 
 - permanent system code, first/last name, title and avatar;
 - job title, rich-text job description and personality;
@@ -324,7 +324,7 @@ is not whitespace-only; the last name is optional and can be omitted or cleared.
 `agent_list`/`agent_get` expose colleagues and detailed profiles. Delegation retains requester
 and recipient rather than silently changing executor identity. Directory results include
 `galaris://agent/<id>` for authorized rereading of current job/personality. Profiles also expose
-harness state, lifecycle actions, logs, blocking Tasks and MCP URL/tokens for external clients.
+harness state, lifecycle actions, logs, blocking work items and MCP URL/tokens for external clients.
 
 ### Delegated administration and portraits
 
@@ -420,7 +420,7 @@ capacity within the estimated remaining context. The models.dev catalogue can su
 metadata; discovery is cached for five minutes and existing configurations benefit automatically.
 Explicit budgets take precedence; unknown capacity keeps the provider default. Compaction and
 remote Responses histories do not receive a locally calculated budget. Physically truncated output
-does not count as successful Task completion.
+does not count as successful Work completion.
 
 The Responses proxy completes function arguments when the provider sends their remaining bytes
 only in an argument-done or function-done event. It preserves the streamed prefix and separate
@@ -480,7 +480,7 @@ explicitly assigned to an agent or selected in a person's preferences.
 | **Standard** | Standard execution |
 | **High** | High execution, Planner and Lab |
 
-Each level may set provider **reasoning effort**, distinct from Task standard/high complexity.
+Each level may set provider **reasoning effort**, distinct from Work standard/high complexity.
 Specialized selections cover vision, documents, audio/video, sound/music/video generation,
 images, transcription and embeddings. Voice is per agent/user. Optional **Decision** selection
 accepts decision-capable resources and a fallback policy; text remains for writing and unconfigured
@@ -509,8 +509,8 @@ Agents with no secondary profile inherit the instance default. After an eligible
 failure, a text or structured inference can try the model assigned to the same usage in
 the selected fallback profile once. A missing usage or identical model leaves that call
 without failover. When access to the ChatGPT subscription is refused, failover requires a
-non-subscription model from an active API provider. Automatic Mail Tasks and their child
-Tasks that would use a personal ChatGPT subscription follow this route. The Task details
+non-subscription model from an active API provider. Automatic Mail work items and their child
+Work items that would use a personal ChatGPT subscription follow this route. The work item details
 show whether an eligible fallback was available.
 
 The internal harness can switch during a stream and retains that choice for the run, preserving
@@ -524,8 +524,8 @@ requests. Equal-priority work shares capacity across owners while retaining each
 Providers have independent queues; cancellation releases a reservation. Lowering a limit lets
 engaged calls finish; zero means no application concurrency limit. Remote quotas still apply.
 
-Live transcription receives voice priority from audio arrival; file transcription and Tasks launched
-from conversations remain background work. Each Task has its own rotation context. Other requests
+Live transcription receives voice priority from audio arrival; file transcription and work items launched
+from conversations remain background work. Each work item has its own rotation context. Other requests
 retain their round, run, Process, source, agent or requester as applicable, so users sharing a model
 profile do not become one owner. Attribution changes neither priority nor permissions.
 
@@ -544,11 +544,11 @@ including a single local LLM.
 
 | Workflow | Decision role | Retained text/code role |
 |---|---|---|
-| Task dispatcher and AI-peer admission | Select allowed routes, efforts and other choices | Rights, harness policy; no inference if only one route/effort remains |
+| Work dispatcher and AI-peer admission | Select allowed routes, efforts and other choices | Rights, harness policy; no inference if only one route/effort remains |
 | Activity/message topics | Reuse topic, detect continuity or request creation | Write new title/description/keywords and apply creation policy |
 | Dream memory extraction | Ignore sources without durable facts, link covered facts or request extraction | Write/validate new or incompletely covered knowledge |
 | Memory acquisition | Confirm full equivalence with a close candidate | Retrieval, rights, fact preservation and idempotent provenance linking |
-| Goal monitoring | Choose `CONTINUE` or `STOP` from cycle evidence | Preserve the Task result; no generated tracking, review or text-model substitution |
+| Goal monitoring | Choose `CONTINUE` or `STOP` from cycle evidence | Preserve the work item result; no generated tracking, review or text-model substitution |
 
 Planner and learning remain generative. Without a Decision model, Goals continue on their
 schedule without automatic completion. Deterministic maintenance and
@@ -680,7 +680,7 @@ uses. Both protocols accept a Bearer **user API token** with LLM API access.
   if allowed, recording the reason.
 
 Missing/unavailable/protocol-incompatible uses fail without profile borrowing. User-client messages
-and tool results are content: Task URIs/model names inside them cannot change routing/correlation.
+and tool results are content: Work URIs/model names inside them cannot change routing/correlation.
 Legacy `/api/llm/openai` and `/api/llm/anthropic` retain concrete-model access.
 
 ### Preparing an external client in the interface
@@ -738,7 +738,7 @@ Sources: [contracts](../../../back/app/llm/contracts.py), [facade](../../../back
 
 ### Calling agents from compatible clients and using Janus
 
-A separate facade exposes **agents as models**, with codes, rights and Task-backed execution.
+A separate facade exposes **agents as models**, with codes, rights and Work-backed execution.
 Clients provide history and receive JSON/SSE; Process calls may correlate with workflows.
 This is distinct from an LLM-only proxy. **Janus** lists accessible agents, accepts `@code`/`#code`,
 and routes exchanges. Clients can change agent, `/reset` or `/restart` selection, and configure
@@ -755,13 +755,13 @@ Additional references: [Claude Code guide](../user/claude-code.md).
 <a id="harnais"></a>
 ## 6. Harnesses and execution environments
 
-Harnesses are replaceable while Galaris retains identity, admission, rights, tasks, memory and results.
+Harnesses are replaceable while Galaris retains identity, admission, rights, work items, memory and results.
 
 | Harness | Capabilities |
 |---|---|
 | **Internal Pydantic AI** | Native loop, on-demand tools, Galaris model selection, streaming, cancellation, history and effect checkpoints; no harness container |
 | **Hermes** | Per-agent isolated runtime, managed Galaris models, dedicated config/files, projected skills, common memory and console |
-| **Claude Agent** | SDK embedded in the backend. Select it in the Agent record for Tasks and direct `@deep` exchanges. |
+| **Claude Agent** | SDK embedded in the backend. Select it in the Agent record for work items and direct `@deep` exchanges. |
 | **Codex** | Bridge-managed runtime using common model/tool contracts and normalized execution/telemetry |
 | **DeepSeek Harness** | Per-agent DSH with protocol adaptation, streamed messages/tools and terminal result |
 | **Remote Chat Completions-compatible server** | Configurable URL/model/authentication/discovery; only server-exposed capabilities |
@@ -772,12 +772,12 @@ Harnesses are replaceable while Galaris retains identity, admission, rights, tas
 - Assign reusable entries per agent with separate instances; return to internal execution.
 - Inspect availability, status, errors, actions and logs.
 - Create/recreate/start/stop/update/refresh according to provider and state; long operations run in background.
-- Inspect Tasks blocking changes; explicitly terminate paused Tasks where needed.
+- Inspect work items blocking changes; explicitly terminate paused work items where needed.
 - Project parameters, skills, MCP endpoint and system tokens, separating provider defaults from agent settings.
 - Manage configuration/runtime files where exposed.
 
 Selection alone does not install an environment. Recreation or replacement may delete existing
-containers and data. The interface explains this, and unfinished Tasks block concurrent
+containers and data. The interface explains this, and unfinished work items block concurrent
 transitions. **Harness Manager** applies Compose definitions and provides bounded actions,
 diagnostics and files. Rotating system tokens avoid distributing business credentials.
 
@@ -791,19 +791,19 @@ are image-pinned; DSH explicitly uses **Chat Completions**. See [DSH](../compone
 <a id="harness-multitasking"></a>
 ### Managed harness multitasking
 
-One agent can run several Tasks at once with a qualified **Codex** or
+One agent can run several work items at once with a qualified **Codex** or
 **DeepSeek Harness** instance. The scheduler allocates available slots. In **Administer →
-Preferences → Harnesses**, set **Maximum concurrent tasks** to cap the number per agent for
+Preferences → Harnesses**, set **Maximum concurrent work items** to cap the number per agent for
 that harness. Leave it blank to use available scheduler capacity. Hermes, generic remote
-servers and older instances without verified attribution admit one Task at a time.
+servers and older instances without verified attribution admit one work item at a time.
 
-In **Monitor → Activity → LLM Activity**, each call from these instances links to its Task and attempt.
+In **Monitor → Activity → LLM Activity**, each call from these instances links to its work item and attempt.
 Galaris validates the execution grant before admitting inference. It rejects missing,
 expired or conflicting contexts. Later retries preserve the original attempt for already
-admitted calls. Stopping a Task revokes that Task's context. Tasks working on a shared
+admitted calls. Stopping a work item revokes that Work's context. work items working on a shared
 checkout still use the same files.
 
-To enable multitasking on an older instance, wait for the agent's Tasks to finish, preserve
+To enable multitasking on an older instance, wait for the agent's work items to finish, preserve
 any local files you need, and select **Update** in its supervision view. This recreates the
 instance and clears its local data. Galaris verifies runtime support during provisioning.
 [Maintenance guide](../components/harness-manager.md#enable-multitasking)
@@ -898,7 +898,7 @@ Sources: [formats, budgets and qualification](../dev/document-qualification.md),
 
 ### Attachments understood directly by the model
 
-Internal chat/Task harnesses can pass **images, audio, video and PDF** from current messages and
+Internal chat/Work harnesses can pass **images, audio, video and PDF** from current messages and
 retained history directly to the model, preserving original message and canonical URI. Support
 depends on model, provider and transport. Native audio/video uses the same model through compatible
 protocols; video requires a declared provider adapter, notably OpenRouter. External harnesses and
@@ -975,7 +975,7 @@ Chat without creating a Galaris LLM call. Normal tool and approval permissions a
 
 ### Conversations and interactions
 
-Task, Contact, Goal, Topic and conversation cards open their usual business dialogs, including
+Work, Contact, Goal, Topic and conversation cards open their usual business dialogs, including
 internal attachment cards, under current read/edit permissions.
 
 Local uploads and **internal attachments** share the draft's attachment area and can be removed
@@ -997,14 +997,14 @@ under the user's privacy preference. Both lists default to
 available under their permissions. Creation preselects the agent; names already used, including
 archived conversations, receive **(2)**, **(3)** and subsequent suffixes, checked again on save.
 
-Conversations, Documents, Source code, Tasks and Processes expand when content appears and then respect manual
-collapse. Conversation filters can be hidden without clearing them. Message-linked Tasks and
+Conversations, Documents, Source code, work items and Processes expand when content appears and then respect manual
+collapse. Conversation filters can be hidden without clearing them. Message-linked work items and
 children are supplemented by the agent's active or waiting work, even in an empty conversation;
 unrelated completed or human-paused work is excluded. A document can be created from its collapsed
 section header. Selected conversations and documents remain legible in dark mode.
 
 Authorised `agent_list` and `agent_get` directory reads are available in conversation. Identifying
-a colleague neither contacts them nor creates a Task.
+a colleague neither contacts them nor creates a work item.
 
 Heavy views, editors and tabs load when opened; failures offer **Retry** without page reload or
 loss of edits. Agent selectors share concurrent reads per scope without retaining results between
@@ -1021,8 +1021,8 @@ width, including in narrow desktop panels.
 The native chat supports several named conversations with an agent, including creation from an
 empty list; search and rename; latest-message previews; archive/unarchive; unread counts and mute;
 replies, reactions and frequently used emoji; files, voice notes and dictation; explicit reasoning
-effort and Task creation; and streamed activity. It also provides speech playback, resource links
-and viewers, Topic assignment and correction, and access to related Tasks, documents and Processes.
+effort and Work creation; and streamed activity. It also provides speech playback, resource links
+and viewers, Topic assignment and correction, and access to related work items, documents and Processes.
 Users can create a working document from the conversation.
 
 Authorised choice and approval buttons record the responder and selected answer durably and accept
@@ -1034,15 +1034,15 @@ The supervisory “view conversations of” selector respects agent-management r
 not automatically permit sending or other mutations. Columns can be resized and the list shows the
 latest message.
 
-The sidebar groups **Conversations, Documents, Source code, Tasks and Processes**. Sections open when they
+The sidebar groups **Conversations, Documents, Source code, work items and Processes**. Sections open when they
 receive items and collapse when empty; ordinary refreshes preserve manual collapse. Header actions
 create conversations/documents even when collapsed, subject to rights. Conversation filters—Me/agents,
 search, external and archived rooms—start hidden and can toggle without losing their values.
 
-The Task panel combines work linked to displayed messages and its children with the agent's
-ongoing, queued and automatically waiting Tasks, even from elsewhere or before the visible history.
+The work item panel combines work linked to displayed messages and its children with the agent's
+ongoing, queued and automatically waiting work items, even from elsewhere or before the visible history.
 It also works in an empty conversation. Unrelated completed, deleted or manually paused work is
-not added. Live updates preserve authorised detail access, and collapsed Tasks retain a status
+not added. Live updates preserve authorised detail access, and collapsed work items retain a status
 indicator. The currently displayed document is marked in the list; previews remain visible and
 list icons cannot be changed from Chat.
 
@@ -1064,7 +1064,7 @@ Conversation and agent selectors offer only agents that can already read the doc
 personal, team or global rights. Selecting one shares nothing; remembered conversations reopen
 only while those rights remain valid.
 
-After approved document creation, a Task can continue on that resource using its retained creation
+After approved document creation, a work item can continue on that resource using its retained creation
 receipt, including after recovery. On-request writing requires its own approval: refusing creation
 creates nothing; refusing an edit preserves existing content. Closing and reopening Chat retains
 the pending request.
@@ -1104,7 +1104,7 @@ not additional rights: the agent must check current content and revision before 
 `document_show` lets an agent request document opening during an internal textual Conversation run.
 It checks round freshness, room scope, access and the canonical URI, UUID or local URL. A dirty
 editor saves before changing document. This is neither sharing nor a read receipt, and is not a
-Task, voice or external-messenger command. Reconnection and delayed responses preserve the current
+Work, voice or external-messenger command. Reconnection and delayed responses preserve the current
 selection rather than reopening stale requests.
 
 ### Human controls and response continuity
@@ -1114,58 +1114,58 @@ In an editable native chat, users can **pause**, **resume**, **stop**, **relaunc
 round's provisional text and agent reply while preserving the human message. Relaunch creates
 a linked new round. Answer now uses available information without new tools or skill loading.
 An engaged tool finishes before stopping; completed effects remain. Commands check the observed
-attempt, room access and `CHAT_SEND`. Tasks, Processes and voice calls have separate controls.
+attempt, room access and `CHAT_SEND`. work items, Processes and voice calls have separate controls.
 
 Pause and stop survive reopening and reconnection. New input during a pause supersedes the waiting
 round and reaggregates unconsumed input. Worker recovery does not lift a human pause. Text rounds
 recover after restarts from checkpoints and receipts without consuming error retries. Non-idempotent
 effects or delivery without a certain receipt require reconciliation before repetition.
 
-Context includes the agent's **active work across discussions**: Tasks, internal/external Processes,
+Context includes the agent's **active work across discussions**: work items, internal/external Processes,
 questions, authorisations and known dependencies. With a Decision model, the conversation dispatcher
 can match input to a wait or suggest a suitable Process; the executor acts under normal controls.
 Without a conclusive decision, it searches for the appropriate wait itself. Asking for progress
 does not answer a pending question; ambiguity requires clarification. Internal peer messages use
-Tasks and contact permissions rather than recursive conversational replies.
+Work items and contact permissions rather than recursive conversational replies.
 
 Sources: [chat journey](../user/README.md), [transitions and recovery](../architecture/state-machines.md),
-[active work](../user/tasks.md).
+[active work](../user/work.md).
 
 ### Round admission and execution
 
 The controller aggregates incoming messages and chronological attachments with contact context,
-Tasks, pending interactions and memory. Human messages use standard EXEC directly, without a
+Work items, pending interactions and memory. Human messages use standard EXEC directly, without a
 Dispatcher call; exchanges with AI peers choose EXEC or END to prevent loops.
 
-Task admission preserves the original messages and attachments. Contextual supplements resolve
+Work admission preserves the original messages and attachments. Contextual supplements resolve
 references and carry relevant pre-message facts without replacing the request with a lossy summary
 or removing its constraints.
 
-An ongoing or queued Task can be amended when the work retains the same primary deliverable and
+An ongoing or queued Work can be amended when the work retains the same primary deliverable and
 acceptance criteria. Definition revisions are checked; unrelated technical progress does not
-invalidate an amendment. A conflict does not create an extra Task. Independent work preserves the
-previous Task. Explicit replacement creates a successor which waits for release of the previous
+invalidate an amendment. A conflict does not create an extra Work. Independent work preserves the
+previous work item. Explicit replacement creates a successor which waits for release of the previous
 lease **and evidence that execution stopped**: accepting cancellation or lease expiry alone is not
 proof. Replacement coordinates the descendant tree and its Process runs: every execution must
 stop and release its leases. A logically terminal Process that may continue remotely still blocks
 the successor. Tree changes, new runs or unknown external owners conflict; Goals and unsupported
 waits are refused. Existing human pauses and independent work remain preserved.
 
-Users can request pause, resume, retry, stop or status. Deterministic `@task`, `@plan` and `@effort`
-commands persist the Task before invoking the controller and confirm only after creation; native
+Users can request pause, resume, retry, stop or status. Deterministic `@work`, `@plan` and `@effort`
+commands persist the work item before invoking the controller and confirm only after creation; native
 controls provide equivalent metadata. Other requests use automatic admission.
 
 Planner notices retain their HTML formatting in the conversation under the normal message-rendering
 controls.
 
-A similar request must not systematically retry a failed Task. Instructions call for inspecting
+A similar request must not systematically retry a failed Work. Instructions call for inspecting
 the error and prior effects: an explicit retry request or a corrected cause can justify retrying;
-otherwise prefer a new Task carrying the failure context and useful corrections.
+otherwise prefer a new work item carrying the failure context and useful corrections.
 
 ### Freshness, failures and delivery
 
 An instruction received while waiting for colleagues can enter a durable queue attached to the
-Task. It applies before synthesis resumes, preserving its audit and acquired contributions.
+Work. It applies before synthesis resumes, preserving its audit and acquired contributions.
 Multiple instructions retain order and identity; recovery or concurrent colleague returns must
 not apply them twice. Human pauses and harness recovery limits remain authoritative.
 
@@ -1182,7 +1182,7 @@ A successful answer is not rejected merely because it contains no action or repe
 Actual errors use scheduler budgets; a conversational attempt has a 15-minute bound and terminal
 fallbacks expose a category and useful detail while masking secrets.
 
-Task and Process results return to the conversation. If a previous delivery receipt leaves the
+Work and Process results return to the conversation. If a previous delivery receipt leaves the
 outcome unknown, automatic redelivery is suppressed until explicitly resolved rather than sending
 blind duplicates.
 
@@ -1190,7 +1190,7 @@ blind duplicates.
 Additional evidence: [document context](../../../back/app/messenger/document_focus.py),
 [context and saving tests](../../../front/browser-tests/chat-document-workspace.spec.mjs),
 [panels and recovery](../../../front/browser-tests/chat-recovery.spec.mjs),
-[Task projection](../../../back/app/conversation/tests/test_service.py).
+[Work projection](../../../back/app/conversation/tests/test_service.py).
 
 Additional references: [Chat schemas](../../../back/app/chat/schemas.py),
 [Chat API](../../../back/app/chat/router.py),
@@ -1212,7 +1212,7 @@ Additional references: [Chat schemas](../../../back/app/chat/schemas.py),
 | OneBot v11 | Reverse WebSocket messaging; file and voice capabilities are not assumed equivalent to other bridges. |
 | Telegram | Polling, files, voice notes, a durable incoming journal, album grouping and recovery. |
 | WhatsApp | Cloud API, signed webhooks, files and voice, available history, templates and messaging-window restrictions. |
-| Mail | IMAP messages admitted as Tasks, with SMTP replies and optional human approval. |
+| Mail | IMAP messages admitted as work items, with SMTP replies and optional human approval. |
 
 ### Preparing network access
 
@@ -1239,7 +1239,7 @@ disconnection; sends with unknown outcomes are not automatically repeated.
 
 Conversation tools list rooms with canonical and external identifiers, retrieve paginated history
 and chronological attachments, find users, and send text, canonical file resources or audio. The
-explicitly selected channel wins, otherwise the Task/conversation route is retained. With no fixed
+explicitly selected channel wins, otherwise the Work/conversation route is retained. With no fixed
 route, the exactly identified recipient's latest inbound message selects a channel, then internal
 Chat or the oldest available connection. An unavailable explicitly selected/fixed route fails
 without fallback. Each call freezes its route before authorisation; voice notes also require a
@@ -1345,7 +1345,7 @@ Deleting a turn waits for audio cleanup; a durable request tracked by the interf
 failure/restart before removing it. Failed transport closure never counts as acknowledged stop.
 
 Calls support start, status, stop and interruption where the selected runtime permits it. Context
-includes contacts, recent documents and tools; an agent can start a Task while speaking. Dream work
+includes contacts, recent documents and tools; an agent can start a work item while speaking. Dream work
 yields priority to interactive activity, and revoking a call's access stops audio promptly.
 
 Call records expose metadata, turns and transcripts when available, the effective objective,
@@ -1366,11 +1366,11 @@ Additional references: [Voice implementation](../../../back/app/voice/),
 [Messaging flow](../architecture/flows/messaging.md).
 
 <a id="taches"></a>
-## 10. Tasks, plans and delegation
+## 10. work items, plans and delegation
 
 ### Admission, routing and execution context
 
-Tasks originate from the UI, conversations, mail, agents, Goals or calendar activity. They retain
+Work items originate from the UI, conversations, mail, agents, Goals or calendar activity. They retain
 a label, HTML objective, assigned agent, origin and resource references. Execution can be automatic
 or explicitly select an allowed EXEC/PLAN route and standard/high effort.
 
@@ -1385,20 +1385,20 @@ The execution capsule keeps original source material separate from contextual su
 pre-message facts and their provenance, truncation notices, role instructions, skills and tool
 catalogues.
 
-Model-authored Task objectives validate editorial HTML during structured-output retries. Invalid
-content can therefore be corrected before admission rather than failing only when the Task is saved.
+Model-authored Work objectives validate editorial HTML during structured-output retries. Invalid
+content can therefore be corrected before admission rather than failing only when the work item is saved.
 
 ### Adapting the method to the mission
 
 The Dispatcher also selects work organization in its existing routing decision: **direct**,
 **tracked through milestones** or **clarify first**. Simple actions remain direct. Long or complex
 work can retain a method, up to twenty milestones with acceptance criteria, observations and resource
-URIs, plus its next action. Tracking does not split one coherent deliverable into artificial Tasks;
+URIs, plus its next action. Tracking does not split one coherent deliverable into artificial work items;
 independent outputs still use the Planner, which passes organization to leaves.
 
-`task_get` exposes tracking and revision; `task_update` records the current Task's milestones
-only for its executor during an active, unpaused phase. An ordinary update identifies the milestone and the fields to change. The receipt confirms the saved plan and explains any omitted changes. For a version-checked correction or replacement, use `work_plan_revision` from `task_get` (initially 0) as `expected_revision`. Changing completed milestones requires an explicit reason. Declared progress does
-not replace resource verification or the Task's terminal result.
+`work_get` exposes tracking and revision; `work_update` records the current Work's milestones
+only for its executor during an active, unpaused phase. An ordinary update identifies the milestone and the fields to change. The receipt confirms the saved plan and explains any omitted changes. For a version-checked correction or replacement, use `work_plan_revision` from `work_get` (initially 0) as `expected_revision`. Changing completed milestones requires an explicit reason. Declared progress does
+not replace resource verification or the Work's terminal result.
 
 Ambiguous intent, scope or expected depth triggers a durable question and suspension. The answer
 restarts routing with that clarification. An undeliverable question or an unanswered expiry fails
@@ -1406,7 +1406,7 @@ without starting execution; inspectable technical unknowns do not alone require 
 
 Sources: [adaptive organization](../../../project/decisions/0171-adaptive-task-organization.md),
 [milestone contract](../../../back/app/agent/work_contracts.py),
-[persistence and concurrency](../../../back/app/task/tests/test_work_tracking.py).
+[persistence and concurrency](../../../back/app/work/tests/test_work_tracking.py).
 
 ### Preserving the requested scope
 
@@ -1414,20 +1414,20 @@ Authorised work on a folder follows its currently accessible members, including 
 there. It covers neither foreign documents nor unrelated effects; ACLs and tool permissions remain
 checked on every mutation.
 
-New Tasks retain a sourced scope: original request, requirements, exact authorized references,
+New work items retain a sourced scope: original request, requirements, exact authorized references,
 amendments and clarification answers. Children inherit their parent's scope; step prose, profiles
 and memories cannot create additional grants. Plans declare requirement coverage and targets;
-missing requirements and unsourced targets fail. Clarification can stay on the same Task.
+missing requirements and unsourced targets fail. Clarification can stay on the same Work.
 
 Functions declaring their effects record a decision before acting and recheck scope after native
 authorization. Reading does not authorize modification; an artifact created and verified for this
-work can be updated. Stale revisions, stopped Tasks and divergent targets prevent the effect.
+work can be updated. Stale revisions, stopped work items and divergent targets prevent the effect.
 Functions without effect descriptors retain existing controls and record that limitation. Domain
-ACLs still apply. Activity exposes a scope summary and decisions; historical Tasks without scopes
+ACLs still apply. Activity exposes a scope summary and decisions; historical work items without scopes
 retain their existing path. Goal tracking creates no new grants.
 
 Sources: [scope and provenance](../../../project/decisions/0170-execution-scope-and-durable-controls.md),
-[effect guarantees](../../../back/app/task/tests/test_execution_scope.py).
+[effect guarantees](../../../back/app/work/tests/test_execution_scope.py).
 
 ### Plans and collaboration between agents
 
@@ -1435,7 +1435,7 @@ Each leaf preserves a complete work unit. For independent targets, the full proc
 per target rather than one cross-target leaf per phase. The server owns effect and concurrency
 policies; the model does not choose them.
 
-The Planner either asks for clarification or creates a plan of real Tasks with dependencies,
+The Planner either asks for clarification or creates a plan of real work items with dependencies,
 deliverables and acceptance criteria. Depth and leaf counts are bounded, without a separate
 total-node ceiling; defaults are **200 leaves** and three levels. A parent
 synthesises child results. Internal PLAN execution is managed by Galaris; Hermes has its direct
@@ -1446,7 +1446,7 @@ sequential and sharing a progress log. Phases of one document or tightly coupled
 direct execution; difficulty alone does not justify planning.
 
 **Progressive collections** discover an inventory in a JSON Dataset, check completeness and access,
-then freeze its revision. One Task per substantial item is materialised in waves bounded by the
+then freeze its revision. One work item per substantial item is materialised in waves bounded by the
 leaf ceiling. Each collection permits **1,000 items** and **2,000,000 JSON characters**; depth includes
 the item level. A known mechanical batch of at most five items may remain one leaf. Incomplete
 inventories and excessive plans fail explicitly rather than silently flattening all work into a
@@ -1483,7 +1483,7 @@ An action authorization stays open until it is resolved. In Chat, open the card 
 
 ### Activity and operator controls
 
-When execution ends normally with a required milestone blocked, the Task shows **Completed · objective unmet**. Read the partial report and select **Retry** to resume blocked work while preserving successful steps. An unavailable optional addition can be omitted. An open wait keeps the Task waiting. Terminal Tasks cannot be amended: expanding scope
+When execution ends normally with a required milestone blocked, the work item shows **Completed · objective unmet**. Read the partial report and select **Retry** to resume blocked work while preserving successful steps. An unavailable optional addition can be omitted. An open wait keeps the work item waiting. Terminal work items cannot be amended: expanding scope
 requires a new explicit request. Snapshot exports retain complete evidence, including long tool outputs.
 
 Activity provides search, filters and totals; states and operations; Goal links; Dispatcher,
@@ -1491,11 +1491,11 @@ Planner decisions; results, child trees and progress; tool arguments/results;
 resources; attempts; errors and costs. Operators can pause/resume, cancel descendants, terminate
 blocked work, retry, edit eligible definitions, logically delete, restore or permanently clean
 finished work with the required privileges. Editing checks revisions and status, not just changed
-text. Tasks have canonical `galaris://task/<uuid>` URIs and can be exported to the Lab.
+text. work items have canonical `galaris://work/<uuid>` URIs and can be exported to the Lab.
 
-Chat and Task detail restore activity on opening and reconnecting, including the latest attempt,
+Chat and Work detail restore activity on opening and reconnecting, including the latest attempt,
 next retry, original requests, resources and delivery receipts. These admission records belong to
-new Tasks and are not retroactively invented for older ones. Progress is bounded: the harness's
+new work items and are not retroactively invented for older ones. Progress is bounded: the harness's
 native mechanism is used when available, otherwise a correlated model fallback, never both.
 Late progress cannot replace a terminal result. Text/reasoning blocks and live tool states remain
 available while the conversational stream continues.
@@ -1508,12 +1508,12 @@ invalidates its workers.
 After two minutes without received reasoning, text, arguments or tool results, monitoring flags
 silence without stopping work. Declared waits, pauses and disconnections remain distinct.
 For the internal harness, **Interrupt call and resume** closes generation and continues the same
-Task with its results and budget; an engaged tool or uncertain effect prevents interruption.
+Work with its results and budget; an engaged tool or uncertain effect prevents interruption.
 Repetitive reasoning can receive at most two guided recoveries without replaying successful writes;
 a persistent loop retains an incomplete-work diagnosis. Plan retry resumes the first unfinished
 step, including nested groups.
 
-**Force terminate** makes a Task terminal and revokes its lease even if its revision changed.
+**Force terminate** makes a work item terminal and revokes its lease even if its revision changed.
 Stopping commits before Goal-cycle closure and notifications; their bounded failures do not undo it.
 Repeating the command can retry closure of an open cycle. Ordinary retry preserves driver-owned
 opaque checkpoints and reconciles the existing execution; expired/revoked authority still fails.
@@ -1533,7 +1533,7 @@ non-idempotent operation blocks blind automatic replay until reconciled.
 
 Observed tool failures return structured rejected/unknown outcomes and recovery guidance. They are
 not treated as schema-validation retries, and repeated failures alone do not immediately terminate
-the Task: normal budgets still apply. Saved errors are replayed without executing the tool again;
+the work item: normal budgets still apply. Saved errors are replayed without executing the tool again;
 receipts can reconcile outcomes. Manual retry preserves the journal, and stale attempts cannot
 write results.
 
@@ -1543,8 +1543,8 @@ that prevent duplicates even when the resource is absent from the WorkingSet; ex
 remains possible. This does not promise atomicity between the database and a remote network, and
 Git output or shell text is not delivery evidence.
 
-Final plan validation correlates the active artifact, producing Task, source URI and recorded
-destination with the native receipt. Another file, destination or Task's receipt cannot prove the
+Final plan validation correlates the active artifact, producing Work, source URI and recorded
+destination with the native receipt. Another file, destination or Work's receipt cannot prove the
 deliverable; stale or failed artifacts do not prove an available output. In-place updates require
 the whole requested URI. Recovery of failed execution through an empty model response requires
 the same correspondence; direct success already reported by a driver retains its terminal contract.
@@ -1553,7 +1553,7 @@ Source: [evidence matching](../../../back/app/agent/delivery_evidence.py).
 
 ### Observed time and retained costs
 
-Task and conversation details distinguish waiting, preparation and first observable output,
+Work and conversation details distinguish waiting, preparation and first observable output,
 including time within and between calls before that output. Available measurements are used; missing data remains
 missing. An opening tool call can be the first output, without proving successful completion.
 
@@ -1563,29 +1563,29 @@ includes all persisted gateway calls, including invalid Dispatcher choices, and 
 Subscription usage can have zero invoiced API cost while retaining an estimate; known charges and
 estimates remain distinguishable.
 
-Task details load **Cost accounting** on demand for the Task and its authorised descendants,
+Work details load **Cost accounting** on demand for the work item and its authorised descendants,
 grouped by purpose. Each physical call counts once, including failed attempts and retries;
 parent and child rollups are not added together. Reported, estimated, partial and unknown costs
 remain distinct: **—** is missing evidence, not free usage. Subscription billing and inference
 value remain separate. New billing evidence survives detailed trace deletion; previously deleted
 history and untraced operations cannot be reconstructed. Refresh rereads evidence, and changing
-Tasks clears the previous report. Successful Task status alone supplies no business cost-per-success.
+Work items clears the previous report. Successful Work status alone supplies no business cost-per-success.
 
-Source: [Task cost inspection](../user/tasks.md).
+Source: [Work cost inspection](../user/work.md).
 
 ### Budgets and capacity
 
-Optional token, cost and time budgets apply to Task trees and shared Goal cycles. Phase reservations
+Optional token, cost and time budgets apply to Work trees and shared Goal cycles. Phase reservations
 consider the remaining budget; scheduling controls concurrency and fairness between users. They
 are not guaranteed provider billing caps: an already running phase can exceed its reservation.
 
 
-Additional references: [Task schemas](../../../back/app/task/schemas.py),
-[Task commands](../../../back/app/task/router.py),
+Additional references: [Work schemas](../../../back/app/work/schemas.py),
+[Work commands](../../../back/app/work/router.py),
 [Agent contracts](../../../back/app/agent/contracts.py),
 [Agent execution flow](../architecture/flows/agent-execution.md),
 [State machines](../architecture/state-machines.md),
-[Task tests](../../../back/app/task/tests/).
+[Work tests](../../../back/app/work/tests/).
 
 <a id="objectifs"></a>
 ## 11. Goals and continuing objectives
@@ -1606,7 +1606,7 @@ changes to the Goal itself still cause a revision conflict.
 Frequencies also accept weeks, months and years. Categories are private to their creator and
 change no access rights. Subgoals inherit their root's category for filtering and sorting,
 while retaining their own category if detached. The Goals layer in [Agenda](../user/calendar.md)
-links each due passage to its cycle and Task; schedule edits preserve the past.
+links each due passage to its cycle and Work; schedule edits preserve the past.
 
 ### Work, judgement and follow-up
 
@@ -1614,14 +1614,14 @@ Authorised users can customise the decision prompt in **Preferences → Instruct
 the default. Subsequent judgements use it to choose `CONTINUE` or `STOP`; monitoring generates
 no tracking summary.
 
-Completion criteria concern the intended outcome: a report, sent message or successful Task
+Completion criteria concern the intended outcome: a report, sent message or successful Work
 alone does not prove that the Goal is achieved. A cycle can usefully wait for a precise
 referrer decision rather than create content merely to keep working. A decision already
 recorded is read from its source. Access denial remains a limit, not a request to expand
-rights. The Task result preserves evidence and becomes next-cycle context; separately requested
+rights. The work item result preserves evidence and becomes next-cycle context; separately requested
 deliveries remain actions to perform.
 
-Each cycle creates an ordinary Task. When it ends, monitoring passes its result, recorded
+Each cycle creates an ordinary Work. When it ends, monitoring passes its result, recorded
 observations and existing tracking to the profile's native Decision model for one
 `CONTINUE`/`STOP` choice, without a text model, summary or review. Without that model, or
 after a monitoring failure, cycles continue on their schedule. Blockers do not pause the
@@ -1632,14 +1632,14 @@ Descriptions are Goal-owned HTML columns without Documents or text history.
 Tracking remains the sole associated Document with its editor and content revisions. Agents read
 both texts through `galaris://goal/<uuid>`; tracking retains its `document://` URI. Updates through
 `goal_update_suivi` remain revision-protected.
-History includes paginated cycles, Tasks, verdicts, costs and calls. An ended Goal can resume without
+History includes paginated cycles, work items, verdicts, costs and calls. An ended Goal can resume without
 losing history. Scheduling waits for a busy agent and respects configured windows.
 
 Historical generative follow-up payloads remain readable in histories and Lab datasets.
 
-“Run now” remains pending until a Task is actually created. It bypasses time windows and waits
+“Run now” remains pending until a work item is actually created. It bypasses time windows and waits
 while its group is paused. A monitoring-model failure preserves its diagnostic and costs, records `CONTINUE`
-and leaves subsequent work eligible. The previous cycle's Task and result remain intact.
+and leaves subsequent work eligible. The previous cycle's Work and result remain intact.
 
 The Goal page can read scheduling availability without settings-edit rights, distinguishing a
 paused group from being outside active windows and showing the next active time when known. Live changes
@@ -1697,7 +1697,7 @@ one result per document/synthesis pair and applies current document permissions 
 Direct Document search remains available without the optional Memory index. An agent may acquire
 a separate personal memory about an authorised document; that memory owns neither its shared
 summary nor its permissions.
-Revisions retain dates, authors and Task sources, without an arbitrary “reason for change” field.
+Revisions retain dates, authors and Work sources, without an arbitrary “reason for change” field.
 
 The node's nature distinguishes memory, document, attachment, folder, file and directory.
 The former cognitive categories `semantic`, `episodic`, `social`, `core` and `working` are no
@@ -1719,7 +1719,7 @@ facts through normal acquisition, without replacing all room memories. Empty his
 does not store a fake summary or a raw fallback copy. The obsolete global-overwrite argument is no
 longer exposed.
 
-`memory_remember`, Dream extraction and post-Task capture use the same atomic facts. An identical
+`memory_remember`, Dream extraction and post-Work capture use the same atomic facts. An identical
 atom in the same scope reuses its memory without a model call; another property creates another
 atom. Agent memorisation tools reject free prose. Author, date and quotation remain provenance.
 Personal coordinates belong in Contacts: mixed coordinate/preference proposals must be split.
@@ -1760,7 +1760,7 @@ and type, within access rights, interlocutor scope and the common budget. Lookah
 **24 hours**, configurable from 0 to 744 hours. Dated memories outside that window cannot enter
 ordinary automatic recall. `memory_upcoming` retrieves further pages, up to 500 results per page.
 Anchors express intended reminders at a date, not every historical date mentioned in prose. They
-remain distinct from validity and trigger no notification, Task or expiry.
+remain distinct from validity and trigger no notification, Work or expiry.
 
 Sources: [temporal contract](../../../back/app/memory/temporal.py),
 [temporal/access scenarios](../../../back/app/memory/tests/test_temporal.py),
@@ -1806,7 +1806,7 @@ Complementary similar documents remain separate; redundant titles and content ar
 Indexing preserves sections, lists, tables and code blocks where their size permits. Existing,
 changed and pending content is reconciled in the background. Changing the embedding model requires
 rebuilding; incomplete or differently modelled indexes are not treated as current. Rights and
-revisions are checked again before return, including resumed Tasks. Missing embeddings or indexes
+revisions are checked again before return, including resumed work items. Missing embeddings or indexes
 produce an explicitly explained lexical fallback. Bounded recall is not exhaustive pagination;
 the administrative list also uses hybrid text recall, selecting at most 500 undated memories
 and reporting truncation. Without text, it browses all undated memories matching filters.
@@ -2048,7 +2048,7 @@ To keep tabular results from an MCP service, open a writable Text document besid
 #### Agent actions
 
 An agent can choose this format for durable work that is best organised as a hierarchy or reuse
-an appropriate map. The File Sharing service can expose these tools in Chat or a Task, depending
+an appropriate map. The File Sharing service can expose these tools in Chat or a work item, depending
 on access and available tools.
 
 - `file_create` creates a private `mindmap` from its JSON source.
@@ -2073,7 +2073,7 @@ if more than one branch matches.
 For prose corrections, agents reread relevant passages and integrate edits with `file_edit`,
 preserving useful facts, sources, qualifications and contributors' meaning. `file_append` adds
 distinct information or chronological entries where useful, such as journals and meeting minutes.
-Prior versions remain in history; operational state belongs in Tasks or Goals.
+Prior versions remain in history; operational state belongs in work items or Goals.
 
 Agents use Galaris documents for durable reports, articles, analyses, plans, notes and drafts.
 They find, create or enrich the relevant document and reuse its `document://` URI through research,
@@ -2084,7 +2084,7 @@ For example, `file_create(path="document://", name="Report", content="<p>HTML co
 creates a private document. Agents identify recipients with `document_sharing` and grant access with
 `document_share` before handing work over. Sending a URI or calling `document_show` grants no rights.
 
-Short replies belong in chat and concise durable facts can become memories. A Task does not itself
+Short replies belong in chat and concise durable facts can become memories. A work item does not itself
 require a document: actions, answers and business-object updates need no artificial report.
 Explicitly requested Markdown/HTML files and separately delivered code remain valid. Interactive
 pages can be native HTML documents. Technical artefacts retain their tool contracts; an authored
@@ -2244,7 +2244,7 @@ Icons have no separate file-size limit. SVGs reject scripts, external content an
 and render as images.
 
 Text and Data documents have per-user emoji/font/image icons, excluding folder-only pictograms. The choice appears
-in library, editor, chat/previews, Tasks, Topics and memory details. Readers can customise their
+in library, editor, chat/previews, work items, Topics and memory details. Readers can customise their
 view without changing content, revision, dates or rights. Icons survive filing changes/folder
 deletion and can reset to default. Failed saves preserve the confirmed choice for retry; session
 changes clear caches and old responses cannot replace newly saved icons.
@@ -2263,7 +2263,7 @@ Editor and fonts are hosted locally. Short `rich-text` fields use a simpler tool
 attachments and equation insertion remain in the complete document editor.
 
 Tiptap stores semantic HTML under a defined profile, without an editor badge. Shorter fields—memory, personality, job
-description, Task objective, Goal description and summary—use a narrower rich-content profile.
+description, Work objective, Goal description and summary—use a narrower rich-content profile.
 A Goal's follow-up retains the full Text document editor.
 HTML document editing provides headings, paragraphs, text styles/sizes, bold/italic/underline/
 highlight, strikethrough, superscript/subscript, indentation, nonbreaking characters and direct-format
@@ -2303,10 +2303,10 @@ at `document://` also returns `data://`. Only verified old Document aliases
 remain valid: replacing a URI's scheme does not create an alias.
 
 Agents may reuse a relevant Dataset for structured data shared across documents, calculations or
-Tasks, searching before creating a new one and retaining its URI. They read current data and
+Work items, searching before creating a new one and retaining its URI. They read current data and
 preserve units, dates, sources and uncertainty. This remains a judgment call: self-contained answers
 and isolated facts do not require a Dataset. References do not automatically refresh existing prose;
-business records remain authoritative and conversation/Task permissions still apply.
+business records remain authoritative and conversation/Work permissions still apply.
 
 ### Dataset browsing, ownership and lifecycle
 
@@ -2411,7 +2411,7 @@ Pasted HTML/Markdown becomes directly editable content with eligible images impo
 attachments. Interactive HTML/3D can still be attached and opened separately, or authored as a
 native document application.
 
-Embedded editorial images are restricted to ordinary documents, not memory, profiles or Task/Goal
+Embedded editorial images are restricted to ordinary documents, not memory, profiles or Work/Goal
 content, including the tracking Document in the library. Remote images are not retained as editorial
 dependencies: paste can import eligible public HTTPS images into attachments. SVG remains excluded
 from embedded editorial images. Automatic link previews require supported public URLs.
@@ -2423,14 +2423,14 @@ than injection into the editor. Failed reads can retry and stale responses for o
 ### Business links, cards and document navigation
 
 **Galaris objects** search and **Copy reference** provide stable URIs and titles.
-References include agents, documents, folders, contacts, Tasks, Goals, Topics, discussions, text
+References include agents, documents, folders, contacts, work items, Goals, Topics, discussions, text
 rounds, calls and voice turns, calendars, Process definitions and runs.
 In Text documents and rich-text mind map nodes, the contextual toolbar offers the modes the
 selected resource supports. Each occurrence keeps its own mode.
 
 - **Link** shows the title and available icon. Ordinary web pages are inserted as links by default.
   Card mode for a web page depends on the preview service.
-- **Card** shows a compact preview. Agent cards show the avatar, name and role. Agents, Tasks,
+- **Card** shows a compact preview. Agent cards show the avatar, name and role. Agents, work items,
   Goals, discussions and Data documents offer Link and Card. For agents, Text documents and
   Processes, the picker defaults to Link in a Text document and Card in a mind map.
 - **Embed** shows the viewer in the host document. Text and Mind Map documents, Processes and their
@@ -2470,7 +2470,7 @@ does not import an interactive application as executable code; attached HTML fil
 separate workflow.
 
 Recognised Markdown becomes editable HTML in documents and rich fields: headings, emphasis, quotes,
-lists, tables, links and code blocks. Task checkboxes become checked/unchecked symbols. Already
+lists, tables, links and code blocks. Work checkboxes become checked/unchecked symbols. Already
 formatted HTML takes precedence and ordinary prose is not reinterpreted. Inline code, code blocks
 and Source mode retain literal pasted text.
 
@@ -2577,7 +2577,7 @@ Additional references: [Personal filing contract](../../../project/decisions/009
 
 A Topic groups cross-channel work. It is neither a chat room, a personal document folder nor a
 security boundary. Users can create/search/edit titles and supported summary/keywords; inspect
-associated messages, rooms, Tasks, text rounds, voice turns and accessible memory/documents;
+associated messages, rooms, work items, text rounds, voice turns and accessible memory/documents;
 see participating agents, people and teams plus monthly activity/cost; assign/correct an exact
 item's Topic; merge while preserving linked content; split a selection; delete according to the
 contract without confusing projection deletion with erasing all related memories; and explore
@@ -2602,7 +2602,7 @@ catch-up work; imported history excluded from admission does not trigger artific
 
 Results respect room Topics, manual assignments and creation policy. Older results cannot override
 newer incoming entries. The latest incoming message can pass its Topic to the round and directly
-created Tasks that do not already have one. Harnesses, memory tools and Task creation can reread a
+created work items that do not already have one. Harnesses, memory tools and Work creation can reread a
 classification arriving after round start; completed searches are not repeated, but subsequent
 operations can use it. A Topic grants no access and does not replace human contact-scoped recall
 with a filter excluding other authorised knowledge.
@@ -2618,7 +2618,7 @@ for AI messages; an initial `null` means no Topic, not an artificial folder.
 Public Topics support common organisation while private content/contacts retain their rights.
 The shared selector has paginated search and preserves selections beyond the first page. Creation
 is offered to users with `TOPIC_EDIT` and `AGENT_MANAGE_ALL` in entry forms: new conversation,
-preferences, `@topic`, reassignment, Tasks, text/voice rounds and merge targets. The new Topic becomes
+preferences, `@topic`, reassignment, work items, text/voice rounds and merge targets. The new Topic becomes
 the selection without losing the draft. Disabled/read-only fields and history filters cannot create;
 merge excludes its source from targets.
 
@@ -2644,8 +2644,8 @@ Settings control activation, delays, leases and attempts.
 Monitoring remains available without a configured vector model; JSON indexing for Data
 documents reports no newly eligible work.
 
-The registered mechanisms cover Topic classification for messages/Tasks/Text and Data documents/turns; knowledge
-extraction from Tasks, conversation rounds and voice turns; memory projection of Process definitions
+The registered mechanisms cover Topic classification for messages/work items/Text and Data documents/turns; knowledge
+extraction from work items, conversation rounds and voice turns; memory projection of Process definitions
 and results; duplicate/conflict/ageing findings; deterministic repair of documents, attachments,
 folders and references; file catalogue discovery, fingerprinting and enrichment; persistent
 thumbnail preparation without AI; four optional attachment analyses (text, non-text-extractable documents,
@@ -2666,7 +2666,7 @@ classification uses the same receipts; Dream catches up remaining messages.
 ### Reusing acquired evidence
 
 Round extraction reuses persisted transcripts and successful document analyses from directly
-linked Tasks, for the same agent and exact attachment URI. Audio-only messages can therefore yield
+linked work items, for the same agent and exact attachment URI. Audio-only messages can therefore yield
 durable facts without new acquisition. Written messages, verbatim transcripts, extracted text and
 interpretations remain distinct, with coverage, source locators and an attested or unknown version.
 An unanalyzed attachment alone cannot establish a fact.
@@ -2719,7 +2719,7 @@ are isolated from interactive processing. Opportunistic Dream promises no repair
 
 Each agent has a retrospective Goal under **Goals → Self-learning**. It runs weekly by default. Set a cadence in days, weeks, months or years. **Pause all** suspends new cycles in the selected tab. Running cycles can finish.
 
-The retrospective reviews task outcomes for the period, records missing access and can create or revise a personal procedure. Inspect its evidence and score under **Personal skills**. By default, three distinct Tasks and a score of 0.75 make a candidate eligible within the active learned-skill cap. Revisions respect manual edits and explicit deactivation. [Manage personal skills](../user/skills.md)
+The retrospective reviews work outcomes for the period, records missing access and can create or revise a personal procedure. Inspect its evidence and score under **Personal skills**. By default, three distinct work items and a score of 0.75 make a candidate eligible within the active learned-skill cap. Revisions respect manual edits and explicit deactivation. [Manage personal skills](../user/skills.md)
 
 Sources: [Dream flow](../architecture/flows/dream.md), [registry](../../../back/app/dream/registry.py),
 [attachment processing](../../../back/app/dream/attachment_processing.py),
@@ -2780,7 +2780,7 @@ rights, with `administration=true` and `all` scope required to change generic ac
 
 ### Applying changes at the next execution
 
-Before each new Task, Galaris compares authorised skills/files with the selected managed harness's
+Before each new work item, Galaris compares authorised skills/files with the selected managed harness's
 last successful projection. Edits, imports, categories, permissions, support files and learned skills
 are included without browser refresh; successive changes coalesce until the next execution.
 Refresh commands persist a request rather than restart a harness beneath active work or provision
@@ -2830,7 +2830,7 @@ a stale impact preview is rejected and refreshed. Independent resources and exte
 remain. This cascade is separate from Services MCP, which refuses deletion while dependencies exist.
 
 A Service can expose MCP functions, file services, messaging and a listener. It includes parameter
-schemas and may define a Task template populated from incoming-event variables. Users can browse
+schemas and may define a work item template populated from incoming-event variables. Users can browse
 built-in/added Services and search functions/descriptions; open substantive role/capability/example/
 limitation descriptions (no empty description links); and create/edit/delete/import/export eligible
 definitions. Remote MCP supports HTTP/SSE and command-based stdio. Configuration includes URL,
@@ -2860,14 +2860,14 @@ Sources: [catalogue contract](../dev/service-catalog.md),
 ### Eight mandatory system services
 
 **Galaris (`galaris`), Chat (`chat`), Documents (`document`), Memory (`memory`), File sharing
-(`file_sharing`), Agenda (`calendar`), Contact (`contact`) and Tasks (`task`)** belong to every agent. `can_disable=false` is a software property, not a user
+(`file_sharing`), Agenda (`calendar`), Contact (`contact`) and work items (`work`)** belong to every agent. `can_disable=false` is a software property, not a user
 setting. DbAdmin creates or reactivates system connections. Definitions and
 connections stay protected; humans can configure functions with the same **Active**, **Blocked**,
 **On request** modes and inheritance as other Services. Historical ignored system restrictions are
 archived during migration. Mandatory activation never bypasses business ACLs or harness/context limits.
 
-Tasks owns `task_*`, Processes owns `process_*`, and Documents owns
-`document_show`. Availability depends on context. For example, `task_run` can also delegate a subtask during execution.
+Work items owns `work_*`, Processes owns `process_*`, and Documents owns
+`document_show`. Availability depends on context. For example, `work_run` can also delegate a child work item during execution.
 Chat also owns `chat_round_get` and `voice_turn_get`. Galaris owns `llm_call`
 and `llm_calls`. Each inspection rechecks the function grant and Services scope even if discovery preceded
 revocation. Synchronisation fills missing standard descriptions, updates recognised old defaults
@@ -2907,7 +2907,7 @@ none/Bearer/header/Basic/query authentication, extra headers, timeout and respon
 Credentials reference connection parameter names with global inheritance, overrides, encryption
 and masking; no OpenAPI catalogue is required. The agent calls `rest_request` with the exact `service_code` and a path relative to the configured base URL. If multiple mailboxes share the Service, `account_email` selects the account. The function defaults to **On request** and must also be enabled for conversation use in Chat. The remote account’s rights apply to each request. HTTP errors retain their status. After a write loses its connection, check the remote result before retrying.
 
-In a saved Service’s **REST** tab, **Generate a skill** assigns the Galaris agent a task to research the API and draft examples. Track the task, review the generic skill in the library and assign it to the relevant agents. [Use a REST Service](../user/services.md)
+In a saved Service’s **REST** tab, **Generate a skill** assigns the Galaris agent a work item to research the API and draft examples. Track the work item, review the generic skill in the library and assign it to the relevant agents. [Use a REST Service](../user/services.md)
 
 After you select **OAuth 2.0** as the Service authentication method, MCP **HTTP/SSE** connections offer **Connect account** with OAuth discovery: direct Galaris callback,
 known client, public CIMD metadata or dynamic DCR registration. Device flow is attempted when direct
@@ -3041,7 +3041,7 @@ cursors are invalidated when the corpus changes.
 
 Text/exact search needs no embedding model. A configured model progressively adds hybrid search;
 missing models, errors or incomplete indexes are reported while text search remains available.
-Access in Chat and Tasks requires the relevant Galaris documentation function permissions.
+Access in Chat and work items requires the relevant Galaris documentation function permissions.
 `galaris-knowledge` additionally requires `documentation_catalog` and skill/category permissions.
 It can guide section → screen → tab → action from documented journeys/menus without presuming
 user rights.
@@ -3083,7 +3083,7 @@ controlling access; a display name is not its identity.
 | `document://` | Common library, including Text, Data and Mind Map documents. Folders at `document://folders/` and attachments at `document://<uuid>/attachments/` retain document access checks. |
 | `data://` | JSON Data documents, with the common Document rights and revision contracts. |
 | `memory://` | Authorised knowledge search/read. |
-| `galaris://` | Exposed projections of Tasks, text rounds, voice turns, Goals, cycles and Processes. |
+| `galaris://` | Exposed projections of work items, text rounds, voice turns, Goals, cycles and Processes. |
 | `galaris://skill/` | Managed skill files with the specialised connection active. |
 | `galaris://agent/<id>` | Permitted current agent profile, including editorial identity/mission; directory supplies the integer ID. |
 | `galaris://code/<uuid>` | SSH Git repository reference; opens its current checkout under independent access rights. |
@@ -3105,7 +3105,7 @@ several classifications with a stable URI. Access to a descendant makes its ance
 Under **Galaris**, Goals opens an objective's dialog; cycles remain available from that Goal,
 without separate Files listings/search. Skills opens a dialog with `SKILL.md` first, grouping
 generic packages by category and personal ones by agent. Contacts opens the authorised read/edit
-form. Tasks, rounds, voice turns and runs show creation dates where available. The common resource
+form. work items, rounds, voice turns and runs show creation dates where available. The common resource
 picker supports multiple selection, removal of selected items and full-screen previews without
 changing selection.
 
@@ -3113,7 +3113,7 @@ changing selection.
 directories, breadcrumbs, parent navigation, grids and thumbnails. Infinite loading retains existing
 items on retry; Refresh rereads the directory. Switching agent removes previous files and closes
 previews. On mobile, **Show locations** opens the tree. Hidden entries are omitted; providers without
-root listings/continuation report that limit. Documents, Tasks, Datasets and exchanges open their
+root listings/continuation report that limit. Documents, work items, Datasets and exchanges open their
 business view; other files open a viewer or download without persistent copying or additional rights.
 
 The **`file://`** root combines independently owned internal files and readable attachments once
@@ -3163,7 +3163,7 @@ in text and semantic modes. Collection-search semantics and provider permissions
 
 ### Convert a resource to PDF or a page to an image
 
-A conversion request in Chat runs in a Task with access to the relevant tool.
+A conversion request in Chat runs in a work item with access to the relevant tool.
 
 `file_to_pdf` converts supported images, Office/OpenDocument, RTF, HTML, SVG, Markdown and
 text resources into a validated PDF. Existing PDFs are validated and copied without
@@ -3317,7 +3317,7 @@ images before rebuilding and restarting in both environments.
 
 ### Interactive browsing
 
-Interactive browsing uses a Chromium sidecar with temporary isolated contexts per agent/Task:
+Interactive browsing uses a Chromium sidecar with temporary isolated contexts per agent/Work:
 open HTTP(S) URLs and choose mobile/desktop viewport; navigate/back/close; read paginated accessible
 content with stable element references; click, replace field content, submit, press keys/shortcuts
 and scroll; capture full-page JPEG/PNG with bounded vertical slicing; inspect real dimensions and
@@ -3456,7 +3456,7 @@ not promised; editing/reference limits depend on the model. Sources may be Conso
 Messenger, Mail or web without an agent-prepared copy.
 
 `image_read` persists its description before reporting success. For an active document attachment it
-enriches the Memory companion's HTML with a revision and agent/Task provenance; identical descriptions
+enriches the Memory companion's HTML with a revision and agent/Work provenance; identical descriptions
 are idempotent and document rights are rechecked. Removed attachments retained only for history cannot
 be enriched. Other URIs produce a stable private agent/URI memory, without sharing the source.
 Storage failure fails the tool even when visual analysis succeeded.
@@ -3479,7 +3479,7 @@ the cutoff remains complete. Any summary covers only the retained portion.
 
 ### Sound and video understanding
 
-Multimedia's `audio_read` analyses sound, music, instruments, ambience or audible events from an URI
+Multimedia's `audio_listen` analyses sound, music, instruments, ambience or audible events from an URI
 and question; `video_read` analyses video with an instruction. Dedicated profile models distinguish
 these from speech transcription. Current materialisation is bounded to 32 MB/20 minutes. The internal
 harness can also send current and retained-history attachments directly to compatible models, subject
@@ -3506,7 +3506,7 @@ Each accepts instructions and a writable destination collection. Duration, lyric
 resolution depend on the provider; unsupported options are rejected. Submission returns a durable
 media generation, followed with `multimedia_get_run` independently of business processes, so
 conversation can continue. Success requires files actually written to the destination;
-final URIs link to the Task. Callbacks are authenticated and relevant provider APIs recheck status.
+final URIs link to the work item. Callbacks are authenticated and relevant provider APIs recheck status.
 Invocation keys distinguish repeated requests from new variations; uncertain submissions are not
 automatically repeated. Publication is currently bounded to four files of 100 MB each. Unknown
 costs remain explicit.
@@ -3539,28 +3539,28 @@ Human consultation is available under **Files → Mail** with Files rights and `
 `MAIL_EDIT`. It browses the IMAP hierarchy, including Sent, Archives and Trash, showing subject,
 sender, date and read/unread state in batches of 50. The reader pages long messages, opens attachments
 and downloads the original `.eml`. HTML is shown as text without remote images or execution.
-Reading neither marks mail as read, creates a Task nor authorises agent processing; this browser
+Reading neither marks mail as read, creates a work item nor authorises agent processing; this browser
 does not offer IMAP search or mutations.
 
 **Always forbid mail processing** blocks `mail_process` on that connection for every sender,
-without reading later bodies or creating Tasks. The decision can be changed or removed in Permissions,
+without reading later bodies or creating work items. The decision can be changed or removed in Permissions,
 independently of send authorisation.
 
 The inbound journal initially retains headers only. `mail_process` controls processing before
-body/attachment reading and Task admission: exact addresses in this agent's Contacts are
+body/attachment reading and Work admission: exact addresses in this agent's Contacts are
 accepted by default; unknown senders need human consent. Explicit **On request** applies to
 every sender; **Active** accepts all and **Blocked** rejects processing. Denial reads no
 content and adds no contact. Only exact INBOX is eligible, excluding subfolders; searches
-elsewhere create no reception. The [Mail journal](../user/tasks.md) separates **Reception**
+elsewhere create no reception. The [Mail journal](../user/work.md) separates **Reception**
 and **Sending**, with decisions, errors and recovery. Processing consent never authorizes a reply.
 
 Active connections poll INBOX every 10 minutes by default. First activation establishes a baseline
-rather than importing all history as Tasks. New messages use a durable journal, deduplication and
-cursor to create dedicated Tasks after processing authorization. IMAP generation changes establish a new baseline. The agent reads
-through Mail; Task completion does **not** automatically reply—SMTP sending is explicit. Observed
+rather than importing all history as work items. New messages use a durable journal, deduplication and
+cursor to create dedicated work items after processing authorization. IMAP generation changes establish a new baseline. The agent reads
+through Mail; Work completion does **not** automatically reply—SMTP sending is explicit. Observed
 senders/recipients enrich contacts with reception/sending evidence.
 
-In **Mail journal → Reception**, open the message and choose **Follow task** to see its result, waits or error with Task read access. If an automatic inbound Task would use a personal ChatGPT subscription, Galaris looks for an eligible model for the same usage in the fallback profile. The Task record shows the fallback or the missing setting. To change how often a mailbox is checked, set the polling interval in minutes on its connection. [Track incoming mail](../user/tasks.md)
+In **Mail journal → Reception**, open the message and choose **Follow work** to see its result, waits or error with Work read access. If an automatic inbound Work would use a personal ChatGPT subscription, Galaris looks for an eligible model for the same usage in the fallback profile. The work item record shows the fallback or the missing setting. To change how often a mailbox is checked, set the polling interval in minutes on its connection. [Track incoming mail](../user/work.md)
 
 ### Preparing, approving and sending
 
@@ -3593,19 +3593,19 @@ Parameters and OAuth consent belong to connections.
 
 Set `reminder_minutes_before=0` for notification at the event time, or a positive integer for
 advance notice. Moving an event preserves its relative alarm; `clear_reminder=true` removes it.
-Without a specific action, an event launches a Task at its start. Configured alarms or
+Without a specific action, an event launches a work item at its start. Configured alarms or
 actions replace that default launch. New internal and synchronized agendas enable launches;
 saved deactivations are preserved. Each occurrence has its own tracking without duplicate
-admission. The Task may start a Process; only its success marks the action processed.
+admission. The work item may start a Process; only its success marks the action processed.
 
 **Knowledge → Agenda** (`/calendar`, with `/connection/calendars` retained) offers Month/Week/Day/
-Schedule views, recurrence and Task launches per event within management scope, requiring
-`CALENDAR_ACCESS` or `CALENDAR_EDIT`. Task details keep their own
+Schedule views, recurrence and Work launches per event within management scope, requiring
+`CALENDAR_ACCESS` or `CALENDAR_EDIT`. Work details keep their own
 permissions. Agendas belong to their agent, and MCP function rights and source identities are
 checked again at invocation.
 
 The **Memory** layer shows dated memories and opens their complete details under Memory
-permissions. It schedules no Task and reserves no availability. **Goals** and **Memory**
+permissions. It schedules no Work and reserves no availability. **Goals** and **Memory**
 layers retain their original resources. Events can reference an agent's private Contact;
 this local link sends no provider invitation.
 
@@ -3616,11 +3616,11 @@ replica; an outbox synchronizes writes without overwriting conflicts. `pending` 
 remote confirmation. Synchronization checks run every minute and respect the connection interval:
 two hours by default, configurable from 1 to 8760 hours for every agenda in the same account.
 Attempt history and manual synchronization remain in Agenda details. Durable fingerprints prevent
-duplicate Tasks during recovery.
+duplicate work items during recovery.
 
 The agenda holds dated commitments and punctual reminders. A Goal retains a durable outcome,
 work cycles. Guidance prohibits duplicating a Goal cycle in a reminder,
-and calendar Tasks do not change Goal scheduling.
+and calendar work items do not change Goal scheduling.
 
 Sources: [calendar flow](../architecture/flows/calendar.md), [API](../../../back/app/calendar/router.py),
 [tools](../../../back/app/calendar/mcp.py).
@@ -3648,14 +3648,14 @@ requires `all` scope on the Processes connection. Assigned Processes appear in a
 
 Runs accept structured input, file URIs and an idempotency key according to contract, persist an input
 snapshot and create the run before calling the engine. Temporary authorised references expose files.
-From Tasks, conversations, administration or calendar, users/agents can start, immediately receive
+From work items, conversations, administration or calendar, users/agents can start, immediately receive
 a reference or use supported bounded waiting, inspect status/progress/events/output/resources/error,
 refresh or attach a known external execution, request retained analysis, cancel/retry/delete when
-allowed, export the run dossier, view operating metrics and trace originating Tasks and workflow
+allowed, export the run dossier, view operating metrics and trace originating work items and workflow
 model/agent calls. UI states distinguish pending submission, running, cancelling and terminal outcomes.
 Cancellation may be fully supported, best-effort or unavailable.
 
-Task replacement coordinates associated runs. A logical terminal state with possible remote
+Work replacement coordinates associated runs. A logical terminal state with possible remote
 continuation blocks the successor; a later observation can confirm the exact remote run stopped
 without changing its output or replaying the effect. Network errors or missing remote references
 retain uncertainty.
@@ -3677,7 +3677,7 @@ nodes are protected/rejected; loops are structured. Context forms retain drafts 
 invalid JSON blocks saving. **Validate** checks the executable profile before **Save**.
 
 **Named actors** organise human/agent lanes with fixed types and assignments. Moving activities or
-reordering lanes preserves instructions/links. Tasks use the launching agent unless the definition
+reordering lanes preserves instructions/links. work items use the launching agent unless the definition
 or actor assigns another. Used human actors require active users; unused actors do not block launch.
 Owners can grant human/agent/group read/write access or application-public access; transfer retains
 the former owner as editor. Editors cannot reshare. Paginated history supports inspection, confirmed
@@ -3690,16 +3690,16 @@ See the [internal Process journey](../user/internal-processes.md).
 
 ### Activities, variables and native execution
 
-An **AI IF** selects **Agent Task** or **LLM inference**. The former retains its agent, tools
+An **AI IF** selects **Agent Work** or **LLM inference**. The former retains its agent, tools
 and human questions. The latter explicitly selects a text or decision model and receives only
-instructions and frozen data, without a Task or tools. Its output must satisfy the boolean
+instructions and frozen data, without a work item or tools. Its output must satisfy the boolean
 contract; errors never become False. Recovery reuses acquired inference results; failure causes
 neither automatic paid replay nor model substitution. Run monitoring retains costs and cancellation.
 
 | Capability | Behaviour |
 |---|---|
-| AI task | Instructions, agent actor, authorised tools and validated structured output submitted through `process_activity_complete`. |
-| Human task | Messenger question to its assigned user via Chat or a reachable channel; no AI Task solely to wait for a reply. |
+| AI work | Instructions, agent actor, authorised tools and validated structured output submitted through `process_activity_complete`. |
+| Human work | Messenger question to its assigned user via Chat or a reachable channel; no AI Work solely to wait for a reply. |
 | IF | True/False outputs; AI, isolated Python or human choice according to lane, selecting exactly one branch. |
 | Parallel branches | Multiple outputs activate branches; convergence waits for activated predecessors and starts once. Unselected IF branches do not block it. |
 | FOR / WHILE | Nested bodies, tracked iterations and durable recovery without free graph cycles. |
@@ -3719,9 +3719,9 @@ definitions retain their contract; conversion to v2 is explicit.
 Agents collect input and launch from Chat with an idempotency key; technical retry finds the same
 run and answering an activity does not relaunch it. Pages provide design/monitoring, without a
 manual native launch form. AI activities can ask through `process_activity_question`: the existing
-Task waits and resumes with a correlated answer, without a waiting child. Received answers remain;
+Work waits and resumes with a correlated answer, without a waiting child. Received answers remain;
 a deliberate new question has its own identity. Ambiguity requires clarification. Only the assigned
-human can submit a human task's result; identical replies/redelivery reuse a receipt, while changed
+human can submit a human work's result; identical replies/redelivery reuse a receipt, while changed
 results or late replies after cancellation fail.
 
 Runs freeze definition/revision/graph and own variables and file links within Process, **without
@@ -3734,7 +3734,7 @@ Process permissions and revocations also govern existing runs and files.
 
 Chat, catalogue, Activity and internal links open the **same monitoring modal**, showing the frozen
 diagram and active nodes. Node details provide occurrences, inputs/outputs, actual instructions/
-prompts, attempts, tool results, errors and Task/child links. Loops/children expand on demand.
+prompts, attempts, tool results, errors and Work/child links. Loops/children expand on demand.
 Data, downloadable/renamable attachments, latest activity, waits, duration, tokens and direct/inclusive
 costs remain inspectable; inaccessible children make totals explicitly partial. Billed cost and
 subscription inference value are separate. Copyable `galaris://processes/runs/<uuid>` references
@@ -3744,7 +3744,7 @@ Open views follow events, reconnection and periodic active-run checks while reta
 closing stops monitoring. **Pause**, **Resume**, **Step** and breakpoints persist. A step admits one
 occurrence and lets its composite descendants finish. Commands reuse keys after lost replies and
 check revisions, avoiding duplicate steps. Stopping withdraws human questions and awaits confirmed
-termination of Tasks, children and engaged operations; stopped runs cannot resume.
+termination of work items, children and engaged operations; stopped runs cannot resume.
 
 The engine records intentions, claims, returned results and integration receipts. Slow branches do
 not block others; acquired results reintegrate after interruption without repeating effects. The
@@ -3773,14 +3773,14 @@ tracked and recoverable. A callback completing before submission returns preserv
 remote identity even if that response is lost/late. Concurrent discoveries of one external execution
 find one run; collisions with another workflow fail.
 
-n8n model/agent calls can correlate cost/activity with the run. Completion can wake a waiting Task or
+n8n model/agent calls can correlate cost/activity with the run. Completion can wake a waiting Work or
 notify its conversation. Eligible definitions/results project into Memory. Operations expose pending
 starts, stale active runs, recent failures and separate retention for raw snapshots, events, outputs
 and runs.
 
 ### Generic webhooks
 
-The Webhook module exposes no generic Task-creation endpoint. Dedicated Process callbacks, messaging
+The Webhook module exposes no generic Work-creation endpoint. Dedicated Process callbacks, messaging
 integrations and authenticated APIs retain their own controls; conversational input normalises and
 enters through Messenger.
 
@@ -3801,13 +3801,13 @@ shared dataset parameters, candidate output and judgement.
 | Dispatcher | Request and effective harness policy | Allowed route/effort and language; inspectable deterministic decisions/local reasons. |
 | Planner | Objective | Plan or clarification need. |
 | Topic detection | Message sequence | Topic assigned per message. |
-| Memory extraction | Exchange or Task report | CREATE/LINK/IGNORE and retained knowledge. |
+| Memory extraction | Exchange or Work report | CREATE/LINK/IGNORE and retained knowledge. |
 | Learning | Outcome/evidence | Supported lessons/procedures. |
 | Goal follow-up | Cycle result and evidence | Native `CONTINUE`/`STOP` choice, without generated tracking or text fallback. |
-| Task executor | Request | Answer and tool calls. |
+| Work executor | Request | Answer and tool calls. |
 | Conversation executor | Current request | Answer and actions. |
 | Voice executor | Transcribed request | Spoken answer and actions. |
-| Task analysis | Execution dossier | Structured diagnosis. |
+| Work analysis | Execution dossier | Structured diagnosis. |
 
 Executor benchmarks can restrict the catalogue to declared case capabilities, with native
 schemas and simulated tool responses isolated per observation. Simulated writes can be read
@@ -3845,7 +3845,7 @@ Sources: [Process campaigns](../../../back/app/lab/process_evaluation.py),
 
 Users create/name/edit/delete mechanism-specific datasets; define shared instructions, resources,
 catalogue, corpus, limits and rubric; use adapted editors, parameter search, expandable sections and
-JSON controls; and create items with label, variable, context and reference. Captures import Tasks,
+JSON controls; and create items with label, variable, context and reference. Captures import work items,
 rounds, voice turns or message sequences with provenance. Source/dataset differences are shown before
 import and explicitly confirmed, retaining source settings and required review status. Item history
 includes clarifications/media where relevant. Resolved inputs and actual prompts can be previewed.
@@ -3872,7 +3872,7 @@ first be saved.
 Scenarios adapt to the mechanism: Topic continuity/returns, facts/corpus, plan dependencies, learning/
 diagnostic evidence, Goal cycles, conversation history, delegation and transcribed voice interruption.
 References must respect simulated tools/outcomes rather than turning a configured failure into an
-expected success. Generation imports no real conversations or Tasks. The whole dataset validates
+expected success. Generation imports no real conversations or work items. The whole dataset validates
 before saving; invalid cases/provider errors leave no partial dataset and preserve existing ones.
 All generated cases remain drafts for review/correction/saving before benchmarking. Provenance
 includes model, prompts and generation cost. Reopening the dialog recovers in-progress generation;
@@ -3913,7 +3913,7 @@ unknown with incomplete execution, verification or cost evidence, or no verified
 medians/deltas exclude amounts without usable provenance. Historical costs are not repriced;
 benchmark success does not prove real business effects.
 
-Task and conversation executor cases can also carry hidden deterministic outcome checks: required
+Work and conversation executor cases can also carry hidden deterministic outcome checks: required
 distinct calls and arguments, order, forbidden effects, call limits and exact facts/references.
 Synthetic FR/EN corpora exercise human decisions, capability selection and transfer to other
 missions. These checks assess recorded simulated actions without proving real external effects.
@@ -3968,8 +3968,8 @@ on the corpus and judge and do not certify the product.
 
 Blind human review can hide model identity and automatic scores until a reviewer records dimension
 scores/reasons. Disagreements then become visible. Reviews are independent per person and frozen
-once revealed; rejudging creates another campaign. Interactive Task diagnosis separately accepts a
-dossier and human context and analyses canonical evidence without replaying the Task; its diagnosis
+once revealed; rejudging creates another campaign. Interactive Work diagnosis separately accepts a
+dossier and human context and analyses canonical evidence without replaying the work item; its diagnosis
 can become a Lab case. Simulated tool answers do not prove external effects, and voice Lab does not
 evaluate audio recognition. External-service qualification remains complementary.
 
@@ -3988,7 +3988,7 @@ production prompts/models. Authorised agents can:
 - Discover/import evidence and preview/capture complete Topic message ranges.
 - Start/monitor/cancel/resume/rejudge runs, inspect campaigns and compare on an explicit model,
   prompt or parameter axis while reporting confounding differences.
-- Register existing Tasks, analyse/reread evidence without replay and submit attributed agent reviews
+- Register existing work items, analyse/reread evidence without replay and submit attributed agent reviews
   separate from human and automatic judgement.
 
 Real evidence and diagnostics additionally require the four inspection functions on Galaris and Chat;
@@ -4019,7 +4019,7 @@ production promotion is not automatic.
 Agent reviews use a frozen rubric and submit immutable scores/reasons attributed to agent, campaign
 and result. UI displays provenance separately from human/judge assessments. The review route hides
 automatic judgement until that agent submits, but cannot prove the agent never read scores through
-another route. Runs retain their initiating agent/Task.
+another route. Runs retain their initiating agent/Work.
 
 Sources: [Lab guide](../user/lab-ai.md), [contracts](../../../back/app/lab/contracts.py),
 [API](../../../back/app/lab/router.py), [architecture](../architecture/ai-lab-evaluation.md),
@@ -4040,8 +4040,8 @@ Usage counts each physical call once, including archived calls and failed attemp
 
 ### Dashboard
 
-The monthly dashboard shows authorised-scope Task counts/successes/errors, model calls/inference
-failures/incidents/tokens, costs/inference cost/average duration, Task/call success rates, prior-month
+The monthly dashboard shows authorised-scope Work counts/successes/errors, model calls/inference
+failures/incidents/tokens, costs/inference cost/average duration, Work/call success rates, prior-month
 comparison, month selection, daily model/provider trends and agent workload. Historical statistics
 use retained cost data rather than recomputing past usage at current prices. Monthly aggregates and
 recently visited months are cached; refresh/access changes invalidate affected data so old scope
@@ -4053,11 +4053,11 @@ Conversation progress shows **Waiting for authorization** while approval is pend
 remains identifiable after reopening and is not displayed as an execution failure; genuine errors
 remain visible and resumption clears the wait.
 
-Activity spans Tasks, conversation rounds, calls, model inference, Processes and Dream with search,
+Activity spans work items, conversation rounds, calls, model inference, Processes and Dream with search,
 filters and adapted detail. A recovered round is successful while previous errors remain in attempt
 history. Detail distinguishes completed processing, returned text and actions, including no final text.
 
-Model-call data can include requester, agent, Task/attempt/run, conversation/Process, purpose,
+Model-call data can include requester, agent, Work/attempt/run, conversation/Process, purpose,
 provider, requested/effective model, effort, streaming, messages/system prompt, answer, publicly returned
 reasoning, tools, retained raw response, finish reason, error, duration and first-token time.
 User API calls retain the token's name **at call time**, even after rename/deletion. Unlabelled tokens
@@ -4066,9 +4066,9 @@ specialised calls/text fallback and costs of both. Tokens distinguish input/outp
 where supplied; cost qualification distinguishes estimates, known charges, subscription and partial
 usage. Harness progress is separate from the authoritative terminal outcome.
 
-Inspection can start from call ID/time range or Task/round/voice/Process. Ordinary views redact to
+Inspection can start from call ID/time range or Work/round/voice/Process. Ordinary views redact to
 rights; administrative tools expose fuller dossiers. “Reasoning” means blocks actually returned by
-the model/runtime, not unpublished internal thought. Tasks/rounds share progress, tools, results,
+the model/runtime, not unpublished internal thought. work items/rounds share progress, tools, results,
 tokens and billed-cost presentation. Execution trace opens first; Memory operations are separate and
 open the full document editor under current rights. Calls expose purpose/effort/normalised data.
 Failed loads retry; stale details/snapshots cannot overwrite live activity, and saved times/costs
@@ -4077,15 +4077,15 @@ status readability while expanded steps retain full content.
 
 ### Stopping an individual call and bounding its duration
 
-LLM activity and Task details provide **Stop this LLM call** for an ongoing inference, after
+LLM activity and Work details provide **Stop this LLM call** for an ongoing inference, after
 confirmation, requiring `LLM_CALL_CONTROL` and managed-agent scope. Acknowledgement does not yet prove
 provider termination. Traces and costs remain stored; these inferences offer no trash action.
-The waiting Task or conversation may report interruption; Task pause remains the appropriate
+The waiting Work or conversation may report interruption; Work pause remains the appropriate
 control for work intended to resume.
 
 **Maximum LLM call duration** defaults to **30 minutes**, configurable from 1 to 1,440 minutes.
 A call without a terminal result fails at that deadline even while emitting partial text or
-reasoning. Each call has its own limit, independent of retries and Task inactivity control;
+reasoning. Each call has its own limit, independent of retries and Work inactivity control;
 multi-call work may therefore last longer. Changed settings affect new calls. Repetitive-reasoning
 detection handles words and cumulative snapshots without mistaking fragments of one word for loops.
 
@@ -4095,7 +4095,7 @@ Sources: [call deadline](../../../back/app/llm/call_deadline.py),
 
 ### Durable incident journal
 
-AI, tool, Task, conversation and Process failures can create durable incidents grouped by fingerprint,
+AI, tool, Work, conversation and Process failures can create durable incidents grouped by fingerprint,
 with first/last occurrence, counts and review status. The Failure Journal under Supervise at `/incident`
 respects view/edit rights and supports family/category/phase/severity/correlation filters; original
 error/retry/recovery/causal distinction; bounded redacted/truncated traces and execution links;
@@ -4127,7 +4127,7 @@ Sources: [dashboard](../../../back/app/dashboard/schemas.py), [calls](../../../b
 | Modular architecture | Explicit backend/frontend activation; `core` owns infrastructure, `app` business domains and `bridge` external adapters. Public facades/contracts and composition ports govern dependencies, with static boundary/cycle/debt checks. |
 | APIs | FastAPI, Pydantic validation, HTTP/WebSocket contracts, OpenAPI documentation and compatible model/agent APIs; server authentication, RBAC and resource ACLs. |
 | Persistence | PostgreSQL/pgvector, async SQLAlchemy, transactions, history and optimistic locking; leases/claims distribute durable executions. DbAdmin derives schema and applies idempotent contributions. |
-| Orchestration | Agent owns facade, registry, resolution, dispatcher, planner and result application; Harness runs Pydantic AI or embedded Claude Agent; Task owns states, attempts and scheduling. Drivers emit exactly one terminal result after events. |
+| Orchestration | Agent owns facade, registry, resolution, dispatcher, planner and result application; Harness runs Pydantic AI or embedded Claude Agent; Work owns states, attempts and scheduling. Drivers emit exactly one terminal result after events. |
 | Messaging | Messenger owns conversations, capabilities, inbound journal and deduplication; bridges translate protocols. Attachments retain canonical URIs/provenance in chronology. |
 | Resources | Document owns typed documents, Memory personal memories, Process BPMN/runs and Storage bytes. File Sharing unifies URIs without moving authority or permissions. |
 | Interface | Vue/Quasar, Pinia, file-derived routes, declared navigation, domain i18n and lazy shared components; common FR/EN parity, theme and mobile boundary. |
@@ -4162,18 +4162,18 @@ value saves restore confirmed values. Fields respect edit rights and remain usab
 | Memory | Session window, context activation/size, temporal lookahead, recall candidates/weights, acquisition, duplicates, conflicts and ageing. |
 | Dream | Activation, Topic creation, mechanism prompts, four attachment analyses, delays and link reconciliation. |
 | Voice | Activation, auto-answer, audio and call discovery. |
-| Tasks/execution | Scheduling, concurrency, leases, recovery, budgets, Goals, collaboration, maximum duration per LLM call, model/tool limits and capability-aware Planner depth/leaves. |
+| work items/execution | Scheduling, concurrency, leases, recovery, budgets, Goals, collaboration, maximum duration per LLM call, model/tool limits and capability-aware Planner depth/leaves. |
 | Processes | Engine, file references, submission, refresh, waiting, idempotency, recovery and retention. |
 | Harnesses | Internal/managed/external policies, technical limits, internal binary files, Compose, manager connection/distribution. |
 | Browser | Sessions, inactivity, capacity, action timeout, viewport, content and capture limits. |
 | Search | Language and timeout. |
-| Instructions | Task/conversation/voice executor prompts, conversation action policy, Goal decision, canonical-document authoring and audio/video segment, reduction and final-synthesis prompts. |
+| Instructions | Work/conversation/voice executor prompts, conversation action policy, Goal decision, canonical-document authoring and audio/video segment, reduction and final-synthesis prompts. |
 | Janus | Agent-gateway connection guide and model aliases. |
 | Logs | Automatic incident/model-trace retention, preview and manual eligible cleanup. |
 
 Default prompts are governed: retain customisation, compare with a new default and explicitly
 replace. Updates must not silently overwrite installation choices. Secrets are write-protected and
-ordinary APIs do not return plaintext. User language leads conversation/Task/diagnostic language;
+ordinary APIs do not return plaintext. User language leads conversation/Work/diagnostic language;
 without an associated user, context language precedes configured fallback, then English. Fallback
 language/location may be empty; no location is invented.
 
@@ -4366,11 +4366,11 @@ session without promising unsaved-buffer persistence.
 
 ### Producing and sharing a deliverable
 
-A human requests an analysis and attaches a file. Admission creates a Task with a self-contained
+A human requests an analysis and attaches a file. Admission creates a work item with a self-contained
 objective and resource URIs. The agent researches, reads files, browses where needed and authors a
 canonical document, retaining its URI through review. It shares with the human/team before sending
-the link. An internal conversational round can use `document_show`; the Task itself cannot. The human
-can export or the agent can deliver a file. Chat retains Task/document/delivery links and inspectable
+the link. An internal conversational round can use `document_show`; the work item itself cannot. The human
+can export or the agent can deliver a file. Chat retains Work/document/delivery links and inspectable
 costs/errors.
 
 To pick up the work after closing Chat, [find the deliverable in Documents](../user/documents.md#find-deliverable). If a colleague receives the link but cannot open it, [check the document’s sharing settings](../user/rich-content.md#share-document).
@@ -4409,13 +4409,13 @@ and tracking pages; generated calculations still need checking for the intended 
 
 ### Human-approved email
 
-New mail creates a Task. The agent reads it/attachments and prepares a reply through Mail. When
+New mail creates a work item. The agent reads it/attachments and prepares a reply through Mail. When
 approval is required, the human inspects exact content in Mails and approves/rejects. The run retains
 sending outcome and avoids duplicate submissions.
 
 ### Periodic or calendar-driven work
 
-A Goal schedules allowed-window cycles, or a calendar event triggers a Task/Process. Results/documents
+A Goal schedules allowed-window cycles, or a calendar event triggers a Work/Process. Results/documents
 accumulate with provenance, judgement updates follow-up and missing decisions go to the referrer.
 Pause/resume/run-now remain available. Tracking and deliverables stay unclassified until each
 user chooses their placement. No Goal folder is created or translated automatically; existing
@@ -4424,12 +4424,12 @@ folders retain their stored names and behave as ordinary editable folders.
 ### Technical production with an agent team
 
 A console-equipped agent works on files/repositories, runs durable commands, checks a browser preview,
-delegates an authorised contribution, shares necessary documents and waits. The Task tree shows
+delegates an authorised contribution, shares necessary documents and waits. The work item tree shows
 responsibilities, waits, resources and outcomes.
 
 ### Measured improvement of an AI mechanism
 
-A problematic Task/round becomes a Lab case. Candidate models use the same context/settings, outputs
+A problematic Work/round becomes a Lab case. Candidate models use the same context/settings, outputs
 are judged/repeated, and human review checks business criteria. Incident diagnosis retains fix evidence
 and regression tests; configuration decisions use those observations.
 
@@ -4463,7 +4463,7 @@ for subsequent calls without editing client files. Logs retain token name and ac
 | Area | Accurate product boundary |
 |---|---|
 | Integrated capability | May require a privilege, active connection, credentials and compatible resource. |
-| System services | Galaris, Chat, Documents, Memory, File sharing, Agenda, Contact and Tasks are mandatory without granting new resource rights. |
+| System services | Galaris, Chat, Documents, Memory, File sharing, Agenda, Contact and Work are mandatory without granting new resource rights. |
 | Initial assistant | Created once with internal harness, Agent and Services; later edits/revocation/deletion persist. A usable model is still required. |
 | Delegated administration | Each connection's local scope bounds delegation; Agent also checks the manager's rights. Services requires `all` for the global catalogue. Agents cannot grant themselves administrative capabilities. |
 | Permanent consent | Enables one connection function without bypassing ACLs, blocks or resource preconditions. |
@@ -4476,12 +4476,12 @@ for subsequent calls without editing client files. Logs retain token name and ac
 | Profile API | Stable codes, all profiles' available usages and authorised user tokens; missing usage never borrows another profile. |
 | Specialised decisions | Optional OpenRouter adapter, governed same-profile fallback; no invented probabilities or promised universal gains. |
 | ChatGPT quotas | Account-wide provider windows observed at one instant, not agent quotas or API billing budgets. |
-| Managed harnesses | Standard/high through Galaris. Qualified Codex and DeepSeek Harness support multitasking within scheduler capacity and the harness cap. Hermes admits one Task per agent. Generic transport has one slot and standard execution. |
+| Managed harnesses | Standard/high through Galaris. Qualified Codex and DeepSeek Harness support multitasking within scheduler capacity and the harness cap. Hermes admits one work item per agent. Generic transport has one slot and standard execution. |
 | Skill synchronisation | Before new execution without interrupting active work; remote continuations retain context and projection failure blocks startup. |
 | Routing | Only the declared EXEC/PLAN and effort pairs. |
 | Durable inference | Prepare without a provider call, start, revision-checked commands and optional global deadline; stream reconnection avoids generation, explicit retry may incur another charge. |
 | Native chat | Human–agent; external group rooms do not imply universal native human messaging. |
-| Learned skills | Periodic Goal per agent, evidence from distinct Tasks and a reliability threshold. |
+| Learned skills | Periodic Goal per agent, evidence from distinct work items and a reliability threshold. |
 | Document collaboration | Saves, revisions, conflicts and sharing, not keystroke-level concurrent editing. |
 | Document formats | `app.document` provides Text (HTML, `document://`), Data (JSON, `data://`) and Mind Map (JSON tree, `document://`) in one library. Each document retains its rights and versions. |
 | Document applications | Automatically rendered isolated HTML/CSS/JS and editable prose, without a Source view; ordinary external loading blocked, browser CPU/memory not capped. |
@@ -4492,15 +4492,15 @@ for subsequent calls without editing client files. Logs retain token name and ac
 | Folders | Personal classification with stable references and automatic sharing of resharable documents; Memory ancestor visibility follows readable documents without exposing neighbours. |
 | Attachments | Memory identity/structure; four optional off-by-default Dream descriptions. Dream video uses audio only; `image_read` also persists descriptions. |
 | Native multimodal input | Internal models can receive images/audio/video/PDF subject to model/transport, rights, formats and byte limits; tools/fallbacks remain. |
-| Agent document display | `document_show` is for permitted internal text rooms, not Tasks/voice/external channels, and grants no ACLs. |
+| Agent document display | `document_show` is for permitted internal text rooms, not work items/voice/external channels, and grants no ACLs. |
 | Goal filing | Description HTML belongs to the Goal; only follow-up is a document, created unfiled and freely classified by each user. No automatic folders or deliverable filing. |
 | Native PDF sharing | Browser-dependent with download fallback; no automatic publishing. |
 | YouTube | Available public subtitles, not universal download/private-video access. |
 | Providers/bridges | Capabilities vary; integration is not the provider's entire API. |
 | Budgets | Consumption/reservation-based admission, not guaranteed billing caps. |
 | Recovery | Requires valid state/effect evidence; ambiguous external action may need explicit resolution. |
-| Task replacement | Explicit; coordinates descendants and Process runs with stop evidence for each. Goals and unsupported waits are refused; uncertain remote termination blocks the successor. |
-| Independent work | Original request and context remain separate; independent work/refused amendments do not silently replace Tasks. |
+| Work replacement | Explicit; coordinates descendants and Process runs with stop evidence for each. Goals and unsupported waits are refused; uncertain remote termination blocks the successor. |
+| Independent work | Original request and context remain separate; independent work/refused amendments do not silently replace work items. |
 | Service errors | Observed errors return for agent decisions; interrupted unknown outcomes require reconciliation; global budgets still apply. |
 | Local storage | Agent-local files require an active configured console. |
 | PWA | Installable with persistent sessions; processing needs the server. |
@@ -4516,7 +4516,7 @@ for subsequent calls without editing client files. Logs retain token name and ac
 | Generic webhook | No active endpoint; dedicated integrations retain their own contracts. |
 | Traces | Only provider/runtime-exposed data, with limits and redaction. |
 | Work organization | Direct actions, durable milestones or clarification before execution; declared progress remains distinct from proof of success. |
-| Execution scope | Sourced requirements/targets for new Tasks; checks for functions declaring effects, preserving ACLs and native authorization. |
+| Execution scope | Sourced requirements/targets for new work items; checks for functions declaring effects, preserving ACLs and native authorization. |
 | Report after failure | Explicit independent closing action retains the parent's failure and updates on manual retry. |
 | Delivery evidence | Matching active artifact and receipt for plan validation; another delivered file cannot validate the requested result. |
 | Samba | Signed SMB 2–3, optional SMB 3 encryption, remote account and reachable TCP 445; no mount or public link. |
@@ -4545,7 +4545,7 @@ handles documentation, model calls and incidents. The optional Lab handles exper
 show declared namespaces or the Topics Service's explicit selection; Messenger's transport connection
 selects the concrete Service.
 
-### Agents, Tasks and conversations
+### Agents, work items and conversations
 
 | Function | Family | Action/result |
 |---|---|---|
@@ -4553,19 +4553,19 @@ selects the concrete Service.
 | `agent_get` | `agent` | Read full identity, personality and job description, with a `file_read`-readable URI. |
 | `team_list` | `agent` | Discover teams, including empty teams, with search, pagination and human/agent counts; grants no rights. |
 | `team_members` | `agent` | Read active team members by name and human/agent kind, without private account details. |
-| `task_run` | `task` | From Chat, create, amend or replace work without `agent_id`, with scope and revision checks. During execution, pass `agent_id` to delegate to an authorized colleague and receive the child Task URI. |
-| `task_get` | `task` | Read compact operational state, revision, progress, milestones, next action, waits and available result. |
-| `task_update` | `task` | Record current Task milestones with owner, phase and revision checks; preserve checkpoints and justify changes to completed milestones. |
-| `task_cancel` | `task` | Cancel unfinished work in a conversation. During execution, stop another active root and its unfinished descendants. Preserve terminal results. |
-| `task_list` | `task` | List recent conversation-scoped Tasks. |
-| `task_pause` | `task` | Pause Task and unfinished descendants. |
-| `task_resume` | `task` | Resume a user pause or retry eligible failed or blocked work based on the durable Task state. |
+| `work_run` | `work` | From Chat, create, amend or replace work without `agent_id`, with scope and revision checks. During execution, pass `agent_id` to delegate to an authorized colleague and receive the child work item URI. |
+| `work_get` | `work` | Read compact operational state, revision, progress, milestones, next action, waits and available result. |
+| `work_update` | `work` | Record current work item milestones with owner, phase and revision checks; preserve checkpoints and justify changes to completed milestones. |
+| `work_cancel` | `work` | Cancel unfinished work in a conversation. During execution, stop another active root and its unfinished descendants. Preserve terminal results. |
+| `work_list` | `work` | List recent conversation-scoped work items. |
+| `work_pause` | `work` | Pause Work and unfinished descendants. |
+| `work_resume` | `work` | Resume a user pause or retry eligible failed or blocked work based on the durable Work state. |
 | `chat_choice_resolve` | `chat` | Resolve a pending interaction from an unambiguous human reply. |
 | `process_start_conversation` | `process` | Start an assigned Process linked to the conversation without awaiting completion. |
 | `process_prepare` | `process` | Prepare verified inputs for an assigned Process in a participant-scoped durable dossier, collecting missing information without starting activities. |
-| `document_show` | `document` | Request opening of a readable document in the current internal text room after rights/freshness checks; no sharing or Task invocation. |
+| `document_show` | `document` | Request opening of a readable document in the current internal text room after rights/freshness checks; no sharing or Work invocation. |
 | `chat_screenshot` | `chat` | Request a screenshot from the desktop that sent the text turn and receive a private file URI after confirmation. |
-| `chat_round_get` | `chat` | Full administrative round dossier: messages, attempts, created/amended Tasks, Processes, result and calls. |
+| `chat_round_get` | `chat` | Full administrative round dossier: messages, attempts, created/amended work items, Processes, result and calls. |
 
 ### Conversation: code and human activities
 
@@ -4606,7 +4606,7 @@ These 34 functions require Agent, current function permissions and the manager's
 | `agent_harness_status` | `agent` | Read the target harness's current state. |
 | `agent_harness_action` | `agent` | Execute a lifecycle action offered by the harness. |
 | `agent_harness_logs` | `agent` | Read bounded, redacted logs. |
-| `agent_harness_blockers` | `agent` | List Tasks blocking a harness operation. |
+| `agent_harness_blockers` | `agent` | List work items blocking a harness operation. |
 | `agent_title_list` | `agent` | List titles with pagination. |
 | `agent_title_create` | `agent` | Create a title with global rights. |
 | `agent_title_update` | `agent` | Update a title with global rights. |
@@ -4665,7 +4665,7 @@ These 22 functions require Services. Built-in definitions and human delegations 
 | `goal_complete` | `goal` | Finish the objective and stop future cycles. |
 | `goal_run_now` | `goal` | Request an immediate cycle under activation/availability conditions. |
 | `goal_ask_referrer` | `goal` | Ask a correlated human question, await reply and apply reminders/pause. |
-| `goal_retrospective_evidence` | `goal` | During a self-learning cycle, sample the agent's own terminal Tasks and read redacted observations and evidence references. |
+| `goal_retrospective_evidence` | `goal` | During a self-learning cycle, sample the agent's own terminal work items and read redacted observations and evidence references. |
 | `goal_retrospective_learn` | `goal` | Apply an evidence-backed improvement to a personal skill during a self-learning cycle. |
 | `goal_retrospective_record` | `goal` | Save HTML tracking for the active retrospective at the expected revision. |
 | `goal_delete` | `goal` | Logically delete when no unfinished cycle prevents it. |
@@ -4789,7 +4789,7 @@ application–Dataset consent is managed in the human UI, not exposed through MC
 | `image_read` | `multimedia` | Analyse URI and persist active-attachment Memory description or private agent/URI memory; storage failure prevents success. |
 | `image_from_pdf` | `multimedia` | Render a physical PDF page as PNG in an authorized destination, preserving the original, without inference or OCR. |
 | `audio_transcribe` | `multimedia` | Transcribe audio/video or fetch YouTube subtitles, retain verbatim and synthesise long content. |
-| `audio_read` | `multimedia` | Analyse sounds/music/audible events against a question. |
+| `audio_listen` | `multimedia` | Analyse sounds/music/audible events against a question. |
 | `video_read` | `multimedia` | Analyse video with supplied/embedded subtitles or transcription, retaining provenance and coverage. |
 | `sound_generate` | `multimedia` | Start sound-effect generation. |
 | `music_generate` | `multimedia` | Start music generation. |
@@ -4851,12 +4851,12 @@ application–Dataset consent is managed in the human UI, not exposed through MC
 | `process_restore` | `process` | Restore a save as a new current version with revision checks. |
 | `process_archive` | `process` | Archive/reactivate a definition without deleting runs. |
 | `process_share` | `process` | As owner, grant/remove an agent's read/edit access. |
-| `process_activity_complete` | `process` | Submit validated current Process activity output and optional message from its Task only. |
+| `process_activity_complete` | `process` | Submit validated current Process activity output and optional message from its work item only. |
 | `process_activity_question` | `process` | Ask a correlated question of the human launcher and suspend the current activity until reply. |
 | `file_read` | `file_sharing` | Read the frozen graph, data and recent events of a run. |
 | `process_run_children` | `process` | Page authorised immediate children without a business-depth ceiling. |
-| `process_run_occurrence` | `process` | Inspect an exact occurrence's prompts, inputs/outputs, attempts, Tasks and children. |
-| `process_run_metrics` | `process` | Read direct/inclusive costs/tokens, per-Task accounting and partial coverage. |
+| `process_run_occurrence` | `process` | Inspect an exact occurrence's prompts, inputs/outputs, attempts, work items and children. |
+| `process_run_metrics` | `process` | Read direct/inclusive costs/tokens, per-Work accounting and partial coverage. |
 | `process_run_control` | `process` | Persist pause, resume, step or breakpoints with idempotent command key and revision. |
 | `process_run_cancel` | `process` | Request cancellation and confirm admitted activities actually terminate. |
 | `process_run_retry` | `process` | Explicitly relaunch a terminal run with original input/latest definition and a required idempotency key. |
@@ -4960,14 +4960,14 @@ These functions additionally require Admin inspection permissions.
 | `lab_dataset_generate` | `lab` | Generate draft synthetic datasets through a durable operation. |
 | `lab_expected_generate` | `lab` | Asynchronously propose a case reference without automatically validating it. |
 | `lab_run_analyze` | `lab` | Analyse terminal benchmarks in a separately billed operation. |
-| `lab_task_analyze` | `lab` | Diagnose a registered Task's evidence asynchronously; Admin required. |
+| `lab_work_analyze` | `lab` | Diagnose a registered Work's evidence asynchronously; Admin required. |
 | `lab_operation_get` | `lab` | Inspect operation state and full result through character pages. |
 | `lab_operation_cancel` | `lab` | Cancel pending/request running stop without presuming provider interruption. |
-| `lab_task_candidates` | `lab` | Search/paginate Tasks available for diagnosis; Admin required. |
-| `lab_task_list` | `lab` | List registered Tasks; Admin required. |
-| `lab_task_add` | `lab` | Register without executing, returning canonical URI; Admin required. |
-| `lab_task_remove` | `lab` | Remove Lab reference while preserving canonical Task/diagnoses; Admin required. |
-| `lab_task_diagnoses` | `lab` | List immutable diagnoses; Admin required. |
+| `lab_work_candidates` | `lab` | Search/paginate work items available for diagnosis; Admin required. |
+| `lab_work_list` | `lab` | List registered work items; Admin required. |
+| `lab_work_add` | `lab` | Register without executing, returning canonical URI; Admin required. |
+| `lab_work_remove` | `lab` | Remove Lab reference while preserving canonical Work/diagnoses; Admin required. |
+| `lab_work_diagnoses` | `lab` | List immutable diagnoses; Admin required. |
 
 ### Lab: attributed reviews and large content
 
@@ -5034,7 +5034,7 @@ All **80 declared modules** map to one or more sections; runtime activation/conf
 | `app.dataset` | [Compatibility relay to `app.document.data`: legacy JSON URIs and API](#documents) |
 | `app.contact` | [Contacts and cross-channel identities](#messageries) |
 | `app.dream` | [Extraction, reuse of acquired evidence, classification and maintenance](#dream) |
-| `app.task` | [Durable work, milestones, scope, coordinated replacement, scheduler, attempts, controls and budgets](#taches) |
+| `app.work` | [Durable work, milestones, scope, coordinated replacement, scheduler, attempts, controls and budgets](#taches) |
 | `app.goal` | [Objectives, cycles, referrers and follow-up](#objectifs) |
 | `app.dashboard` | [Monthly indicators/workload](#supervision) |
 | `app.lab` | [Contextual synthetic cases, text/Decision benchmarks, judgements, human/agent reviews and MCP](#lab) |
@@ -5110,12 +5110,12 @@ rather than independent applications.
 | `app/connection` | Connection setup and Mails |
 | `app/skill` | Library, categories, permissions, files and learned procedures |
 | `app/llm` | Providers, resources/filters, subscription quotas, text/Decision profiles, external-client configuration, preferences and calls |
-| `app/task` | Activity, Tasks, details, trees, commands and budgets |
+| `app/work` | Activity, work items, details, trees, commands and budgets |
 | `app/conversation` | Round history, shared execution details and delivery resolution |
 | `app/share` | Common sharing and owner/recipient selectors |
 | `app/file_share` | Agent file explorer, URIs, previews, downloads, renaming, deletion and indexing |
 | `app/dataset` | JSON components and legacy links redirected to the common Documents library |
-| `app/chat` | Chat/rooms, message editor, previews, adaptive document workspace, linked Tasks/documents/Processes |
+| `app/chat` | Chat/rooms, message editor, previews, adaptive document workspace, linked work items/documents/Processes |
 | `app/voice` | Call history/voice-turn detail |
 | `app/dream` | Tracking, history and immediate Memory-node actions; indexing administered in Preferences → Files |
 | `app/topic` | Topic list/detail/reorganisation |
@@ -5123,7 +5123,7 @@ rather than independent applications.
 | `app/document` | Library and editors for Text, Data and Mind Map, current summaries, authoring with conversation, apps, rights, personal folders, thumbnails and sharing |
 | `app/plugin` | Plugin administration, bundle import, activation and removal |
 | `app/memory` | Private memories, list/search, temporal simulation, graph with folded branches, files, locations and contacts |
-| `app/lab` | Task diagnosis, contextual synthetic datasets, mechanism evaluation, consistency and attributed reviews |
+| `app/lab` | Work diagnosis, contextual synthetic datasets, mechanism evaluation, consistency and attributed reviews |
 | `app/incident` | Incidents, families and review |
 | `app/process` | Definitions, execution, diagnostics/administration |
 | `app/console` | Terminal/executor management |

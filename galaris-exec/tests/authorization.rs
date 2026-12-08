@@ -369,7 +369,7 @@ fn signed_console_dispatch_recovers_receipts_and_never_replays_an_uncertain_oper
     let run = "11111111-1111-4111-8111-111111111111";
     let input = serde_json::to_vec(&json!({
         "command": "printf x >> effect; printf result; exit 7",
-        "cwd": fixture.checkout, "task": null,
+        "cwd": fixture.checkout, "work": null,
     }))
     .unwrap();
     std::thread::scope(|scope| {
@@ -394,7 +394,7 @@ fn signed_console_dispatch_recovers_receipts_and_never_replays_an_uncertain_oper
     let uncertain = "22222222-2222-4222-8222-222222222222";
     let input = serde_json::to_vec(&json!({
         "command": "printf x >> uncertain; read -r line",
-        "cwd": fixture.checkout, "task": null,
+        "cwd": fixture.checkout, "work": null,
     }))
     .unwrap();
     console_receipt(&fixture, "start", uncertain, &input);

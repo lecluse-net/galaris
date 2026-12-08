@@ -55,7 +55,7 @@ async def seed_resources(domain):
                     owner_agent_id=owner.id,
                     title=f"Synthetic concurrent {index}",
                     content="<p>Synthetic preserved content</p>",
-                    task_id=None,
+                    work_id=None,
                 )
             else:
                 record = ProcessDefinition(
@@ -345,7 +345,7 @@ async def test_concurrent_replacements_have_one_winner_and_stale_writes_cannot_r
         await blocker.execute(
             select(model.id).where(model.id == identity).with_for_update()
         )
-        tasks = [asyncio.create_task(contender(index)) for index in range(2)]
+        work_items = [asyncio.create_task(contender(index)) for index in range(2)]
         try:
             await asyncio.wait_for(
                 asyncio.gather(*(event.wait() for event in ready)), 10
@@ -353,12 +353,12 @@ async def test_concurrent_replacements_have_one_winner_and_stale_writes_cannot_r
             start.set()
             await wait_for_locks(blocker, pids)
             await blocker.commit()
-            outcomes = await asyncio.wait_for(asyncio.gather(*tasks), 15)
+            outcomes = await asyncio.wait_for(asyncio.gather(*work_items), 15)
         finally:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            for work in work_items:
+                if not work.done():
+                    work.cancel()
+            await asyncio.gather(*work_items, return_exceptions=True)
     assert outcomes.count("conflict") == 1
     winner = next(value for value in outcomes if value != "conflict")
     async with get_db_session() as db:

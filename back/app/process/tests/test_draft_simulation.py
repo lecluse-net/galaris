@@ -58,7 +58,7 @@ async def test_comparison_explains_the_first_different_branch():
 async def test_simulation_replays_an_interrupting_deadline_and_a_denied_service_without_effects():
     from .test_bpmn_timer_boundary import boundary_workflow
 
-    graph = boundary_workflow(task=True)
+    graph = boundary_workflow(work=True)
     graph.nodes[1] = Node(id="activity", kind="human_task", config={"prompt": "Synthetic approval"})
     ordinary = await compare_draft(1, graph, None, "synthetic", {}, {"activity": {}}, "start")
     assert [step["node"] for step in ordinary["draft"]["steps"]] == ["start", "activity", "complete"]

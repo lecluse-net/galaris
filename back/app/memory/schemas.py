@@ -225,7 +225,7 @@ class MemoryRevisionPublic(BaseModel):
     media_type: str = "text/markdown"
     content_profile_version: int | None = None
     revision: int
-    task_id: UUID | None
+    work_id: UUID | None
     content_hash: str
     title: str
     keywords: list[str]
@@ -248,7 +248,7 @@ class MemorySearchRequest(BaseModel):
     node_kinds: list[MemoryNodeKind] = Field(default_factory=_empty_node_kinds)
     sort_by: MemorySortField | None = None
     sort_desc: bool = True
-    task_id: UUID | None = None
+    work_id: UUID | None = None
     memory_role: MemoryRoleFilter | None = None
     topic_item_id: UUID | None = None
     contact_item_id: UUID | None = None
@@ -340,7 +340,7 @@ class MemoryRecallRequest(BaseModel):
     semantic_query: str | None = Field(default=None, max_length=4_000)
     limit: int | None = Field(default=None, ge=1, le=500)
     node_kinds: list[MemoryNodeKind] = Field(default_factory=_empty_node_kinds)
-    task_id: UUID | None = None
+    work_id: UUID | None = None
     memory_role: MemoryRoleFilter | None = None
     topic_item_id: UUID | None = None
     contact_item_id: UUID | None = None

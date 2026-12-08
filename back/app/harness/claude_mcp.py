@@ -25,7 +25,7 @@ from .claude_checkpoint import ClaudeEffectJournal, EffectStatus
 from .claude_skills import SKILL_TOOLS, ClaudeSkills
 from .claude_tool_discovery import CALL_TOOL, DISCOVERY_TOOLS, SEARCH_TOOLS, ClaudeToolDiscovery
 from .mcp_toolset import ExecutionEvidenceClient
-from .task_tool_scope import CONSOLE_RECOVERY_TOOLS, console_replay_key
+from .work_tool_scope import CONSOLE_RECOVERY_TOOLS, console_replay_key
 from .tool_results import compact_tool_return, native_document_creation_path, reported_tool_failure
 
 
@@ -138,7 +138,7 @@ class ClaudeMcp:
                 call_id == tool_use_id and 0 < len(call_id) <= 500 and self._has_proposal_slot(call_id)):
                 boundary = self._turn_boundary
                 if name == CALL_TOOL and (discovery is None or discovery.revealed_call(event["tool_input"]) is None):
-                    reason = "Use an exact tool name from a search result in this task attempt and pass its arguments."
+                    reason = "Use an exact tool name from a search result in this work item attempt and pass its arguments."
                 elif boundary is not None and not await boundary.permits(call_id):
                     reason = "Use tools only for the current authenticated message. Answer without the invented turn."
                 elif self._has_proposal_slot(call_id):
@@ -280,9 +280,10 @@ class ClaudeMcp:
                 hint = " Use file_info on the exact file_create path without a checksum to inspect it." if target else ""
                 return _tool_error("Earlier effects or authorization must be reconciled before another tool can run." + hint)
             execution.reconciliation_read = True
-        if not execution.reconciliation_read and await self._recorded_before(execution.tool_name, arguments):
-            return _tool_error("This effective tool call is already recorded in an earlier Galaris attempt.")
         effect = policy != "read"
+        # A completed legacy read is not a write receipt. Read again using current permissions.
+        if effect and await self._recorded_before(execution.tool_name, arguments):
+            return _tool_error("This effective tool call is already recorded in an earlier Galaris attempt.")
         if effect and journal is None:
             return _tool_error("This tool requires a durable Galaris effect journal.")
         if self._reserve_tool is not None:

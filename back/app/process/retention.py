@@ -22,20 +22,20 @@ def register_retention_guard(key: str, guard: RetentionGuard) -> None:
 
 def released_trace_ids() -> Select[tuple[UUID]]:
     """Positive proof that accounting can outlive verbose provider traces."""
-    from app.task import protected_task_ids
+    from app.work import protected_work_ids
 
     return select(ProcessRun.id).where(
         true() if _guards else false(),
         ProcessRun.status.in_(("success", "error", "cancelled")),
         ProcessRun.finished_at.is_not(None),
-        or_(ProcessRun.await_task_id.is_(None), ProcessRun.await_resolved_at.is_not(None)),
-        or_(ProcessRun.task_id.is_(None), ProcessRun.task_id.not_in(protected_task_ids())),
+        or_(ProcessRun.await_work_id.is_(None), ProcessRun.await_resolved_at.is_not(None)),
+        or_(ProcessRun.work_id.is_(None), ProcessRun.work_id.not_in(protected_work_ids())),
         *(ProcessRun.id.not_in(guard()) for guard in _guards.values()),
     )
 
 
 async def purge_retention(*, preview: bool = False, batch_size: int = 100) -> dict[str, int]:
-    from app.task import protected_task_ids
+    from app.work import protected_work_ids
 
     counts = {"raw_snapshot": 0, "events": 0, "output": 0, "runs": 0}
     # Maintenance outside the composed application must not infer that absent
@@ -53,7 +53,7 @@ async def purge_retention(*, preview: bool = False, batch_size: int = 100) -> di
         return counts
     now = datetime.now(timezone.utc)
     db = get_db()
-    active_tasks = protected_task_ids()
+    active_work_items = protected_work_ids()
     eligible: list[ColumnElement[bool]] = []
     for field in ("raw_snapshot", "output"):
         if policies[field]:
@@ -84,8 +84,8 @@ async def purge_retention(*, preview: bool = False, batch_size: int = 100) -> di
             ProcessRun.parent_run_id.is_(None),
             ProcessRun.status.in_(("success", "error", "cancelled")),
             ProcessRun.finished_at < now - timedelta(days=min(active_policies)),
-            or_(ProcessRun.await_task_id.is_(None), ProcessRun.await_resolved_at.is_not(None)),
-            or_(ProcessRun.task_id.is_(None), ProcessRun.task_id.not_in(active_tasks)),
+            or_(ProcessRun.await_work_id.is_(None), ProcessRun.await_resolved_at.is_not(None)),
+            or_(ProcessRun.work_id.is_(None), ProcessRun.work_id.not_in(active_work_items)),
             or_(*eligible),
             *(ProcessRun.id.not_in(guard()) for guard in _guards.values()),
         )

@@ -88,7 +88,7 @@ never run pytest in the development backend.
 | Need | Command | Evidence |
 |---|---|---|
 | Targeted backend | `make tests ARGS='app/messenger/tests/test_interactions.py'` | Selected contracts and persistence |
-| Provider compatibility and admission | `make tests-providers` | SDK → proxy → simulated HTTP composition, output validation and Task persistence; required by CI and `make validate` |
+| Provider compatibility and admission | `make tests-providers` | SDK → proxy → simulated HTTP composition, output validation and Work persistence; required by CI and `make validate` |
 | Full backend with critical coverage | `make tests-coverage` | One full execution with configured line and branch coverage |
 | Types, frontend units and translations | `make typecheck` | Pyright, vue-tsc, fast Node tests and catalog consistency |
 | Real Vue components in Chromium | `make tests-front-components` | DOM, events, computed styles and explicitly intercepted HTTP requests |
@@ -143,7 +143,7 @@ real account can connect to today's remote service or that a remote user receive
 Such qualification requires dedicated accounts and delivery evidence. `make qualify-matrix`
 provides a first live workflow: two distinct accounts, an authorized room, synthetic text and
 a file whose bytes the second account verifies. It does not qualify other bridges or inbound
-Task admission. General CI does not configure real accounts.
+Work admission. General CI does not configure real accounts.
 
 Deterministic agent and memory evaluations protect wiring, rules, isolation and output formats.
 Controlled responses do not measure a real model's general judgment. Real Lab evaluations
@@ -170,10 +170,10 @@ process. `project/regressions.json` links cases with permanent mutations to thei
 test. `make regression-check` verifies their JUnit and mutation results. Purely external
 incidents do not require artificial tests or fabricated fix references.
 
-Task and Process callback sequences use multiple fixed seeds and report their seed and
+Work and Process callback sequences use multiple fixed seeds and report their seed and
 history on failure. `test_crash_recovery.py` kills a Python process after a callback commit
 or a simulated provider effect, then starts a fresh process against the same ephemeral
-DB. It checks results, waiting tasks, journal entries and idempotency keys. The simulated
+DB. It checks results, waiting work items, journal entries and idempotency keys. The simulated
 provider has a durable ledger; this does not establish idempotency support in real providers.
 
 Backend/browser JUnit, Playwright JSON, mutations and domain coverage remain CI artifacts.

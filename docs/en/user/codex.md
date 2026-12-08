@@ -103,6 +103,6 @@ not conversation models for Codex; their routes are documented in the
 | Responses, tools, or compaction failure | Assigned provider compatibility; keep `wire_api = "responses"` and choose a compatible assignment |
 
 This connection supplies models to your local Codex. It does not create a
-Galaris Task or Agent, or configure an MCP server. The `/api/llm/openai` base
+Galaris Work or Agent, or configure an MCP server. The `/api/llm/openai` base
 remains available for calling a concrete model by its LLM code. For Claude Code,
 see the [Claude Code guide](claude-code.md).

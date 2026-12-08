@@ -33,7 +33,7 @@ SPEC = AgentDriverSpec(
 def _request() -> AgentRunRequest:
     return AgentRunRequest(
         run_id=uuid4(),
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent=AgentSnapshot(
             id=4,
             code="alice",
@@ -108,7 +108,7 @@ def test_portable_envelope_projects_known_sender_and_room_context() -> None:
         messenger_connection_id=19,
         message_platform="internal",
         message_group_id="chat:direct:1:1",
-        task_data={
+        work_data={
             "language": "fr",
             "room_label": "Aster Test",
             "sender.user_id": "user:1",

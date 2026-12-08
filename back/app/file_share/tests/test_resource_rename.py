@@ -15,6 +15,7 @@ from app.file_share import (ResourceContext, resource_create, resource_info, res
     resource_rename, resource_search, resource_write)
 from app.file_share import mcp as file_mcp, resource_service
 from app.memory.tests.conftest import agents as agents, memory_storage as memory_storage
+from app.services.contracts import ToolArgumentsRejectedError
 from app.services.mcp_loader import McpToolContext, load_mcp_tools
 from .local_file_transport import TemporaryFileTransport
 
@@ -87,7 +88,7 @@ async def test_invalid_native_rename_has_no_effect(db, agents, memory_storage, s
     ctx = ResourceContext(agent_id=agents[0].id, runtime="internal")
     created = await resource_create(ctx, f"{scheme}://", b"<p>Kept.</p>" if scheme == "document" else b"{}", name="Synthetic original")
     before = await resource_info(ctx, created.uri)
-    with pytest.raises(ValueError):
+    with pytest.raises(ToolArgumentsRejectedError):
         await resource_rename(ctx, created.uri, name, expected_lock_version=version)
     after = await resource_info(ctx, created.uri)
     assert (after.name, after.revision, after.lock_version) == (before.name, before.revision, before.lock_version)

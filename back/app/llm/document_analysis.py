@@ -33,17 +33,17 @@ def _encode_image(path: Path) -> str:
 @asynccontextmanager
 async def _prepared_for_run(run_id: UUID, ctx: ResourceContext, uri: str,
                             *, revision: int | None = None) -> AsyncGenerator[tuple[PreparedDocument, Path]]:
-    task = asyncio.current_task()
-    if task is not None:
-        _conversions.setdefault(run_id, set()).add(task)
+    work = asyncio.current_task()
+    if work is not None:
+        _conversions.setdefault(run_id, set()).add(work)
     try:
         async with prepared_resource(ctx, uri, revision=revision) as prepared:
-            if task is not None:
-                _conversions.get(run_id, set()).discard(task)
+            if work is not None:
+                _conversions.get(run_id, set()).discard(work)
             yield prepared
     finally:
-        if task is not None:
-            _conversions.get(run_id, set()).discard(task)
+        if work is not None:
+            _conversions.get(run_id, set()).discard(work)
         if not _conversions.get(run_id):
             _conversions.pop(run_id, None)
 
@@ -168,7 +168,7 @@ async def advance_step(analysis_id: UUID) -> DocumentAnalysisSnapshot:
         return DocumentAnalysisSnapshot(status=data["status"], output=data["output"], error=data["error"])
     if metadata.get("cancelled"):
         return await _cancelled_snapshot(analysis_id, metadata, completed)
-    ctx = ResourceContext(agent_id=int(data["agent_id"]), runtime=admission.runtime, task_id=data.get("task_id"))
+    ctx = ResourceContext(agent_id=int(data["agent_id"]), runtime=admission.runtime, work_id=data.get("work_id"))
     phase = "source_access"
     try:
         # Access is revalidated even while an inference is pending.
@@ -251,7 +251,7 @@ async def advance_step(analysis_id: UUID) -> DocumentAnalysisSnapshot:
                     if len(content) > 500000:
                         raise ValueError("Consolidation exceeds the admitted evidence budget")
                 selected = reader if completed < len(plan) else llm
-                request = ProtocolInferenceRequest(llm_id=selected.id, agent_id=ctx.agent_id, task_id=ctx.task_id,
+                request = ProtocolInferenceRequest(llm_id=selected.id, agent_id=ctx.agent_id, work_id=ctx.work_id,
                     purpose="document.analysis", prompt=admission.question, protocol="chat",
                     # Use the shared published output capacity: reasoning and evidence
                     # share the provider's token budget, including during consolidation.
@@ -303,9 +303,9 @@ async def cancel_step(analysis_id: UUID) -> DocumentAnalysisSnapshot:
     data = await document_checkpoint(analysis_id, {"cancelled": True})
     if data["terminal"]:
         return DocumentAnalysisSnapshot(status=data["status"], output=data["output"], error=data["error"])
-    for task in tuple(_conversions.get(analysis_id, ())):
-        if task is not asyncio.current_task():
-            task.cancel()
+    for work in tuple(_conversions.get(analysis_id, ())):
+        if work is not asyncio.current_task():
+            work.cancel()
     pending = data["metadata"].get("pending_inference")
     if pending:
         from uuid import UUID

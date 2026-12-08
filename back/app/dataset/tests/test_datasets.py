@@ -64,7 +64,7 @@ async def test_obsolete_process_markers_do_not_override_dataset_deletion_rights(
     legacy = surface != "native"
     if legacy:
         source = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic former run data",
-            content=content, task_id=None, document_format="dataset", metadata=markers, workflow_metadata=True)
+            content=content, work_id=None, document_format="dataset", metadata=markers, workflow_metadata=True)
         uri = f"document://{source.id}"
         await resource_info(ResourceContext(agent_id=owner.id, runtime="internal"), uri)
         dataset = await service.record(source.id, owner.id)
@@ -179,8 +179,8 @@ async def test_dataset_uri_lifecycle_preserves_exact_json_revisions_and_denies_o
 async def test_explicit_legacy_alias_preserves_identity_content_and_uses_one_authority(db, agents, memory_storage):
     owner, _ = agents
     legacy = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic legacy Dataset",
-        content='{"kept":false}', task_id=None, document_format="dataset")
-    ordinary = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic prose", content="<p>Prose</p>", task_id=None)
+        content='{"kept":false}', work_id=None, document_format="dataset")
+    ordinary = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic prose", content="<p>Prose</p>", work_id=None)
     ctx = ResourceContext(agent_id=owner.id, runtime="internal")
     info = await resource_info(ctx, f"document://{legacy.id}")
     assert info.uri == f"data://{legacy.id}"
@@ -216,7 +216,7 @@ async def test_legacy_public_sharing_and_revocation_apply_to_the_canonical_uri(d
     from app.document.schemas import DocumentGlobalAccessUpdate
     owner, other = agents
     legacy = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic public data",
-        content='{"synthetic":true}', task_id=None, document_format="dataset")
+        content='{"synthetic":true}', work_id=None, document_format="dataset")
     await memory.set_document_global_access(legacy.id, DocumentGlobalAccessUpdate(expected_revision=1, global_access=1), actor_agent_id=owner.id)
     assert (await service.record(legacy.id, other.id)).global_access == 1
     await memory.set_document_global_access(legacy.id, DocumentGlobalAccessUpdate(expected_revision=1, global_access=0), actor_agent_id=owner.id)
@@ -256,7 +256,7 @@ async def test_cancelled_dataset_deletion_preserves_document_and_canonical_histo
 
     owner, _other = agents
     legacy = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic rollback data",
-        content='{"synthetic":"preserved"}', task_id=None, document_format="dataset")
+        content='{"synthetic":"preserved"}', work_id=None, document_format="dataset")
     dataset = await service.record(legacy.id, owner.id)
     identity, version = dataset.id, dataset.lock_version
     await db.commit()

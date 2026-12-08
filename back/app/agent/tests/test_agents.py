@@ -51,7 +51,7 @@ async def test_http_creation_selects_an_embedded_harness(client, driver_input, e
     assert created.status_code == 201, created.text
     body = created.json()
     assert body["agent_driver"] == expected_driver
-    assert body["task_harness_id"] is None
+    assert body["work_harness_id"] is None
     selection = await client.get(f"/api/harnesses/agents/{body['id']}", headers=headers)
     assert selection.status_code == 200, selection.text
     assert selection.json()["driver_code"] == expected_driver

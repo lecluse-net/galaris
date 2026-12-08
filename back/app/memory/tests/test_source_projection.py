@@ -30,7 +30,7 @@ from app.memory.source_projection import (
     sync_agent_source,
     sync_goal_source,
 )
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from app.agent.contracts import ExecutionResult
 from core.util import normalize_html, visible_text
 
@@ -51,15 +51,15 @@ async def _goal_with_cycle(
     )
     db.add(goal)
     await db.flush()
-    task = Task(
+    work = Work(
         label="Analyser les incidents",
         objective="Identifier les erreurs récurrentes.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         ai=True,
         agent_id=owner.id,
         goal_id=goal.id,
     )
-    task.set_execution_result(
+    work.set_execution_result(
         ExecutionResult(
             prompt="analyse",
             result="Trois erreurs récurrentes ont été identifiées.",
@@ -67,12 +67,12 @@ async def _goal_with_cycle(
             success=True,
         )
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
     cycle = GoalCycle(
         goal_id=goal.id,
         sequence=1,
-        task_id=task.id,
+        work_id=work.id,
         status=GoalCycleStatus.DECIDED,
         verdict=GoalVerdict.CONTINUE,
         reason="Les correctifs restent à appliquer.",
@@ -80,7 +80,7 @@ async def _goal_with_cycle(
         progress_summary="Les causes principales sont maintenant connues.",
         evidence=["Trois signatures d’erreur regroupées"],
         continuation_context="Appliquer les correctifs au prochain cycle.",
-        task_cost=0.12,
+        work_cost=0.12,
         judge_cost=0.03,
     )
     db.add(cycle)
@@ -235,13 +235,13 @@ async def test_source_projection_links_rebuilds_updates_and_deletes_with_source(
     assert cycle.memory_item_id == old_cycle_memory_id
 
     previous_revision = cycle_item.revision
-    retained_task = await db.scalar(
-        select(Task)
-        .where(Task.id == cycle.task_id)
+    retained_work = await db.scalar(
+        select(Work)
+        .where(Work.id == cycle.work_id)
         .execution_options(include_historized=True)
     )
-    assert retained_task is not None
-    retained_task.soft_delete()
+    assert retained_work is not None
+    retained_work.soft_delete()
     cycle.progress_summary = "Les correctifs prioritaires sont appliqués."
     await db.commit()
     await sync_goal_source(goal.id)
@@ -294,7 +294,7 @@ async def test_reconciliation_preserves_cycle_reports_with_canonical_resource_li
         "[Documentation](https://example.com/audit)."
     )
     cycle.progress_summary = report
-    cycle.evidence = ["[Ancienne tâche](galaris://task/not-a-uuid)"]
+    cycle.evidence = ["[Ancienne travail](galaris://work/not-a-uuid)"]
     await db.commit()
 
     await _reconcile_source_projections(db)
@@ -308,11 +308,11 @@ async def test_reconciliation_preserves_cycle_reports_with_canonical_resource_li
     assert media_type == "text/html"
     assert normalize_html(html) == html
     assert "Audit terminé : script d’audit" in visible_text(html)
-    assert "Ancienne tâche" in visible_text(html)
+    assert "Ancienne travail" in visible_text(html)
     assert '<strong>script d’audit</strong>' in html
     # Stored references are checked syntactically; resolving a resource still enforces access.
     assert 'href="console://work/memory-cycle34/audit_censoring.py"' in html
-    assert 'href="galaris://task/not-a-uuid"' in html
+    assert 'href="galaris://work/not-a-uuid"' in html
     assert 'href="https://example.com/audit"' in html
     assert cycle.progress_summary == report
     previous_revision = item.revision

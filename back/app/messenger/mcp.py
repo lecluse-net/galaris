@@ -30,13 +30,13 @@ from .models import Capability, File, Message
 from .resource_reference import attachment_resource_uri
 
 
-class PeerTaskRequired(RecoverableToolError, ToolCallRejectedError):
-    """An internal peer request was rejected before creating a Task or sending."""
+class PeerWorkRequired(RecoverableToolError, ToolCallRejectedError):
+    """An internal peer request was rejected before creating a work item or sending."""
 
 
 @dataclass
 class MessagingContext:
-    """Messaging context set by the executor for the current task."""
+    """Messaging context set by the executor for the current work item."""
 
     messenger: Optional[MessengerFacade] = None
     room_id: Optional[str] = None
@@ -44,11 +44,11 @@ class MessagingContext:
     message_id: Optional[str] = None  # Triggering message used by reactions.
     attachments: List[File] = field(default_factory=lambda: [])
     agent_id: Optional[int] = None  # Current agent for non-messaging tools.
-    language: str = ""  # Durable language of the current task.
+    language: str = ""  # Durable language of the current work item.
 
 
-def _task_language(task: Any | None) -> str:
-    raw_data = getattr(task, "data", None) if task is not None else None
+def _work_language(work: Any | None) -> str:
+    raw_data = getattr(work, "data", None) if work is not None else None
     data = cast(dict[str, Any], raw_data) if isinstance(raw_data, dict) else {}
     raw = str(data.get("language") or "").strip().lower()
     return raw if is_supported(raw) else default_language()
@@ -76,7 +76,7 @@ def reset_context(token: "contextvars.Token[Optional[MessagingContext]]") -> Non
 
 
 def current_context() -> Optional[MessagingContext]:
-    """Return the current task messaging context, or ``None`` outside a conversation.
+    """Return the current work item messaging context, or ``None`` outside a conversation.
 
     Other modules use this public accessor without depending on the ContextVar implementation.
     """
@@ -86,14 +86,14 @@ def current_context() -> Optional[MessagingContext]:
 async def _resolve_agent_messenger(
     agent_id: int,
     language: str,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     *,
     user: str = "",
 ) -> MessengerFacade:
     from .service import messenger_for_agent, messenger_for_agent_connection
 
-    if task_id is not None:
-        data = await _task_data(task_id)
+    if work_id is not None:
+        data = await _work_data(work_id)
         raw_connection_id = data.get("messenger_connection_id")
         if raw_connection_id is None:
             raw_connection_id = data.get("connection_id")
@@ -124,7 +124,7 @@ async def _resolve_agent_messenger(
             return messenger
         if expected_kind:
             raise NotSupported(
-                "This Task has a messaging channel but no exact connection; "
+                "This work item has a messaging channel but no exact connection; "
                 "cross-channel fallback is disabled."
             )
 
@@ -137,7 +137,7 @@ async def _resolve_agent_messenger(
                 return await messenger_for_agent_connection(agent_id, route.connection_id)
             except ValueError:
                 # An automatic historical preference is weaker than current availability.
-                # An explicit Task pin above still fails without rerouting.
+                # An explicit Work pin above still fails without rerouting.
                 pass
     messenger = await messenger_for_agent(agent_id)
     if messenger is None:
@@ -145,19 +145,19 @@ async def _resolve_agent_messenger(
     return messenger
 
 
-async def _task_data(task_id: UUID) -> dict[str, Any]:
+async def _work_data(work_id: UUID) -> dict[str, Any]:
     from sqlalchemy import select
 
-    from app.task import Task
+    from app.work import Work
     from core.database import get_db
 
     row = (
         await get_db().execute(
             select(
-                Task.data,
-                Task.messenger_connection_id,
-                Task.message_platform,
-            ).where(Task.id == task_id)
+                Work.data,
+                Work.messenger_connection_id,
+                Work.message_platform,
+            ).where(Work.id == work_id)
         )
     ).one_or_none()
     if row is None:
@@ -179,12 +179,12 @@ async def _recent_agent_attachments(
     agent_id: int,
     room_id: str,
     language: str,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
 ) -> dict[str, File]:
-    if task_id is None:
+    if work_id is None:
         messenger = await _resolve_agent_messenger(agent_id, language)
     else:
-        messenger = await _resolve_agent_messenger(agent_id, language, task_id)
+        messenger = await _resolve_agent_messenger(agent_id, language, work_id)
     seen: dict[str, File] = {}
     for message in await messenger.history(room_id, 30):
         for attachment in message.files:
@@ -219,7 +219,7 @@ def _attachment_history_payload(message: Message, attachment: File) -> dict[str,
 async def _resolve_context_messenger(
     ctx: McpToolContext, language: str
 ) -> MessengerFacade:
-    """Resolve a Task-pinned messenger while preserving context-free tool calls."""
+    """Resolve a Work-pinned messenger while preserving context-free tool calls."""
 
     connection_id = ctx.resource("connection_id")
     turn = ctx.resource("conversation_turn")
@@ -229,9 +229,9 @@ async def _resolve_context_messenger(
         from .service import messenger_for_agent_connection
 
         return await messenger_for_agent_connection(ctx.agent_id, int(connection_id))
-    if ctx.task_id is None:
+    if ctx.work_id is None:
         return await _resolve_agent_messenger(ctx.agent_id, language)
-    return await _resolve_agent_messenger(ctx.agent_id, language, ctx.task_id)
+    return await _resolve_agent_messenger(ctx.agent_id, language, ctx.work_id)
 
 
 async def bind_messenger_tool_context(
@@ -240,7 +240,7 @@ async def bind_messenger_tool_context(
     """Freeze one transport per call for both authorization and actual dispatch.
 
     Never mutate the run's shared resources: concurrent calls may select different channels.
-    Task pins also apply to runtimes whose MCP context only carries the task UUID.
+    Work pins also apply to runtimes whose MCP context only carries the work item UUID.
     """
     from .service import messenger_for_agent_connection, messenger_for_agent_kind
 
@@ -265,7 +265,7 @@ async def bind_messenger_tool_context(
         messenger = await _resolve_context_messenger(ctx, await _context_language(ctx))
     else:
         messenger = await _resolve_agent_messenger(
-            ctx.agent_id, await _context_language(ctx), ctx.task_id,
+            ctx.agent_id, await _context_language(ctx), ctx.work_id,
             user=str(arguments.get("user") or arguments.get("user_id") or ""),
         )
     try:
@@ -292,7 +292,7 @@ async def _deliver_agent_file_with_status(
     resource_ctx = ResourceContext(
         agent_id=ctx.agent_id,
         runtime=ctx.runtime,
-        task_id=ctx.task_id,
+        work_id=ctx.work_id,
         console_resource=ctx.resource("console"),
         language=lang,
     )
@@ -308,7 +308,7 @@ async def _deliver_agent_file_with_status(
         return _message(lang, "missing_file", path=filename), False
     if message:
         await messenger.send_to_room(room_id, message)
-    # Delivery is copy-out. The Task tree may still need this exact provider source for later
+    # Delivery is copy-out. The work item tree may still need this exact provider source for later
     # iterations or a targeted delivery retry. Provider retention is independent from the
     # transport acknowledgement path.
     return {
@@ -340,19 +340,19 @@ async def mcp_room_send_message(ctx: McpToolContext, room_id: str, message: str)
     try:
         messenger = await _resolve_context_messenger(ctx, language)
         connection_id = int(getattr(messenger, "connection_id", 0) or 0) or None
-        # A Task may deliberately make the same explicit call more than once. Its
+        # A work item may deliberately make the same explicit call more than once. Its
         # terminal fallback relies on the structured execution trace, not this
-        # process-local guard. Preserve the historical guard outside Tasks.
-        if ctx.task_id is None and text_already_sent(
+        # process-local guard. Preserve the historical guard outside WorkItems.
+        if ctx.work_id is None and text_already_sent(
             ctx.agent_id,
             room_id,
             message,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             connection_id=connection_id,
         ):
             return _message(language, "duplicate")
         await messenger.send_to_room(room_id, message)
-        if ctx.task_id is None:
+        if ctx.work_id is None:
             note_reply(
                 ctx.agent_id,
                 room_id,
@@ -372,19 +372,19 @@ async def mcp_room_send_message(ctx: McpToolContext, room_id: str, message: str)
     name="messenger_send_message_to_user",
     description=(
         "Send a message to an exact provider user ID or a display name resolved by that provider. "
-        "The current Task's exact messaging connection is used by default. Without a pinned "
+        "The current Work's exact messaging connection is used by default. Without a pinned "
         "connection, use the recipient's latest inbound channel, then internal Chat by default. Set channel "
         "(internal, nextcloud_talk, telegram, matrix, whatsapp, or one_bot) to select another platform; "
         "an unavailable or ambiguous channel never falls back. Use messenger_search_users first "
         "when the recipient ID is unknown. Sending to another AI agent becomes a blocking peer "
-        "request. From a Task on internal Chat, address a colleague as agent:<ID> using the ID from agent_list; "
-        "the message creates a durable peer Task and returns its URI without requiring a human Chat room. "
+        "request. From a work item on internal Chat, address a colleague as agent:<ID> using the ID from agent_list; "
+        "the message creates a durable peer Work and returns its URI without requiring a human Chat room. "
         "Set wait_for_reply=true when the remaining work depends on this reply, such as asking a question "
         "and relaying its answer. This yields after engaged tools finish. Leave it false (the default) "
-        "to continue independent work or contact more colleagues; the Task still awaits peer results before finishing. "
+        "to continue independent work or contact more colleagues; the work item still awaits peer results before finishing. "
         "Human recipients never suspend the run."
-        " Internal colleague requests require a current Task. From a conversation, use "
-        "task_run to amend the relevant ongoing Task or admit new work "
+        " Internal colleague requests require a current work item. From a conversation, use "
+        "work_run to amend the relevant ongoing Work or admit new work "
         "under the conversation policy, preserving the recipient and requested contribution."
     ),
 )
@@ -402,7 +402,7 @@ async def mcp_send_message_to_user(
     ``user`` may be an exact ID or a display name resolved to its closest match.
     """
     from core.params import runtime_settings
-    from app.task import collab, task_service
+    from app.work import collab, work_service
 
     language = await _context_language(ctx)
     try:
@@ -416,21 +416,21 @@ async def mcp_send_message_to_user(
         except ValueError as exc:
             raise RuntimeError(str(exc)) from exc
 
-        # A peer AI recipient with a known current task becomes a blocking collaboration
+        # A peer AI recipient with a known current work item becomes a blocking collaboration
         # await. Regular recipients use a simple private message.
         peer_agent_id = await _recipient_agent_id(messenger, user_id)
         is_peer_ai = peer_agent_id is not None and peer_agent_id != ctx.agent_id
         if messenger.kind == "internal" and peer_agent_id is not None:
-            from app.task.facade import request_peer_message
+            from app.work.facade import request_peer_message
 
-            if ctx.task_id is None:
-                raise PeerTaskRequired(_message(language, "peer_task_required"))
+            if ctx.work_id is None:
+                raise PeerWorkRequired(_message(language, "peer_work_required"))
             request_id = await request_peer_message(
                 requester_agent_id=ctx.agent_id,
                 peer_agent_id=peer_agent_id,
                 message=message,
                 language=language,
-                source_task_id=ctx.task_id,
+                source_work_id=ctx.work_id,
                 connection_id=messenger.connection_id,
             )
             if wait_for_reply:
@@ -438,16 +438,16 @@ async def mcp_send_message_to_user(
             return _message(
                 language,
                 "peer_request_waiting",
-                uri=f"galaris://task/{request_id}",
+                uri=f"galaris://work/{request_id}",
             )
-        if is_peer_ai and ctx.task_id is not None:
-            parent = await task_service.get_by_id(ctx.task_id)
+        if is_peer_ai and ctx.work_id is not None:
+            parent = await work_service.get_by_id(ctx.work_id)
             if parent is not None:
-                if task_service.is_held_by_user(parent):
-                    # A human-held task cannot create coordination children.
-                    return _message(_task_language(parent), "paused_peer")
-                if collab.collab_rounds(parent) >= runtime_settings.TASK_ASK_AGENT_MAX_ROUNDS:
-                    return _message(_task_language(parent), "round_limit")
+                if work_service.is_held_by_user(parent):
+                    # A human-held work cannot create coordination children.
+                    return _message(_work_language(parent), "paused_peer")
+                if collab.collab_rounds(parent) >= runtime_settings.WORK_ASK_AGENT_MAX_ROUNDS:
+                    return _message(_work_language(parent), "round_limit")
                 room = await messenger.ensure_direct_room(user_id)
                 # Directory/room synchronization must be visible to the independent
                 # outbound journal transaction before the provider accepts a message.
@@ -467,7 +467,7 @@ async def mcp_send_message_to_user(
                 )
                 if wait_for_reply:
                     collab.request_runtime_wait()
-                return _message(_task_language(parent), "peer_waiting")
+                return _message(_work_language(parent), "peer_waiting")
 
         # Recipient search refreshes messenger_users in this tool's transaction.
         # The outbound journal uses another transaction and resolves those same
@@ -475,7 +475,7 @@ async def mcp_send_message_to_user(
         await release_db_transaction()
         await messenger.send_to_user(user_id, message)
         return _message(language, "message_sent")
-    except PeerTaskRequired:
+    except PeerWorkRequired:
         raise
     except NotSupported as exc:
         raise RuntimeError(_message(language, "unavailable", error=exc)) from exc
@@ -522,8 +522,8 @@ async def _resolve_recipient_id(
     return str(best.id)
 
 
-async def _resolve_task_recipient_id(
-    task_id: UUID | None,
+async def _resolve_work_recipient_id(
+    work_id: UUID | None,
     messenger: MessengerFacade,
     user: str,
     language: str,
@@ -531,8 +531,8 @@ async def _resolve_task_recipient_id(
     """Keep a Goal's selected human ID exact instead of fuzzy-matching it again."""
 
     value = (user or "").strip()
-    if task_id is not None:
-        data = await _task_data(task_id)
+    if work_id is not None:
+        data = await _work_data(work_id)
         pinned = str(data.get("goal_referrer_user_id") or "").strip()
         if pinned and value == pinned:
             return pinned
@@ -565,7 +565,7 @@ async def _resolve_user_delivery(
             f"Messaging Service {messenger.service_code} "
             f"does not support {capability.value}."
         )
-    user_id = await _resolve_task_recipient_id(ctx.task_id, messenger, user, language)
+    user_id = await _resolve_work_recipient_id(ctx.work_id, messenger, user, language)
     return messenger, user_id
 
 
@@ -656,7 +656,7 @@ async def _deliver_agent_audio(
     description=(
         "Generate an MP3 voice message with this agent's configured TTS and attach it to a "
         "conversation. The destination is the latest room in which user wrote to this agent; "
-        "the Task does not need to carry a room ID. user accepts a canonical Messenger user "
+        "the work item does not need to carry a room ID. user accepts a canonical Messenger user "
         "ID, provider ID, contact ID, or display name. Set channel only to restrict that "
         "journal lookup to a specific platform. "
         "Common controls are voice, model, language, speed and pitch. Some provider bridges "
@@ -773,12 +773,12 @@ async def mcp_send_audio_message(
 
     name="messenger_list_rooms",
     description=(
-        "List every room accessible through the current Task's exact messaging "
+        "List every room accessible through the current Work's exact messaging "
         "connection, with canonical and provider identifiers."
     ),
 )
 async def mcp_list_rooms(ctx: McpToolContext) -> dict[str, Any] | str:
-    """Return rooms from the Task-pinned connection without cross-channel fallback."""
+    """Return rooms from the Work-pinned connection without cross-channel fallback."""
 
     language = await _context_language(ctx)
     try:
@@ -954,7 +954,7 @@ async def mcp_read_attachment(ctx: McpToolContext, room_id: str, attachment_id: 
     try:
         messenger = await _resolve_context_messenger(ctx, language)
         atts = await _recent_agent_attachments(
-            ctx.agent_id, room_id, language, ctx.task_id
+            ctx.agent_id, room_id, language, ctx.work_id
         )
         att = atts.get(attachment_id) or next(
             (a for a in atts.values() if attachment_id in (a.id, a.name)),
@@ -978,7 +978,7 @@ async def mcp_read_attachment(ctx: McpToolContext, room_id: str, attachment_id: 
     description=(
         "Send a file from any canonical resource URI to an exact provider user. Galaris "
         "transfers console://, HTTPS, Nextcloud, Mail, Messenger attachment, "
-        "or other connected-provider sources transparently. The current Task's exact messaging "
+        "or other connected-provider sources transparently. The current Work's exact messaging "
         "connection is used by default; set channel to select another platform."
     ),
 )
@@ -1081,7 +1081,7 @@ async def mcp_room_resend_attachment(
     try:
         messenger = await _resolve_context_messenger(ctx, language)
         atts = await _recent_agent_attachments(
-            ctx.agent_id, room_id, language, ctx.task_id
+            ctx.agent_id, room_id, language, ctx.work_id
         )
         att = atts.get(attachment_id) or next(
             (item for item in atts.values() if attachment_id == str(item.id)),

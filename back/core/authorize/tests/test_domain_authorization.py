@@ -101,20 +101,20 @@ async def test_memory_source_previews_keep_memory_rights_without_files_access(cl
     [
         ("/api/contacts", "CONTACT_ACCESS", "CONTACT_EDIT", "MEMORY_ACCESS"),
         ("/api/file-share/indexing", "FILE_INDEX_ACCESS", "FILE_INDEX_RUN", "MEMORY_ACCESS"),
-        ("/api/dashboard", "DASHBOARD_ACCESS", "DASHBOARD_ACCESS", "TASK_ACCESS"),
+        ("/api/dashboard", "DASHBOARD_ACCESS", "DASHBOARD_ACCESS", "WORK_ACCESS"),
         (
             "/api/conversations/messages",
             "CONVERSATION_ACCESS",
             "CONVERSATION_CONTROL",
-            "TASK_ACCESS",
+            "WORK_ACCESS",
         ),
         (
             "/api/voice/conversations",
             "VOICE_HISTORY_ACCESS",
             "VOICE_HISTORY_CONTROL",
-            "TASK_ACCESS",
+            "WORK_ACCESS",
         ),
-        ("/api/llm-calls", "LLM_CALL_ACCESS", "LLM_CALL_CONTROL", "TASK_ACCESS"),
+        ("/api/llm-calls", "LLM_CALL_ACCESS", "LLM_CALL_CONTROL", "WORK_ACCESS"),
         ("/api/llm-profiles", "LLM_PROFILE_ACCESS", "LLM_PROFILE_EDIT", "PARAMS_ACCESS"),
         ("/api/llm-providers/llms", "LLM_MODEL_ACCESS", "LLM_MODEL_EDIT", "LLM_PROVIDER_ACCESS"),
         (
@@ -178,7 +178,7 @@ async def test_dream_domain_does_not_grant_global_management(client):
     assert (await client.get("/api/dream/runtime", headers=headers)).status_code == 403
     headers, _ = await actor(["DREAM_ACCESS", "AGENT_MANAGE_ALL"])
     assert (await client.get("/api/dream/runtime", headers=headers)).status_code == 200
-    headers, _ = await actor(["TASK_ACCESS", "AGENT_MANAGE_ALL"])
+    headers, _ = await actor(["WORK_ACCESS", "AGENT_MANAGE_ALL"])
     assert (await client.get("/api/dream/runtime", headers=headers)).status_code == 403
     headers, _ = await actor(["DREAM_EDIT", "AGENT_MANAGE_ALL"])
     assert (await client.get("/api/dream/runtime", headers=headers)).status_code == 403
@@ -194,7 +194,7 @@ async def test_dream_domain_does_not_grant_global_management(client):
     [
         ("document", "DOCUMENT_ACCESS"),
         ("dataset", "DATASET_READ"),
-        ("task", "TASK_ACCESS"),
+        ("work", "WORK_ACCESS"),
         ("message", "CHAT_ACCESS"),
         ("conversation_round", "CONVERSATION_ACCESS"),
         ("voice_session", "VOICE_HISTORY_ACCESS"),
@@ -312,8 +312,8 @@ async def test_permission_revocation_cannot_enable_or_inherit_an_allow_rule(clie
 
 
 @pytest.mark.asyncio
-async def test_task_settings_read_only_pipeline_eligibility_without_harness_configuration(client):
-    headers, _ = await actor(["TASK_CONFIG_ACCESS"])
+async def test_work_settings_read_only_pipeline_eligibility_without_harness_configuration(client):
+    headers, _ = await actor(["WORK_CONFIG_ACCESS"])
     response = await client.get("/api/harnesses/pipeline-options", headers=headers)
     assert response.status_code == 200 and response.json()
     assert all(

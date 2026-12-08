@@ -23,7 +23,7 @@ You need:
 - a network connection to use Galaris data and actions.
 
 The PWA retains static interface elements, but it does not cache conversations,
-tasks, or API responses. It therefore does not replace a network connection.
+Work items, or API responses. It therefore does not replace a network connection.
 
 ## Installation on Android
 
@@ -70,7 +70,7 @@ password from another device to revoke persistent sessions.
 
 The PWA automatically searches for and installs new versions of its interface. An update
 generally becomes visible after you completely close the application and then
-reopen it. Conversations and tasks are stored on the server side and do not depend on
+reopen it. Conversations and work items are stored on the server side and do not depend on
 reinstalling the icon.
 
 Clear the site data only as a last resort: this action deletes the local session and

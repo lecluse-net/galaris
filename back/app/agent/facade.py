@@ -17,7 +17,7 @@ from loguru import logger
 from .scope_contracts import EffectDescriptorV1, ScopePreflightV1
 
 from .contracts import (
-    AgentTaskState,
+    AgentWorkState,
     AIMessage,
     AgentUsage,
     AgentContextRequest,
@@ -30,8 +30,8 @@ from .contracts import (
     AgentRunLimitsV1,
     AgentRunRequest,
     AgentRunContext,
-    AgentTask,
-    AgentTaskDraft,
+    AgentWork,
+    AgentWorkDraft,
     AgentSnapshot,
     AgentDriverSpec,
     AgentDriverError,
@@ -113,31 +113,31 @@ async def aggregate_llm_run_usage(
     )
 
 
-async def inspect_task_states(task_ids: Sequence[UUID]) -> dict[UUID, AgentTaskState]:
-    """Inspect at most 500 linked Tasks after the caller authorizes their owning resource."""
-    from .task_port import task_port
+async def inspect_work_states(work_ids: Sequence[UUID]) -> dict[UUID, AgentWorkState]:
+    """Inspect at most 500 linked WorkItems after the caller authorizes their owning resource."""
+    from .work_port import work_port
 
-    if len(task_ids) > 500:
-        raise ValueError("Inspect at most 500 Tasks at once")
-    return await task_port.inspect_states(task_ids)
-
-
-async def submit_background_task(draft: AgentTaskDraft) -> UUID:
-    """Persist and schedule a runtime-neutral Task requested by another domain."""
-
-    from .task_port import task_port
-
-    task = await task_port.create(draft)
-    task_port.schedule(task.id)
-    return task.id
+    if len(work_ids) > 500:
+        raise ValueError("Inspect at most 500 WorkItems at once")
+    return await work_port.inspect_states(work_ids)
 
 
-async def find_background_tasks(agent_id: int, idempotency_keys: Sequence[str]) -> dict[str, UUID]:
+async def submit_background_work(draft: AgentWorkDraft) -> UUID:
+    """Persist and schedule a runtime-neutral Work requested by another domain."""
+
+    from .work_port import work_port
+
+    work = await work_port.create(draft)
+    work_port.schedule(work.id)
+    return work.id
+
+
+async def find_background_work_items(agent_id: int, idempotency_keys: Sequence[str]) -> dict[str, UUID]:
     """Reconcile at most 500 authorized resource receipts without admitting work."""
-    from .task_port import task_port
+    from .work_port import work_port
     if len(idempotency_keys) > 500:
-        raise ValueError("Reconcile at most 500 background task submissions")
-    return await task_port.find_submissions(agent_id, idempotency_keys)
+        raise ValueError("Reconcile at most 500 background work submissions")
+    return await work_port.find_submissions(agent_id, idempotency_keys)
 
 
 def _objective_fingerprint(objective: str) -> str:
@@ -170,21 +170,21 @@ def _checkpoint_for_objective(
 
 
 async def _ensure_request_objective_is_current(
-    task: AgentTask,
+    work: AgentWork,
     *,
     expected_fingerprint: str,
 ) -> None:
     """Reject late progress, checkpoints, or results from a superseded request."""
 
-    from .task_port import task_port
+    from .work_port import work_port
 
-    await task_port.refresh(task)
+    await work_port.refresh(work)
     current_fingerprint = _objective_fingerprint(
-        str(getattr(task, "objective", "") or "")
+        str(getattr(work, "objective", "") or "")
     )
     if current_fingerprint != expected_fingerprint:
         raise StaleAgentRunError(
-            "The Task objective changed while this agent run was active; "
+            "The work item objective changed while this agent run was active; "
             "discarding the stale run so the amended objective can execute."
         )
 
@@ -312,11 +312,11 @@ def _memory_context_trace(metadata: Mapping[str, Any]) -> dict[str, Any] | None:
     return memory_context_trace(metadata)
 
 
-def has_resumable_run_checkpoint(task: Any) -> bool:
-    """Return whether a driver can resume the task without replaying its objective."""
+def has_resumable_run_checkpoint(work: Any) -> bool:
+    """Return whether a driver can resume the work item without replaying its objective."""
 
     try:
-        checkpoint = _read_run_checkpoint(dict(getattr(task, "data", None) or {}))
+        checkpoint = _read_run_checkpoint(dict(getattr(work, "data", None) or {}))
     except HarnessCheckpointError:
         return False
     if checkpoint is None:
@@ -362,7 +362,7 @@ def objective_amendment_blocker(
 ) -> str | None:
     """Check amendment safety without changing a run or interpreting driver payloads.
 
-    Task admission calls this again under its row lock, before cancellation. A lease
+    Work admission calls this again under its row lock, before cancellation. A lease
     without a checkpoint may already be starting effects; absence is not permission
     to restart. Rebase negotiates on a deep copy and never persists the candidate.
     """
@@ -383,10 +383,10 @@ def objective_amendment_blocker(
     return None
 
 
-def checkpoint_blocks_new_effects(task: Any) -> bool:
+def checkpoint_blocks_new_effects(work: Any) -> bool:
     """A resumed runtime may reconcile; a new effect requires a fully safe checkpoint."""
     try:
-        checkpoint = _read_run_checkpoint(dict(getattr(task, "data", None) or {}))
+        checkpoint = _read_run_checkpoint(dict(getattr(work, "data", None) or {}))
     except HarnessCheckpointError:
         return True
     return checkpoint is not None and assess_checkpoint(checkpoint).state != "safe"
@@ -425,7 +425,7 @@ def validate_agent_driver(code: str | None, *, require_available: bool = True) -
     return spec.code
 
 
-async def max_parallel_tasks_for_agent(agent_id: int) -> int | None:
+async def max_parallel_work_items_for_agent(agent_id: int) -> int | None:
     """Return the provider limit, or the driver default when no provider is selected."""
 
     from .agent_service import get
@@ -436,22 +436,22 @@ async def max_parallel_tasks_for_agent(agent_id: int) -> int | None:
         raise LookupError(f"Agent {agent_id} not found.")
     selection = await harness_selection_port.resolve(agent)
     if selection is not None:
-        limit = selection.max_parallel_tasks
+        limit = selection.max_parallel_work_items
         if limit is None and selection.metadata.get("run_scoped_llm") is not True:
-            raise RuntimeError("Removing the task limit requires run-scoped LLM attribution.")
+            raise RuntimeError("Removing the work item limit requires run-scoped LLM attribution.")
         if limit is not None and limit < 1:
-            raise RuntimeError("A configured external Harness must have a positive task parallelism limit.")
+            raise RuntimeError("A configured external Harness must have a positive work parallelism limit.")
         configuration_code = selection.provider_code
     else:
         configuration_code = validate_agent_driver(
             getattr(agent, "agent_driver", None),
             require_available=False,
         )
-        limit = get_driver_spec(configuration_code).max_parallel_tasks
+        limit = get_driver_spec(configuration_code).max_parallel_work_items
     policy, _ = await harness_selection_port.configuration(configuration_code)
-    if policy.max_parallel_tasks is None:
+    if policy.max_parallel_work_items is None:
         return limit
-    return policy.max_parallel_tasks if limit is None else min(limit, policy.max_parallel_tasks)
+    return policy.max_parallel_work_items if limit is None else min(limit, policy.max_parallel_work_items)
 
 
 async def _execution_driver_configuration(agent: Any, driver_code: str) -> dict[str, Any]:
@@ -532,19 +532,19 @@ def _serialize_message(message: object) -> dict[str, Any]:
     raise TypeError(f"Conversation message is not serializable: {type(message).__name__}.")
 
 
-async def _build_task_run_context(
-    task: AgentTask,
+async def _build_work_run_context(
+    work: AgentWork,
     request: AgentContextRequest,
 ) -> AgentRunContext:
-    """Compose and freeze the first contact-scoped capsule on the Task root."""
+    """Compose and freeze the first contact-scoped capsule on the work item root."""
 
     from .context import build_agent_run_context
-    from .task_port import task_port
+    from .work_port import work_port
 
     if request.contact_memory_item_id is None:
         return await build_agent_run_context(request)
 
-    frozen = await task_port.get_context_capsule(task)
+    frozen = await work_port.get_context_capsule(work)
     effective = replace(
         request,
         frozen_capsule=(
@@ -560,8 +560,8 @@ async def _build_task_run_context(
         and built.context_capsule is not None
         and not provider_failed
     ):
-        canonical = await task_port.freeze_context_capsule(
-            task, built.context_capsule
+        canonical = await work_port.freeze_context_capsule(
+            work, built.context_capsule
         )
         if canonical != built.context_capsule:
             built = await build_agent_run_context(
@@ -570,22 +570,22 @@ async def _build_task_run_context(
                     frozen_capsule=canonical.model_dump(mode="json"),
                 )
             )
-    # Context providers and the first-capsule guard may lock or mutate the Task row.
+    # Context providers and the first-capsule guard may lock or mutate the work item row.
     # End that transaction before an internal LLM request records its LLMCall through
-    # another session, and before the scheduler heartbeat renews the same Task lease.
-    await task_port.save(task)
+    # another session, and before the scheduler heartbeat renews the same Work lease.
+    await work_port.save(work)
     return built
 
 
-async def build_task_context(
-    task: AgentTask,
+async def build_work_context(
+    work: AgentWork,
     *,
     stage: Literal["planning", "execution"],
 ) -> AgentRunContext:
     """Compose one frozen provider snapshot for a named agentic stage."""
 
-    agent = getattr(task, "agent", None)
-    agent_id = getattr(task, "agent_id", None)
+    agent = getattr(work, "agent", None)
+    agent_id = getattr(work, "agent_id", None)
     if agent is None or agent_id is None:
         return AgentRunContext()
     from app.llm import llm_service
@@ -604,43 +604,43 @@ async def build_task_context(
         job_description=getattr(agent, "job_description", None),
         job_title=getattr(agent, "job_title", None),
     )
-    task_data = dict(getattr(task, "data", None) or {})
+    work_data = dict(getattr(work, "data", None) or {})
     fallback_history = tuple(
         _serialize_message(message)
-        for message in (getattr(task, "messages", None) or ())
+        for message in (getattr(work, "messages", None) or ())
     )
-    return await _build_task_run_context(
-        task,
+    return await _build_work_run_context(
+        work,
         AgentContextRequest(
-            task_id=getattr(task, "id", None),
+            work_id=getattr(work, "id", None),
             agent=snapshot,
-            objective=str(getattr(task, "objective", "") or ""),
+            objective=str(getattr(work, "objective", "") or ""),
             stage=stage,
-            label=str(getattr(task, "label", "") or ""),
-            messenger_connection_id=getattr(task, "messenger_connection_id", None),
-            message_platform=getattr(task, "message_platform", None),
-            message_group_id=getattr(task, "message_group_id", None),
-            topic_id=getattr(task, "topic_id", None),
-            contact_memory_item_id=getattr(task, "contact_memory_item_id", None),
-            task_data=task_data,
+            label=str(getattr(work, "label", "") or ""),
+            messenger_connection_id=getattr(work, "messenger_connection_id", None),
+            message_platform=getattr(work, "message_platform", None),
+            message_group_id=getattr(work, "message_group_id", None),
+            topic_id=getattr(work, "topic_id", None),
+            contact_memory_item_id=getattr(work, "contact_memory_item_id", None),
+            work_data=work_data,
             include_historical_context=not bool(
-                task_data.get(OBJECTIVE_IS_STANDALONE_DATA_KEY)
+                work_data.get(OBJECTIVE_IS_STANDALONE_DATA_KEY)
             ),
             fallback_history=fallback_history,
         ),
     )
 
 
-async def build_run_request(task: AgentTask) -> AgentRunRequest:
-    """Freeze a persisted task into a DTO before crossing the driver boundary."""
-    agent = getattr(task, "agent", None)
+async def build_run_request(work: AgentWork) -> AgentRunRequest:
+    """Freeze a persisted work into a DTO before crossing the driver boundary."""
+    agent = getattr(work, "agent", None)
     if agent is None:
-        raise RuntimeError(f"Task {getattr(task, 'id', '?')} has no associated agent.")
+        raise RuntimeError(f"Work {getattr(work, 'id', '?')} has no associated agent.")
     driver_code = validate_agent_driver(getattr(agent, "agent_driver", None))
     driver_spec = resolve_driver(driver_code)
-    effort = "high" if getattr(task, "effort", None) == "high" else "standard"
-    data = dict(task.data or {})
-    objective = str(getattr(task, "objective", "") or "")
+    effort = "high" if getattr(work, "effort", None) == "high" else "standard"
+    data = dict(work.data or {})
+    objective = str(getattr(work, "objective", "") or "")
     objective_fingerprint = _objective_fingerprint(objective)
     resume_checkpoint = _checkpoint_for_objective(
         _read_run_checkpoint(data),
@@ -660,7 +660,7 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         agent,
         effort,
         language,
-        getattr(task, "reasoning_effort_override", None),
+        getattr(work, "reasoning_effort_override", None),
     )
     title = getattr(agent, "title", None)
     gender = "F" if getattr(title, "gender", None) == "F" else "M"
@@ -737,31 +737,31 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         driver_config=driver_config,
     )
     from app.agent import planner_service
-    from .task_port import task_port
+    from .work_port import work_port
 
     shared_context = "\n\n".join(
         part
-        for part in (planner_service.task_plan_context(task), task_port.collab_context(task))
+        for part in (planner_service.work_plan_context(work), work_port.collab_context(work))
         if part
     )
     fallback_history = tuple(
         _serialize_message(message)
-        for message in (getattr(task, "messages", None) or ())
+        for message in (getattr(work, "messages", None) or ())
     )
-    contributed_context = await _build_task_run_context(
-        task,
+    contributed_context = await _build_work_run_context(
+        work,
         AgentContextRequest(
-            task_id=getattr(task, "id", None),
+            work_id=getattr(work, "id", None),
             agent=snapshot,
             objective=objective,
             stage="execution",
-            label=str(getattr(task, "label", "") or ""),
-            messenger_connection_id=getattr(task, "messenger_connection_id", None),
-            message_platform=getattr(task, "message_platform", None),
-            message_group_id=getattr(task, "message_group_id", None),
-            topic_id=getattr(task, "topic_id", None),
-            contact_memory_item_id=getattr(task, "contact_memory_item_id", None),
-            task_data=data,
+            label=str(getattr(work, "label", "") or ""),
+            messenger_connection_id=getattr(work, "messenger_connection_id", None),
+            message_platform=getattr(work, "message_platform", None),
+            message_group_id=getattr(work, "message_group_id", None),
+            topic_id=getattr(work, "topic_id", None),
+            contact_memory_item_id=getattr(work, "contact_memory_item_id", None),
+            work_data=data,
             include_historical_context=not bool(
                 data.get(OBJECTIVE_IS_STANDALONE_DATA_KEY)
             ),
@@ -786,7 +786,7 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         shared_context = "\n\n".join(
             part for part in (shared_context, skill_prompt) if part
         )
-    approval_raw = await task_port.approval_action(task)
+    approval_raw = await work_port.approval_action(work)
     approval: Literal["auto", "deny_agent", "ask"] = (
         cast(Literal["auto", "deny_agent", "ask"], approval_raw)
         if approval_raw in {"auto", "deny_agent", "ask"}
@@ -797,8 +797,8 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
     )
     from core.params import runtime_settings
 
-    request_limit = runtime_settings.TASK_AGENT_MAX_REQUESTS
-    tool_call_limit = runtime_settings.TASK_AGENT_MAX_TOOL_CALLS
+    request_limit = runtime_settings.WORK_AGENT_MAX_REQUESTS
+    tool_call_limit = runtime_settings.WORK_AGENT_MAX_TOOL_CALLS
     budget_trace: dict[str, int] = {}
     if driver_code == "claude_embedded":
         request_limit = _persisted_run_limit(
@@ -815,11 +815,11 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         tool_call_limit=tool_call_limit,
         tool_parallelism=4,
     )
-    attempt_id = await task_port.activate_agent_run(
-        task,
+    attempt_id = await work_port.activate_agent_run(
+        work,
         {
             "schema_version": "galaris.agent-run-identity/v1",
-            "task_id": str(getattr(task, "id", "") or ""),
+            "work_id": str(getattr(work, "id", "") or ""),
             "request_run_id": str(request_run_id),
             "driver_code": driver_code,
             "provider_code": target.provider_code,
@@ -845,8 +845,8 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
     async def save_progress(result: ExecutionResult) -> None:
         """Publish an observable partial result without declaring it resumable."""
 
-        await task_port.persist_agent_run_state(
-            task.id,
+        await work_port.persist_agent_run_state(
+            work.id,
             expected_objective=objective,
             expected_attempt_id=attempt_id,
             execution_result=result,
@@ -854,13 +854,13 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
 
     async def record_activity() -> None:
         if attempt_id is not None:
-            await task_port.record_agent_run_activity(task.id, attempt_id, request_run_id)
+            await work_port.record_agent_run_activity(work.id, attempt_id, request_run_id)
 
     previous_checkpoint: CheckpointIndex | None = None
     checkpoint_revision: int | None = None
 
     async def save_checkpoint(checkpoint: AgentRunCheckpoint) -> None:
-        """Persist resumable driver state without exposing the task implementation."""
+        """Persist resumable driver state without exposing the work item implementation."""
 
         nonlocal previous_checkpoint, checkpoint_revision
         index = await asyncio.to_thread(checkpoint.checkpoint_index)
@@ -887,8 +887,8 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
             "data": checkpoint_data,
             **budget_trace,
         }
-        revision = await task_port.persist_agent_run_state(
-            task.id,
+        revision = await work_port.persist_agent_run_state(
+            work.id,
             expected_objective=objective,
             expected_attempt_id=attempt_id,
             data_patch={RUN_CHECKPOINT_DATA_KEY: checkpoint_payload},
@@ -900,7 +900,7 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
     async def publish_event(event: AgentRunEventV1) -> None:
         """Persist only semantic events; streamed token deltas remain ephemeral."""
 
-        await task_port.append_agent_run_event(event)
+        await work_port.append_agent_run_event(event)
 
     from .executor_service import build_system_prompt
 
@@ -915,7 +915,7 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
 
     return AgentRunRequest(
         run_id=request_run_id,
-        task_id=getattr(task, "id", None),
+        work_id=getattr(work, "id", None),
         attempt_id=attempt_id,
         agent=snapshot,
         driver_code=driver_code,
@@ -924,25 +924,25 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         model=model,
         target=target,
         execution_strategy=execution_strategy,
-        label=str(getattr(task, "label", "") or ""),
-        messenger_connection_id=getattr(task, "messenger_connection_id", None),
-        message_platform=getattr(task, "message_platform", None),
-        message_group_id=getattr(task, "message_group_id", None),
-        parent_task_id=getattr(task, "parent_id", None),
-        source_task_id=getattr(task, "source_task_id", None),
-        requester_agent_id=getattr(task, "requester_agent_id", None),
-        sender_is_ai=bool(getattr(task, "ai", False)),
-        task_data=data,
+        label=str(getattr(work, "label", "") or ""),
+        messenger_connection_id=getattr(work, "messenger_connection_id", None),
+        message_platform=getattr(work, "message_platform", None),
+        message_group_id=getattr(work, "message_group_id", None),
+        parent_work_id=getattr(work, "parent_id", None),
+        source_work_id=getattr(work, "source_work_id", None),
+        requester_agent_id=getattr(work, "requester_agent_id", None),
+        sender_is_ai=bool(getattr(work, "ai", False)),
+        work_data=data,
         dispatch_result=(
-            task.get_dispatch_result()
-            if callable(getattr(task, "get_dispatch_result", None))
+            work.get_dispatch_result()
+            if callable(getattr(work, "get_dispatch_result", None))
             else None
         ),
-        last_error=getattr(task, "last_error", None),
-        consecutive_failures=int(getattr(task, "consecutive_failures", 0) or 0),
+        last_error=getattr(work, "last_error", None),
+        consecutive_failures=int(getattr(work, "consecutive_failures", 0) or 0),
         approval_action=approval,
         executor_system_prompt=executor_system_prompt,
-        contact_memory_item_id=getattr(task, "contact_memory_item_id", None),
+        contact_memory_item_id=getattr(work, "contact_memory_item_id", None),
         system_instructions=contributed_context.system_instructions,
         shared_context=shared_context,
         memory_context=contributed_context.memory_context,
@@ -950,7 +950,7 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         conversation_history=contributed_context.conversation_history,
         messaging_context=contributed_context.messaging_context,
         metadata={
-            "delegated": bool(data.get(task_port.DELEGATED_KEY)),
+            "delegated": bool(data.get(work_port.DELEGATED_KEY)),
             **dict(contributed_context.metadata),
             _CHECKPOINT_OBJECTIVE_FINGERPRINT_KEY: objective_fingerprint,
         },
@@ -973,7 +973,7 @@ def _enrich_run_result(
     result.metadata = {
         **result.metadata,
         "run_id": str(request.run_id),
-        "task_id": str(request.task_id) if request.task_id else None,
+        "work_id": str(request.work_id) if request.work_id else None,
         "agent_id": request.agent.id,
         "driver_code": request.driver_code,
         "effort": request.effort,
@@ -988,7 +988,7 @@ def _enrich_run_result(
         "reasoning_effort": request.model.reasoning_effort,
         "model_fallback_used": request.model.fallback_used,
         "usage": result.usage.model_dump(mode="json"),
-        "planner_used": request.parent_task_id is not None,
+        "planner_used": request.parent_work_id is not None,
         _CHECKPOINT_OBJECTIVE_FINGERPRINT_KEY: request.metadata.get(
             _CHECKPOINT_OBJECTIVE_FINGERPRINT_KEY
         ),
@@ -1002,13 +1002,13 @@ def _enrich_run_result(
 
 
 def _apply_run_result(
-    task: AgentTask,
+    work: AgentWork,
     result: ExecutionResult,
     request: AgentRunRequest,
 ) -> None:
     result = _enrich_run_result(result, request)
-    task.set_execution_result(result)
-    data = dict(getattr(task, "data", None) or {})
+    work.set_execution_result(result)
+    data = dict(getattr(work, "data", None) or {})
     # A failed terminal result may still be followed by the scheduler's automatic
     # retry policy. Keep the effect-safe checkpoint so that retry can resume the
     # provider history and replay durable tool results instead of repeating effects.
@@ -1016,18 +1016,18 @@ def _apply_run_result(
     if result.success or result.disposition == "waiting_for_children":
         data.pop(RUN_CHECKPOINT_DATA_KEY, None)
     data.pop(RUN_IDENTITY_DATA_KEY, None)
-    task.data = data
+    work.data = data
 
 
-async def run_task(task: AgentTask) -> ExecutionResult:
-    """Execute a task through the driver resolved by the strict facade."""
-    request = await build_run_request(task)
+async def run_work(work: AgentWork) -> ExecutionResult:
+    """Execute a work item through the driver resolved by the strict facade."""
+    request = await build_run_request(work)
     result = await run(request)
     await _ensure_request_objective_is_current(
-        task,
+        work,
         expected_fingerprint=_objective_fingerprint(request.objective),
     )
-    _apply_run_result(task, result, request)
+    _apply_run_result(work, result, request)
     return result
 
 
@@ -1039,8 +1039,8 @@ def _validate_run_request(request: AgentRunRequest, spec: AgentDriverSpec) -> No
     effective = descriptor.effective if descriptor is not None else driver_capabilities(spec)
     if "execute" not in effective:
         raise ValueError("Execution is disabled for this Harness.")
-    if request.task_id is None and request.deep_session_id is None and "taskless_runs" not in effective:
-        raise ValueError(f"Driver {spec.code!r} requires a durable Task.")
+    if request.work_id is None and request.deep_session_id is None and "taskless_runs" not in effective:
+        raise ValueError(f"Driver {spec.code!r} requires a durable Work.")
     if request.target is not None and not request.target.ready:
         raise ValueError("The frozen Harness target is not ready.")
     if request.resume_checkpoint is not None:
@@ -1070,7 +1070,7 @@ def _event_identity(
 ) -> AgentRunIdentityV1:
     checkpoint = request.resume_checkpoint
     return AgentRunIdentityV1(
-        task_id=request.task_id,
+        work_id=request.work_id,
         attempt_id=request.attempt_id,
         run_id=request.run_id,
         runtime_run_id=(
@@ -1116,7 +1116,7 @@ async def _publish_run_event(
             )
         )
     except Exception:
-        # The Task result remains authoritative. A timeline projection must never turn a
+        # The work item result remains authoritative. A timeline projection must never turn a
         # successful external effect into a replayable driver failure.
         logger.exception(
             "Could not persist semantic agent event kind={} run={}",
@@ -1179,8 +1179,8 @@ async def _record_run_outcome(
             will_retry=(
                 False if result.failure is not None and result.failure.retry == "never" else None
             ),
-            task_id=request.task_id,
-            task_attempt_id=request.attempt_id if request.task_id is not None else None,
+            work_id=request.work_id,
+            work_attempt_id=request.attempt_id if request.work_id is not None else None,
             agent_id=request.agent.id,
             run_uuid=request.run_id,
             driver_code=request.driver_code,
@@ -1232,8 +1232,8 @@ async def _record_tool_failure(
             attempt_number=message.tool_retry_number,
             retry_limit=message.tool_retry_limit,
             will_retry=True if message.tool_retry_limit is not None else None,
-            task_id=request.task_id,
-            task_attempt_id=request.attempt_id if request.task_id is not None else None,
+            work_id=request.work_id,
+            work_attempt_id=request.attempt_id if request.work_id is not None else None,
             agent_id=request.agent.id,
             run_uuid=request.run_id,
             driver_code=request.driver_code,
@@ -1364,10 +1364,10 @@ async def stream_deep_submission(
 
         memory_scope = DeepMemoryScope(agent_id, submission_id, objective, topic_id, contact_memory_item_id)
         context = await build_agent_run_context(AgentContextRequest(
-            task_id=None, agent=snapshot, objective=objective, messenger_connection_id=connection_id,
+            work_id=None, agent=snapshot, objective=objective, messenger_connection_id=connection_id,
             message_platform="internal", message_group_id=str(room_id), topic_id=topic_id,
             contact_memory_item_id=contact_memory_item_id,
-            task_data=message_data, fallback_history=history,
+            work_data=message_data, fallback_history=history,
             include_historical_context=contact_memory_item_id is not None,
         ))
         system_instructions = "\n\n".join(filter(None, (
@@ -1377,7 +1377,7 @@ async def stream_deep_submission(
         memory_metadata = dict(context.metadata)
         await release_db_transaction()
     request = AgentRunRequest(
-        run_id=submission_id, task_id=None, attempt_id=admission.attempt_id if admission else None,
+        run_id=submission_id, work_id=None, attempt_id=admission.attempt_id if admission else None,
         limits=AgentRunLimitsV1(request_limit=admission.request_limit if admission else None,
                                tool_call_limit=admission.tool_call_limit if admission else None),
         deep_session_id=session_id, deep_native_session=native_session,
@@ -1394,7 +1394,7 @@ async def stream_deep_submission(
         agent=snapshot, model=model, effort="standard", objective=objective, driver_code=driver_code,
         target=target, message_group_id=str(room_id), message_platform="internal",
         messenger_connection_id=connection_id, conversation_history=history, attachments=attachments,
-        task_data={**message_data, "language": language, "conversation_id": str(room_id), "connection_id": connection_id},
+        work_data={**message_data, "language": language, "conversation_id": str(room_id), "connection_id": connection_id},
         system_instructions=system_instructions, metadata=memory_metadata,
     )
     with deep_inference_scope(session_id), llm_execution_scope(requester_user_id=requester_user_id):
@@ -1425,10 +1425,10 @@ async def _stream_driver(
     reasoning_guard = ReasoningPatternGuard()
     from .live import AgentLiveEvent, publish_live_event
 
-    if request.task_id is not None:
+    if request.work_id is not None:
         await publish_live_event(
             AgentLiveEvent(
-                task_id=request.task_id,
+                work_id=request.work_id,
                 run_id=request.run_id,
                 sequence=live_sequence,
                 attempt_id=request.attempt_id,
@@ -1463,10 +1463,10 @@ async def _stream_driver(
                             )
                     raise
             live_sequence += 1
-            if request.task_id is not None:
+            if request.work_id is not None:
                 await publish_live_event(
                     AgentLiveEvent(
-                        task_id=request.task_id,
+                        work_id=request.work_id,
                         run_id=request.run_id,
                         sequence=live_sequence,
                         attempt_id=request.attempt_id,
@@ -1513,11 +1513,11 @@ async def _stream_driver(
                     )
             yield event
     except (asyncio.CancelledError, GeneratorExit) as exc:
-        if request.task_id is not None and not terminal_seen:
+        if request.work_id is not None and not terminal_seen:
             live_sequence += 1
             await publish_live_event(
                 AgentLiveEvent(
-                    task_id=request.task_id,
+                    work_id=request.work_id,
                     run_id=request.run_id,
                     sequence=live_sequence,
                     attempt_id=request.attempt_id,
@@ -1535,11 +1535,11 @@ async def _stream_driver(
             )
         raise
     except StaleAgentRunError as exc:
-        if request.task_id is not None and not terminal_seen:
+        if request.work_id is not None and not terminal_seen:
             live_sequence += 1
             await publish_live_event(
                 AgentLiveEvent(
-                    task_id=request.task_id,
+                    work_id=request.work_id,
                     run_id=request.run_id,
                     sequence=live_sequence,
                     attempt_id=request.attempt_id,
@@ -1557,11 +1557,11 @@ async def _stream_driver(
             )
         raise
     except Exception as exc:
-        if request.task_id is not None and not terminal_seen:
+        if request.work_id is not None and not terminal_seen:
             live_sequence += 1
             await publish_live_event(
                 AgentLiveEvent(
-                    task_id=request.task_id,
+                    work_id=request.work_id,
                     run_id=request.run_id,
                     sequence=live_sequence,
                     attempt_id=request.attempt_id,
@@ -1608,7 +1608,7 @@ async def stream_conversation_turn_events(
 ) -> AsyncGenerator[AgentEvent, None]:
     """Execute one voice turn through the internal conversation runtime.
 
-    A conversational turn is not a durable Task. It bypasses the Task scheduler and
+    A conversational turn is not a durable Work. It bypasses the work item scheduler and
     dispatcher while retaining personality, context providers, trace, and conversation
     binding. Voice uses the conversation model and the engine frozen when the
     round was admitted by the audio transport.
@@ -1652,7 +1652,7 @@ async def stream_conversation_turn_events(
         driver_config={},
     )
     message_platform = f"voice:{transport_kind}"[:100]
-    task_data: dict[str, Any] = {
+    work_data: dict[str, Any] = {
         "conversation_id": conversation_id,
         "language": language,
         "voice_call": True,
@@ -1689,7 +1689,7 @@ async def stream_conversation_turn_events(
 
     contributed_context = await build_agent_run_context(
         AgentContextRequest(
-            task_id=None,
+            work_id=None,
             agent=snapshot,
             objective=text,
             label=f"Voice conversation — {agent.code}",
@@ -1698,7 +1698,7 @@ async def stream_conversation_turn_events(
             message_group_id=conversation_id,
             topic_id=topic_id,
             contact_memory_item_id=contact_memory_item_id,
-            task_data=task_data,
+            work_data=work_data,
             fallback_history=fallback_history,
             conversation_round_id=conversation_round_id,
         )
@@ -1708,7 +1708,7 @@ async def stream_conversation_turn_events(
         messaging_context["room_locator"] = normalized_room_locator
     request = AgentRunRequest(
         run_id=run_id or uuid4(),
-        task_id=None,
+        work_id=None,
         agent=snapshot,
         driver_code=driver_code,
         effort=effort,
@@ -1719,7 +1719,7 @@ async def stream_conversation_turn_events(
         messenger_connection_id=messenger_connection_id,
         message_platform=message_platform,
         message_group_id=conversation_id,
-        task_data=task_data,
+        work_data=work_data,
         approval_action="ask",
         resume_checkpoint=resume_checkpoint,
         control=control,
@@ -1806,7 +1806,7 @@ async def request_call_recovery(driver_code: str, run_id: UUID) -> bool:
 
 
 async def cancel(
-    driver_code: str, run_id: UUID, *, task_id: UUID | None = None,
+    driver_code: str, run_id: UUID, *, work_id: UUID | None = None,
 ) -> HarnessCancellationReceipt:
     """Cancel a run only when the selected driver explicitly supports it."""
 
@@ -1815,14 +1815,14 @@ async def cancel(
         raise RuntimeError(f"Driver {spec.code!r} does not support cancellation.")
     from .run_control import active_driver, request_cancellation
     from .contracts import DriverCheckpointCancellationControl
-    from .task_port import task_port
+    from .work_port import work_port
 
     driver = active_driver(spec.code, run_id) or create_driver(spec)
 
     checkpoint = None
-    if task_id is not None and isinstance(driver, DriverCheckpointCancellationControl):
-        task = await task_port.get_by_id(task_id)
-        data = _string_keyed_dict(getattr(task, "data", None))
+    if work_id is not None and isinstance(driver, DriverCheckpointCancellationControl):
+        work = await work_port.get_by_id(work_id)
+        data = _string_keyed_dict(getattr(work, "data", None))
         raw = data.get(RUN_CHECKPOINT_DATA_KEY)
         if isinstance(raw, Mapping) and _string_keyed_dict(cast(object, raw)).get("request_run_id") == str(run_id):
             candidate = _read_run_checkpoint(data)
@@ -1831,9 +1831,9 @@ async def cancel(
     return await request_cancellation(driver, run_id, checkpoint=checkpoint)
 
 
-async def stream_task(task: AgentTask) -> AsyncIterator[AIMessage]:
+async def stream_work(work: AgentWork) -> AsyncIterator[AIMessage]:
     """Stream normalized events from the selected driver."""
-    request = await build_run_request(task)
+    request = await build_run_request(work)
     terminal: ExecutionResult | None = None
     async for event in stream(request):
         if event.kind == "message" and event.message is not None:
@@ -1842,64 +1842,64 @@ async def stream_task(task: AgentTask) -> AsyncIterator[AIMessage]:
             terminal = ExecutionResult.model_validate(event.result)
     assert terminal is not None  # guaranteed by the public stream contract
     await _ensure_request_objective_is_current(
-        task,
+        work,
         expected_fingerprint=_objective_fingerprint(request.objective),
     )
-    _apply_run_result(task, terminal, request)
+    _apply_run_result(work, terminal, request)
 
 
-async def run_workflow_step(task: AgentTask) -> None:
+async def run_workflow_step(work: AgentWork) -> None:
     """Scheduler entry point for one agentic workflow step."""
     from .workflow import run_step
 
-    await run_step(task)
+    await run_step(work)
 
 
-async def stream_workflow(task: AgentTask) -> AsyncIterator[AIMessage]:
+async def stream_workflow(work: AgentWork) -> AsyncIterator[AIMessage]:
     """Streaming entry point for the complete agentic workflow."""
     from .workflow import run_stream
 
-    async for message in run_stream(task):
+    async for message in run_stream(work):
         yield message
 
 
-async def get_plan_progress(task_id: UUID) -> dict[str, Any] | None:
+async def get_plan_progress(work_id: UUID) -> dict[str, Any] | None:
     from .planner_service import get_progress
 
-    return await get_progress(task_id)
+    return await get_progress(work_id)
 
 
-async def handle_terminal_task(task: AgentTask) -> None:
-    """Resolve agentic waits triggered by a durable terminal task."""
-    from .observers import notify_terminal_task
+async def handle_terminal_work(work: AgentWork) -> None:
+    """Resolve agentic waits triggered by a durable terminal work."""
+    from .observers import notify_terminal_work
     from .planner_service import resume_parent
-    from .task_port import task_port
+    from .work_port import work_port
 
-    if not task_port.has_terminal_outcome(task):
+    if not work_port.has_terminal_outcome(work):
         return
-    await task_port.resolve_from_peer_task(task)
-    await resume_parent(task)
-    await task_port.maybe_fan_in(task.parent_id)
-    await notify_terminal_task(task)
+    await work_port.resolve_from_peer_work(work)
+    await resume_parent(work)
+    await work_port.maybe_fan_in(work.parent_id)
+    await notify_terminal_work(work)
 
 
 async def reconcile_plan_parent(
-    task: AgentTask,
-    children: Sequence[AgentTask],
+    work: AgentWork,
+    children: Sequence[AgentWork],
 ) -> bool:
     """Resume a parent whose current step is already terminal."""
-    from .contracts import TaskTransition
+    from .contracts import WorkTransition
     from .planner_service import child_for_step
-    from .task_port import task_port
+    from .work_port import work_port
 
-    plan = task.plan or {}
+    plan = work.plan or {}
     cursor = int(plan.get("cursor", 0) or 0)
     current = child_for_step(children, cursor)
-    if current is None or not task_port.has_terminal_outcome(current):
+    if current is None or not work_port.has_terminal_outcome(current):
         return False
-    task_port.transition(task, TaskTransition.ROUTE_TO_PLAN)
-    task_port.release(task, task_port.PAUSE_PLAN)
-    await task_port.save(task)
+    work_port.transition(work, WorkTransition.ROUTE_TO_PLAN)
+    work_port.release(work, work_port.PAUSE_PLAN)
+    await work_port.save(work)
     return True
 
 
@@ -1914,14 +1914,14 @@ from .avatars import apply_generated_avatar as apply_generated_avatar, portrait_
 
 
 async def record_scope_preflight(
-    task_id: UUID, *, agent_id: int,
+    work_id: UUID, *, agent_id: int,
     descriptor: EffectDescriptorV1 | None, tool_name: str,
     arguments: Mapping[str, object], operation_id: UUID | None = None,
     expected_scope_revision: int | None = None,
 ) -> ScopePreflightV1:
-    """Persist a native effect's admission through the injected Task port."""
-    from .task_port import task_port
+    """Persist a native effect's admission through the injected Work port."""
+    from .work_port import work_port
 
-    return await task_port.record_scope_preflight(task_id, agent_id=agent_id,
+    return await work_port.record_scope_preflight(work_id, agent_id=agent_id,
         descriptor=descriptor, tool_name=tool_name, arguments=arguments,
         operation_id=operation_id, expected_scope_revision=expected_scope_revision)

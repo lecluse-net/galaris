@@ -6,22 +6,22 @@
 
     <q-card v-if="visibleLoading && !visibleCalls.length" flat bordered>
       <q-card-section class="text-center text-grey">
-        <q-spinner color="solaire-iris" class="q-mr-sm" />{{ $t('task.llmCalls.loading') }}
+        <q-spinner color="solaire-iris" class="q-mr-sm" />{{ $t('work.llmCalls.loading') }}
       </q-card-section>
     </q-card>
 
     <div v-else-if="visibleCalls.length" class="llm-call-list">
-      <LlmCallTaskDetail
+      <LlmCallWorkDetail
         v-for="call in visibleCalls"
         :key="call.id"
         :call="call"
-        :deletable="canPurge && Boolean(props.taskId)"
+        :deletable="canPurge && Boolean(props.workId)"
         @delete="requestDelete"
       />
     </div>
 
     <div v-else-if="!props.error" class="text-grey text-center q-pa-md">
-      {{ $t('task.llmCalls.noCalls') }}
+      {{ $t('work.llmCalls.noCalls') }}
     </div>
   </div>
 </template>
@@ -34,18 +34,18 @@ import { useQuasar } from 'quasar'
 import { websocket } from '@/core/websocket'
 import { sessionGeneration } from '@/core/api'
 import { usePrivilegeStore, privileges } from '@/core/authorize'
-import LlmCallTaskDetail from './LlmCallTaskDetail.vue'
+import LlmCallWorkDetail from './LlmCallWorkDetail.vue'
 import { llmCallService } from '../services/llmCallService'
 import type { LLMCall } from '../types'
 import { useLlmCallProgress } from '../useLlmCallProgress'
 
 const props = withDefaults(defineProps<{
-  taskId?: string
+  workId?: string
   externalCalls?: LLMCall[]
   loading?: boolean
   error?: string
 }>(), {
-  taskId: '',
+  workId: '',
   externalCalls: () => [],
   loading: false,
   error: '',
@@ -59,19 +59,19 @@ let generation = 0
 let disposed = false
 const canPurge = computed(() => privilegeStore.hasPrivilege(privileges.LLM_CALL_PURGE))
 const canRead = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL]))
-const visibleCalls = computed(() => props.taskId ? calls.value : props.externalCalls)
-const visibleLoading = computed(() => props.taskId ? internalLoading.value : props.loading)
+const visibleCalls = computed(() => props.workId ? calls.value : props.externalCalls)
+const visibleLoading = computed(() => props.workId ? internalLoading.value : props.loading)
 
 async function load(): Promise<void> {
   const request = ++generation
-  const taskId = props.taskId
+  const workId = props.workId
   const session = sessionGeneration()
-  const current = () => !disposed && request === generation && taskId === props.taskId && session === sessionGeneration()
+  const current = () => !disposed && request === generation && workId === props.workId && session === sessionGeneration()
   calls.value = []
-  internalLoading.value = Boolean(taskId) && canRead.value
-  if (!taskId || !canRead.value) return
+  internalLoading.value = Boolean(workId) && canRead.value
+  if (!workId || !canRead.value) return
   try {
-    const result = await llmCallService.getByTask(taskId)
+    const result = await llmCallService.getByWork(workId)
     if (current()) calls.value = result
   } catch {
     if (current()) $q.notify({ type: 'negative', message: t('llmCalls.loadError') })
@@ -82,7 +82,7 @@ async function load(): Promise<void> {
 
 function upsert(call: LLMCall): void {
   if (!canRead.value) return
-  if (!isTaskOwnedCall(call)) {
+  if (!isWorkOwnedCall(call)) {
     removeCall(call.id)
     return
   }
@@ -92,8 +92,8 @@ function upsert(call: LLMCall): void {
   calls.value.sort((a, b) => a.started_at.localeCompare(b.started_at))
 }
 
-function isTaskOwnedCall(call: LLMCall): boolean {
-  return call.task_id === props.taskId
+function isWorkOwnedCall(call: LLMCall): boolean {
+  return call.work_id === props.workId
     && (!call.process_run_id || call.purpose?.startsWith('agent.') === true)
     && !call.correlation_ref
 }
@@ -116,7 +116,7 @@ onBeforeUnmount(() => {
   websocket.offEvent('llm_call', 'delete', onDelete)
 })
 
-watch([() => props.taskId, canRead], () => void load(), { immediate: true })
+watch([() => props.workId, canRead], () => void load(), { immediate: true })
 
 function removeCall(callId: string): void {
   calls.value = calls.value.filter(call => call.id !== callId)

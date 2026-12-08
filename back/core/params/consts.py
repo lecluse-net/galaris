@@ -42,7 +42,7 @@ class Params:
     # Internal, immutable through the administration API.
     AUTH_SECRET_KEY = "AUTH_SECRET_KEY"
     GALARIS_AGENT_ID = "galaris.agent_id"
-    TASK_RUN_POLICIES_MERGED = "services.task_run_policies_merged"
+    WORK_RUN_POLICIES_MERGED = "services.work_run_policies_merged"
     WEB_PUSH_VAPID_KEYS = "WEB_PUSH_VAPID_KEYS"
     WEB_PUSH_VAPID_SUBJECT = "WEB_PUSH_VAPID_SUBJECT"
     WEB_PUSH_DELAY_SECONDS = "WEB_PUSH_DELAY_SECONDS"
@@ -85,7 +85,7 @@ class Params:
     LLM_PROFILE_ID = "llm_profile_id"
 
     # Configurable Markdown system prompts and prompt additions.
-    AI_TASK_OBJECTIVE_SYSTEM_PROMPT = "ai.task-objective-system-prompt"
+    AI_WORK_OBJECTIVE_SYSTEM_PROMPT = "ai.work-objective-system-prompt"
     AI_PLANNER_SYSTEM_PROMPT = "ai.planner-system-prompt"
     AI_EXECUTOR_SYSTEM_PROMPT = "ai.executor-system-prompt"
     AI_GALARIS_OPERATING_PROMPT = "ai.galaris-operating-prompt"
@@ -238,33 +238,33 @@ class Params:
     VOICE_AUTO_ANSWER_POLL_INTERVAL = "VOICE_AUTO_ANSWER_POLL_INTERVAL"
     VOICE_AUTO_ANSWER_DISCOVERY_INTERVAL = "VOICE_AUTO_ANSWER_DISCOVERY_INTERVAL"
 
-    # Durable task scheduler, retry, planning, budget, and collaboration limits.
-    TASK_SCHEDULER_MAX_CONCURRENCY = "TASK_SCHEDULER_MAX_CONCURRENCY"
-    TASK_SCHEDULER_LEASE_SECONDS = "TASK_SCHEDULER_LEASE_SECONDS"
-    TASK_ROOT_MAX_TOKENS = "TASK_ROOT_MAX_TOKENS"
-    TASK_ROOT_MAX_COST = "TASK_ROOT_MAX_COST"
-    TASK_ROOT_MAX_SECONDS = "TASK_ROOT_MAX_SECONDS"
-    TASK_ROOT_RESERVE_TOKENS = "TASK_ROOT_RESERVE_TOKENS"
-    TASK_ROOT_RESERVE_COST = "TASK_ROOT_RESERVE_COST"
-    TASK_BUDGET_SHARE_GOAL = "TASK_BUDGET_SHARE_GOAL"
-    TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER = "TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER"
-    TASK_SCHEDULER_FAIRNESS_SECONDS = "TASK_SCHEDULER_FAIRNESS_SECONDS"
+    # Durable work scheduler, retry, planning, budget, and collaboration limits.
+    WORK_SCHEDULER_MAX_CONCURRENCY = "WORK_SCHEDULER_MAX_CONCURRENCY"
+    WORK_SCHEDULER_LEASE_SECONDS = "WORK_SCHEDULER_LEASE_SECONDS"
+    WORK_ROOT_MAX_TOKENS = "WORK_ROOT_MAX_TOKENS"
+    WORK_ROOT_MAX_COST = "WORK_ROOT_MAX_COST"
+    WORK_ROOT_MAX_SECONDS = "WORK_ROOT_MAX_SECONDS"
+    WORK_ROOT_RESERVE_TOKENS = "WORK_ROOT_RESERVE_TOKENS"
+    WORK_ROOT_RESERVE_COST = "WORK_ROOT_RESERVE_COST"
+    WORK_BUDGET_SHARE_GOAL = "WORK_BUDGET_SHARE_GOAL"
+    WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER = "WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER"
+    WORK_SCHEDULER_FAIRNESS_SECONDS = "WORK_SCHEDULER_FAIRNESS_SECONDS"
     INCIDENT_TRACE_RETENTION_DAYS = "INCIDENT_TRACE_RETENTION_DAYS"
     LLM_TRACE_RETENTION_DAYS = "LLM_TRACE_RETENTION_DAYS"
-    TASK_ACTION_MAX_ATTEMPTS = "TASK_ACTION_MAX_ATTEMPTS"
-    TASK_ACTION_RETRY_BASE_SECONDS = "TASK_ACTION_RETRY_BASE_SECONDS"
-    TASK_NETWORK_MAX_ATTEMPTS = "TASK_NETWORK_MAX_ATTEMPTS"
-    TASK_NETWORK_RETRY_BASE_SECONDS = "TASK_NETWORK_RETRY_BASE_SECONDS"
-    TASK_NETWORK_RETRY_MAX_SECONDS = "TASK_NETWORK_RETRY_MAX_SECONDS"
-    TASK_ACTION_TIMEOUT_SECONDS = "TASK_ACTION_TIMEOUT_SECONDS"
+    WORK_ACTION_MAX_ATTEMPTS = "WORK_ACTION_MAX_ATTEMPTS"
+    WORK_ACTION_RETRY_BASE_SECONDS = "WORK_ACTION_RETRY_BASE_SECONDS"
+    WORK_NETWORK_MAX_ATTEMPTS = "WORK_NETWORK_MAX_ATTEMPTS"
+    WORK_NETWORK_RETRY_BASE_SECONDS = "WORK_NETWORK_RETRY_BASE_SECONDS"
+    WORK_NETWORK_RETRY_MAX_SECONDS = "WORK_NETWORK_RETRY_MAX_SECONDS"
+    WORK_ACTION_TIMEOUT_SECONDS = "WORK_ACTION_TIMEOUT_SECONDS"
     LLM_CALL_TIMEOUT_MINUTES = "LLM_CALL_TIMEOUT_MINUTES"
-    TASK_TOOL_TIMEOUT_SECONDS = "TASK_TOOL_TIMEOUT_SECONDS"
-    TASK_PLAN_MAX_DEPTH = "TASK_PLAN_MAX_DEPTH"
-    TASK_PLAN_MAX_LEAVES = "TASK_PLAN_MAX_LEAVES"
-    TASK_AGENT_MAX_REQUESTS = "TASK_AGENT_MAX_REQUESTS"
-    TASK_AGENT_MAX_TOOL_CALLS = "TASK_AGENT_MAX_TOOL_CALLS"
-    TASK_ASK_AGENT_TIMEOUT_SECONDS = "TASK_ASK_AGENT_TIMEOUT_SECONDS"
-    TASK_ASK_AGENT_MAX_ROUNDS = "TASK_ASK_AGENT_MAX_ROUNDS"
+    WORK_TOOL_TIMEOUT_SECONDS = "WORK_TOOL_TIMEOUT_SECONDS"
+    WORK_PLAN_MAX_DEPTH = "WORK_PLAN_MAX_DEPTH"
+    WORK_PLAN_MAX_LEAVES = "WORK_PLAN_MAX_LEAVES"
+    WORK_AGENT_MAX_REQUESTS = "WORK_AGENT_MAX_REQUESTS"
+    WORK_AGENT_MAX_TOOL_CALLS = "WORK_AGENT_MAX_TOOL_CALLS"
+    WORK_ASK_AGENT_TIMEOUT_SECONDS = "WORK_ASK_AGENT_TIMEOUT_SECONDS"
+    WORK_ASK_AGENT_MAX_ROUNDS = "WORK_ASK_AGENT_MAX_ROUNDS"
 
     # Business-process configuration.
     PROCESS_ENGINE_DEFAULT = "PROCESS_ENGINE_DEFAULT"
@@ -307,7 +307,7 @@ class Params:
 # their defaults through core.i18n.
 DEFAULT_PARAMS: dict[str, ParamConfig] = {
     Params.GALARIS_AGENT_ID: {"value": None, "kind": "integer"},
-    Params.TASK_RUN_POLICIES_MERGED: {"value": None, "kind": "boolean"},
+    Params.WORK_RUN_POLICIES_MERGED: {"value": None, "kind": "boolean"},
     Params.ALLOW_USER_REGISTRATION: {"value": "false", "runtime_field": "ALLOW_USER_REGISTRATION", "kind": "boolean"},
     Params.PLATFORM_SMTP_HOST: {"value": "", "runtime_field": "PLATFORM_SMTP_HOST", "kind": "string"},
     Params.PLATFORM_SMTP_PORT: {"value": "587", "runtime_field": "PLATFORM_SMTP_PORT", "kind": "integer"},
@@ -375,7 +375,7 @@ DEFAULT_PARAMS: dict[str, ParamConfig] = {
     Params.LLM_PROFILE_ID: {"value": None},
 
     # Prompt defaults. Canonical English values are independent from UI language.
-    Params.AI_TASK_OBJECTIVE_SYSTEM_PROMPT: {
+    Params.AI_WORK_OBJECTIVE_SYSTEM_PROMPT: {
         "value": None,
         "kind": "prompt",
         "display_default": True,
@@ -765,63 +765,63 @@ DEFAULT_PARAMS: dict[str, ParamConfig] = {
         "value": "30", "runtime_field": "VOICE_AUTO_ANSWER_DISCOVERY_INTERVAL", "kind": "float"
     },
 
-    Params.TASK_SCHEDULER_MAX_CONCURRENCY: {
-        "value": "8", "runtime_field": "TASK_SCHEDULER_MAX_CONCURRENCY", "kind": "integer"
+    Params.WORK_SCHEDULER_MAX_CONCURRENCY: {
+        "value": "8", "runtime_field": "WORK_SCHEDULER_MAX_CONCURRENCY", "kind": "integer"
     },
-    Params.TASK_SCHEDULER_LEASE_SECONDS: {
-        "value": "120", "runtime_field": "TASK_SCHEDULER_LEASE_SECONDS", "kind": "integer"
+    Params.WORK_SCHEDULER_LEASE_SECONDS: {
+        "value": "120", "runtime_field": "WORK_SCHEDULER_LEASE_SECONDS", "kind": "integer"
     },
-    Params.TASK_ROOT_MAX_TOKENS: {"value": "0", "runtime_field": "TASK_ROOT_MAX_TOKENS", "kind": "integer"},
-    Params.TASK_ROOT_MAX_COST: {"value": "0", "runtime_field": "TASK_ROOT_MAX_COST", "kind": "float"},
-    Params.TASK_ROOT_MAX_SECONDS: {"value": "0", "runtime_field": "TASK_ROOT_MAX_SECONDS", "kind": "integer"},
-    Params.TASK_ROOT_RESERVE_TOKENS: {"value": "30000", "runtime_field": "TASK_ROOT_RESERVE_TOKENS", "kind": "integer"},
-    Params.TASK_ROOT_RESERVE_COST: {"value": "1", "runtime_field": "TASK_ROOT_RESERVE_COST", "kind": "float"},
-    Params.TASK_BUDGET_SHARE_GOAL: {"value": "false", "runtime_field": "TASK_BUDGET_SHARE_GOAL", "kind": "boolean"},
-    Params.TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER: {"value": "0", "runtime_field": "TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER", "kind": "integer"},
-    Params.TASK_SCHEDULER_FAIRNESS_SECONDS: {"value": "0", "runtime_field": "TASK_SCHEDULER_FAIRNESS_SECONDS", "kind": "integer"},
+    Params.WORK_ROOT_MAX_TOKENS: {"value": "0", "runtime_field": "WORK_ROOT_MAX_TOKENS", "kind": "integer"},
+    Params.WORK_ROOT_MAX_COST: {"value": "0", "runtime_field": "WORK_ROOT_MAX_COST", "kind": "float"},
+    Params.WORK_ROOT_MAX_SECONDS: {"value": "0", "runtime_field": "WORK_ROOT_MAX_SECONDS", "kind": "integer"},
+    Params.WORK_ROOT_RESERVE_TOKENS: {"value": "30000", "runtime_field": "WORK_ROOT_RESERVE_TOKENS", "kind": "integer"},
+    Params.WORK_ROOT_RESERVE_COST: {"value": "1", "runtime_field": "WORK_ROOT_RESERVE_COST", "kind": "float"},
+    Params.WORK_BUDGET_SHARE_GOAL: {"value": "false", "runtime_field": "WORK_BUDGET_SHARE_GOAL", "kind": "boolean"},
+    Params.WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER: {"value": "0", "runtime_field": "WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER", "kind": "integer"},
+    Params.WORK_SCHEDULER_FAIRNESS_SECONDS: {"value": "0", "runtime_field": "WORK_SCHEDULER_FAIRNESS_SECONDS", "kind": "integer"},
     Params.INCIDENT_TRACE_RETENTION_DAYS: {"value": "0", "runtime_field": "INCIDENT_TRACE_RETENTION_DAYS", "kind": "integer"},
     Params.LLM_TRACE_RETENTION_DAYS: {"value": "0", "runtime_field": "LLM_TRACE_RETENTION_DAYS", "kind": "integer"},
-    Params.TASK_ACTION_MAX_ATTEMPTS: {
-        "value": "3", "runtime_field": "TASK_ACTION_MAX_ATTEMPTS", "kind": "integer"
+    Params.WORK_ACTION_MAX_ATTEMPTS: {
+        "value": "3", "runtime_field": "WORK_ACTION_MAX_ATTEMPTS", "kind": "integer"
     },
-    Params.TASK_ACTION_RETRY_BASE_SECONDS: {
-        "value": "2", "runtime_field": "TASK_ACTION_RETRY_BASE_SECONDS", "kind": "float"
+    Params.WORK_ACTION_RETRY_BASE_SECONDS: {
+        "value": "2", "runtime_field": "WORK_ACTION_RETRY_BASE_SECONDS", "kind": "float"
     },
-    Params.TASK_NETWORK_MAX_ATTEMPTS: {
-        "value": "8", "runtime_field": "TASK_NETWORK_MAX_ATTEMPTS", "kind": "integer"
+    Params.WORK_NETWORK_MAX_ATTEMPTS: {
+        "value": "8", "runtime_field": "WORK_NETWORK_MAX_ATTEMPTS", "kind": "integer"
     },
-    Params.TASK_NETWORK_RETRY_BASE_SECONDS: {
-        "value": "30", "runtime_field": "TASK_NETWORK_RETRY_BASE_SECONDS", "kind": "float"
+    Params.WORK_NETWORK_RETRY_BASE_SECONDS: {
+        "value": "30", "runtime_field": "WORK_NETWORK_RETRY_BASE_SECONDS", "kind": "float"
     },
-    Params.TASK_NETWORK_RETRY_MAX_SECONDS: {
-        "value": "300", "runtime_field": "TASK_NETWORK_RETRY_MAX_SECONDS", "kind": "float"
+    Params.WORK_NETWORK_RETRY_MAX_SECONDS: {
+        "value": "300", "runtime_field": "WORK_NETWORK_RETRY_MAX_SECONDS", "kind": "float"
     },
-    Params.TASK_ACTION_TIMEOUT_SECONDS: {
-        "value": "1800", "runtime_field": "TASK_ACTION_TIMEOUT_SECONDS", "kind": "integer"
+    Params.WORK_ACTION_TIMEOUT_SECONDS: {
+        "value": "1800", "runtime_field": "WORK_ACTION_TIMEOUT_SECONDS", "kind": "integer"
     },
     Params.LLM_CALL_TIMEOUT_MINUTES: {
         "value": "30", "runtime_field": "LLM_CALL_TIMEOUT_MINUTES", "kind": "integer"
     },
-    Params.TASK_TOOL_TIMEOUT_SECONDS: {
-        "value": "300", "runtime_field": "TASK_TOOL_TIMEOUT_SECONDS", "kind": "float"
+    Params.WORK_TOOL_TIMEOUT_SECONDS: {
+        "value": "300", "runtime_field": "WORK_TOOL_TIMEOUT_SECONDS", "kind": "float"
     },
-    Params.TASK_PLAN_MAX_DEPTH: {
-        "value": "3", "runtime_field": "TASK_PLAN_MAX_DEPTH", "kind": "integer"
+    Params.WORK_PLAN_MAX_DEPTH: {
+        "value": "3", "runtime_field": "WORK_PLAN_MAX_DEPTH", "kind": "integer"
     },
-    Params.TASK_PLAN_MAX_LEAVES: {
-        "value": "200", "runtime_field": "TASK_PLAN_MAX_LEAVES", "kind": "integer"
+    Params.WORK_PLAN_MAX_LEAVES: {
+        "value": "200", "runtime_field": "WORK_PLAN_MAX_LEAVES", "kind": "integer"
     },
-    Params.TASK_AGENT_MAX_REQUESTS: {
-        "value": "200", "runtime_field": "TASK_AGENT_MAX_REQUESTS", "kind": "integer"
+    Params.WORK_AGENT_MAX_REQUESTS: {
+        "value": "200", "runtime_field": "WORK_AGENT_MAX_REQUESTS", "kind": "integer"
     },
-    Params.TASK_AGENT_MAX_TOOL_CALLS: {
-        "value": "5000", "runtime_field": "TASK_AGENT_MAX_TOOL_CALLS", "kind": "integer"
+    Params.WORK_AGENT_MAX_TOOL_CALLS: {
+        "value": "5000", "runtime_field": "WORK_AGENT_MAX_TOOL_CALLS", "kind": "integer"
     },
-    Params.TASK_ASK_AGENT_TIMEOUT_SECONDS: {
-        "value": "7200", "runtime_field": "TASK_ASK_AGENT_TIMEOUT_SECONDS", "kind": "integer"
+    Params.WORK_ASK_AGENT_TIMEOUT_SECONDS: {
+        "value": "7200", "runtime_field": "WORK_ASK_AGENT_TIMEOUT_SECONDS", "kind": "integer"
     },
-    Params.TASK_ASK_AGENT_MAX_ROUNDS: {
-        "value": "5", "runtime_field": "TASK_ASK_AGENT_MAX_ROUNDS", "kind": "integer"
+    Params.WORK_ASK_AGENT_MAX_ROUNDS: {
+        "value": "5", "runtime_field": "WORK_ASK_AGENT_MAX_ROUNDS", "kind": "integer"
     },
     Params.PROCESS_ENGINE_DEFAULT: {
         "value": "n8n", "runtime_field": "PROCESS_ENGINE_DEFAULT", "kind": "choice", "choices": ("n8n",)
@@ -930,7 +930,7 @@ SECRET_PARAMS: set[str] = {
 # These parameters are software-owned and omitted entirely from administration.
 INTERNAL_PARAMS: frozenset[str] = frozenset({
     Params.AUTH_SECRET_KEY, Params.WEB_PUSH_VAPID_KEYS, Params.GALARIS_AGENT_ID,
-    Params.TASK_RUN_POLICIES_MERGED,
+    Params.WORK_RUN_POLICIES_MERGED,
     Params.SKILL_LEARNING_MIN_EVIDENCE, Params.SKILL_LEARNING_ACTIVATION_SCORE,
     Params.SKILL_LEARNING_MAX_ACTIVE,
 })

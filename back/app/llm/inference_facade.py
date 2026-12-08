@@ -89,7 +89,7 @@ async def run_inference(
                 llm=llm,
                 prompt=request.prompt,
                 system_prompt=request.system_prompt,
-                task_id=request.task_id,
+                work_id=request.work_id,
                 agent_id=request.agent_id,
                 temperature=0.0,  # Explicit parameters are passed intact to the SDK model.
                 request_limit=request.request_limit,

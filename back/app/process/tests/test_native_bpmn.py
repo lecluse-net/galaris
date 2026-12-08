@@ -23,8 +23,8 @@ from app.process.run_resources import read_run_data, write_run_data
 from app.process.run_data import run_files, RunDataConflictError
 from app.process.native_definitions import create, read, update, restore, DefinitionConflictError
 from app.process.native_engine import NativeProcessEngine
-from app.task import TaskStatus, task_service
-from app.task.workflow import TaskEvent, transition
+from app.work import WorkStatus, work_service
+from app.work.workflow import WorkEvent, transition
 from app.services.tests.test_rest import api_server
 import os
 
@@ -83,7 +83,7 @@ def test_bpmn_roundtrip_preserves_instructions_conditions_and_layout():
     assert compile_bpmn(to_bpmn(reserved)).model_dump() == reserved.model_dump()
 
 
-def test_legacy_mappings_and_schemas_do_not_create_hidden_task_requirements():
+def test_legacy_mappings_and_schemas_do_not_create_hidden_work_requirements():
     value = graph().model_dump()
     value.update(input_schema={"required": ["old"]}, output_schema={"required": ["old"]}, files={"old": "image/*"})
     value["nodes"][1]["config"].update(input={"isolated": True}, output_mapping={"old": True},
@@ -98,7 +98,7 @@ def test_legacy_mappings_and_schemas_do_not_create_hidden_task_requirements():
     process = root.find(f"{{{BPMN}}}process")
     settings = process.find(f"{{{BPMN}}}extensionElements/{{{GALARIS}}}workflow")
     settings.text = json.dumps({**json.loads(settings.text), "error_handler": "legacy_recovery"})
-    recovery = ET.SubElement(process, f"{{{BPMN}}}task", {"id": "legacy_recovery"})
+    recovery = ET.SubElement(process, f"{{{BPMN}}}work", {"id": "legacy_recovery"})
     extension = ET.SubElement(recovery, f"{{{BPMN}}}extensionElements")
     ET.SubElement(extension, f"{{{GALARIS}}}config").text = json.dumps({"prompt": "Retired recovery"})
     ET.SubElement(process, f"{{{BPMN}}}sequenceFlow", {"id": "legacy_flow", "sourceRef": "legacy_recovery", "targetRef": "end"})
@@ -133,7 +133,7 @@ def test_execution_agent_defaults_to_launcher_and_inherits_into_loop(process_age
     assert execution_agent(inherited, inherited.node("work"), run.launcher_agent_id) == (actor_agent or 3)
 
 
-def test_named_actor_assignments_roundtrip_and_reject_task_type_inversion():
+def test_named_actor_assignments_roundtrip_and_reject_work_type_inversion():
     value = graph()
     value.actors = [Actor(id="executor", name="Executor", kind="agent", agent_id=7),
         Actor(id="reviewer", name="Reviewer", kind="human", user_id=11)]
@@ -182,7 +182,7 @@ async def test_launch_freezes_shared_and_relative_roles_without_lane_layout(db, 
     value = Workflow(actors=[Actor(id="reviewer", name="Reviewer", kind="human", color="cyan"),
         Actor(id="executor", name="Executor", kind="agent", color="orange")],
         nodes=[Node(id="begin", kind="start", config={"actor": LAUNCHER_ACTOR}),
-            Node(id="run", kind="task", config={"actor": "executor", "prompt": "Synthetic task"}),
+            Node(id="run", kind="task", config={"actor": "executor", "prompt": "Synthetic work"}),
             Node(id="loop", kind="for", body=body, config={"items": "input.values"}),
             Node(id="confirm", kind="human_task", config={"actor": MANAGER_ACTOR, "prompt": "Confirm the synthetic case"}),
             Node(id="finish", kind="end")],
@@ -299,7 +299,7 @@ async def test_human_activity_waits_for_assignee_and_replays_one_receipt(db, nat
     run = await db.get(ProcessRun, response.run_id)
     assert run.status == "success" and run.output == {"approved": True}
     assert (await human_work(scope, page=1, page_size=500))["total"] == 0
-    assert await db.scalar(select(func.count()).select_from(ProcessNodeAttempt).where(ProcessNodeAttempt.task_id.is_not(None))) == 0
+    assert await db.scalar(select(func.count()).select_from(ProcessNodeAttempt).where(ProcessNodeAttempt.work_id.is_not(None))) == 0
     cancelled = await process_service.start_process(agent_id=owner.id, workflow_id=definition.code, input_data={})
     await process_service.process_start_jobs(engine_code="galaris")
     for _ in range(3):
@@ -329,9 +329,9 @@ async def test_unused_actor_does_not_block_launch_or_grant_execution_access(db, 
     for _ in range(3):
         await process_service.refresh_run(response.run_id)
     attempt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun)
-        .where(ProcessNodeRun.run_id == response.run_id, ProcessNodeAttempt.task_id.is_not(None)))
-    task = await task_service.get_by_id(attempt.task_id)
-    assert task.agent_id == owner.id
+        .where(ProcessNodeRun.run_id == response.run_id, ProcessNodeAttempt.work_id.is_not(None)))
+    work = await work_service.get_by_id(attempt.work_id)
+    assert work.agent_id == owner.id
     assert (await db.get(ProcessRun, response.run_id)).status == "running"
     from app.file_share import ResourceContext, resource_read
     summary = json.loads((await resource_read(ResourceContext(agent_id=owner.id, runtime="internal"),
@@ -398,8 +398,8 @@ async def test_assigned_agent_is_forced_with_shared_writable_dataset_and_scope_c
     for _ in range(3):
         await process_service.refresh_run(response.run_id)
     attempt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == response.run_id))
-    task = await task_service.get_by_id(attempt.task_id)
-    assert task.agent_id == executor.id and task.forced_route == "EXEC"
+    work = await work_service.get_by_id(attempt.work_id)
+    assert work.agent_id == executor.id and work.forced_route == "EXEC"
     run = await db.get(ProcessRun, response.run_id)
     await set_grant(definition.share_id, "agent", executor.id, True)
     await db.commit()
@@ -407,10 +407,10 @@ async def test_assigned_agent_is_forced_with_shared_writable_dataset_and_scope_c
     shared = await read_run_data(run.id, executor.id)
     await write_run_json(run.id, executor.id, '{"executor": "synthetic"}', expected_revision=shared["revision"])
     assert (await read_run_data(run.id, owner.id))["data"] == {"executor": "synthetic"}
-    task_identity = task.id
-    attempt.task_id = None; attempt.status = "intent"; await db.commit()
+    work_identity = work.id
+    attempt.work_id = None; attempt.status = "intent"; await db.commit()
     await process_service.refresh_run(run.id)
-    assert attempt.task_id == task_identity
+    assert attempt.work_id == work_identity
 
 
 @pytest.mark.parametrize("expression", ["__import__('os')", "data.__class__", "[x for x in input]", "2 ** 999999", "lambda: 1"])
@@ -798,23 +798,23 @@ async def test_activity_inspection_is_independent_of_global_pagination_and_scope
 
 
 @pytest.mark.asyncio
-async def test_task_admission_restart_reattaches_and_shared_dataset_preserves_revision_checks(db, native):
+async def test_work_admission_restart_reattaches_and_shared_dataset_preserves_revision_checks(db, native):
     owner, stranger = native
     definition = await create(actor_agent_id=owner.id, title="Synthetic execution", graph=graph())
     response = await process_service.start_process(agent_id=owner.id, workflow_id=definition.code, input_data={"amount": 3})
     await process_service.process_start_jobs(engine_code="galaris")
     await process_service.refresh_run(response.run_id)  # start event
-    await process_service.refresh_run(response.run_id)  # Task admission
+    await process_service.refresh_run(response.run_id)  # Work admission
     run = await db.get(ProcessRun, response.run_id)
     attempt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run.id))
-    assert attempt.task_id is not None and "amount" in attempt.prompt
-    task_id = attempt.task_id
+    assert attempt.work_id is not None and "amount" in attempt.prompt
+    work_id = attempt.work_id
     registry.register(NativeProcessEngine())  # empty in-memory engine after restart
-    attempt.task_id = None  # admission committed but its receipt was lost
+    attempt.work_id = None  # admission committed but its receipt was lost
     attempt.status = "intent"
     await db.commit()
     await process_service.refresh_run(run.id)
-    assert (await db.scalar(select(ProcessNodeAttempt.task_id).where(ProcessNodeAttempt.id == attempt.id))) == task_id
+    assert (await db.scalar(select(ProcessNodeAttempt.work_id).where(ProcessNodeAttempt.id == attempt.id))) == work_id
     assert await db.scalar(select(func.count()).select_from(ProcessNodeAttempt).where(ProcessNodeAttempt.node_run_id == attempt.node_run_id)) == 1
     dataset = await read_run_data(run.id, owner.id)
     assert dataset["data"] == {"amount": 3}
@@ -832,40 +832,40 @@ async def test_task_admission_restart_reattaches_and_shared_dataset_preserves_re
         await write_run_json(run.id, owner.id, "{}", expected_revision=dataset["revision"])
     with pytest.raises(PermissionError):
         await write_run_json(run.id, stranger.id, "{}", expected_revision=dataset["revision"] + 1)
-    # Cancellation must also recover an admitted Task whose receipt was lost.
-    attempt.task_id = None
+    # Cancellation must also recover an admitted Work whose receipt was lost.
+    attempt.work_id = None
     attempt.status = "intent"
     await db.commit()
     await process_service.cancel_run(run.id)
     await process_service.refresh_run(run.id)
-    assert (await task_service.get_by_id(task_id)).status == TaskStatus.ERROR
+    assert (await work_service.get_by_id(work_id)).status == WorkStatus.ERROR
     assert (await process_service.get_run(run.id)).status == "cancelled"
 
 
 async def tick_run(db, run_id, *, result=None, fail_first=False, fail_always=False, workspace_update=None, complete_attempt=None):
-    """Simulate only the external agent boundary, retaining real Task persistence."""
+    """Simulate only the external agent boundary, retaining real Work persistence."""
     attempts = list(await db.scalars(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id)))
     for attempt in attempts:
         if attempt.status in {"rest_ready", "tool_ready"}:
             from app.process.activity_jobs import execute_external_activity
             await execute_external_activity(attempt.id)
             await db.refresh(attempt)
-        if attempt.task_id is None or complete_attempt is not None and not complete_attempt(attempt):
+        if attempt.work_id is None or complete_attempt is not None and not complete_attempt(attempt):
             continue
-        task = await task_service.get_by_id(attempt.task_id)
-        if task.status == TaskStatus.DISPATCH and task.ai:
-            transition(task, TaskEvent.START_EXECUTION)
+        work = await work_service.get_by_id(attempt.work_id)
+        if work.status == WorkStatus.DISPATCH and work.ai:
+            transition(work, WorkEvent.START_EXECUTION)
             failed = fail_always or fail_first and attempt.number == 1
             if not failed and workspace_update is not None:
                 run = await db.get(ProcessRun, run_id)
-                document = await read_run_data(run.id, task.agent_id)
+                document = await read_run_data(run.id, work.agent_id)
                 updated = workspace_update(attempt, document["data"])
-                await write_run_json(run.id, task.agent_id, json.dumps(updated), expected_revision=document["revision"])
+                await write_run_json(run.id, work.agent_id, json.dumps(updated), expected_revision=document["revision"])
             emitted = result(attempt) if callable(result) else result if result is not None else attempt.input
-            task.execution_result = {"prompt": "Synthetic driver result", "success": not failed, "result": json.dumps(emitted), "error": "Synthetic failure" if failed else ""}
-            task.last_error = "Synthetic failure" if failed else None
-            transition(task, TaskEvent.EXECUTION_FAILED if failed else TaskEvent.EXECUTION_SUCCEEDED)
-            await task_service.update(task.id, task)
+            work.execution_result = {"prompt": "Synthetic driver result", "success": not failed, "result": json.dumps(emitted), "error": "Synthetic failure" if failed else ""}
+            work.last_error = "Synthetic failure" if failed else None
+            transition(work, WorkEvent.EXECUTION_FAILED if failed else WorkEvent.EXECUTION_SUCCEEDED)
+            await work_service.update(work.id, work)
     return await process_service.refresh_run(run_id)
 
 
@@ -947,8 +947,8 @@ async def test_bpmn_activity_uses_real_claude_harness(inference_db, committed_na
     from app.services.authorization import answer_action
     from app.services.authorization_models import ActionAuthorization
     from app.services.authorization_notifications import reconcile_authorizations
-    from app.task import scheduler
-    from app.task.models import Task, TaskAttempt
+    from app.work import scheduler
+    from app.work.models import Work, WorkAttempt
     from core.params import Params, params_service
     from core.util import get_encryption_service
     from tests.authorization_fixtures import grant_privileges
@@ -1056,27 +1056,27 @@ async def test_bpmn_activity_uses_real_claude_harness(inference_db, committed_na
         .where(ProcessNodeRun.run_id == run_id, ProcessNodeRun.node_key == "work")))
     attempt, = activity_work
     assert attempt.input == inputs
-    task = await db.get(Task, attempt.task_id)
-    assert task.data["process_run_id"] == str(run_id)
-    task_attempts = list(await db.scalars(select(TaskAttempt).where(TaskAttempt.task_id == task.id)
-        .order_by(TaskAttempt.attempt_number)))
-    assert len(task_attempts) == (2 if scenario == "mcp_ask" else 1)
-    checkpoint = task_attempts[-1].data["agent_checkpoint"]
+    work = await db.get(Work, attempt.work_id)
+    assert work.data["process_run_id"] == str(run_id)
+    work_attempts = list(await db.scalars(select(WorkAttempt).where(WorkAttempt.work_id == work.id)
+        .order_by(WorkAttempt.attempt_number)))
+    assert len(work_attempts) == (2 if scenario == "mcp_ask" else 1)
+    checkpoint = work_attempts[-1].data["agent_checkpoint"]
     if loses_confirmation:
         assert unobserved_stops == [checkpoint["runtime_run_id"]]
-    assert {item.data["agent_checkpoint"]["runtime_run_id"] for item in task_attempts} == {checkpoint["runtime_run_id"]}
+    assert {item.data["agent_checkpoint"]["runtime_run_id"] for item in work_attempts} == {checkpoint["runtime_run_id"]}
     async with httpx.AsyncClient(base_url=origin, trust_env=False) as client:
         result = await client.get(f"/v1/galaris/runs/{checkpoint['runtime_run_id']}", headers={"Authorization": f"Bearer {token}"})
         result.raise_for_status()
         runtime_status = result.json()
         metadata = runtime_status.get("metadata") or {}
         diagnostic = metadata.get("error") or metadata.get("errors") or runtime_status.get("error")
-        assert task.status == (TaskStatus.ERROR if cancelled else TaskStatus.SUCCESS), diagnostic or runtime_status
+        assert work.status == (WorkStatus.ERROR if cancelled else WorkStatus.SUCCESS), diagnostic or runtime_status
         # A poll can observe revoked MCP authority before the stop command reaches Claude.
         expected_statuses = {"cancelled", "outcome_unknown"} if cancelled else {"completed"}
         assert runtime_status["status"] in expected_statuses, runtime_status
         assert runtime_status["stopped"] is True, runtime_status
-        result = await client.get(f"/__qualification/model-requests/{task.id}")
+        result = await client.get(f"/__qualification/model-requests/{work.id}")
         result.raise_for_status()
         prompts = result.json()["prompts"]
     assert prompts
@@ -1262,7 +1262,7 @@ async def test_process_variables_are_isolated_by_run_and_keep_their_frozen_contr
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("temporal", [None, ("date", "2000-02-29"), ("datetime", "2026-11-08T14:30:00+01:00")])
-async def test_typed_task_local_values_defaults_and_engine_only_global_integration(db, native, temporal):
+async def test_typed_work_local_values_defaults_and_engine_only_global_integration(db, native, temporal):
     from app.process.values import Variable
     owner, _ = native
     graph = typed_graph()
@@ -1293,7 +1293,7 @@ async def test_typed_task_local_values_defaults_and_engine_only_global_integrati
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mapped", [False, True])
-async def test_ai_task_receives_selected_input_values_resource_uris_and_output_expectations(db, native, mapped):
+async def test_ai_work_receives_selected_input_values_resource_uris_and_output_expectations(db, native, mapped):
     from html import unescape
     from app.process.activity_prompts import CONTRACT_SEPARATOR
     from app.process.values import Variable
@@ -1323,7 +1323,7 @@ async def test_ai_task_receives_selected_input_values_resource_uris_and_output_e
     for _ in range(4):
         await process_service.refresh_run(launched.run_id)
     attempt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == launched.run_id))
-    task = await task_service.get_by_id(attempt.task_id)
+    work = await work_service.get_by_id(attempt.work_id)
     contract = json.loads(attempt.prompt.rsplit(CONTRACT_SEPARATOR, 1)[1])
     inputs = {item["name"]: item for item in contract["input_variables"]}
     assert set(inputs) == set(graph.nodes[1].inputs)
@@ -1345,7 +1345,7 @@ async def test_ai_task_receives_selected_input_values_resource_uris_and_output_e
         assert contract["prepared_inputs"] == attempt.input == {"source_document": {"type": "Document", "value": document_uri}}
     else:
         assert "prepared_inputs" not in contract
-    assert attempt.prompt in unescape(task.objective)
+    assert attempt.prompt in unescape(work.objective)
 
 
 @pytest.mark.asyncio
@@ -1714,7 +1714,7 @@ async def test_typed_rest_activity_uses_the_live_connection_and_retains_remote_d
 
 
 @pytest.mark.asyncio
-async def test_typed_result_integration_recovers_a_lost_ack_without_reexecuting_the_task(db, native, monkeypatch):
+async def test_typed_result_integration_recovers_a_lost_ack_without_reexecuting_the_work(db, native, monkeypatch):
     import asyncio
     import app.process.native_engine as facade
     owner, _ = native
@@ -1972,10 +1972,10 @@ return {{"accepted": True}}
                 from uuid import uuid5
                 from app.services.facade import has_completed_workflow_tool_receipt
                 evidence = dict(request_id=UUID(attempt.receipt["authorization"]["request_id"]),
-                    agent_id=launcher_id, task_id=attempt.task_id, tool_name="file_create",
+                    agent_id=launcher_id, work_id=attempt.work_id, tool_name="file_create",
                     operation_id=uuid5(attempt.id, attempt.receipt["call"]))
                 assert await has_completed_workflow_tool_receipt(**evidence)
-                for mismatch in ({"agent_id": launcher_id + 1000}, {"task_id": uuid4()}, {"operation_id": uuid4()}):
+                for mismatch in ({"agent_id": launcher_id + 1000}, {"work_id": uuid4()}, {"operation_id": uuid4()}):
                     assert not await has_completed_workflow_tool_receipt(**{**evidence, **mismatch})
                 attempt.receipt = {**attempt.receipt, "deadline": "2000-01-01T00:00:00+00:00"}
                 await db.commit()
@@ -2541,22 +2541,22 @@ async def test_default_python_passes_files_through_the_broker_and_to_its_success
 
     monkeypatch.setattr(base, "reply", lose_first_reply)
     monkeypatch.setattr(remote_python, "configured_python_runner", lambda: base)
-    complete_task = task_service.complete_workflow_operation
+    complete_work = work_service.complete_workflow_operation
     finalization_interrupted = False
 
-    class LostTaskAcknowledgement(Exception):
+    class LostWorkAcknowledgement(Exception):
         pass
 
-    async def lose_create_finalization(task_id, result, *, error=None):
+    async def lose_create_finalization(work_id, result, *, error=None):
         nonlocal finalization_interrupted
-        pending = await db.scalar(select(ProcessNodeAttempt).where(ProcessNodeAttempt.task_id == task_id,
+        pending = await db.scalar(select(ProcessNodeAttempt).where(ProcessNodeAttempt.work_id == work_id,
             ProcessNodeAttempt.status == "broker_settling"))
         if pending is not None and pending.receipt["capability"] == "create" and not finalization_interrupted:
             finalization_interrupted = True
-            raise LostTaskAcknowledgement
-        await complete_task(task_id, result, error=error)
+            raise LostWorkAcknowledgement
+        await complete_work(work_id, result, error=error)
 
-    monkeypatch.setattr(task_service, "complete_workflow_operation", lose_create_finalization)
+    monkeypatch.setattr(work_service, "complete_workflow_operation", lose_create_finalization)
     value = typed_graph()
     value.variables.extend([Variable(name="input_files", type="string", nullable=False,
         default={"type": "string", "value": "synthetic"}),
@@ -2597,7 +2597,7 @@ return {"amount": amount + 1, "report": created["uri"]}
                     ProcessNodeRun.run_id == run.id, ProcessNodeAttempt.status.in_(("broker_ready", "broker_settling")))):
                     try:
                         await code_broker.execute_code_capability(attempt.id)
-                    except LostTaskAcknowledgement:
+                    except LostWorkAcknowledgement:
                         await db.rollback()
                 if transport == "dedicated":
                     await asyncio.sleep(.1)
@@ -2865,7 +2865,7 @@ async def test_wide_frontier_admits_all_humans_even_when_earlier_activities_wait
 
 
 @pytest.mark.asyncio
-async def test_tasks_share_writable_run_json_and_attachments_without_mappings(db, native):
+async def test_work_items_share_writable_run_json_and_attachments_without_mappings(db, native):
     owner, stranger = native
     value = Workflow(nodes=[Node(id="start", kind="start"),
         Node(id="prepare", kind="task", config={"prompt": "Prepare shared data"}),
@@ -2911,7 +2911,7 @@ async def test_tasks_share_writable_run_json_and_attachments_without_mappings(db
 
 
 @pytest.mark.asyncio
-async def test_parallel_tasks_merge_disjoint_data_and_wait_for_all(db, native):
+async def test_parallel_work_items_merge_disjoint_data_and_wait_for_all(db, native):
     owner, _ = native
     definition_graph = Workflow(nodes=[Node(id="start", kind="start"), Node(id="split", kind="parallel"),
         Node(id="left", kind="task", config={"prompt": "Left"}),
@@ -3200,14 +3200,14 @@ async def test_managed_human_can_still_launch_an_assigned_external_process(db, n
 
 
 @pytest.mark.asyncio
-async def test_task_launched_process_preserves_causality_and_rejects_callbacks_or_legacy_edits(db, native):
+async def test_work_launched_process_preserves_causality_and_rejects_callbacks_or_legacy_edits(db, native):
     from datetime import datetime, timezone
     from app.process.schemas import ProcessCallbackEvent, ProcessDefinitionCreate, ProcessDefinitionUpdate
     from app.llm import LLMCall
     from app.process.native_runs import run_metrics
     owner, reader = native
-    parent = await create(actor_agent_id=owner.id, title="Synthetic task parent", graph=graph())
-    child = await create(actor_agent_id=owner.id, title="Synthetic task child", graph=graph())
+    parent = await create(actor_agent_id=owner.id, title="Synthetic work parent", graph=graph())
+    child = await create(actor_agent_id=owner.id, title="Synthetic work child", graph=graph())
     with pytest.raises(ValueError):
         await process_service.create_definition(ProcessDefinitionCreate(agent_id=owner.id, service_id=parent.service_id,
             engine_process_id="legacy-native", label="Synthetic bypass"))
@@ -3218,7 +3218,7 @@ async def test_task_launched_process_preserves_causality_and_rejects_callbacks_o
     await process_service.refresh_run(launched.run_id)
     await process_service.refresh_run(launched.run_id)
     attempt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == launched.run_id))
-    admitted = await process_service.start_process(agent_id=owner.id, workflow_id=child.code, input_data={}, task_id=attempt.task_id)
+    admitted = await process_service.start_process(agent_id=owner.id, workflow_id=child.code, input_data={}, work_id=attempt.work_id)
     nested = await db.get(ProcessRun, admitted.run_id)
     assert (nested.parent_run_id, nested.root_run_id, nested.caller_node_attempt_id) == (launched.run_id, launched.run_id, attempt.id)
     with pytest.raises(PermissionError, match="fenced engine"):
@@ -3226,17 +3226,17 @@ async def test_task_launched_process_preserves_causality_and_rejects_callbacks_o
             ProcessCallbackEvent(event_id="synthetic-forged-receipt", status="success", output={}))
     assert nested.status == "queued"
     recovered = await process_service.start_process(agent_id=owner.id, workflow_id=child.code, input_data={},
-        task_id=attempt.task_id, idempotency_key=nested.idempotency_key, wait_for_completion=True)
+        work_id=attempt.work_id, idempotency_key=nested.idempotency_key, wait_for_completion=True)
     assert recovered.run_id == nested.id and recovered.deduplicated
-    await_task = await task_service.get_by_id(nested.await_task_id)
-    assert await_task.data["awaiting_reply"]["deadline"] is None
+    await_work = await work_service.get_by_id(nested.await_work_id)
+    assert await_work.data["awaiting_reply"]["deadline"] is None
     await process_service.process_start_jobs(engine_code="galaris")
     await finish_run(db, nested.id)
     await finish_run(db, launched.run_id)
     child_attempt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == nested.id))
-    db.add_all([LLMCall(process_run_id=launched.run_id, task_id=attempt.task_id, status="completed", cost=0.2, inference_cost=0.2, total_tokens=10, cost_estimated=False),
-        LLMCall(process_run_id=launched.run_id, task_id=attempt.task_id, status="error", cost=0.1, inference_cost=0.1, total_tokens=5, cost_estimated=False),
-        LLMCall(process_run_id=nested.id, task_id=child_attempt.task_id, status="completed", cost=0, inference_cost=0.5,
+    db.add_all([LLMCall(process_run_id=launched.run_id, work_id=attempt.work_id, status="completed", cost=0.2, inference_cost=0.2, total_tokens=10, cost_estimated=False),
+        LLMCall(process_run_id=launched.run_id, work_id=attempt.work_id, status="error", cost=0.1, inference_cost=0.1, total_tokens=5, cost_estimated=False),
+        LLMCall(process_run_id=nested.id, work_id=child_attempt.work_id, status="completed", cost=0, inference_cost=0.5,
                 total_tokens=20, cost_estimated=True, is_subscription=True, deleted_at=datetime.now(timezone.utc))])
     await db.commit()
     metrics = await run_metrics(launched.run_id, owner.id)
@@ -3245,7 +3245,7 @@ async def test_task_launched_process_preserves_causality_and_rejects_callbacks_o
     assert metrics["inclusive"]["inference_cost"] == pytest.approx(0.8)
     assert metrics["inclusive"]["tokens"] == 35 and metrics["inclusive"]["estimated_calls"] == 1
     assert metrics["nodes"]["work"]["cost"] == pytest.approx(0.3)
-    assert metrics["tasks"][str(attempt.task_id)]["cost"] == pytest.approx(0.3)
+    assert metrics["work_items"][str(attempt.work_id)]["cost"] == pytest.approx(0.3)
     occurrence = metrics["occurrences"][str(attempt.node_run_id)]
     assert occurrence["direct"]["calls"] == 2 and occurrence["inclusive"]["calls"] == 3
     assert occurrence["inclusive"]["inference_cost"] == pytest.approx(0.8)
@@ -3346,23 +3346,23 @@ async def test_tool_activity_uses_live_mcp_rights_and_finishes_its_context(infer
         assert inspected["attempts"][0]["receipt"]["authorization"]["request_id"] == attempt.receipt["authorization"]["request_id"]
         assert "continuation" not in inspected["attempts"][0]["receipt"]["authorization"]
         assert attempt.receipt["authorization"]["continuation"]
-        task = await task_service.get_by_id(attempt.task_id)
-        assert task.paused and task.lease_token is None
-        from app.task import scheduler
-        # Resuming the public Task must not route a non-agent Tool context to an LLM.
-        task_service.clear_pauses(task)
-        await task_service.save(task)
-        assert await scheduler._claim_specific(task.id, priority=0) is None
-        task_service.suspend(task, task_service.PAUSE_USER)
-        await task_service.save(task)
+        work = await work_service.get_by_id(attempt.work_id)
+        assert work.paused and work.lease_token is None
+        from app.work import scheduler
+        # Resuming the public Work must not route a non-agent Tool context to an LLM.
+        work_service.clear_pauses(work)
+        await work_service.save(work)
+        assert await scheduler._claim_specific(work.id, priority=0) is None
+        work_service.suspend(work, work_service.PAUSE_USER)
+        await work_service.save(work)
         authorization = await db.get(ActionAuthorization, UUID(attempt.receipt["authorization"]["request_id"]))
         assert authorization.status == "pending"
         assert await answer_action(authorization.id, user_id=approver.id, approved=function_state == "ask_allow")
         await tick_run(db, launched.run_id)
         await db.refresh(attempt)
         assert attempt.status == "authorization"
-        task_service.clear_pauses(task)
-        await task_service.save(task)
+        work_service.clear_pauses(work)
+        await work_service.save(work)
     run = await finish_run(db, launched.run_id)
     assert run.status == ("success" if function_state in {"enabled", "ask_allow"} else "error"), run.error_message
     attempt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run.id))
@@ -3375,9 +3375,9 @@ async def test_tool_activity_uses_live_mcp_rights_and_finishes_its_context(infer
             assert json.loads(resource_info["value"])["metadata"]["native_code"] == target.code
         else:
             assert run.output == {} and json.loads(attempt.receipt["value"])["metadata"]["native_code"] == target.code
-    task = await task_service.get_by_id(attempt.task_id)
-    assert not task.ai and task.status in {TaskStatus.SUCCESS, TaskStatus.ERROR}
-    assert task.lease_token is None and not task.paused
+    work = await work_service.get_by_id(attempt.work_id)
+    assert not work.ai and work.status in {WorkStatus.SUCCESS, WorkStatus.ERROR}
+    assert work.lease_token is None and not work.paused
 
 
 @pytest.mark.asyncio
@@ -3542,7 +3542,7 @@ async def test_first_failure_stops_run_without_legacy_retry_or_recovery(db, nati
 
 
 @pytest.mark.asyncio
-async def test_failure_cancels_other_parallel_tasks_and_never_admits_successors(db, native):
+async def test_failure_cancels_other_parallel_work_items_and_never_admits_successors(db, native):
     owner, _ = native
     value = Workflow(nodes=[Node(id="start", kind="start"), Node(id="split", kind="parallel"),
         Node(id="fails", kind="task", config={"prompt": "Synthetic failed work"}),
@@ -3557,19 +3557,19 @@ async def test_failure_cancels_other_parallel_tasks_and_never_admits_successors(
     await process_service.process_start_jobs(engine_code="galaris")
     for _ in range(4):
         await process_service.refresh_run(launched.run_id)
-    bindings = dict((await db.execute(select(ProcessNodeRun.node_key, ProcessNodeAttempt.task_id)
+    bindings = dict((await db.execute(select(ProcessNodeRun.node_key, ProcessNodeAttempt.work_id)
         .join(ProcessNodeAttempt).where(ProcessNodeRun.run_id == launched.run_id))).all())
     assert set(bindings) == {"fails", "active"}
-    failed = await task_service.get_by_id(bindings["fails"])
-    transition(failed, TaskEvent.START_EXECUTION)
+    failed = await work_service.get_by_id(bindings["fails"])
+    transition(failed, WorkEvent.START_EXECUTION)
     failed.execution_result = {"success": False, "result": "", "error": "Synthetic parallel failure"}
     failed.last_error = "Synthetic parallel failure"
-    transition(failed, TaskEvent.EXECUTION_FAILED)
-    await task_service.update(failed.id, failed)
+    transition(failed, WorkEvent.EXECUTION_FAILED)
+    await work_service.update(failed.id, failed)
     for _ in range(4):
         run = await process_service.refresh_run(launched.run_id)
     assert run.status == "error" and run.error_code == "node_failed"
-    assert (await task_service.get_by_id(bindings["active"])).status == TaskStatus.ERROR
+    assert (await work_service.get_by_id(bindings["active"])).status == WorkStatus.ERROR
     assert await db.scalar(select(func.count()).select_from(ProcessNodeRun).where(
         ProcessNodeRun.run_id == run.id, ProcessNodeRun.node_key == "forbidden")) == 0
     assert (await read_run_data(run.id, owner.id))["data"] == {"kept": True}

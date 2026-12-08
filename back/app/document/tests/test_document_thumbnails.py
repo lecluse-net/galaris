@@ -535,9 +535,9 @@ async def test_document_thumbnail_is_shared_with_browser_after_authorization(tmp
     assert await document_thumbnail_service.read_or_schedule_document_attachment_thumbnail(
         document_id, attachment.id, actor_agent_id=7, cached_only=True,
     ) is None
-    assert reference not in document_thumbnail_service._tasks
+    assert reference not in document_thumbnail_service._work_items
     assert await document_thumbnail_service.read_or_schedule_document_attachment_thumbnail(document_id, attachment.id, actor_agent_id=7) is None
-    await document_thumbnail_service._tasks[reference]
+    await document_thumbnail_service._work_items[reference]
     content = await document_thumbnail_service.read_or_schedule_document_attachment_thumbnail(document_id, attachment.id, actor_agent_id=7, cached_only=True)
     assert content is not None
     with Image.open(BytesIO(content)) as thumbnail:
@@ -586,16 +586,16 @@ async def test_office_thumbnail_retries_conversion_failure_and_deduplicates_requ
     monkeypatch.setattr(document_thumbnail_service, "prepare_document", convert)
     read = document_thumbnail_service.read_or_schedule_document_attachment_thumbnail
     assert await read(document_id, attachment.id, actor_agent_id=7) is None
-    task = document_thumbnail_service._tasks[reference]
+    work = document_thumbnail_service._work_items[reference]
     await started.wait()
     assert await read(document_id, attachment.id, actor_agent_id=7) is None
-    assert document_thumbnail_service._tasks[reference] is task
+    assert document_thumbnail_service._work_items[reference] is work
     release.set()
-    await task
+    await work
     assert not thumbnails.cache_path(reference).exists()
     assert not attempts[0].exists()
     assert await read(document_id, attachment.id, actor_agent_id=7) is None
-    await document_thumbnail_service._tasks[reference]
+    await document_thumbnail_service._work_items[reference]
     assert await read(document_id, attachment.id, actor_agent_id=7) is not None
     assert len(attempts) == 2
     assert all(not directory.exists() for directory in attempts)
@@ -620,11 +620,11 @@ async def test_deleting_office_attachment_cancels_thumbnail_and_removes_temporar
 
     monkeypatch.setattr(document_thumbnail_service, "prepare_document", convert)
     assert await document_thumbnail_service.read_or_schedule_document_attachment_thumbnail(document_id, attachment.id, actor_agent_id=7) is None
-    task = document_thumbnail_service._tasks[reference]
+    work = document_thumbnail_service._work_items[reference]
     await started.wait()
     await document_thumbnail_service.delete_document_attachment_thumbnail(document_id, attachment.id)
-    assert task.cancelled()
-    assert reference not in document_thumbnail_service._tasks
+    assert work.cancelled()
+    assert reference not in document_thumbnail_service._work_items
     assert not thumbnails.cache_path(reference).exists()
     assert all(not directory.exists() for directory in directories)
 
@@ -765,10 +765,10 @@ async def test_document_and_chat_share_one_capture_and_deletion_scope(tmp_path, 
     monkeypatch.setattr(document_thumbnail_service, "_web_thumbnail_capture", capture_web)
     monkeypatch.setattr(document_thumbnail_service, "_html_thumbnail_capture", capture_html)
     assert await document_thumbnail_service.read_or_schedule_document_attachment_thumbnail(document_id, attachment.id, actor_agent_id=7) is None
-    document_task = document_thumbnail_service._tasks[reference]
+    document_work = document_thumbnail_service._work_items[reference]
     # A discussion requests the same resource while the document is generating it.
     chat_capture = capture_html(7, reference, source.read_bytes()) if html else capture_web(7, url)
-    await asyncio.gather(document_task, chat_capture)
+    await asyncio.gather(document_work, chat_capture)
     content = await document_thumbnail_service.read_or_schedule_document_attachment_thumbnail(document_id, attachment.id, actor_agent_id=7)
     assert content == image
     assert await browser_service.read_cached_thumbnail(reference=cache_reference) == (content, "image/webp")

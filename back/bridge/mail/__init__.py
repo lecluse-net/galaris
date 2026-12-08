@@ -16,8 +16,8 @@ SPEC = BridgeSpec(
     capabilities=set(MailMessenger.capabilities),
     inbound_modes=["polling"],
     availability="tool",
-    inbound_admission="task",
-    deliver_task_result=False,
+    inbound_admission="work",
+    deliver_work_result=False,
 )
 
 register_bridge(SPEC.kind, MailMessenger, SPEC)
@@ -32,10 +32,10 @@ async def _test_saved_connection(connection_id: int) -> bool:
 
 
 from app.services import register_connection_probe
-from app.services.facade import register_task_mcp_effect_probe
+from app.services.facade import register_work_mcp_effect_probe
 from .service import MAIL_EFFECT_TOOLS, verify_mail_mcp_effect
 
 register_connection_probe("mail", _test_saved_connection)
-register_task_mcp_effect_probe(tuple(MAIL_EFFECT_TOOLS), verify_mail_mcp_effect)
+register_work_mcp_effect_probe(tuple(MAIL_EFFECT_TOOLS), verify_mail_mcp_effect)
 
 __all__ = ["MailMessenger", "MailOutboundDelivery", "MailInboundReceipt", "SPEC", "retry_approval_notifications"]

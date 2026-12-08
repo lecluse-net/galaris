@@ -22,8 +22,8 @@
     </q-banner>
     <TopicDetail v-else-if="target.kind === 'topic'" :key="target.id" :topic-id="target.id" embedded @loaded="resolvedTitle = $event" />
     <DocumentFolderCollection v-else-if="target.kind === 'document_folder'" :key="target.id + ':' + target.agentId" :folder-id="target.id" :agent-id="target.agentId" />
-    <TaskDetail v-else-if="target.kind === 'task'" :task-id="taskId"
-      @task-change="taskId = $event" @refresh="emit('changed')" @delete="taskToDelete = $event" />
+    <WorkDetail v-else-if="target.kind === 'work'" :work-id="workId"
+      @work-change="workId = $event" @refresh="emit('changed')" @delete="workToDelete = $event" />
     <AgentPreview v-else-if="target.kind === 'agent'" :key="target.id" :agent-id="Number(target.id)" @loaded="resolvedTitle = $event" @deleted="changedAndClose" />
     <ProcessPreview v-else-if="target.kind === 'process'" :key="target.id" :uri="`galaris://processes/${target.id}`" :agent-id="target.agentId" @loaded="resolvedTitle = $event.title" />
     <ConversationRoundDetailView v-else-if="round && message" :message="message" :round="round"
@@ -55,18 +55,18 @@
       <q-banner v-else>{{ t('memory.binaryContent') }}</q-banner>
     </div>
   </ConversationTurnDialog>
-  <q-dialog :model-value="taskToDelete !== null" @update:model-value="!$event && (taskToDelete = null)">
+  <q-dialog :model-value="workToDelete !== null" @update:model-value="!$event && (workToDelete = null)">
     <q-card class="galaris-dialog-card">
       <q-card-section class="galaris-dialog-title row items-center no-wrap">
-        <div class="text-h6">{{ t('task.deleteConfirm') }}</div><q-space />
+        <div class="text-h6">{{ t('work.deleteConfirm') }}</div><q-space />
         <q-btn v-close-popup flat round dense icon="close" :aria-label="t('common.close')" />
       </q-card-section>
-      <q-card-section>{{ t('task.deleteMessage', { label: taskToDelete?.label }) }}</q-card-section>
+      <q-card-section>{{ t('work.deleteMessage', { label: workToDelete?.label }) }}</q-card-section>
       <q-banner v-if="deleteError" class="q-ma-md">{{ deleteError }}</q-banner>
       <q-card-actions align="right">
-        <!-- eslint-disable-next-line galaris/ui-conventions -- Restore the borderless task confirmation cancellation. -->
+        <!-- eslint-disable-next-line galaris/ui-conventions -- Restore the borderless work confirmation cancellation. -->
         <q-btn v-close-popup flat :label="t('common.cancel')" />
-        <q-btn color="negative" :label="t('common.delete')" :loading="deleting" @click="deleteTask" />
+        <q-btn color="negative" :label="t('common.delete')" :loading="deleting" @click="deleteWork" />
       </q-card-actions>
     </q-card>
   </q-dialog>
@@ -82,14 +82,14 @@ export async function preload(kind: string): Promise<void> {
 import { onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CopyResourceReference, ResourceReferenceMenu, defineAsyncView, EditorialContent, ConversationTurnDialog, WorkingDocumentDialog, type ResourceDetailTarget } from '@/core/util'
-import type { TaskFull } from '@/app/task'
+import type { WorkFull } from '@/app/work'
 import type { ConversationMessage, ConversationRoundDetail } from '@/app/conversation'
 import type { VoiceConversationDetail, VoiceConversationTurn } from '@/app/voice'
 import type { MessengerRoom } from '@/app/chat/interface'
 import type { MemoryItemDetail } from '@/app/memory'
 import type { LLMCall } from '@/app/llm'
 
-const TaskDetail = defineAsyncView(async () => (await import('@/app/task')).TaskDetail)
+const WorkDetail = defineAsyncView(async () => (await import('@/app/work')).WorkDetail)
 const TopicDetail = defineAsyncView(async () => (await import('@/app/topic')).TopicDetail)
 const DocumentFolderCollection = defineAsyncView(async () => (await import('@/app/document')).DocumentFolderCollection)
 const AgentPreview = defineAsyncView(async () => (await import('@/app/index')).AgentPreview)
@@ -115,12 +115,12 @@ async function canLeave(): Promise<boolean> {
 defineExpose({ canLeave })
 const { t } = useI18n()
 const detailOpen = ref(true)
-const titleKeys: Record<string, string> = { topic: 'topic.detail.title', task: 'task.detailTitle', round: 'conversation.history.detail.title', voice: 'voice.history.detail.title', voice_session: 'voice.history.tab', room: 'chat.conversations' }
-const icons: Record<string, string> = { topic: 'folder', voice_session: 'phone_in_talk', agent: 'person', task: 'task_alt', process_run: 'account_tree', dataset: 'data_object', round: 'forum', voice: 'record_voice_over', room: 'hub', document: 'description', memory: 'memory' }
+const titleKeys: Record<string, string> = { topic: 'topic.detail.title', work: 'work.detailTitle', round: 'conversation.history.detail.title', voice: 'voice.history.detail.title', voice_session: 'voice.history.tab', room: 'chat.conversations' }
+const icons: Record<string, string> = { topic: 'folder', voice_session: 'phone_in_talk', agent: 'person', work: 'task_alt', process_run: 'account_tree', dataset: 'data_object', round: 'forum', voice: 'record_voice_over', room: 'hub', document: 'description', memory: 'memory' }
 const retry = ref(0)
 const resolvedTitle = ref('')
-const taskId = ref<string | null>(null)
-const taskToDelete = ref<TaskFull | null>(null)
+const workId = ref<string | null>(null)
+const workToDelete = ref<WorkFull | null>(null)
 const deleting = ref(false)
 const deleteError = ref('')
 const loading = ref(false)
@@ -139,18 +139,18 @@ onBeforeUnmount(() => { generation++ })
 
 function changedAndClose(): void { emit('changed'); emit('close') }
 
-async function deleteTask(): Promise<void> {
-  if (!taskToDelete.value || deleting.value) return
+async function deleteWork(): Promise<void> {
+  if (!workToDelete.value || deleting.value) return
   const current = generation
-  const identity = taskToDelete.value.id
+  const identity = workToDelete.value.id
   deleting.value = true
   deleteError.value = ''
   try {
-    const { taskService } = await import('@/app/task')
+    const { workService } = await import('@/app/work')
     if (current !== generation) return
-    await taskService.delete(identity)
+    await workService.delete(identity)
     if (current !== generation) return
-    taskToDelete.value = null
+    workToDelete.value = null
     changedAndClose()
   } catch {
     if (current === generation) deleteError.value = t('topic.detail.targetLoadError')
@@ -174,8 +174,8 @@ watch([() => props.target, retry], async ([target], _, onCleanup) => {
   turn.value = null
   memory.value = null
   room.value = null
-  taskId.value = target.id
-  loading.value = !['agent', 'goal', 'task', 'topic', 'process', 'process_run', 'dataset', 'document_folder'].includes(target.kind)
+  workId.value = target.id
+  loading.value = !['agent', 'goal', 'work', 'topic', 'process', 'process_run', 'dataset', 'document_folder'].includes(target.kind)
   try {
     if (target.kind === 'round') {
       const { conversationService } = await import('@/app/conversation')

@@ -28,7 +28,7 @@ class MediaGenerationExecutor:
     refresh_timeout_seconds = 660.0
 
     async def prepare_input(
-        self, agent_id: int, input_data: dict[str, Any], *, task_id: UUID | None = None,
+        self, agent_id: int, input_data: dict[str, Any], *, work_id: UUID | None = None,
     ) -> dict[str, Any]:
         request = MediaRequest.model_validate(input_data.get("request"))
         if request.operation not in {"sound_generate", "music_generate", "video_generate"}:
@@ -42,7 +42,7 @@ class MediaGenerationExecutor:
             if not base.startswith("https://"):
                 raise ValueError("SunoAPI requires a public HTTPS Galaris callback base URL.")
         runtime = validate_agent_driver(input_data.get("runtime"), require_available=False)
-        ctx = ResourceContext(agent_id, runtime, task_id)
+        ctx = ResourceContext(agent_id, runtime, work_id)
         destination = await validate_destination(ctx, str(input_data.get("destination") or ""))
         payload: dict[str, Any] = {"request": request.model_dump(mode="json"), "llm_id": selected.llm_id,
                    "provider_id": selected.connection.id, "provider_code": selected.connection.catalog_code,
@@ -82,14 +82,14 @@ class MediaGenerationExecutor:
                 raise VideoFrameError("The admitted provider no longer supports video frame references.")
             submit_with_frames = selected.provider.submit_with_frames
             runtime = validate_agent_driver(frozen["runtime"], require_available=False)
-            ctx = ResourceContext(agent_id, runtime, data.get("task_id"))
+            ctx = ResourceContext(agent_id, runtime, data.get("work_id"))
             frames = await load_frozen_frames(ctx, tuple(FrozenFrame.model_validate(item) for item in raw_frames))
             await authorize(agent_id, request.operation)
         claimed = await generation_checkpoint(generation_id, {"multimedia_version": 1}, claim="submission")
         if not claimed["claimed"]:
             return
         call_id = await start_media_call(selected, request, agent_id=agent_id,
-                                        task_id=data.get("task_id"), media_generation_id=generation_id)
+                                        work_id=data.get("work_id"), media_generation_id=generation_id)
         await generation_checkpoint(generation_id, {"call_id": str(call_id)})
         base = settings.APP_HOST.rstrip("/")
         callback_url = f"{base}/multimedia/callback/{generation_id}/{data['callback_token']}"
@@ -170,7 +170,7 @@ class MediaGenerationExecutor:
         if not receipts:
             raise ValueError("Completed generation has no durable output receipts.")
         runtime = validate_agent_driver(frozen["runtime"], require_available=False)
-        ctx = ResourceContext(int(data["agent_id"]), runtime, data.get("task_id"))
+        ctx = ResourceContext(int(data["agent_id"]), runtime, data.get("work_id"))
         files: list[dict[str, Any]] = []
         for saved in receipts:
             receipt = (await get_db().scalars(select(MediaOutputReceipt).where(

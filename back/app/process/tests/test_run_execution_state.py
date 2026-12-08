@@ -75,17 +75,17 @@ async def start_run(session, owner):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", ["sourced", "unsourced", "read_only", "terminal"])
-async def test_task_mcp_attachment_creation_checks_parent_scope_and_live_process_rights(
+async def test_work_mcp_attachment_creation_checks_parent_scope_and_live_process_rights(
     inference_db, committed_native, monkeypatch, state,
 ):
     import json
     from fastmcp import Client
     from sqlalchemy import select
     from app.agent import admitted_scope
-    from app.agent.task_port import task_port
+    from app.agent.work_port import work_port
     from app.connection import Connection, ConnectionFunctionState
-    from app.task import TaskCreate, task_service
-    from app.task.agent_adapter import SqlAlchemyAgentTaskAdapter
+    from app.work import WorkCreate, work_service
+    from app.work.agent_adapter import SqlAlchemyAgentWorkAdapter
     from app.services import ServiceModel, build_agent_galaris_fastmcp
     from .test_native_bpmn import graph
 
@@ -100,11 +100,11 @@ async def test_task_mcp_attachment_creation_checks_parent_scope_and_live_process
         await set_grant(definition.share_id, "agent", reader.id, False)
     if state == "terminal":
         (await db.get(ProcessRun, launched.run_id)).status = "success"
-    task = task_service.build(TaskCreate(agent_id=actor.id, label="Synthetic attachment",
+    work = work_service.build(WorkCreate(agent_id=actor.id, label="Synthetic attachment",
         objective=f"<p>Attach a synthetic report to <code>{parent if state != 'unsourced' else 'the selected run'}</code>.</p>"))
-    db.add(task)
+    db.add(work)
     await db.flush()
-    task.data = {"execution_scope": admitted_scope(task.id, task.objective).model_dump(mode="json")}
+    work.data = {"execution_scope": admitted_scope(work.id, work.objective).model_dump(mode="json")}
     tool = await db.scalar(select(ServiceModel).where(ServiceModel.code == "file_sharing"))
     connection = Connection(agent_id=actor.id, service_id=tool.id, active=True)
     db.add(connection)
@@ -113,8 +113,8 @@ async def test_task_mcp_attachment_creation_checks_parent_scope_and_live_process
     db.add_all([ConnectionFunctionState(connection_id=connection.id, function_name=name,
         state="enabled", enabled=True) for name in functions])
     await db.commit()
-    monkeypatch.setattr(task_port, "record_scope_preflight", SqlAlchemyAgentTaskAdapter().record_scope_preflight)
-    server = await build_agent_galaris_fastmcp(actor.id, runtime="internal", task_id=task.id,
+    monkeypatch.setattr(work_port, "record_scope_preflight", SqlAlchemyAgentWorkAdapter().record_scope_preflight)
+    server = await build_agent_galaris_fastmcp(actor.id, runtime="internal", work_id=work.id,
         allowed_tool_names=functions)
     await db.commit()
     async with Client(server) as client:

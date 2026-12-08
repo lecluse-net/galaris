@@ -143,8 +143,8 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
       restHelp: 'Les appels utilisent la connexion active de l’agent. Le service tiers applique les droits du token ; aucune autorisation par opération n’est ajoutée dans Galaris.',
       skillGeneration: {
         generate: 'Générer une compétence',
-        queued: 'La tâche de génération a été confiée à l’agent Galaris.',
-        openTask: 'Suivre la tâche',
+        queued: 'Le travail de génération a été confiée à l’agent Galaris.',
+        openWork: 'Suivre le travail',
         error: 'Impossible de lancer la génération de la compétence.',
       },
       restBaseUrl: 'Adresse de base de l’API',
@@ -245,7 +245,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
       messengerCredsHint: 'La configuration serveur appartient au Service. Chaque identité ou secret utilisateur est associé à un paramètre de connexion et sa valeur est saisie séparément pour chaque agent.',
       enableListener: 'Activer listener',
       urlOptional: 'URL (optionnel)',
-      taskTemplate: 'Template de tâche',
+      workTemplate: 'Template de travail',
       labelVariables: 'Label (variables {\'${...}\'})',
       objectiveVariables: 'Objectif (Markdown, variables {\'${...}\'})',
       connectionParams: 'Paramètres de connexion',
@@ -338,7 +338,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
         loading: 'Calcul des données associées…',
         includes: 'Le service et les données associées suivantes seront définitivement supprimés :',
         noDependencies: 'Ce service ne possède aucune donnée associée à supprimer.',
-        detached: '{count} enregistrement(s) indépendant(s), notamment les tâches et objectifs, seront conservés sans leur lien vers les données supprimées.',
+        detached: '{count} enregistrement(s) indépendant(s), notamment les travaux et objectifs, seront conservés sans leur lien vers les données supprimées.',
         remoteData: 'Cette suppression concerne Galaris. Elle ne supprime pas les données du service externe et n’annule pas les actions déjà lancées chez ce service.',
         loadError: 'Impossible de calculer les données associées. Réessayez avant de confirmer.',
         changed: 'Les données associées ont changé. Vérifiez le bilan actualisé avant de confirmer à nouveau.',
@@ -359,7 +359,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
       systemService: "Service système obligatoire",
       systemServiceHint: "Ce service système et sa connexion sont obligatoires. Ses fonctions restent configurables : bloquer une fonction peut empêcher le travail de l’agent.",
       builtins: {
-        calendar: { label: 'Agenda', description: 'Rendez-vous et rappels personnels sans compte externe. Les rappels créent des tâches suivies. Les objectifs conservent le suivi durable et leurs propres cycles ; ne pas dupliquer une revue d’objectif dans l’agenda.' },
+        calendar: { label: 'Agenda', description: 'Rendez-vous et rappels personnels sans compte externe. Les rappels créent des travaux suivies. Les objectifs conservent le suivi durable et leurs propres cycles ; ne pas dupliquer une revue d’objectif dans l’agenda.' },
         agent: {
           label: "Agent",
           description: "Administration des autres agents selon services.management_scope : usage, équipe ou globale, sous les droits du responsable humain. Le niveau équipe permet la création dans une équipe de l’appelant. Aucune automodification, même au niveau global. Les délégations restent humaines. Actif par défaut en mode usage.",
@@ -394,7 +394,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
         },
         topic: {
           label: "Sujets",
-          description: "## Rôle\n\nAdministrer l’organisation thématique partagée des tâches, messages, rounds conversationnels, mémoires et documents. Créer et modifier les sujets, consulter leur contenu, réaffecter les éléments, fusionner ou scinder des sujets.\n\n## Possibilités\n\n- **Construire le classement partagé** : créer des sujets avec titre, description et mots-clés, puis mettre à jour leurs métadonnées.\n- **Explorer un sujet** : consulter sa fiche et lister les objets qui lui sont rattachés.\n- **Réorganiser** : déplacer des éléments entre sujets, fusionner des sujets ou scinder un sujet en sélectionnant les éléments à transférer.\n\n## Quand l’utiliser\n\nÀ utiliser pour garder une organisation cohérente entre plusieurs activités et agents. **Exemple :** regrouper les tâches, échanges et documents d’un même projet, puis séparer un sous-projet devenu autonome.\n\n## Conditions et limites\n\nService d’administration optionnel. Les sujets sont partagés à l’échelle de l’instance ; les réorganisations ont donc une portée collective. La modification vérifie la révision courante. Une fusion ou un déplacement change le classement, sans conférer de nouveaux droits d’accès au contenu.",
+          description: "## Rôle\n\nAdministrer l’organisation thématique partagée des travaux, messages, rounds conversationnels, mémoires et documents. Créer et modifier les sujets, consulter leur contenu, réaffecter les éléments, fusionner ou scinder des sujets.\n\n## Possibilités\n\n- **Construire le classement partagé** : créer des sujets avec titre, description et mots-clés, puis mettre à jour leurs métadonnées.\n- **Explorer un sujet** : consulter sa fiche et lister les objets qui lui sont rattachés.\n- **Réorganiser** : déplacer des éléments entre sujets, fusionner des sujets ou scinder un sujet en sélectionnant les éléments à transférer.\n\n## Quand l’utiliser\n\nÀ utiliser pour garder une organisation cohérente entre plusieurs activités et agents. **Exemple :** regrouper les travaux, échanges et documents d’un même projet, puis séparer un sous-projet devenu autonome.\n\n## Conditions et limites\n\nService d’administration optionnel. Les sujets sont partagés à l’échelle de l’instance ; les réorganisations ont donc une portée collective. La modification vérifie la révision courante. Une fusion ou un déplacement change le classement, sans conférer de nouveaux droits d’accès au contenu.",
         },
         browser: {
           label: "Navigateur",
@@ -456,9 +456,9 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
           label: "Contact",
           description: "Consulter, rechercher et gérer les contacts accessibles à l’agent.",
         },
-        task: {
-          label: "Tâches",
-          description: "Déléguer, suivre et piloter les tâches. En conversation, créer ou amender le travail, puis suivre sa progression.",
+        work: {
+          label: "Travaux",
+          description: "Déléguer, suivre et piloter les travaux. En conversation, créer ou amender le travail, puis suivre sa progression.",
         },
         document: {
           label: "Documents",
@@ -687,8 +687,8 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
       restHelp: 'Calls use the agent’s active connection. The remote service enforces token permissions; Galaris adds no per-operation authorization.',
       skillGeneration: {
         generate: 'Generate a skill',
-        queued: 'The generation task was assigned to the Galaris agent.',
-        openTask: 'Track the task',
+        queued: 'The generation work was assigned to the Galaris agent.',
+        openWork: 'Track the work',
         error: 'Could not start skill generation.',
       },
       restBaseUrl: 'API base URL',
@@ -789,7 +789,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
       messengerCredsHint: 'Server configuration belongs to the Service. Each user identity or secret maps to a connection parameter whose value is entered separately for every agent.',
       enableListener: 'Enable listener',
       urlOptional: 'URL (optional)',
-      taskTemplate: 'Task template',
+      workTemplate: 'Work template',
       labelVariables: 'Label ({\'${...}\'} variables)',
       objectiveVariables: 'Objective (Markdown, {\'${...}\'} variables)',
       connectionParams: 'Connection parameters',
@@ -882,7 +882,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
         loading: 'Calculating related data…',
         includes: 'The service and the following related data will be permanently deleted:',
         noDependencies: 'This service has no related data to delete.',
-        detached: '{count} independent record(s), including tasks and goals, will be retained without their links to the deleted data.',
+        detached: '{count} independent record(s), including work items and goals, will be retained without their links to the deleted data.',
         remoteData: 'This deletion applies to Galaris. It does not delete data from the external service or cancel actions already started there.',
         loadError: 'Could not calculate related data. Retry before confirming.',
         changed: 'Related data has changed. Review the updated impact before confirming again.',
@@ -903,7 +903,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
       systemService: "Mandatory system service",
       systemServiceHint: "This system service and its connection are mandatory. Function policies remain configurable: blocking a function may prevent the agent from working.",
       builtins: {
-        calendar: { label: 'Agenda', description: 'Personal appointments and reminders without an external account. Reminders create tracked Tasks. Goals retain durable outcome tracking and their own cycles; do not duplicate a Goal review in the agenda.' },
+        calendar: { label: 'Agenda', description: 'Personal appointments and reminders without an external account. Reminders create tracked Work. Goals retain durable outcome tracking and their own cycles; do not duplicate a Goal review in the agenda.' },
         agent: {
           label: "Agent",
           description: "Administer other agents according to services.management_scope: usage, team or global, bounded by the human manager’s rights. Team scope permits creation in a caller’s team. Self-modification is forbidden even with global scope. Delegation remains human-only. Active by default with usage scope.",
@@ -938,7 +938,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
         },
         topic: {
           label: "Topics",
-          description: "## Purpose\n\nAdminister the shared thematic organization of Tasks, messages, conversation rounds, memories and documents. Create and edit Topics, inspect their contents, reassign items and merge or split Topics.\n\n## Capabilities\n\n- **Build shared organization:** create topics with a title, description and keywords, then update their metadata.\n- **Explore a topic:** inspect its record and list its assigned objects.\n- **Reorganize:** move items between topics, merge topics or split one by selecting the items to transfer.\n\n## When to use it\n\nUse it to keep activities and agents organized consistently. **Example:** group a project's tasks, exchanges and documents, then separate a subproject that has become independent.\n\n## Requirements and limits\n\nOptional administrative Service. Topics are shared across the instance, so reorganization has a collective scope. Updates check the current revision. Merging or moving changes organization without granting new content access rights.",
+          description: "## Purpose\n\nAdminister the shared thematic organization of WorkItems, messages, conversation rounds, memories and documents. Create and edit Topics, inspect their contents, reassign items and merge or split Topics.\n\n## Capabilities\n\n- **Build shared organization:** create topics with a title, description and keywords, then update their metadata.\n- **Explore a topic:** inspect its record and list its assigned objects.\n- **Reorganize:** move items between topics, merge topics or split one by selecting the items to transfer.\n\n## When to use it\n\nUse it to keep activities and agents organized consistently. **Example:** group a project's work_items, exchanges and documents, then separate a subproject that has become independent.\n\n## Requirements and limits\n\nOptional administrative Service. Topics are shared across the instance, so reorganization has a collective scope. Updates check the current revision. Merging or moving changes organization without granting new content access rights.",
         },
         browser: {
           label: "Browser",
@@ -1000,9 +1000,9 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
           label: "Contact",
           description: "Find and manage the contacts available to the agent.",
         },
-        task: {
-          label: "Tasks",
-          description: "Delegate, track and control Tasks. Submit or amend work from a conversation and follow its progress.",
+        work: {
+          label: "Work",
+          description: "Delegate, track and control WorkItems. Submit or amend work from a conversation and follow its progress.",
         },
         document: {
           label: "Documents",
@@ -1209,8 +1209,8 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
       restHelp: '请求使用智能体的活动连接。令牌权限由第三方服务执行，Galaris 不添加逐操作权限。',
       skillGeneration: {
         generate: '生成技能',
-        queued: '生成任务已分配给 Galaris 智能体。',
-        openTask: '跟踪任务',
+        queued: '生成工作事项已分配给 Galaris 智能体。',
+        openWork: '查看工作事项',
         error: '无法启动技能生成。',
       },
       restBaseUrl: 'API 基础地址',
@@ -1257,7 +1257,7 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
       fileShareCredsHint: '每项桥接要求都映射到“连接参数”中定义的参数。与 MCP 一样，值在每个智能体的连接中单独设置。', messenger: '消息',
       enableMessenger: '启用消息', messengerServiceLabel: '消息服务（桥接）*', messengerServerSettings: '桥接服务器配置', messengerParamMap: '连接参数映射',
       messengerCredsHint: '服务器配置属于服务。每个用户身份或密钥映射到一个连接参数，其值针对每个智能体单独输入。', enableListener: '启用监听器',
-      urlOptional: 'URL（可选）', taskTemplate: '任务模板', labelVariables: "名称（{'${...}'} 变量）", objectiveVariables: "目标（Markdown，{'${...}'} 变量）",
+      urlOptional: 'URL（可选）', workTemplate: '工作事项模板', labelVariables: "名称（{'${...}'} 变量）", objectiveVariables: "目标（Markdown，{'${...}'} 变量）",
       connectionParams: '连接参数', globalParams: '参数', globalParamsFor: '参数 — {name}',
       globalParamsHint: '全局值由每个连接继承。没有全局值时，会在连接中要求输入参数。除非强制使用全局值，否则连接可以自定义。',
       globalParamsUpdated: '参数已更新', globalParamsError: '无法更新参数', forceGlobalParam: '强制使用', clearGlobalParam: '清除全局值', secretConfigured: '已配置全局密钥',
@@ -1331,7 +1331,7 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
         loading: '正在计算关联数据…',
         includes: '服务及以下关联数据将被永久删除：',
         noDependencies: '此服务没有需要删除的关联数据。',
-        detached: '将保留 {count} 条独立记录（包括任务和目标），并移除其指向已删除数据的链接。',
+        detached: '将保留 {count} 条独立记录（包括工作事项和目标），并移除其指向已删除数据的链接。',
         remoteData: '此删除仅适用于 Galaris，不会删除外部服务中的数据，也不会取消已在该服务中启动的操作。',
         loadError: '无法计算关联数据。请重试后再确认。',
         changed: '关联数据已更改。请查看更新后的影响后再次确认。',
@@ -1437,9 +1437,9 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
           label: "联系人",
           description: "查找并管理智能体有权访问的联系人。",
         },
-        task: {
-          label: "任务",
-          description: "委派、跟踪和控制任务。在对话中提交或修改任务并跟踪进度。",
+        work: {
+          label: "工作事项",
+          description: "委派工作事项并跟踪进度。您也可以在对话中提交或修改工作事项。",
         },
         document: {
           label: "文档",

@@ -43,7 +43,7 @@ async def test_sync_integrated_connections_delegates_to_dbadmin_merge(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("service_code", [
-    "browser", "multimedia", "skills", "contact", "task",
+    "browser", "multimedia", "skills", "contact", "work",
     "galaris", "chat", "memory", "document", "file_sharing",
 ])
 async def test_connection_dataset_is_idempotent_and_preserves_admin_activation(
@@ -107,8 +107,8 @@ def test_tool_defaults_enable_personal_skills_processes_and_goals() -> None:
     specs = {spec.code: spec for spec in mandatory_services.INTEGRATED_SERVICE_SPECS}
 
     assert {"team_list", "team_members"} <= set(specs["agent"].mcp_tools)
-    assert {"task_get", "task_run"} <= set(specs["task"].mcp_tools)
-    assert {"contact", "task"} <= mandatory_services.DEFAULT_ACTIVE_INTEGRATED_SERVICE_CODES
+    assert {"work_get", "work_run"} <= set(specs["work"].mcp_tools)
+    assert {"contact", "work"} <= mandatory_services.DEFAULT_ACTIVE_INTEGRATED_SERVICE_CODES
     assert {
         "file_schemes",
         "file_list",
@@ -131,7 +131,7 @@ def test_tool_defaults_enable_personal_skills_processes_and_goals() -> None:
         specs["galaris"].mcp_tools
     )
     assert {
-        "task_list_running",
+        "work_list_running",
         "goal_list",
         "goal_get",
         "goal_get_suivi",
@@ -184,7 +184,7 @@ async def test_conversation_policy_is_fixed_for_builtin_services(db: AsyncSessio
             "chat": native.keys() - {"chat_round_get", "voice_turn_get"},
             "document": {"document_show", "document_sharing", "document_share"},
             "skills": {"skills_list", "skill_read"},
-            "multimedia": {"image_read", "audio_read", "audio_transcribe"},
+            "multimedia": {"image_read", "audio_listen", "audio_transcribe"},
             "file_sharing": {"file_schemes", "file_list", "file_info", "file_search", "file_read", "dataset_query"},
         }
         if code in expected:
@@ -286,7 +286,7 @@ def test_administration_scopes_are_explicit_local_and_domain_bounded() -> None:
         "calendar": ("personal", ["personal", "team", "all"]),
         "contact": ("personal", ["personal", "team", "all"]),
         "document": ("personal", ["personal", "team", "all"]),
-        "task": ("personal", ["personal", "team", "all"]),
+        "work": ("personal", ["personal", "team", "all"]),
         "agent": ("usage", ["usage", "team", "all"]),
     }
     rows = {row["code"]: row for row in mandatory_services.mandatory_service_rows()}

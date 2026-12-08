@@ -17,7 +17,7 @@ export interface GoalRecurrence {
 export interface GoalAgendaEvent {
   id: string; goal_id: string; title: string; scheduled_at: string; timezone: string
   projected: boolean; state: string; cycle_id: string | null; sequence: number | null
-  task_uri: string | null
+  work_uri: string | null
   process_run_reference?: string | null
   process_run_engine?: string | null
   started_at: string | null; finished_at: string | null; verdict: GoalVerdict | null; reason: string | null
@@ -105,12 +105,12 @@ export interface Goal {
   completed_at: string | null
   last_error: string | null
   cycle_count: number
-  task_cost: number
+  work_cost: number
   evaluation_cost: number
   total_cost: number
-  current_task_id: string | null
+  current_work_id: string | null
   current_process_run_reference?: string | null
-  last_task_finished_at: string | null
+  last_work_finished_at: string | null
   last_cycle_finished_at?: string | null
   last_verdict: GoalVerdict | null
   created_at: string | null
@@ -126,20 +126,20 @@ export interface GoalCycle {
   sequence: number
   trigger_kind: GoalCycleTriggerKind
   source_cycle_id: string | null
-  task_id: string | null
+  work_id: string | null
   process_run_reference?: string | null
   process_run_engine?: string | null
   process_finished_at?: string | null
-  task_label: string | null
-  task_status: string | null
-  task_cost: number
+  work_label: string | null
+  work_status: string | null
+  work_cost: number
   status: GoalCycleStatus
   verdict: GoalVerdict | null
   reason: string | null
   progress_changed: boolean | null
   progress_summary: string | null
   evidence: string[]
-  task_finished_at: string | null
+  work_finished_at: string | null
   judge_cost: number
   judge_llm_id: number | null
   judge_attempt_count: number

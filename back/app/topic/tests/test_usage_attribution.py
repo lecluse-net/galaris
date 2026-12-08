@@ -13,13 +13,13 @@ from app.conversation import ConversationProcessLink, ConversationRound
 from app.llm import LLMCall
 from app.messenger import Room
 from app.process import ProcessDefinition, ProcessRun
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.services import ServiceModel
 from app.topic import service
 from app.topic.models import Topic
 
 
-async def seed_usage(db, *, repetitions=1, unrelated_tasks=0):
+async def seed_usage(db, *, repetitions=1, unrelated_work_items=0):
     title = Title(label="Synthetic attribution", gender="X")
     tool = ServiceModel(code=uuid4().hex, label="Synthetic attribution engine", connection_schema={})
     topics = [Topic(title=f"Synthetic attribution {index}",
@@ -31,11 +31,11 @@ async def seed_usage(db, *, repetitions=1, unrelated_tasks=0):
     db.add_all(agents)
     await db.flush()
     connection = Connection(service_id=tool.id, agent_id=agents[1].id, active=True)
-    tasks = [Task(label="Synthetic attribution task", status=TaskStatus.SUCCESS, agent_id=agents[index].id,
+    work_items = [Work(label="Synthetic attribution work", status=WorkStatus.SUCCESS, agent_id=agents[index].id,
         topic_id=topics[index].id) for index in range(2)]
     definition = ProcessDefinition(agent_id=agents[2].id, service_id=tool.id,
         engine_process_id=uuid4().hex, label="Synthetic attribution process")
-    db.add_all([connection, definition, *tasks])
+    db.add_all([connection, definition, *work_items])
     await db.flush()
     room = Room(connection_id=connection.id, external_id=uuid4().hex, label="Synthetic attribution room",
         kind="direct", conversation_type="text")
@@ -44,15 +44,15 @@ async def seed_usage(db, *, repetitions=1, unrelated_tasks=0):
     rounds = [ConversationRound(room_id=room.id, topic_id=topics[index + 2].id, status="SUCCEEDED")
         for index in range(2)]
     runs = [ProcessRun(process_id=definition.id, launcher_agent_id=agents[2].id, engine_code="fake",
-        task_id=tasks[1].id if index == 0 else None, correlation_id=uuid4().hex, callback_token="synthetic")
+        work_id=work_items[1].id if index == 0 else None, correlation_id=uuid4().hex, callback_token="synthetic")
         for index in range(2)]
     db.add_all([*rounds, *runs])
     await db.flush()
     db.add_all([ConversationProcessLink(round_id=rounds[0].id, process_run_id=run.id,
         action_key=uuid4().hex) for run in runs])
     cases = [
-        dict(task_id=tasks[0].id, process_run_id=runs[0].id, conversation_round_id=rounds[1].id, agent_id=agents[2].id),
-        dict(task_id=tasks[0].id, process_run_id=runs[0].id, conversation_round_id=rounds[1].id),
+        dict(work_id=work_items[0].id, process_run_id=runs[0].id, conversation_round_id=rounds[1].id, agent_id=agents[2].id),
+        dict(work_id=work_items[0].id, process_run_id=runs[0].id, conversation_round_id=rounds[1].id),
         dict(process_run_id=runs[0].id, conversation_round_id=rounds[1].id),
         dict(process_run_id=runs[1].id, conversation_round_id=rounds[1].id),
         dict(conversation_round_id=rounds[1].id),
@@ -64,11 +64,11 @@ async def seed_usage(db, *, repetitions=1, unrelated_tasks=0):
     # This month must also respect agent attribution and removed conversation links.
     db.add(LLMCall(process_run_id=runs[1].id, inference_cost=7.0,
         started_at=datetime(2026, 2, 15, 12, tzinfo=timezone.utc)))
-    if unrelated_tasks:
-        await db.execute(insert(Task), [{"label": f"Synthetic unrelated task {index}",
-            "status": TaskStatus.SUCCESS, "agent_id": agents[0].id} for index in range(unrelated_tasks)])
+    if unrelated_work_items:
+        await db.execute(insert(Work), [{"label": f"Synthetic unrelated work {index}",
+            "status": WorkStatus.SUCCESS, "agent_id": agents[0].id} for index in range(unrelated_work_items)])
     await db.commit()
-    return SimpleNamespace(agents=agents, topics=topics, tasks=tasks, room=room,
+    return SimpleNamespace(agents=agents, topics=topics, work_items=work_items, room=room,
         connection=connection, rounds=rounds, runs=runs)
 
 
@@ -78,16 +78,16 @@ BASE = [(0, 2), (0, 0), (1, 1), (2, 1), (3, 1), (2, 2)]
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change,attributions", [
     ("none", BASE),
-    ("task", [(1, 2), (1, 1), *BASE[2:]]),
-    ("process_task", [*BASE[:2], (2, 1), *BASE[3:]]),
+    ("work", [(1, 2), (1, 1), *BASE[2:]]),
+    ("process_work", [*BASE[:2], (2, 1), *BASE[3:]]),
     ("run", [*BASE[:2], (2, 1), *BASE[3:]]),
     ("conversation_run", [*BASE[:5], (2, None)]),
     ("launch_round", [*BASE[:3], (3, 1), (3, 1), (None, 2)]),
     ("direct_round", [*BASE[:2], (1, 2), (2, 2), (None, None), (2, 2)]),
     ("room", [*BASE[:2], (1, 2), (2, 2), (3, None), (2, 2)]),
     ("connection", BASE),
-    ("task_without_topic", [(1, 2), (1, 0), *BASE[2:]]),
-    ("process_task_without_topic", [*BASE[:2], (2, 1), *BASE[3:]]),
+    ("work_without_topic", [(1, 2), (1, 0), *BASE[2:]]),
+    ("process_work_without_topic", [*BASE[:2], (2, 1), *BASE[3:]]),
     ("topic", BASE),
 ])
 async def test_monthly_attribution_preserves_priorities_scope_and_reference_lifecycles(db, monkeypatch, change, attributions):
@@ -97,10 +97,10 @@ async def test_monthly_attribution_preserves_priorities_scope_and_reference_life
         await db.delete(data.rounds[0 if change == "launch_round" else 1])
     elif change == "connection":
         data.connection.active = False
-    elif change in {"task_without_topic", "process_task_without_topic"}:
-        data.tasks[0 if change == "task_without_topic" else 1].topic_id = None
+    elif change in {"work_without_topic", "process_work_without_topic"}:
+        data.work_items[0 if change == "work_without_topic" else 1].topic_id = None
     elif change != "none":
-        {"task": data.tasks[0], "process_task": data.tasks[1], "run": data.runs[0],
+        {"work": data.work_items[0], "process_work": data.work_items[1], "run": data.runs[0],
             "conversation_run": data.runs[1], "room": data.room, "topic": data.topics[0]}[change].soft_delete()
     await db.commit()
     for allowed in [None, set(), {0}, {1}, {2}]:
@@ -125,8 +125,8 @@ async def test_monthly_attribution_preserves_priorities_scope_and_reference_life
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scoped", [False, True])
 async def test_monthly_usage_bounds_database_work_for_a_growing_call_history(db, scoped):
-    data = await seed_usage(db, repetitions=200, unrelated_tasks=1000)
-    for name in ("llm_calls", "tasks", "process_runs", "conversation_rounds", "conversation_process_links",
+    data = await seed_usage(db, repetitions=200, unrelated_work_items=1000)
+    for name in ("llm_calls", "work_items", "process_runs", "conversation_rounds", "conversation_process_links",
                  "messenger_rooms", "connections", "topics"):
         await db.execute(text(f"ANALYZE {name}"))
     connection = await db.connection()

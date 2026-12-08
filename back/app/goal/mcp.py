@@ -30,34 +30,35 @@ _GOAL_SERVICE_CODE = "goal"
 
 
 async def _weekly_retrospective_available(ctx: McpToolContext) -> bool:
-    return await retrospective.available(ctx.agent_id, ctx.task_id)
+    return await retrospective.available(ctx.agent_id, ctx.work_id)
 
 
 @mcp_tool("goal", available_when=_weekly_retrospective_available,
           approval="enabled", approval_reason="Read evidence for the agent's own self-learning Goal",
           effect_policy="read", concurrency_policy="safe",
-          description="List a bounded sample of your own terminal Tasks for the current self-learning cycle. "
-                      "Pass one returned source_task_uri to read its redacted observations and evidence references.")
+          description="List a bounded sample of your own terminal WorkItems for the current self-learning cycle. "
+                      "Pass one returned source_work_uri to read its redacted observations and evidence references.")
 async def goal_retrospective_evidence(
-    ctx: McpToolContext, source_task_uri: str | None = None,
+    ctx: McpToolContext, source_work_uri: str | None = None,
 ) -> dict[str, object]:
-    return await retrospective.evidence(ctx.agent_id, ctx.task_id, source_task_uri)
+    return await retrospective.evidence(ctx.agent_id, ctx.work_id, source_work_uri)
 
 
 @mcp_tool("goal", available_when=_weekly_retrospective_available,
           approval="enabled", approval_reason="Apply verified learning to the agent's own personal skill",
           effect_policy="idempotent",
           description="Apply one evidence-backed improvement to your own personal skill during the self-learning cycle. "
-                      "Use an exact source_task_uri and evidence_refs from goal_retrospective_evidence. "
+                      "Use the exact work_uri as source_work_uri and copy evidence_refs from learning_evidence_refs "
+                      "for the chosen action in goal_retrospective_evidence. Skip actions with no eligible references. "
                       "operation takes action (CREATE, REINFORCE, REVISE, WEAKEN), evidence_refs, rationale, "
                       "confidence (0 to 1); CREATE requires code (use the returned prefix), label and complete "
                       "SKILL.md markdown. Existing skills require target_skill_id; REVISE also requires "
                       "expected_revision and the complete replacement markdown. A changed count of zero "
                       "means check the current package before claiming a change.")
 async def goal_retrospective_learn(
-    ctx: McpToolContext, source_task_uri: str, operation: dict[str, object],
+    ctx: McpToolContext, source_work_uri: str, operation: dict[str, object],
 ) -> dict[str, object]:
-    return await retrospective.learn(ctx.agent_id, ctx.task_id, source_task_uri, operation)
+    return await retrospective.learn(ctx.agent_id, ctx.work_id, source_work_uri, operation)
 
 
 @mcp_tool("goal", available_when=_weekly_retrospective_available,
@@ -69,7 +70,7 @@ async def goal_retrospective_record(
     ctx: McpToolContext, expected_revision: Annotated[int, Field(ge=1)],
     tracking_content: Annotated[str, Field(min_length=1, max_length=8_000)],
 ) -> dict[str, object]:
-    return await retrospective.record(ctx.agent_id, ctx.task_id, expected_revision, tracking_content)
+    return await retrospective.record(ctx.agent_id, ctx.work_id, expected_revision, tracking_content)
 
 
 def _goal_id(value: str) -> UUID:
@@ -161,19 +162,19 @@ async def _goal_management_command(
         "Ask the configured human Messenger referrer of the current agent's own Goal a "
         "question and wait for their answer. Use only when an answer or decision is required; use "
         "messenger_send_message_to_user for non-blocking progress updates. The question is "
-        "correlated durably, the current Task waits, automatic reminders are sent every 24 "
+        "correlated durably, the current work item waits, automatic reminders are sent every 24 "
         "hours up to the Goal's configured limit, and the Goal pauses if no answer arrives."
     ),
 )
 async def mcp_goal_ask_referrer(ctx: McpToolContext, question: str) -> str:
     """Ask and wait for the selected human referrer of the current Goal."""
 
-    if ctx.task_id is None:
-        raise ValueError("goal_ask_referrer requires a running Goal Task.")
+    if ctx.work_id is None:
+        raise ValueError("goal_ask_referrer requires a running Goal Work.")
 
     language = await context_language(ctx)
     return await ask_human_referrer(
-        task_id=ctx.task_id,
+        work_id=ctx.work_id,
         agent_id=ctx.agent_id,
         question=question,
         language=language,
@@ -215,7 +216,7 @@ async def _goal_configuration_preflight(ctx: McpToolContext, arguments: dict[str
         "a Goal-specific restriction inside the global Goal time window. To run a native process "
         "on each cycle, set process_code to its exact code (metadata.native_code in "
         "file_list('galaris://processes/')). The process must be available to the owner agent "
-        "with process_start enabled for automatic use. Omit process_code to run an ordinary Task."
+        "with process_start enabled for automatic use. Omit process_code to run an ordinary Work."
     ),
 )
 async def mcp_goal_create(
@@ -371,7 +372,7 @@ async def mcp_goal_update_suivi(
         "The owner assignment can only change before the first cycle; a supplied referrer is "
         "always a human Galaris user. An enabled schedule can only further restrict the global "
         "Goal time window. Use the exact native process_code to select a process available "
-        "to the owner agent, or clear_process=true to return to ordinary Tasks. Omit both "
+        "to the owner agent, or clear_process=true to return to ordinary WorkItems. Omit both "
         "to preserve the current choice."
     ),
 )

@@ -1,4 +1,4 @@
-"""Run native Process admission through Chat with either selected Task harness and the provider journal."""
+"""Run native Process admission through Chat with either selected work item harness and the provider journal."""
 
 import asyncio
 import json
@@ -62,7 +62,7 @@ async def test_model_proposals_cannot_expand_the_human_process_request(
     await db.flush()
     agent.profile_id, agent.agent_driver = profile.id, driver
     await db.commit()
-    monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", 5)
+    monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_REQUESTS", 5)
     monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
     monkeypatch.setattr(round_controller, "_controller", HarnessConversationController())
 
@@ -125,7 +125,7 @@ async def test_model_proposals_cannot_expand_the_human_process_request(
         assert len(replies) == len(occurrences), replies
         for run in runs:
             assert run.launcher_agent_id == agent.id
-            assert run.status == "queued" and run.task_id is None
+            assert run.status == "queued" and run.work_id is None
             [job] = await reader.scalars(select(ProcessStartJob).where(ProcessStartJob.run_id == run.id))
             assert job.status == "pending"
             assert any(str(run.id) in reply for reply in replies.values()), replies
@@ -141,7 +141,7 @@ async def test_model_proposals_cannot_expand_the_human_process_request(
 
     assert len(requests) == len(receipts) == len(calls) == len(occurrences) + 2
     assert [call.upstream_request_id for call in calls] == receipts
-    assert all(call.agent_id == agent.id and call.agent_run_id == round_id and call.task_id is None
+    assert all(call.agent_id == agent.id and call.agent_run_id == round_id and call.work_id is None
                and call.status == "completed" for call in calls)
     assert [call.purpose for call in calls].count(LLMCallPurpose.CONVERSATION_PROCESS_ADMISSION) == 1
     loop_calls = [call for call in calls if call.purpose == LLMCallPurpose.CONVERSATION_TEXT]

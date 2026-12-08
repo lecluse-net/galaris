@@ -14,7 +14,7 @@ from .models import LLMDocumentAnalysis
 
 
 def document_evidence_revision(
-    task_ids: Select[tuple[UUID]], file_ids: Select[tuple[UUID]], agent_id: ColumnElement[int]
+    work_ids: Select[tuple[UUID]], file_ids: Select[tuple[UUID]], agent_id: ColumnElement[int]
 ) -> ColumnElement[str]:
     """A correlated revision for completed evidence in a consumer's owned work."""
     row = LLMDocumentAnalysis
@@ -22,7 +22,7 @@ def document_evidence_revision(
     return (
         select(func.coalesce(func.string_agg(value, aggregate_order_by(literal("|"), row.id)), ""))
         .where(
-            row.task_id.in_(task_ids),
+            row.work_id.in_(work_ids),
             row.status == "success",
             row.agent_id == agent_id,
             func.regexp_replace(row.input["uri"].astext, "^.*/", "").in_(
@@ -35,7 +35,7 @@ def document_evidence_revision(
 
 async def acquired_document_evidence(
     agent_id: int,
-    task_ids: Sequence[UUID],
+    work_ids: Sequence[UUID],
     uris: Sequence[str],
     *,
     analysis_ids: Sequence[UUID] | None = None,
@@ -47,13 +47,13 @@ async def acquired_document_evidence(
     """
     from app.file_share import ResourceContext, require_document_source_scope, resource_info
 
-    if not task_ids or not uris:
+    if not work_ids or not uris:
         return []
     rows = await get_db().scalars(
         select(LLMDocumentAnalysis)
         .where(
             LLMDocumentAnalysis.agent_id == agent_id,
-            LLMDocumentAnalysis.task_id.in_(task_ids),
+            LLMDocumentAnalysis.work_id.in_(work_ids),
             LLMDocumentAnalysis.input["uri"].astext.in_(uris),
             LLMDocumentAnalysis.status == "success",
             *((LLMDocumentAnalysis.id.in_(analysis_ids),) if analysis_ids is not None else ()),
@@ -67,7 +67,7 @@ async def acquired_document_evidence(
         uri = str(row.input["uri"])
         runtime = str(row.input.get("runtime") or "internal")
         try:
-            ctx = ResourceContext(agent_id=agent_id, runtime=runtime, task_id=row.task_id)
+            ctx = ResourceContext(agent_id=agent_id, runtime=runtime, work_id=row.work_id)
             await require_document_source_scope(ctx, uri)
             descriptor = await resource_info(ctx, uri)
         except PermissionError, FileNotFoundError, ValueError:
@@ -97,7 +97,7 @@ async def acquired_document_evidence(
                     **version,
                     "sha256": output.get("source_sha256"),
                     "analysis_ref": str(row.id),
-                    "task_ref": str(row.task_id),
+                    "work_ref": str(row.work_id),
                     "attestation": "provider_version"
                     if any(
                         key in version for key in ("revision", "etag", "checksum", "modified_at")
@@ -132,7 +132,7 @@ def document_evidence_access_clause(
             row.agent_id == agent_id,
             row.status == "success",
             cast(row.id, String) == part["version"]["analysis_ref"].astext,
-            cast(row.task_id, String) == part["version"]["task_ref"].astext,
+            cast(row.work_id, String) == part["version"]["work_ref"].astext,
             row.input["uri"].astext == part["uri"].astext,
         )
         .correlate_except(row)

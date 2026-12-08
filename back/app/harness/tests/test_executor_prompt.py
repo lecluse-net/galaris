@@ -75,7 +75,7 @@ def test_harness_system_prompt_includes_only_supplied_rights_filtered_inventory(
     assert prompt.index("# Galaris tools") < prompt.index("`process_start`")
 
 
-def test_task_executor_suffix_remains_last_after_run_context() -> None:
+def test_work_executor_suffix_remains_last_after_run_context() -> None:
     prompt = executor_service.render_prompt_sections(
         harness_system_prompt_sections(
             executor_service.common_system_prompt_sections(

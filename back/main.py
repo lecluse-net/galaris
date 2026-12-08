@@ -67,7 +67,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         from app.voice import register_scheduler_jobs as register_voice_jobs
         from app.calendar import sync_external_calendars, sync_native_calendars, prune_calendar_cache
         from bridge.mail import retry_approval_notifications
-        from app.task import register_runtime_settings, scheduler as task_scheduler
+        from app.work import register_runtime_settings, scheduler as work_scheduler
         from app.chat import reconcile_storage, register_scheduler_jobs as register_chat_jobs
         from app.agent.planner_service import register_clarification_interaction
         from app.messenger import deliver_choice_reminders
@@ -77,75 +77,75 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         from core.observability import record_runtime_pressure
         from core.database.storage import record_storage_metrics
         from app.process.progress import record_progress_metrics as record_process_progress
-        from app.task.progress import record_progress_metrics as record_task_progress
+        from app.work.progress import record_progress_metrics as record_work_progress
         from app.conversation.progress import record_progress_metrics as record_conversation_progress
 
         configure_default_engine()
         register_trace_retention()
-        task_scheduler.register_periodic_job(
+        work_scheduler.register_periodic_job(
             "plugins-reconcile", reconcile_executable_plugins, interval=RUNTIME_RECONCILE_INTERVAL, timeout=30.0,
         )
-        task_scheduler.register_periodic_job(
+        work_scheduler.register_periodic_job(
             "plugin-catalogue-revocations", refresh_catalogue_revocations, interval=60.0, timeout=30.0,
         )
         params_service.register_change_listener(process_worker.reload_settings)
         register_runtime_settings()
         register_clarification_interaction()
-        task_scheduler.register_periodic_job("messenger-choice-reminders", deliver_choice_reminders, interval=60.0)
+        work_scheduler.register_periodic_job("messenger-choice-reminders", deliver_choice_reminders, interval=60.0)
         from app.contact.facade import register_contact_runtime, process_contact_discovery
         register_contact_runtime()
-        task_scheduler.register_periodic_job("contact-discovery", process_contact_discovery, interval=1.0, timeout=150.0)
-        from app.task import reconcile_replacements, register_replacement_blocker, register_replacement_coordinator
-        from app.process import replacement_blocked_task_ids, coordinate_replacement
-        register_replacement_blocker("process", replacement_blocked_task_ids)
+        work_scheduler.register_periodic_job("contact-discovery", process_contact_discovery, interval=1.0, timeout=150.0)
+        from app.work import reconcile_replacements, register_replacement_blocker, register_replacement_coordinator
+        from app.process import replacement_blocked_work_ids, coordinate_replacement
+        register_replacement_blocker("process", replacement_blocked_work_ids)
         register_replacement_coordinator("process", coordinate_replacement)
-        task_scheduler.register_periodic_job("task-replacements", reconcile_replacements, interval=2.0)
-        from app.task.facade import process_task_file_links
-        task_scheduler.register_periodic_job("task-file-links", process_task_file_links, interval=2.0)
-        register_llm_scheduler_jobs(task_scheduler.register_periodic_job)
+        work_scheduler.register_periodic_job("work-replacements", reconcile_replacements, interval=2.0)
+        from app.work.facade import process_work_file_links
+        work_scheduler.register_periodic_job("work-file-links", process_work_file_links, interval=2.0)
+        register_llm_scheduler_jobs(work_scheduler.register_periodic_job)
         from app.services.authorization_notifications import deliver_authorization_notifications, reconcile_authorizations
-        task_scheduler.register_periodic_job("action-authorization-notifications", deliver_authorization_notifications, interval=2.0)
-        task_scheduler.register_periodic_job("action-authorization-reconciliation", reconcile_authorizations, interval=30.0)
+        work_scheduler.register_periodic_job("action-authorization-notifications", deliver_authorization_notifications, interval=2.0)
+        work_scheduler.register_periodic_job("action-authorization-reconciliation", reconcile_authorizations, interval=30.0)
         from app.services import prune_desktop_relay_requests
-        task_scheduler.register_periodic_job("desktop-mcp-relay-expiry", prune_desktop_relay_requests, interval=30.0)
+        work_scheduler.register_periodic_job("desktop-mcp-relay-expiry", prune_desktop_relay_requests, interval=30.0)
         from app.services.documentation_service import refresh_documentation_index
-        task_scheduler.register_periodic_job(
+        work_scheduler.register_periodic_job(
             "documentation-index", refresh_documentation_index, interval=30.0, timeout=90.0,
         )
         from app.file_share import repair_tick, prune_index_history, refresh_known_tick
-        task_scheduler.register_periodic_job("file-index-repair", repair_tick, interval=2.0, timeout=90.0)
-        task_scheduler.register_periodic_job("file-index-history", prune_index_history, interval=3600.0)
-        task_scheduler.register_periodic_job("file-index-known", refresh_known_tick, interval=2.0, timeout=90.0)
-        register_goal_jobs(task_scheduler.register_periodic_job)
-        register_lab_jobs(task_scheduler.register_periodic_job)
-        register_voice_jobs(task_scheduler.register_periodic_job)
+        work_scheduler.register_periodic_job("file-index-repair", repair_tick, interval=2.0, timeout=90.0)
+        work_scheduler.register_periodic_job("file-index-history", prune_index_history, interval=3600.0)
+        work_scheduler.register_periodic_job("file-index-known", refresh_known_tick, interval=2.0, timeout=90.0)
+        register_goal_jobs(work_scheduler.register_periodic_job)
+        register_lab_jobs(work_scheduler.register_periodic_job)
+        register_voice_jobs(work_scheduler.register_periodic_job)
         from app.multimedia import generation_tick
-        task_scheduler.register_periodic_job("multimedia-generations", generation_tick, interval=1.0, timeout=720.0)
-        register_chat_jobs(task_scheduler.register_periodic_job)
-        task_scheduler.register_periodic_job("code-sessions", reconcile_code_sessions, interval=10.0, timeout=90.0)
-        task_scheduler.register_periodic_job(
+        work_scheduler.register_periodic_job("multimedia-generations", generation_tick, interval=1.0, timeout=720.0)
+        register_chat_jobs(work_scheduler.register_periodic_job)
+        work_scheduler.register_periodic_job("code-sessions", reconcile_code_sessions, interval=10.0, timeout=90.0)
+        work_scheduler.register_periodic_job(
             "mail-approval-notifications", retry_approval_notifications, interval=30.0, timeout=450.0,
         )
         for name, observer in (
             ("runtime-pressure", record_runtime_pressure), ("process-progress", record_process_progress),
-            ("task-progress", record_task_progress), ("notification-progress", record_conversation_progress),
+            ("work-progress", record_work_progress), ("notification-progress", record_conversation_progress),
         ):
-            task_scheduler.register_periodic_job(name, observer, interval=10.0, timeout=10.0)
-        task_scheduler.register_periodic_job(
+            work_scheduler.register_periodic_job(name, observer, interval=10.0, timeout=10.0)
+        work_scheduler.register_periodic_job(
             "database-storage", record_storage_metrics, interval=3_600.0,
         )
-        task_scheduler.register_periodic_job(
+        work_scheduler.register_periodic_job(
             "incident-trace-retention", prune_incident_traces, interval=3_600.0,
         )
-        task_scheduler.register_periodic_job(
+        work_scheduler.register_periodic_job(
             "expired-browser-sessions", purge_expired_sessions, interval=3_600.0,
         )
-        task_scheduler.register_periodic_job(
+        work_scheduler.register_periodic_job(
             "calendar-sync", sync_external_calendars, interval=60.0
         )
-        task_scheduler.register_periodic_job("agenda-reminders", sync_native_calendars, interval=10.0)
-        task_scheduler.register_periodic_job("calendar-cache", prune_calendar_cache, interval=86400.0)
-        task_scheduler.register_periodic_job(
+        work_scheduler.register_periodic_job("agenda-reminders", sync_native_calendars, interval=10.0)
+        work_scheduler.register_periodic_job("calendar-cache", prune_calendar_cache, interval=86400.0)
+        work_scheduler.register_periodic_job(
             "chat-storage-reconciliation",
             reconcile_storage,
             interval=3_600.0,
@@ -157,7 +157,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await reconcile_internal_admissions()
 
     # Root services retain their domain-owned recovery logic. The generic
-    # supervisor only observes and restarts their in-memory root tasks.
+    # supervisor only observes and restarts their in-memory root work_items.
     from sqlalchemy import text
     from core.runtime import (
         RuntimeComponent,
@@ -190,7 +190,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.topic import match_indexed_topic
     register_resource_index_embedding(configured_embedding_model)
     register_resource_index_topics(match_indexed_topic)
-    from app.task import scheduler as task_scheduler
+    from app.work import scheduler as work_scheduler
     from app.conversation import deep_running, register_controller, register_runtime, start_deep, stop_deep
     from app.conversation import scheduler as conversation_scheduler
     from app.harness.conversation import HarnessConversationController
@@ -200,8 +200,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         voice_call_listeners_running,
     )
 
-    async def start_task_scheduler() -> None:
-        task_scheduler.start()
+    async def start_work_scheduler() -> None:
+        work_scheduler.start()
 
     async def start_conversation_scheduler() -> None:
         conversation_scheduler.start()
@@ -231,10 +231,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 is_running=inference_worker_running,
             ),
             RuntimeComponent(
-                name="task_scheduler",
-                start=start_task_scheduler,
-                stop=task_scheduler.stop,
-                is_running=task_scheduler.is_running,
+                name="work_scheduler",
+                start=start_work_scheduler,
+                stop=work_scheduler.stop,
+                is_running=work_scheduler.is_running,
             ),
             RuntimeComponent(
                 name="process_worker",
@@ -438,7 +438,7 @@ register_web_thumbnail_capture(
     capture_document_web_thumbnail, html_capture=capture_document_html_thumbnail,
 )
 from app.document.access import readable_document_labels, working_set_document_access
-from app.task import register_working_set_context
+from app.work import register_working_set_context
 register_working_set_context(working_set_document_access, readable_document_labels)
 from app.conversation import register_recent_conversation_document_context
 register_recent_conversation_document_context()

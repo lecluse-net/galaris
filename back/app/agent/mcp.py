@@ -258,7 +258,7 @@ async def agent_avatar_set(ctx: McpToolContext, agent_id: int, uri: str) -> dict
         await grant.target(agent_id)
         with TemporaryDirectory(prefix="galaris-avatar-") as temporary:
             destination = Path(temporary) / "avatar"
-            await materialize_resource(ResourceContext(ctx.agent_id, ctx.runtime, ctx.task_id), uri,
+            await materialize_resource(ResourceContext(ctx.agent_id, ctx.runtime, ctx.work_id), uri,
                                        destination, max_bytes=MAX_AVATAR_BYTES)
             content = destination.read_bytes()
         # The transfer may be long. Resolve the live delegation again before storage.
@@ -276,4 +276,4 @@ async def _avatar_available(ctx: McpToolContext) -> bool:
 @mcp_tool("agent", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval", name="agent_avatar_generate", description="Generate or regenerate and replace another agent's avatar using your image model. Pass the user's appearance and style instructions, including realistic human portraits. Uses the target's saved identity, personality and job as context. Waits for registration and returns registered=true on success; no separate image Tool is required. Stores a JPEG within 500x500 pixels.", available_when=_avatar_available)
 async def agent_avatar_generate(ctx: McpToolContext, agent_id: int, instructions: Annotated[str, Field(max_length=4000)] = "") -> dict[str, Any]:
     from .avatar_generation import generate_avatar
-    return await generate_avatar(ctx.agent_id, agent_id, instructions, task_id=ctx.task_id)
+    return await generate_avatar(ctx.agent_id, agent_id, instructions, work_id=ctx.work_id)

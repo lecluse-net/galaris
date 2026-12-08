@@ -19,7 +19,7 @@ def inputs(monkeypatch):
     return dict(agent=SimpleNamespace(profile_id=3), agent_id=7,
         round_id=uuid4(), run_id=uuid4(), objective="Here is the fictional code.",
         history="Assistant: What is the fictional launch code?",
-        active_work=({"kind": "task", "task_id": str(uuid4()), "operational_state": "RUNNING"},),
+        active_work=({"kind": "work", "work_id": str(uuid4()), "operational_state": "RUNNING"},),
         pending_interactions=(), load_processes=AsyncMock(return_value=()))
 
 
@@ -88,16 +88,16 @@ async def test_explicit_reply_identifies_its_wait_without_inference(monkeypatch,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("relation", ["answer", "related"])
 async def test_correlates_exact_wait_or_progress_and_independent_new_process(monkeypatch, inputs, relation):
-    task_id, run_id, definition_id = uuid4(), uuid4(), 401
-    task_uri = f"galaris://task/{task_id}"
-    inputs.update(active_work=({"kind": "task", "task_id": str(task_id), "label": "Synthetic report",
+    work_id, run_id, definition_id = uuid4(), uuid4(), 401
+    work_uri = f"galaris://work/{work_id}"
+    inputs.update(active_work=({"kind": "work", "work_id": str(work_id), "label": "Synthetic report",
             "operational_state": "RUNNING"},),
         pending_interactions=({"reference": "SYNTH123", "title": "Synthetic launch code",
             "body": "Which fictional code?", "run_id": str(run_id)},),
         objective="Here is the fictional code. Also launch a synthetic report.",
         load_processes=AsyncMock(return_value=({"definition_id": str(definition_id),
             "workflow_id": "synthetic-report", "label": "Synthetic report", "description": "Produce a fictional report."},)))
-    choice = "interaction:SYNTH123" if relation == "answer" else f"task:{task_id}"
+    choice = "interaction:SYNTH123" if relation == "answer" else f"work:{work_id}"
     infer = AsyncMock(return_value=decision(choice, str(definition_id)))
     monkeypatch.setattr(routing, "run_decision", infer)
     result = await routing.analyze_conversation_work(**inputs)
@@ -107,11 +107,11 @@ async def test_correlates_exact_wait_or_progress_and_independent_new_process(mon
         assert result.continuity.reference == "SYNTH123"
         assert result.continuity.run_id == str(run_id)
     else:
-        assert result.continuity.task_uri == task_uri
+        assert result.continuity.work_uri == work_uri
     assert result.process.definition_id == definition_id
     assert result.process.workflow_id == "synthetic-report"
     request = infer.await_args.args[0]
-    assert request.task_id is None
+    assert request.work_id is None
     assert request.conversation_round_id == inputs["round_id"]
     assert request.agent_run_id == inputs["run_id"]
     assert request.llm_id == 12
@@ -169,10 +169,10 @@ async def test_unavailable_or_partial_catalog_does_not_prove_no_process(monkeypa
 async def test_full_context_and_configured_fallback_reach_decision_without_stopped_work(monkeypatch, inputs):
     waiting, stopped = str(uuid4()), str(uuid4())
     inputs.update(active_work=(
-        {"task_id": waiting, "operational_state": "WAITING", "waits": [{"question": "Which fictional planet?"}]},
-        {"task_id": stopped, "operational_state": "PAUSED", "pause_reasons": ["user"]}),
+        {"work_id": waiting, "operational_state": "WAITING", "waits": [{"question": "Which fictional planet?"}]},
+        {"work_id": stopped, "operational_state": "PAUSED", "pause_reasons": ["user"]}),
         objective="Use the attached file chat://synthetic-room/synthetic-file.")
-    infer = AsyncMock(return_value=decision(f"task:{waiting}:wait:0"))
+    infer = AsyncMock(return_value=decision(f"work:{waiting}:wait:0"))
     monkeypatch.setattr(routing, "run_decision", infer)
     monkeypatch.setattr(routing, "resolve_agent_decision_models", AsyncMock(
         return_value=(SimpleNamespace(id=12), SimpleNamespace(id=13), True)))

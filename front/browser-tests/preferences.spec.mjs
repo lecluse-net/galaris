@@ -109,7 +109,7 @@ test('personal chat display preferences require an enabled accessible chat and r
 })
 
 for (const [name, label, privileges] of [
-  ['ai.executor-system-prompt', 'Task executor', ['INSTRUCTION_CONFIG_EDIT']],
+  ['ai.executor-system-prompt', 'Work executor', ['INSTRUCTION_CONFIG_EDIT']],
   ['ai.goal-tracking-system-prompt', 'Goal tracking prompt', ['GOAL_CONFIG_EDIT']],
   ['audio.summary-meeting-final-system-prompt', 'Meeting reports', ['AUDIO_CONFIG_EDIT']],
   ['audio.summary-video-final-system-prompt', 'YouTube video summaries', ['AUDIO_CONFIG_EDIT']],
@@ -180,7 +180,7 @@ test('About provides public access to the license and preserves safe author attr
 })
 
 test('sidebar logo navigates home and compact mode changes the rendered drawer', async ({ page }) => {
-  await mount(page, 'app/index/components/Sidebar.vue', { route: '/task' })
+  await mount(page, 'app/index/components/Sidebar.vue', { route: '/work' })
   const logo = page.locator('a.logo-section')
   await expect(logo).toHaveAccessibleName('Home')
   await logo.press('Enter')
@@ -219,7 +219,7 @@ test('a failed parameter read stays visible until its own retry restores editabl
   failed = false
   await alert.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(alert).toHaveCount(0)
-  await page.getByRole('region', { name: 'Task executor', exact: true }).getByRole('button', { name: 'Expand "Task executor"', exact: true }).click()
+  await page.getByRole('region', { name: 'Work executor', exact: true }).getByRole('button', { name: 'Expand "Work executor"', exact: true }).click()
   await expect(page.locator('textarea:visible')).toHaveValue('Saved instructions')
   expect(reads).toBe(2)
 })

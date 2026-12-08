@@ -1,8 +1,8 @@
 import type { RichContentContribution } from '@/core/util'
 import { referenceId, referenceCardHtml, referenceDate, referenceStatus } from '@/core/util/facade'
 import { voiceConversationService } from './services/voiceConversationService'
-const turnId = (uri: string) => referenceId(uri, 'voice', '/task', 'voice_turn_id')
-const sessionId = (uri: string) => referenceId(uri, 'voice_session', '/task', 'voice_session_id')
+const turnId = (uri: string) => referenceId(uri, 'voice', '/work', 'voice_turn_id')
+const sessionId = (uri: string) => referenceId(uri, 'voice_session', '/work', 'voice_session_id')
 export default {
   schemes: ['galaris'],
   canonical(value) { const turn = turnId(value), session = sessionId(value); return turn ? `galaris://voice/${turn}` : session ? `galaris://voice_session/${session}` : null },
@@ -13,7 +13,7 @@ export default {
       ...session.turns.map(turn => ({ uri: `galaris://voice/${turn.id}`, title: formatting.t('voice.history.turnLabel', { sequence: turn.sequence }), context: [session.agent_name, referenceDate(turn.started_at, formatting)].filter(Boolean).join(' · ') })),
     ])
   },
-  href(uri) { const turn = turnId(uri), session = sessionId(uri); return turn ? `/task?voice_turn_id=${turn}` : session ? `/task?voice_session_id=${session}` : null },
+  href(uri) { const turn = turnId(uri), session = sessionId(uri); return turn ? `/work?voice_turn_id=${turn}` : session ? `/work?voice_session_id=${session}` : null },
   target(uri, title = '') { const turn = turnId(uri), session = sessionId(uri); return turn ? { kind: 'voice', id: turn, title } : session ? { kind: 'voice_session', id: session, title } : null },
   async title(uri, _agentId, formatting) {
     const turn = turnId(uri), session = sessionId(uri)

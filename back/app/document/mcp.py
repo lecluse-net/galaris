@@ -65,7 +65,7 @@ async def document_revision_list(ctx: McpToolContext, document_id: DocumentUri,
     page = await resource_service.list_document_content_revisions(identity, actor_agent_id=ctx.agent_id,
         offset=offset, limit=limit)
     return json.dumps({"uri": f"document://{identity}", **page.model_dump(mode="json", exclude={
-        "items": {"__all__": {"author_user_id", "author_agent_id", "task_id"}},
+        "items": {"__all__": {"author_user_id", "author_agent_id", "work_id"}},
     })}, ensure_ascii=False)
 
 
@@ -112,19 +112,19 @@ async def _share_target(
     if team_id is not None:
         targets.append(("team", team_id))
     if recipient == "requester" and not targets:
-        from app.task.facade import root_task_requester_user
+        from app.work.facade import root_work_requester_user
 
-        requester = (await root_task_requester_user(ctx.task_id, agent_id=ctx.agent_id)
-                     if ctx.task_id is not None else None)
+        requester = (await root_work_requester_user(ctx.work_id, agent_id=ctx.agent_id)
+                     if ctx.work_id is not None else None)
         if requester is None:
             raise ToolCallRejectedError(
-                'recipient="requester" requires your current root Task with a verified human requester. '
+                'recipient="requester" requires your current root work item with a verified human requester. '
                 "For another recipient, use one explicit ID from document_sharing."
             )
         return "user", requester
     if recipient is not None or len(targets) != 1 or targets[0][1] <= 0:
         raise ToolArgumentsRejectedError(
-            "Choose exactly one recipient. To share with the human who requested your current root Task, "
+            "Choose exactly one recipient. To share with the human who requested your current root work item, "
             'pass recipient="requester". Otherwise pass one positive user_id, agent_id or team_id '
             "from document_sharing. The document ID and lock version do not identify a recipient."
         )
@@ -147,7 +147,7 @@ async def _document_share_preflight(ctx: McpToolContext, arguments: dict[str, An
     approval_reason="Change access to a shared Document",
     authorization_preflight=_document_share_preflight,
     description=(
-        'Share a Document you own or can edit within your delegated Document scope. For delivery to the human requester of your current root Task, '
+        'Share a Document you own or can edit within your delegated Document scope. For delivery to the human requester of your current root work item, '
         'pass recipient="requester" and access="read". For other recipients, pass exactly one '
         'agent_id, user_id or team_id returned by document_sharing. Get expected_lock_version '
         'from document_sharing. Access defaults to read for the requester shortcut and edit '
@@ -158,7 +158,7 @@ async def document_share(ctx: McpToolContext, document_id: str, agent_id: int | 
     access: Literal["read", "edit", "none"] | None = None, team_id: int | None = None,
     user_id: int | None = None, expected_lock_version: int | None = None,
     recipient: Annotated[Literal["requester"] | None, Field(
-        description="Explicitly select the human requester of your current root Task. Combine with no recipient ID.",
+        description="Explicitly select the human requester of your current root work item. Combine with no recipient ID.",
     )] = None) -> str:
     kind, target = await _share_target(ctx, recipient=recipient, agent_id=agent_id,
                                        user_id=user_id, team_id=team_id)

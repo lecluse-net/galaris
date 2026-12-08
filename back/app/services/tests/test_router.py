@@ -29,7 +29,7 @@ async def test_rest_skill_generation_uses_the_installed_assistant_and_its_scoped
     from app.services.models import Service
     from app.skill import storage
     from app.skill.models import Skill
-    from app.task import Task, runner
+    from app.work import Work, runner
     from core.authorize import Assignment, Privilege, Role
     from core.database import get_db_session
     from core.params import Param, Params
@@ -37,14 +37,14 @@ async def test_rest_skill_generation_uses_the_installed_assistant_and_its_scoped
     from core.user.user_service import encrypt_password
 
     # Exercise the real HTTP, authorization and persistence paths without running a model.
-    monkeypatch.setattr(runner, "go_next", lambda task_id: None)
+    monkeypatch.setattr(runner, "go_next", lambda work_id: None)
     monkeypatch.setattr(type(storage.settings), "GALARIS_SKILLS_ROOT", str(tmp_path / "skills"))
     password = "synthetic-skill-generation-password"
     async with get_db_session() as db:
         permissions = {privilege.code: privilege for privilege in (await db.scalars(select(Privilege))).all()}
         users = []
         for profile, skills in (("manager", ["SKILL_EDIT"]), ("editor", [])):
-            codes = ["SERVICE_EDIT", "TASK_EDIT", "AGENT_MANAGE_ALL", *skills]
+            codes = ["SERVICE_EDIT", "WORK_EDIT", "AGENT_MANAGE_ALL", *skills]
             role = Role(code=f"synthetic-skill-{profile}", privileges=[permissions[code] for code in codes])
             user = UserModel(email=f"synthetic-{profile}@example.com", is_active=True,
                 hashed_password=encrypt_password(password))
@@ -93,18 +93,18 @@ async def test_rest_skill_generation_uses_the_installed_assistant_and_its_scoped
     replay = await client.post(path, json=request, headers=manager)
     assert replay.status_code == 202 and replay.json() == response.json()
 
-    task_id = UUID(response.json()["task_id"])
+    work_id = UUID(response.json()["work_id"])
     uri = "galaris://skill/service-synthetic-support/SKILL.md"
     async with get_db_session() as db:
-        task = await db.get(Task, task_id)
-        assert task is not None and task.agent_id == assistant_id and task.requester_user_id == users[0][1]
-        assert task.objective and "synthetic-support" in task.objective
-        assert r"https:\/\/docs.example.test/openapi.json" in task.objective
-        assert "synthetic-secret" not in task.objective and "synthetic-private-path" not in task.objective
-        scope = parse_scope(task.data or {})
+        work = await db.get(Work, work_id)
+        assert work is not None and work.agent_id == assistant_id and work.requester_user_id == users[0][1]
+        assert work.objective and "synthetic-support" in work.objective
+        assert r"https:\/\/docs.example.test/openapi.json" in work.objective
+        assert "synthetic-secret" not in work.objective and "synthetic-private-path" not in work.objective
+        scope = parse_scope(work.data or {})
         assert scope is not None
         assert {grant.target for grant in scope.grants} == {uri}
-        server = await build_agent_galaris_fastmcp(assistant_id, task_id=task_id,
+        server = await build_agent_galaris_fastmcp(assistant_id, work_id=work_id,
             allowed_tool_names={"search_web", "file_create"})
 
     async with Client(server) as agent:

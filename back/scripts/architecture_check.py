@@ -143,11 +143,11 @@ def check_python_boundaries(root: Path) -> list[str]:
                 for name in imports
                 if name == "app.harness"
                 or name.startswith("app.harness.")
-                or name == "app.task"
-                or name.startswith("app.task.")
+                or name == "app.work"
+                or name.startswith("app.work.")
             )
             for target in forbidden:
-                errors.append(f"{source}: bridges must not couple to runtime/task detail {target}")
+                errors.append(f"{source}: bridges must not couple to runtime/work detail {target}")
 
         if layer == "app":
             bridge_imports = sorted(name for name in imports if name == "bridge" or name.startswith("bridge."))
@@ -159,17 +159,17 @@ def check_python_boundaries(root: Path) -> list[str]:
 
         if module == "app.agent":
             for target in sorted(imports):
-                if target == "app.task" or target.startswith("app.task."):
-                    errors.append(f"{source}: app.agent must use AgentTaskPort instead of {target}")
+                if target == "app.work" or target.startswith("app.work."):
+                    errors.append(f"{source}: app.agent must use AgentWorkPort instead of {target}")
                 if target == "pydantic_ai" or target.startswith("pydantic_ai."):
                     errors.append(f"{source}: app.agent contracts must not depend on Pydantic AI ({target})")
 
-        if module == "app.task":
+        if module == "app.work":
             for target in sorted(imports):
                 if target == "pydantic_ai" or target.startswith("pydantic_ai."):
-                    errors.append(f"{source}: app.task must remain runtime-independent ({target})")
+                    errors.append(f"{source}: app.work must remain runtime-independent ({target})")
                 if target == "app.harness" or target.startswith("app.harness."):
-                    errors.append(f"{source}: app.task must call app.agent, not {target}")
+                    errors.append(f"{source}: app.work must call app.agent, not {target}")
     return errors
 
 

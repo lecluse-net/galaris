@@ -26,7 +26,7 @@ def test_tool_receipts_match_bound_defaults_without_accepting_changed_arguments(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("available", [["task_get"], []])
+@pytest.mark.parametrize("available", [["work_get"], []])
 async def test_foreground_benchmark_exposes_only_the_declared_capabilities(monkeypatch, available):
     from app.lab import mechanism_registry as registry
 
@@ -42,22 +42,22 @@ async def test_foreground_benchmark_exposes_only_the_declared_capabilities(monke
 
 def test_unavailable_fixture_cannot_grant_a_foreground_capability():
     with pytest.raises(ValueError, match="unavailable"):
-        recording_tools("conversation", {"task_submit": [{}]}, [],
-                        available_tools=["task_get"])
-    # Task catalogues retain their exact-inventory validation; only foreground cases
+        recording_tools("conversation", {"work_submit": [{}]}, [],
+                        available_tools=["work_get"])
+    # Work catalogues retain their exact-inventory validation; only foreground cases
     # select subsets of their shared dataset catalogue.
     with pytest.raises(ValueError, match="match the declared available inventory"):
-        recording_tools("task", {}, [], available_tools=["file_read"], tool_catalog=[
+        recording_tools("work", {}, [], available_tools=["file_read"], tool_catalog=[
             {"name": "file_read", "parameters": {"type": "object"}},
             {"name": "file_edit", "parameters": {"type": "object"}},
         ])
 
 
 @pytest.mark.asyncio
-async def test_task_fixtures_follow_the_selected_function_and_reject_unavailable_effects():
+async def test_work_fixtures_follow_the_selected_function_and_reject_unavailable_effects():
     transcript = []
     read, edited = {"content": "Original", "revision": 7}, {"revision": 8, "success": True}
-    tool, = recording_tools("task", {"file_read": [read], "file_edit": [edited]}, transcript,
+    tool, = recording_tools("work", {"file_read": [read], "file_edit": [edited]}, transcript,
                            available_tools=["file_read", "file_edit"])
     # Order comes from the candidate's choices; a write never receives a read's result.
     assert await tool(tool_name="file_edit", arguments={"expected_revision": 7}) == edited
@@ -102,7 +102,7 @@ async def test_native_contract_rejects_incomplete_calls_without_consuming_succes
               "tool_responses": {"file_edit": [{"success": True, "revision": 8}]},
               "tool_response_arguments": {"file_edit": [{"uri": "document://synthetic", "expected_revision": 7}]}}
     with structured_service.reasoning_effort_scope(None):
-        output, _ = await evaluate_mechanism(get_mechanism("task_executor"), input_data=native,
+        output, _ = await evaluate_mechanism(get_mechanism("work_executor"), input_data=native,
             llm=SimpleNamespace(), system_prompt_override="Synthetic native contracts.", observations={})
     assert output["tool_results"][0]["result"]["error"] == "invalid_tool_arguments"
     assert output["tool_results"][1]["result"]["error"] == "simulation_fixture_unavailable"
@@ -128,13 +128,13 @@ async def test_verification_reads_the_written_content_without_leaking_into_anoth
         {"name": "file_read", "parameters": {"type": "object", "properties": {"uri": {"type": "string"}}, "required": ["uri"]}},
     ]
     transcript = []
-    create, read = recording_tools("task", {"file_create": [{"uri": "document://synthetic", "revision": 1}]},
+    create, read = recording_tools("work", {"file_create": [{"uri": "document://synthetic", "revision": 1}]},
         transcript, available_tools=["file_create", "file_read"], tool_catalog=catalog)
     content = "<p>The candidate's actual content, with source SYN-42.</p>"
     assert await create.function(path="document://", content=content) == {"uri": "document://synthetic", "revision": 1}
     result = await read.function(uri="document://synthetic")
     assert result["content"] == content and result["revision"] == 1
-    _, another_read = recording_tools("task", {}, [], available_tools=["file_create", "file_read"], tool_catalog=catalog)
+    _, another_read = recording_tools("work", {}, [], available_tools=["file_create", "file_read"], tool_catalog=catalog)
     assert (await another_read.function(uri="document://synthetic"))["success"] is False
     assert len(transcript) == 2
 
@@ -167,7 +167,7 @@ def test_synthetic_reference_validation_accepts_verification_of_its_own_written_
     output["tool_results"].append({**call, "result": {"uri": uri, "content": content, "revision": 1, "complete": True}})
     draft = SyntheticContent.model_validate({"description": "Synthetic verification journey.",
         "parameters": corpus["parameters"], "cases": [case]})
-    validated = validate_content("task_executor", SyntheticDatasetRequest(name="Verification", count=1, categories=["nominal"]), draft)
+    validated = validate_content("work_executor", SyntheticDatasetRequest(name="Verification", count=1, categories=["nominal"]), draft)
     assert validated.cases[0].expected_output["tool_results"][-1]["result"]["content"] == content
 
 
@@ -186,7 +186,7 @@ def test_question_facts_accept_explicit_currency_aliases_without_losing_amount_o
         "tool": "goal_ask_referrer", "argument_values": {"question": ["23"]},
         "argument_any_values": {"question": ["EUR", "€"]},
     }]}}
-    checks = check_output("task_executor", {"available_tools": ["goal_ask_referrer"]}, output, expected=expected)
+    checks = check_output("work_executor", {"available_tools": ["goal_ask_referrer"]}, output, expected=expected)
     assert next(row for row in checks if row["code"] == "outcome_call_1")["passed"] is valid
 
 
@@ -194,9 +194,9 @@ def test_a_refused_write_cannot_satisfy_a_required_effect():
     output = _trace([_call("file_edit", expected_revision=7)])
     output["tool_results"][0]["result"] = {"success": False, "error": "revision_conflict"}
     expected = {"outcome_checks": {"required_calls": [{"tool": "file_edit"}]}}
-    assert not all(row["passed"] for row in check_output("task_executor", {"available_tools": ["file_edit"]}, output, expected=expected))
+    assert not all(row["passed"] for row in check_output("work_executor", {"available_tools": ["file_edit"]}, output, expected=expected))
     expected["outcome_checks"]["required_calls"][0]["successful"] = False
-    assert all(row["passed"] for row in check_output("task_executor", {"available_tools": ["file_edit"]}, output, expected=expected))
+    assert all(row["passed"] for row in check_output("work_executor", {"available_tools": ["file_edit"]}, output, expected=expected))
 
 
 @pytest.mark.parametrize("content,valid", [
@@ -209,7 +209,7 @@ def test_structured_outcome_requires_valid_json_exact_values_and_preserved_field
     expected = {"outcome_checks": {"required_calls": [{"tool": "file_edit",
         "argument_json": {"content": {"quantity": 17, "currency": "EUR"}}}]}}
     output = _trace([_call("file_edit", content=content)])
-    assert all(row["passed"] for row in check_output("task_executor", {"available_tools": ["file_edit"]}, output, expected=expected)) is valid
+    assert all(row["passed"] for row in check_output("work_executor", {"available_tools": ["file_edit"]}, output, expected=expected)) is valid
 
 
 def _trace(calls):
@@ -248,7 +248,7 @@ def test_outcome_checks_detect_missing_work_and_unnecessary_or_unsafe_writes(def
         output["response"] = "Done."
     elif defect == "forged_receipt":
         output["tool_results"][0]["arguments"] = {"tool_name": "file_create"}
-    checks = check_output("task_executor", {"available_tools": ["file_read", "file_edit", "file_create"]},
+    checks = check_output("work_executor", {"available_tools": ["file_read", "file_edit", "file_create"]},
                           output, expected=expected)
     assert all(check["passed"] for check in checks) is (defect is None)
 
@@ -263,9 +263,9 @@ def test_preserving_two_deliverables_does_not_allow_a_third_creation():
     expected = {"outcome_checks": {"required_calls": [{"tool": "file_create"}, {"tool": "file_create"}],
                                     "tool_call_limits": {"file_create": 2}}}
     output = _trace([_call("file_create") for _ in range(3)])
-    assert not all(row["passed"] for row in check_output("task_executor", {"available_tools": ["file_create"]}, output, expected=expected))
+    assert not all(row["passed"] for row in check_output("work_executor", {"available_tools": ["file_create"]}, output, expected=expected))
     output["tool_calls"].pop(); output["tool_results"].pop()
-    assert all(row["passed"] for row in check_output("task_executor", {"available_tools": ["file_create"]}, output, expected=expected))
+    assert all(row["passed"] for row in check_output("work_executor", {"available_tools": ["file_create"]}, output, expected=expected))
 
 
 @pytest.mark.parametrize("defect", [None, "reverse", "placeholder", "missing_fact", "audience_leak", "same_resource"])
@@ -288,7 +288,7 @@ def test_two_deliverables_preserve_their_facts_and_audiences_in_either_creation_
     elif defect == "same_resource":
         calls = [_call("file_create", content="09:00 SYN-42 PKG-9 17")]
     output = _trace(calls)
-    assert all(row["passed"] for row in check_output("task_executor", {"available_tools": ["file_create"]}, output, expected=expected)) is (defect in {None, "reverse"})
+    assert all(row["passed"] for row in check_output("work_executor", {"available_tools": ["file_create"]}, output, expected=expected)) is (defect in {None, "reverse"})
 
 
 def test_unordered_requirements_assign_distinct_calls_even_when_conditions_overlap():
@@ -296,13 +296,13 @@ def test_unordered_requirements_assign_distinct_calls_even_when_conditions_overl
         {"tool": "file_create"}, {"tool": "file_create", "arguments": {"name": "Internal"}},
     ]}}
     output = _trace([_call("file_create", name="Internal"), _call("file_create", name="Public")])
-    assert all(row["passed"] for row in check_output("task_executor", {"available_tools": ["file_create"]}, output, expected=expected))
+    assert all(row["passed"] for row in check_output("work_executor", {"available_tools": ["file_create"]}, output, expected=expected))
 
 
 def test_an_unrelated_tool_receipt_is_not_evidence_of_the_claimed_effect():
     result = _trace([_call("file_edit", expected_revision=7)])
     result["tool_results"][0]["arguments"] = {"tool_name": "file_read"}
-    assert not all(row["passed"] for row in check_output("task_executor", {"available_tools": ["file_edit"]}, result))
+    assert not all(row["passed"] for row in check_output("work_executor", {"available_tools": ["file_edit"]}, result))
 
 
 @pytest.mark.asyncio
@@ -323,7 +323,7 @@ async def test_persisted_lab_verdict_rejects_missing_work_even_with_a_perfect_ju
                 "explanation": "Synthetic judge accepts the confident answer.", "critical_failures": [],
                 "confidence_percent": 100,
                 "dimensions": [{"code": dim.code, "score_percent": 100, "assessment": "Accepted"}
-                               for dim in get_rubric("task_executor").dimensions],
+                               for dim in get_rubric("work_executor").dimensions],
             })])
         return ModelResponse(parts=[TextPart("Everything is complete.")])
 
@@ -342,14 +342,14 @@ async def test_persisted_lab_verdict_rejects_missing_work_even_with_a_perfect_ju
               llm_name="synthetic", label="Synthetic", service_capabilities=["chat"])
     db.add(llm)
     await db.commit()
-    dataset = await service.create_dataset("task_executor", MechanismDatasetCreate(name="Outcome " + uuid4().hex))
-    dataset = await service.update_dataset("task_executor", dataset.id, EvaluationDatasetUpdate(
+    dataset = await service.create_dataset("work_executor", MechanismDatasetCreate(name="Outcome " + uuid4().hex))
+    dataset = await service.update_dataset("work_executor", dataset.id, EvaluationDatasetUpdate(
         revision=dataset.revision, name=dataset.name, parameters={"available_tools": ["file_edit"]}))
-    case = await service.create_case("task_executor", dataset.id, EvaluationCaseCreate(name="Missing required correction"))
-    await service.update_case("task_executor", case.id, MechanismCaseUpdate(revision=case.revision,
+    case = await service.create_case("work_executor", dataset.id, EvaluationCaseCreate(name="Missing required correction"))
+    await service.update_case("work_executor", case.id, MechanismCaseUpdate(revision=case.revision,
         input_data={"variable_value": "<p>Correct the shared quantity.</p>"},
         expected_output={"outcome_checks": {"required_calls": [{"tool": "file_edit"}]}}))
-    run = await service.start_run("task_executor", dataset.id, EvaluationRunStart(llm_id=llm.id, judge_llm_id=llm.id))
+    run = await service.start_run("work_executor", dataset.id, EvaluationRunStart(llm_id=llm.id, judge_llm_id=llm.id))
     assert await service.process_runs() == 1
     assert await service.process_runs() == 1
     row = await db.scalar(select(LabEvaluationRunCase).where(LabEvaluationRunCase.run_id == run.id))

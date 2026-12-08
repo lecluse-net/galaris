@@ -18,7 +18,7 @@ async def decide_memory_retention(
     llm: LLM,
     input_data: MemoryExtractionInput,
     system_prompt: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_id: int | None,
 ) -> tuple[MemoryExtractionDecision | None, float, DecisionResult | None]:
     """None requires the writer; an empty decision is an explicit IGNORE.
@@ -62,7 +62,7 @@ async def decide_memory_retention(
         questions=questions,
         prompt=input_data.model_dump_json(),
         system_prompt=system_prompt,
-        task_id=task_id,
+        work_id=work_id,
         agent_id=agent_id,
         purpose=LLMCallPurpose.DREAM_MEMORY_EXTRACTION,
         model_field=model_usages.DREAM,

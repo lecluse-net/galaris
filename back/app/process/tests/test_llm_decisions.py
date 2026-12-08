@@ -21,7 +21,7 @@ from app.process.models import ProcessNodeAttempt, ProcessNodeRun, ProcessRun
 from app.process.native_definitions import create
 from app.process.native_engine import NativeProcessEngine
 from app.process.native_runs import run_metrics
-from app.task import Task
+from app.work import Work
 from core.user import UserModel
 from tests import test_decision_inference as decision_tests
 from tests.conftest import responses_sse as responses_sse
@@ -72,7 +72,7 @@ async def drive(db, run_id, until=None):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("expected,delegated", [(True, False), (False, False), (True, True)])
 @pytest.mark.parametrize("specialized", [True, False])
-async def test_simple_if_uses_selected_model_without_task_and_reuses_completed_inference(workflow, runtime, expected, delegated, specialized):
+async def test_simple_if_uses_selected_model_without_work_and_reuses_completed_inference(workflow, runtime, expected, delegated, specialized):
     db, agent, decision_model, calls, text_calls, mode = workflow
     _, text_model, _, text_mode = runtime
     mode["selections"] = {"decision": "true" if expected else "false"}
@@ -103,7 +103,7 @@ async def test_simple_if_uses_selected_model_without_task_and_reuses_completed_i
     assert "decision" not in run.data
     nodes = list(await db.scalars(select(ProcessNodeRun.node_key).where(ProcessNodeRun.run_id == run_id)))
     assert sorted(nodes) == sorted(["start", "check", "yes" if expected else "no"])
-    assert await db.scalar(select(func.count()).select_from(Task)) == 0
+    assert await db.scalar(select(func.count()).select_from(Work)) == 0
     assert completed.request.llm_id == (decision_model if specialized else text_model.id)
     assert completed.request.agent_id == executor.id
     contract = json.loads(completed.request.prompt.rsplit(CONTRACT_SEPARATOR, 1)[1])
@@ -131,7 +131,7 @@ async def test_simple_if_uses_selected_model_without_task_and_reuses_completed_i
     assert metrics["nodes"]["check"]["calls"] == 1
     call = await db.scalar(select(LLMCall).where(LLMCall.process_run_id == run_id))
     assert call is not None
-    assert call.task_id is None
+    assert call.work_id is None
     assert call.user_id == agent.user_id
     await process_service.refresh_run(run_id)
     assert len(calls) + len(text_calls) == 1
@@ -165,7 +165,7 @@ async def test_stopping_if_cancels_silent_llm_and_never_admits_a_branch(workflow
     await process_service.refresh_run(run_id)
     assert list(await db.scalars(select(ProcessNodeRun.node_key).where(ProcessNodeRun.run_id == run_id).order_by(ProcessNodeRun.admission_order))) == ["start", "check"]
     assert len(calls) == 1 and text_calls == []
-    assert await db.scalar(select(func.count()).select_from(Task)) == 0
+    assert await db.scalar(select(func.count()).select_from(Work)) == 0
 
 
 @pytest.mark.asyncio
@@ -267,7 +267,7 @@ async def test_profile_decision_uses_frozen_fallback_decision_and_advances_one_b
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("lane,use_profile", [(None, False), ("agent", False), ("human", False), (None, True)])
-async def test_llm_task_integrates_only_selected_outputs_once_without_creating_a_task(workflow, runtime, lane, use_profile):
+async def test_llm_work_integrates_only_selected_outputs_once_without_creating_a_work(workflow, runtime, lane, use_profile):
     db, agent, *_ = workflow
     _, text_model, calls, mode = runtime
     mode["outputs"] = [json.dumps({"output": {"variable_1": 124, "variable_2": "Synthetic result"}})]
@@ -299,7 +299,7 @@ async def test_llm_task_integrates_only_selected_outputs_once_without_creating_a
     assert run.status == "success", run.error_message
     assert run.data == {"variable_1": {"type": "int", "value": 124}, "variable_2": {"type": "string", "value": "Synthetic result"}}
     assert run.output == run.data
-    assert await db.scalar(select(func.count()).select_from(Task)) == 0
+    assert await db.scalar(select(func.count()).select_from(Work)) == 0
     assert completed.request.request_limit == 1 and completed.request.output_retries == 0
     assert completed.request.allow_profile_fallback == use_profile
     if use_profile:
@@ -314,7 +314,7 @@ async def test_llm_task_integrates_only_selected_outputs_once_without_creating_a
 
 
 @pytest.mark.asyncio
-async def test_stopping_llm_task_cancels_inference_and_discards_late_output(workflow, runtime):
+async def test_stopping_llm_work_cancels_inference_and_discards_late_output(workflow, runtime):
     db, _, *_ = workflow
     _, model, calls, mode = runtime
     mode.update(gate=asyncio.Event(), outputs=[json.dumps({"output": {"variable_1": 999}})])
@@ -333,13 +333,13 @@ async def test_stopping_llm_task_cancels_inference_and_discards_late_output(work
     assert run.data["variable_1"] == {"type": "int", "value": 123}
     await process_service.refresh_run(run_id)
     assert len(calls) == 1
-    assert await db.scalar(select(func.count()).select_from(Task)) == 0
+    assert await db.scalar(select(func.count()).select_from(Work)) == 0
     assert set(await db.scalars(select(ProcessNodeRun.node_key).where(ProcessNodeRun.run_id == run_id))) == {"start", "check"}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("output", [{"unknown": 1}, {"variable_1": "not an integer"}])
-async def test_llm_task_rejects_invalid_outputs_without_changing_data(workflow, runtime, output):
+async def test_llm_work_rejects_invalid_outputs_without_changing_data(workflow, runtime, output):
     db, _, *_ = workflow
     _, model, calls, mode = runtime
     mode["outputs"] = [json.dumps({"output": output})]
@@ -355,9 +355,9 @@ async def test_llm_task_rejects_invalid_outputs_without_changing_data(workflow, 
 
 
 @pytest.mark.parametrize("kind,config,allowed", [
-    ("task", {"prompt": "Synthetic task"}, False),
-    ("human_task", {"prompt": "Synthetic task"}, True),
-    ("task", {"prompt": "Synthetic task", "ai_mode": "llm", "llm_id": 7}, True),
+    ("task", {"prompt": "Synthetic work"}, False),
+    ("human_task", {"prompt": "Synthetic work"}, True),
+    ("task", {"prompt": "Synthetic work", "ai_mode": "llm", "llm_id": 7}, True),
     ("code", {"code": "return {}"}, True),
     ("if", {"mode": "code", "code": "return True"}, True),
     ("if", {"mode": "ai", "ai_mode": "llm", "llm_id": 7, "prompt": "Synthetic decision"}, True),

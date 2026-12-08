@@ -46,7 +46,7 @@ def boundary(monkeypatch):
     monkeypatch.setattr(facade, "_publish_run_event", semantic)
     monkeypatch.setattr(facade, "_record_run_outcome", outcome)
     request = AgentRunRequest(
-        run_id=uuid4(), task_id=uuid4(),
+        run_id=uuid4(), work_id=uuid4(),
         agent=AgentSnapshot(id=3, code="test", first_name="Test", last_name="Agent", driver_code=spec.code),
         driver_code=spec.code, effort="standard", objective="Exercise the contract",
         model=ResolvedModel(id=1, code="test", model_name="test", label="Test", requested_effort="standard"),
@@ -132,7 +132,7 @@ async def test_empty_stream_closes_live_activity(boundary):
 
 
 @pytest.mark.asyncio
-async def test_task_cancellation_is_propagated_and_closes_driver(boundary):
+async def test_work_cancellation_is_propagated_and_closes_driver(boundary):
     entered = asyncio.Event()
 
     # The script's event is a synchronization barrier, with no wall-clock race.
@@ -145,11 +145,11 @@ async def test_task_cancellation_is_propagated_and_closes_driver(boundary):
             yield event
 
     boundary.driver.stream = stream
-    task = asyncio.create_task(facade.run(boundary.request))
+    work = asyncio.create_task(facade.run(boundary.request))
     await asyncio.wait_for(entered.wait(), 2)
-    task.cancel()
+    work.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await work
     assert boundary.driver.closed
     assert boundary.semantic.await_args.kwargs["kind"] == "run.cancelled"
     boundary.outcome.assert_not_awaited()
@@ -249,8 +249,8 @@ async def test_valid_result_is_published_once_after_driver_cleanup(boundary, ent
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entrypoint", ["run", "stream"])
 async def test_invalid_request_is_rejected_before_driver_execution(boundary, entrypoint):
-    request = replace(boundary.request, task_id=None)
-    with pytest.raises(ValueError, match="durable Task"):
+    request = replace(boundary.request, work_id=None)
+    with pytest.raises(ValueError, match="durable Work"):
         if entrypoint == "run":
             await facade.run(request)
         else:
@@ -265,7 +265,7 @@ async def test_taskless_capability_is_available_to_any_driver(boundary, monkeypa
     boundary.driver.spec = spec
     monkeypatch.setitem(registry._DRIVER_SPECS, spec.code, spec)
     boundary.driver.steps = (terminal(),)
-    result = await facade.run(replace(boundary.request, task_id=None))
+    result = await facade.run(replace(boundary.request, work_id=None))
     assert result.result == "done"
 
 
@@ -417,18 +417,18 @@ async def test_execution_deadlines_close_stalled_driver(boundary, timeout):
 
 @pytest.mark.asyncio
 async def test_mutating_driver_cannot_change_caller_or_previously_yielded_event(boundary):
-    request = replace(boundary.request, task_data={"nested": {"value": "original"}})
+    request = replace(boundary.request, work_data={"nested": {"value": "original"}})
     message = AIMessage(type="text", content="original")
 
     async def hostile(received):
-        received.task_data["nested"]["value"] = "corrupted"
+        received.work_data["nested"]["value"] = "corrupted"
         yield AgentEvent.from_message(message)
         message.content = "corrupted"
         yield terminal()
 
     boundary.driver.stream = hostile
     events = [event async for event in facade.stream(request)]
-    assert request.task_data == {"nested": {"value": "original"}}
+    assert request.work_data == {"nested": {"value": "original"}}
     assert events[0].message.content == "original"
 
 

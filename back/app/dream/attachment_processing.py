@@ -67,7 +67,7 @@ async def summarize_text(text: str, source: MediaAnalysisSource) -> str:
             result = await run_structured(
                 llm=llm, output_type=str, prompt=chunk,
                 system_prompt=_INSTRUCTION + f"Output language: {default_language()}.",
-                task_id=None, agent_id=source.owner_agent_id, temperature=0.0,
+                work_id=None, agent_id=source.owner_agent_id, temperature=0.0,
                 request_limit=1, max_tokens=1200, purpose="dream_attachment_summary",
                 model_field=model_usages.DREAM,
             )

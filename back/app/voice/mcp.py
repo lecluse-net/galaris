@@ -231,17 +231,17 @@ async def _call_provider_for_connection(
     return provider
 
 
-async def _task_connection_id(ctx: McpToolContext) -> int:
-    """Read the task-pinned connection without exposing it as a model argument."""
+async def _work_connection_id(ctx: McpToolContext) -> int:
+    """Read the work-pinned connection without exposing it as a model argument."""
 
-    if ctx.task_id is None:
+    if ctx.work_id is None:
         return 0
-    from app.task import task_service
+    from app.work import work_service
 
-    task = await task_service.get_by_id(ctx.task_id)
-    if task is None or task.agent_id is None or int(task.agent_id) != ctx.agent_id:
+    work = await work_service.get_by_id(ctx.work_id)
+    if work is None or work.agent_id is None or int(work.agent_id) != ctx.agent_id:
         return 0
-    return int(task.messenger_connection_id or 0)
+    return int(work.messenger_connection_id or 0)
 
 
 def _conversation_call_scope(ctx: McpToolContext) -> tuple[str, int]:
@@ -290,12 +290,12 @@ async def _list_calls(agent_id: int, language: str | None = None) -> str:
 
 
 async def _voice_account(ctx: McpToolContext, service_code: str | None, account_email: str | None) -> int:
-    pinned_connection_id = await _task_connection_id(ctx)
+    pinned_connection_id = await _work_connection_id(ctx)
     if service_code is not None:
         from app.connection.facade import resolve_service_connection
         selected = await resolve_service_connection(ctx.agent_id, service_code, account_email=account_email)
         if pinned_connection_id and selected.id != pinned_connection_id:
-            raise ValueError("The selected Service does not match this Task's messaging account.")
+            raise ValueError("The selected Service does not match this Work's messaging account.")
         pinned_connection_id = selected.id
     elif account_email is not None:
         raise ValueError("Account selection requires service_code.")
@@ -344,7 +344,7 @@ async def mcp_stop_voice_call(
     room_id: str = "",
 ) -> str:
     """Stop a voice call."""
-    pinned_connection_id = await _task_connection_id(ctx)
+    pinned_connection_id = await _work_connection_id(ctx)
     scoped_room_id, scoped_connection_id = _conversation_call_scope(ctx)
     # A live conversation owns its call target. Model-provided arguments can be
     # stale canonical UUIDs (or even identify another call), so they must never

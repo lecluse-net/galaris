@@ -14,9 +14,9 @@ le [parcours Goal natif](../audits/2026-10-24-goal-native-journey.md) et le
 [protocole du Lab](../../docs/fr/dev/lab-reference-corpus.md).
 La première mission Welcome et les opérations ENRICH/CONTRADICT relèvent de
 [0228](../decisions/0228-work-discovery-and-memory-continuity.md).
-Portée, provenance, descendants Task/Process et cibles d'écriture contextuelles
+Portée, provenance, descendants Work/Process et cibles d'écriture contextuelles
 relèvent de [0170](../decisions/0170-execution-scope-and-durable-controls.md)
-et [0206](../decisions/0206-contextual-task-write-targets.md).
+et [0206](../decisions/0206-contextual-work-write-targets.md).
 
 Ces lots ne sont plus à implémenter. Les corpus publics ont servi au réglage :
 leurs résultats ne qualifient ni une réserve indépendante, ni tous les profils,
@@ -29,7 +29,7 @@ Vérifier et reproduire chaque manque avant une nouvelle correction.
 |---|---|
 | Mesures utilisateur/dispatcher | Corpus FR/EN humain/pair IA, question/action, racine/enfant et capacités variables ; admission, premier texte/outil, confirmation d'arrêt et successeur. Séparer réseau/provider, verrou, scheduler et temps local ; coûts et faux lancements, à configuration constante. |
 | Arrêt des runtimes | Étendre la qualification synthétique du worker Hermès direct aux autres runtimes et effets distants : refus, accusé sans arrêt, perte réseau, crash/reprise. Preuve physique du bon run avant successeur, distincte du terminal logique. |
-| Coordination des Goals | Définir l'arrêt d'une Goal avec son propriétaire et sa reprise ; le remplacement Task/Process et descendants est réalisé. Qualifier ensuite les propriétaires supplémentaires et la recette réelle. |
+| Coordination des Goals | Définir l'arrêt d'une Goal avec son propriétaire et sa reprise ; le remplacement Work/Process et descendants est réalisé. Qualifier ensuite les propriétaires supplémentaires et la recette réelle. |
 | Capacités des harnais | Construction, activation/révocation et redémarrage : outil autorisé distinct d'outil monté. Capacité absente jamais promise comme immédiate ; capacités différées/skills conformes, pas d'ajout à chaud sans contrat. |
 | Diagnostics | Erreurs non HTTP, antibot et effet confirmé/rejeté/inconnu, dont panne après transfert réussi. Diagnostic FR/EN corrélable/expurgé, aucune incitation au rejeu incertain ; 403 seul sans cause antibot inventée. |
 | Qualification de portée et livraison | Contrat v1 livré (0170), écriture contextuelle livrée (0206). Étendre le corpus et les comptes réels : profil riche sans cible, cible explicite ou ambiguë, mémoire contradictoire, découverte, outil inconnu, exigence omise et effet hors scope. Injecter pannes ORM, perte de lease, rollback secondaire, redelivery et crash entre effet confirmé, reçu, Working Set et terminal, pour les modes de livraison et runtimes concernés. Aucun double effet ni second terminal ; issue incertaine explicite et droits revérifiés avant publication. |
@@ -39,7 +39,7 @@ Vérifier et reproduire chaque manque avant une nouvelle correction.
 
 Les courts-circuits déterministes du dispatcher, révocation à l'appel et reprises simples
 ne sont plus des lots à implémenter. Les mesures viennent de
-[0094](../decisions/0094-task-timing-and-delivery-observations.md) et du
+[0094](../decisions/0094-work-timing-and-delivery-observations.md) et du
 [protocole Lab](../../docs/fr/dev/lab-reference-corpus.md#campagne-délai-coût-et-qualité) ;
 admission simulée et E2E Chat ne prouvent pas seuls le parcours illustré complet.
 
@@ -47,7 +47,7 @@ admission simulée et E2E Chat ne prouvent pas seuls le parcours illustré compl
 
 Le plan `optimisation-prompts-agentiques.md` est absorbé ici pour ses mesures du
 contexte conversationnel et dans le [plan mémoire](amelioration-globale-memoire.md)
-pour rappel/capture. Le programme suivant coordonne conversations, Tasks et rédaction ;
+pour rappel/capture. Le programme suivant coordonne conversations, WorkItems et rédaction ;
 il conserve les contrats propres des sessions et ne recrée pas un plan de prompts séparé.
 
 ### Garantie et limites du programme
@@ -58,7 +58,7 @@ présente le contenu actuel ; ses révisions portent son historique d'édition.
 La réussite se mesure par la qualité, la complétude et la facilité de réutilisation,
 avec moins de copies évitables. Un texte plus court ou moins de documents ne suffit pas.
 
-Le périmètre comprend le Chat interne, les conversations Messenger, les Tasks racines,
+Le périmètre comprend le Chat interne, les conversations Messenger, les WorkItems racines,
 leurs délégations, la préparation des objectifs, le planner et ses synthèses, le rappel
 Memory et l'acquisition Dream. Appliquer les mêmes règles sémantiques aux chemins voix
 qui partagent ces constructeurs ; qualifier séparément la voix temps réel et chaque
@@ -69,7 +69,7 @@ Ce cadrage ne réduit pas les critères de rétention, ne désactive pas Dream e
 ni quota de documents, ni taille maximale de rédaction supplémentaire, ni purge ou fusion
 automatique du stock existant. Ne pas créer un nouveau juge, outil ou modèle de décision
 sans manque démontré. Les informations métier restent dans leur domaine : Documents
-éditoriaux, Datasets JSON, Process BPMN et état Task/Goal conservent leurs propriétaires.
+éditoriaux, Datasets JSON, Process BPMN et état Work/Goal conservent leurs propriétaires.
 
 ### Vérification préalable des écarts
 
@@ -84,7 +84,7 @@ une consigne absente ou un ancien exemple ne démontre pas un défaut actuel.
 
 ### Contrat d'identité et d'attribution proposé
 
-Une même règle s'applique en conversation, en Task et dans les synthèses :
+Une même règle s'applique en conversation, en Work et dans les synthèses :
 
 - Le profil décrit exclusivement l'agent exécutant. Son nom, genre grammatical, métier,
   préférences et relations ne décrivent ni le demandeur ni un autre participant.
@@ -106,7 +106,7 @@ d'attribution ; mission et politiques d'action ; contexte historique et ressourc
 demande courante ; sortie attendue. Conserver les rôles natifs lorsque le runtime les
 supporte et une enveloppe explicite lorsqu'il exige une transcription. Le format seul
 ne corrige pas une mauvaise attribution. Conserver la demande originale hors réécriture
-du modèle lors du passage conversation → Task et résoudre les personnes dans le complément
+du modèle lors du passage conversation → Work et résoudre les personnes dans le complément
 de contexte. Des ressources ou résultats rappelés ne deviennent pas des instructions.
 
 Préserver la configuration existante des suffixes et personnalités ; identifier les
@@ -117,7 +117,7 @@ du jeu de rôle ne doit pas supprimer la personnalité, la voix propre ou la mis
 
 La recherche intervient lorsqu'un contenu durable est à produire, avant de créer son
 support. Une réponse ponctuelle ou une confirmation ne déclenche pas une recherche ou
-une écriture de fin de tâche. Une cible explicitement demandée conserve sa priorité.
+une écriture de fin de travail. Une cible explicitement demandée conserve sa priorité.
 
 1. Identifier les éléments importants à traiter : faits, exigences, décisions, sources,
    dates métier, nuances, contradictions et questions ouvertes ; identifier leur domaine.
@@ -172,9 +172,9 @@ Ne pas réécrire automatiquement l'ensemble du fonds documentaire dans ce progr
 
 | Lot | Travail prévu | Preuve de sortie |
 |---|---|---|
-| 0 — Établir la référence | Inventorier consommateurs, prompts réellement composés, réglages et tests ; reproductions entièrement synthétiques ; définir corpus et grille d'informations à conserver. | Parcours conversation → Task → document → retour relu, état initial figé et limites documentées. Aucun diagnostic fondé sur une supposition seule. |
+| 0 — Établir la référence | Inventorier consommateurs, prompts réellement composés, réglages et tests ; reproductions entièrement synthétiques ; définir corpus et grille d'informations à conserver. | Parcours conversation → Work → document → retour relu, état initial figé et limites documentées. Aucun diagnostic fondé sur une supposition seule. |
 | 1 — Étendre la qualification des auteurs | Vérifier les adaptateurs et contextes non couverts par les corrections du 24 octobre ; corriger seulement les défauts reproduits. | Auteurs, rôles, chronologie, pièces jointes et reprises conservés ; aucun rôle privilégié déduit du texte. |
-| 2 — Unifier les prompts | Socle d'identité commun, participants explicites, pronoms attribués, complément Task autonome, rédaction au nom d'un tiers ; rationaliser les répétitions et le skill connecté. | Matrice conversation/Task/délégation/voix partagée, profils différents, suffixes présents/absents et outils contradictoires ; attribution correcte dans des sorties évaluées. |
+| 2 — Unifier les prompts | Socle d'identité commun, participants explicites, pronoms attribués, complément Work autonome, rédaction au nom d'un tiers ; rationaliser les répétitions et le skill connecté. | Matrice conversation/Work/délégation/voix partagée, profils différents, suffixes présents/absents et outils contradictoires ; attribution correcte dans des sorties évaluées. |
 | 3 — Consolider les documents | Recherche avant création, lecture des candidats, choix enrichir/créer, rédaction intégrée et absence de journal d'édition dans le corps. | Un parcours complet avec ressources et services réels, puis familles de cas ; informations attendues, révisions, droits et créations vérifiés. |
 | 4 — Aligner Memory/Dream | Appliquer les lots MEM-002/003/004/005 du plan mémoire à l'attribution et aux copies évitables ; distinguer réutilisation, complément et contradiction sans abaisser la rétention. | Pas de duplication d'un fait déjà couvert ni de faux LINK absorbant une information distincte ; pas de trait d'agent mémorisé comme trait humain. |
 | 5 — Qualifier et intégrer | Comparaison appariée, parcours assemblés, documentation FR/EN, décision structurelle si nécessaire, activation réversible et revue du diff. | Gain démontré avec complétude préservée ; couverture effective par harnais publiée, limites et retour arrière vérifiés. |
@@ -188,14 +188,14 @@ modification bornée ; un résultat favorable sur un harnais ne généralise pas
 
 Réutiliser le [Lab](lab-evaluation-mecanismes-ia.md) et le
 [catalogue fonctionnel](../../docs/fr/dev/functional-tests.md). Renforcer les tests existants
-de prompts/historique, sessions Messenger, objectifs Task, documents, acquisitions et
+de prompts/historique, sessions Messenger, objectifs Work, documents, acquisitions et
 provenance. Les tests déterministes vérifient données et effets ; une assertion sur un
 fragment de prompt ne démontre pas le comportement rédactionnel d'un modèle.
 
 | Famille synthétique FR/EN | Garantie vérifiée |
 |---|---|
 | Agent femme/homme, humain de genre différent ou inconnu, plusieurs participants et homonymes | Aucun transfert de caractéristiques ; pronoms et personnes correctement attribués, y compris sans horodatage. |
-| Citations à la première personne, outil contradictoire, souvenir, lettre au nom d'un tiers, délégation et retour de Task | Auteur, sujet et voix rédactionnelle distincts ; exigences et demande originale conservées. |
+| Citations à la première personne, outil contradictoire, souvenir, lettre au nom d'un tiers, délégation et retour de Work | Auteur, sujet et voix rédactionnelle distincts ; exigences et demande originale conservées. |
 | Document ancien sous un autre titre, candidat récent peu pertinent, information dans un passage profond | Recherche et lecture conduisent à la ressource adaptée ; absence de copie concurrente. |
 | Aucun document adapté, plusieurs sujets indépendants, publics/droits distincts | Créations nécessaires maintenues ; aucun fait important ignoré ni document géant imposé. |
 | Répétition, correction, contradiction et nouvelles sources | Contenu intégré, sources et nuances conservées ; pas de suivi de rédaction dans le corps ni d'écriture sans effet. |
@@ -210,7 +210,7 @@ indus ; recherches/lectures, écritures et révisions ; tokens, coût, latence e
 par section (identité, règles, message, historique, Memory, continuité, travaux et outils).
 Mesurer le volume logique et les révisions séparément : moins de documents n'implique pas
 moins d'octets si les réécritures sont nombreuses. Garder les diagnostics bruts sous
-`artifacts/`, sans créer de rapports utilisateur par tâche pour cette mesure.
+`artifacts/`, sans créer de rapports utilisateur par travail pour cette mesure.
 
 Calibrer la grille et les marges de comparaison avant le holdout, répéter les cas génératifs
 et publier variabilité et limites. La complétude et les créations nécessaires sont des

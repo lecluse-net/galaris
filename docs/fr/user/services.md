@@ -56,7 +56,7 @@ Pour déléguer la configuration, consulter [l'administration des services](../a
 
 ## Choisir les fonctions et leur portée
 
-Chaque agent dispose des connexions **Contact** et **Tâches**. Dans **Autorisations**,
+Chaque agent dispose des connexions **Contact** et **Travaux**. Dans **Autorisations**,
 sélectionner le service qui porte l’outil à régler. **Multimédia** regroupe les outils audio,
 image et vidéo. **Navigateur** contient aussi `search_web`. Les équipes se règlent dans
 **Agent**, les outils `document_*` dans **Documents** et les `process_*` dans
@@ -65,7 +65,9 @@ Dans le Chat, **Agenda** expose `calendar_list` et `calendar_events`. **Agent** 
 `agent_list`, `agent_get`, `team_list`, `team_members` et `agent_team_list`. La liste de **Chat** exclut
 `chat_round_get` et `voice_turn_get`. **Documents** expose `document_show`, `document_sharing`
 et `document_share`. **Compétences** expose `skills_list` et `skill_read`. **Multimédia** expose
-`image_read`, `audio_read` et `audio_transcribe`. **Partage de fichiers** expose `file_schemes`,
+`image_read`, `audio_listen` pour les sons et la musique, et `audio_transcribe` pour les mots
+prononcés. En conversation, chaque outil audio n’est proposé que si le profil LLM effectif
+de l’agent dispose d’un modèle utilisable pour cet usage. **Partage de fichiers** expose `file_schemes`,
 `file_list`, `file_info`, `file_search`, `file_read` et `dataset_query`. Les permissions et le
 contexte d’exécution de chaque outil continuent de s’appliquer. **Services** expose
 `services_list` et, selon la portée de gestion, `service_connection_list`. **Sujets** expose `topic_list` et
@@ -80,13 +82,13 @@ Les outils Contact accèdent au carnet de l’agent par défaut. Un gestionnaire
 Contact**. Chaque outil conserve sa permission. Pour consulter ou modifier un carnet
 délégué, utilisez les fonctions Contact.
 
-Les connexions **Documents** et **Tâches** disposent elles aussi de leur propre portée.
+Les connexions **Documents** et **Travaux** disposent elles aussi de leur propre portée.
 Les outils Documents exigent les droits du document en plus du périmètre de la connexion.
-Dans **Permissions → Tâches**, accordez la portée **Équipe** pour que l'agent puisse
+Dans **Permissions → Travaux**, accordez la portée **Équipe** pour que l'agent puisse
 déléguer du travail aux membres de ses équipes.
-Dans **Autorisations**, `task_get` règle la consultation d'une tâche précise et
-`task_cancel` règle son arrêt, en conversation comme pendant l'exécution d'une tâche.
-`task_run` couvre la soumission dans le Chat et la délégation à un collègue pendant l'exécution.
+Dans **Autorisations**, `work_get` règle la consultation d'un travail précise et
+`work_cancel` règle son arrêt, en conversation comme pendant l'exécution d'un travail.
+`work_run` couvre la soumission dans le Chat et la délégation à un collègue pendant l'exécution.
 
 ## Authentifier une connexion MCP
 
@@ -101,10 +103,10 @@ Quand vous ajoutez le protocole REST, l’éditeur sélectionne **Aucune authent
 Si l’API exige un identifiant, associez-le à un paramètre de connexion déclaré.
 Voir [Activer une API REST](../admin/service-administration.md#rest-api).
 
-Dans l’onglet **REST** d’un Service enregistré, **Générer une compétence** confie une tâche
+Dans l’onglet **REST** d’un Service enregistré, **Générer une compétence** confie un travail
 à l’agent Galaris. Il recherche la documentation publique du fournisseur, y compris OpenAPI ou
 Swagger si disponible, et crée une compétence générique avec des exemples d’utilisation du Service.
-**Suivre la tâche** ouvre son avancement et son résultat. Retrouvez la compétence dans la bibliothèque
+**Suivre le travail** ouvre son avancement et son résultat. Retrouvez la compétence dans la bibliothèque
 **Compétences** et attribuez-la aux agents concernés. La génération utilise les autorisations de
 recherche web et de création de compétences de l’agent Galaris.
 
@@ -143,6 +145,6 @@ la correspondance avec Axios, consultez la [référence de `rest_request`](../ad
 | Symptôme | Où vérifier |
 |---|---|
 | La fiche existe, mais l’agent ne trouve pas le Service | Ouvrez **Connexions**, sélectionnez l’agent et vérifiez que sa connexion est active. |
-| L’outil fonctionne en tâche, mais manque en discussion | Consultez **Outils en conversation** sur la carte du Service, puis l’autorisation effective sur la connexion. |
+| L’outil fonctionne en travail, mais manque en discussion | Consultez **Outils en conversation** sur la carte du Service, puis l’autorisation effective sur la connexion. |
 | L’appel atteint l’API, qui refuse l’accès | Vérifiez le compte sélectionné et ses droits sur la ressource chez le fournisseur. |
-| L’agent attend votre accord | [Examinez la demande d’autorisation](tasks.md#action-approval) et vérifiez la cible avant de répondre. |
+| L’agent attend votre accord | [Examinez la demande d’autorisation](work.md#action-approval) et vérifiez la cible avant de répondre. |

@@ -56,12 +56,12 @@ export const preferenceSections = [
     descriptionKey: 'processSettings.subtitle',
   },
   {
-    key: 'tasks',
-    slug: 'tasks',
+    key: 'work_items',
+    slug: 'work_items',
     icon: 'task_alt',
     color: 'green',
-    titleKey: 'configuration.tabs.tasks',
-    descriptionKey: 'taskSettings.subtitle',
+    titleKey: 'configuration.tabs.work_items',
+    descriptionKey: 'workSettings.subtitle',
   },
   {
     key: 'harnesses',

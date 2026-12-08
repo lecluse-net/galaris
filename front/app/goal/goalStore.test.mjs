@@ -90,12 +90,12 @@ test('a global schedule update refreshes announced cycles in list, tree and open
   store.$dispose()
 })
 
-test('a burst of Task events refreshes the list once without reloading the tree or an unrelated selection', async t => {
+test('a burst of Work events refreshes the list once without reloading the tree or an unrelated selection', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { store, events, calls } = setup()
   store.currentGoal = { id: 'A', revision: 1 }
   store.subscribe()
-  for (let i = 0; i < 20; i++) events.get('task:update')({ data: { goal_id: 'B' } })
+  for (let i = 0; i < 20; i++) events.get('work:update')({ data: { goal_id: 'B' } })
   t.mock.timers.tick(300)
   await settle()
   assert.deepEqual(calls, { list: 1, tree: 0, detail: 0, cycles: 0 })
@@ -107,10 +107,10 @@ test('live refreshes never overlap and retain one subsequent update', async t =>
   const pending = []
   const { store, events } = setup({ list() { const request = deferred(); pending.push(request); return request.promise } })
   store.subscribe()
-  events.get('task:update')({ data: { goal_id: 'A' } })
+  events.get('work:update')({ data: { goal_id: 'A' } })
   t.mock.timers.tick(300)
   await settle()
-  events.get('task:update')({ data: { goal_id: 'A' } })
+  events.get('work:update')({ data: { goal_id: 'A' } })
   t.mock.timers.tick(300)
   await settle()
   assert.equal(pending.length, 1)
@@ -175,12 +175,12 @@ test('a background error is retained for retry and does not stop later updates',
   } })
   store.goals = [{ id: 'A', revision: 1 }]
   store.subscribe()
-  events.get('task:update')({ data: { goal_id: 'A' } })
+  events.get('work:update')({ data: { goal_id: 'A' } })
   t.mock.timers.tick(300)
   await settle()
   assert.equal(store.error, failure)
   assert.equal(store.goals[0].revision, 1)
-  events.get('task:update')({ data: { goal_id: 'A' } })
+  events.get('work:update')({ data: { goal_id: 'A' } })
   t.mock.timers.tick(300)
   await settle()
   assert.equal(store.error, null)
@@ -192,7 +192,7 @@ test('unsubscribing discards queued live refreshes', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { store, events, calls } = setup()
   store.subscribe()
-  events.get('task:update')({ data: { goal_id: 'A' } })
+  events.get('work:update')({ data: { goal_id: 'A' } })
   store.unsubscribe()
   t.mock.timers.tick(300)
   await settle()

@@ -51,7 +51,7 @@ from app.llm.provider_facade import ReasoningEffort
 from core.i18n import render_prompt, t
 from core.params import runtime_settings
 from app.llm import pydantic_ai_utils as _llm_pydantic_ai_utils
-from app.agent.contracts import TaskMessage as Message
+from app.agent.contracts import WorkMessage as Message
 from app.agent.contracts import AIMessage, AgentUsage, normalize_tool_name
 from app.agent import ReasoningPatternGuard, message_author_kind, message_history_role, message_history_text
 from app.agent.contracts import ChildWaitRequested, ReasoningDegenerationError
@@ -77,7 +77,7 @@ _HISTORY_TOOL_RETURNS_KEPT_INTACT = 4
 # Share this budget between all read pages in one model request.
 _HISTORY_DOCUMENT_READ_MAX_BYTES = 128_000
 # A tool-free wrap-up turns a guarded run into an honest report. Recovery with effects is
-# a distinct Task retry path; leaving tools mounted here can consume the tiny budget before
+# a distinct Work retry path; leaving tools mounted here can consume the tiny budget before
 # the actual delivery call and can make the report perform untracked extra work.
 _WRAPUP_MAX_REQUESTS = 1
 _MAX_REASONING_RECOVERIES = 2
@@ -136,7 +136,7 @@ class RepeatedTextNoProgressError(RuntimeError):
 
 
 class RepeatedDocumentReadError(RuntimeError):
-    """A Task repeated a versioned document page after receiving its next cursor."""
+    """A work item repeated a versioned document page after receiving its next cursor."""
 
 
 class IncompleteModelResponseError(RuntimeError):
@@ -372,7 +372,7 @@ def _compact_resource_read_return(
         "Use the preserved start/end and next_offset for pagination; null next_offset "
         "means the read reached the end. Increasing max_chars cannot prevent history "
         "compaction. Re-read only if specific missing content is needed, and retain "
-        "extracted facts in the task's durable working resources."
+        "extracted facts in the work's durable working resources."
     )
     serialized = json.dumps(summary, ensure_ascii=False)
     if len(serialized) > _HISTORY_TOOL_RETURN_MAX_CHARS:
@@ -958,7 +958,7 @@ class Agent(AgentRuntime):
         tools: Optional[List[Any]] = None,
         mcp_servers: Optional[List[Any]] = None,
         capabilities: Optional[List[Any]] = None,
-        task_id: UUID | None = None,
+        work_id: UUID | None = None,
         agent_run_id: UUID | None = None,
         conversation_round_id: UUID | None = None,
         agent_id: int | None = None,
@@ -979,7 +979,7 @@ class Agent(AgentRuntime):
         if response_only:
             self._tools = []
             self._mcp_servers = []
-        self._task_id = task_id
+        self._work_id = work_id
         self._agent_run_id = agent_run_id
         self._conversation_round_id = conversation_round_id
         self._agent_id = agent_id
@@ -993,7 +993,7 @@ class Agent(AgentRuntime):
         self._model_generation_active = False
         self._request_start_usage = 0
         self._active_checkpoint: HarnessRunCheckpoint | None = None
-        self._task_prompt_input: str | Sequence[_pydantic_messages.UserContent] | None = None
+        self._work_prompt_input: str | Sequence[_pydantic_messages.UserContent] | None = None
         self.manual_call_recoveries = 0
         self._agent: PydanticAgent[Any, str | DeferredToolRequests] | None = None
         self._model: Model | None = None
@@ -1016,8 +1016,8 @@ class Agent(AgentRuntime):
         model = await build_model_for_llm(
             self.llm,
             enable_native_media=True,
-            task_id=self._task_id,
-            task_attempt_id=self._checkpoint.request.attempt_id if self._task_id is not None and self._checkpoint else None,
+            work_id=self._work_id,
+            work_attempt_id=self._checkpoint.request.attempt_id if self._work_id is not None and self._checkpoint else None,
             agent_run_id=self._agent_run_id,
             conversation_round_id=self._conversation_round_id,
             agent_id=self._agent_id,
@@ -1092,14 +1092,14 @@ class Agent(AgentRuntime):
         ) -> list[_pydantic_messages.ModelMessage]:
             return compact_agent_history(
                 messages, max_chars=history_max_chars,
-                protected_prompt=self._task_prompt_input,
+                protected_prompt=self._work_prompt_input,
             )
 
         async def compact_native_history(
             ctx: RunContext[Any],
             request_context: ModelRequestContext,
         ) -> ModelRequestContext:
-            prompt = self._task_prompt_input
+            prompt = self._work_prompt_input
             messages = compact_stale_tool_returns(
                 request_context.messages, document_budget=_document_history_budget(history_max_chars),
                 compact_other_returns=False,
@@ -1182,7 +1182,7 @@ class Agent(AgentRuntime):
                     max_results=10,
                     tool_description=(
                         "Search the remaining authorized MCP tools by intent. "
-                        "Use this when the eager tools do not cover the task."
+                        "Use this when the eager tools do not cover the work item."
                     ),
                 )] if not self._response_only else []),
                 *self._capabilities,
@@ -1344,7 +1344,7 @@ class Agent(AgentRuntime):
                                     'parameters': definition.parameters_json_schema})
             native_inputs = await prepare_native_inputs(
                 self.llm,
-                ResourceContext(self._agent_id, "internal", self._task_id, language=self._language),
+                ResourceContext(self._agent_id, "internal", self._work_id, language=self._language),
                 current_messages or (), message_history or (),
                 prompt=prompt, system_prompt=self.system_prompt, tools=input_tools,
             )
@@ -1380,13 +1380,13 @@ class Agent(AgentRuntime):
                 "Continue the interrupted run from the supplied model history. "
                 "Do not repeat completed tool effects; use their recorded results."
                 " Historical omission markers are references, never content to write."
-                "\n\nUpdated task and conversation context:\n" + prompt
+                "\n\nUpdated work and conversation context:\n" + prompt
             )
             if active_checkpoint is not None and active_checkpoint.history
             else prompt
         )
         if active_checkpoint is not None and (prior_tools := active_checkpoint.amendment_tool_context()):
-            agent_input = f"{prior_tools}\n\nUpdated task and conversation context:\n{prompt}"
+            agent_input = f"{prior_tools}\n\nUpdated work and conversation context:\n{prompt}"
         input_parts: list[Any] = []
         for current_message in current_messages or ():
             if direct_deep:
@@ -1402,13 +1402,13 @@ class Agent(AgentRuntime):
         if active_checkpoint is not None and active_checkpoint.request.data.get("reasoning_recovery_requested"):
             recovery_prompt = t("agent_runtime.reasoning_recovery_prompt", self._language)
             agent_input = [*([agent_input] if isinstance(agent_input, str) else agent_input), recovery_prompt]
-        self._task_prompt_input = agent_input if self._task_id is not None else None
+        self._work_prompt_input = agent_input if self._work_id is not None else None
 
         state = _StreamState(observe_text_no_progress=self._real_time)
         captured_messages: list[_pydantic_messages.ModelMessage] = []
         run_usage = RunUsage()
-        tool_call_limit = runtime_settings.TASK_AGENT_MAX_TOOL_CALLS
-        if active_checkpoint is not None and active_checkpoint.request.task_id is not None:
+        tool_call_limit = runtime_settings.WORK_AGENT_MAX_TOOL_CALLS
+        if active_checkpoint is not None and active_checkpoint.request.work_id is not None:
             tool_call_limit = active_checkpoint.request.limits.tool_call_limit or tool_call_limit
             # The SDK counts deferred executions in this run. Seed only prior
             # calls that are neither being resumed nor proven undispatched.
@@ -1435,7 +1435,7 @@ class Agent(AgentRuntime):
                                 cancellation_token=self._cancellation_token,
                                 usage=run_usage,
                                 usage_limits=UsageLimits(
-                                    request_limit=runtime_settings.TASK_AGENT_MAX_REQUESTS,
+                                    request_limit=runtime_settings.WORK_AGENT_MAX_REQUESTS,
                                     tool_calls_limit=tool_call_limit,
                                     count_tokens_before_request=True,
                                 ),
@@ -1447,7 +1447,7 @@ class Agent(AgentRuntime):
                     if save_native_history is not None and self.terminal_output is not None:
                         compacted = compact_agent_history(
                             captured_messages, max_chars=240_000,
-                            protected_prompt=self._task_prompt_input,
+                            protected_prompt=self._work_prompt_input,
                         )
                         save_native_history(_pydantic_messages.ModelMessagesTypeAdapter.dump_json(compacted).decode())
                     break
@@ -1532,7 +1532,7 @@ class Agent(AgentRuntime):
         finally:
             self._model_generation_active = False
             self._active_checkpoint = None
-            self._task_prompt_input = None
+            self._work_prompt_input = None
             self._document_read_streak = None
 
     async def _emit_stream_messages(
@@ -1562,7 +1562,7 @@ class Agent(AgentRuntime):
         on_model_activity: Callable[[], Awaitable[None]] | None = None,
     ) -> AsyncGenerator[AIMessage, None]:
         """Translate one run's event stream into trace messages."""
-        task_trace = self._task_id is not None and not self._real_time
+        work_trace = self._work_id is not None and not self._real_time
         async for event in event_stream:
             # 1. Store a tool call until its matching result arrives.
             if isinstance(event, FunctionToolCallEvent):
@@ -1575,7 +1575,7 @@ class Agent(AgentRuntime):
                         type="text",
                         content=pending,
                         stream_id=state.last_text_stream_id,
-                        stream_complete=True if task_trace else None,
+                        stream_complete=True if work_trace else None,
                         cost=0.0,
                         execution_time=state.elapsed(),
                     )
@@ -1601,7 +1601,7 @@ class Agent(AgentRuntime):
                     await self._record_tool_failure(event, tool_call_event, msg)
                 repeated = _observe_tool_result(state, msg, event.part.content)
                 page = (_history_document_page(event.part.content)
-                        if self._task_id is not None and msg.success and msg.tool_name == "file_read" else None)
+                        if self._work_id is not None and msg.success and msg.tool_name == "file_read" else None)
                 if page is None:
                     self._document_read_streak = None
                 elif self._document_read_streak is not None and self._document_read_streak.page == page[1]:
@@ -1644,7 +1644,7 @@ class Agent(AgentRuntime):
                         msg = AIMessage(
                             type="tool", tool_name="thinking", content=content,
                             stream_id=state.part_stream_id(event.index),
-                            stream_complete=False if task_trace else None,
+                            stream_complete=False if work_trace else None,
                             execution_time=state.elapsed(),
                         )
                         self.messages.append(msg)
@@ -1661,7 +1661,7 @@ class Agent(AgentRuntime):
                             type="text",
                             content=delta_text,
                             stream_id=state.part_stream_id(event.index),
-                            stream_complete=False if task_trace else None,
+                            stream_complete=False if work_trace else None,
                             cost=0.0,
                             execution_time=state.elapsed(),
                         )
@@ -1684,7 +1684,7 @@ class Agent(AgentRuntime):
                         msg = AIMessage(
                             type="tool", tool_name="thinking", content=content,
                             stream_id=state.part_stream_id(event.index),
-                            stream_complete=False if task_trace else None,
+                            stream_complete=False if work_trace else None,
                             execution_time=state.elapsed(),
                         )
                         self.messages.append(msg)
@@ -1701,7 +1701,7 @@ class Agent(AgentRuntime):
                         type="text",
                         content=content,
                         stream_id=state.part_stream_id(event.index),
-                        stream_complete=False if task_trace else None,
+                        stream_complete=False if work_trace else None,
                         cost=0.0,
                         execution_time=state.elapsed(),
                     )
@@ -1713,8 +1713,8 @@ class Agent(AgentRuntime):
             # PartEnd repeats cumulative content; reasoning was already emitted as deltas.
             if isinstance(event, PartEndEvent):
                 part = getattr(event, "part", None)
-                if task_trace and isinstance(part, _pydantic_messages.TextPart):
-                    # Keep deltas available to guards/checkpoints, but let Task views
+                if work_trace and isinstance(part, _pydantic_messages.TextPart):
+                    # Keep deltas available to guards/checkpoints, but let Work views
                     # publish this block only once the provider has closed it.
                     pending = state.leading_message_metadata.finish()
                     msg = AIMessage(
@@ -1740,7 +1740,7 @@ class Agent(AgentRuntime):
                 if isinstance(part, _pydantic_messages.ThinkingPart) and thinking_content(part).strip():
                     content = state.thinking_delta(event.index, part)
                     if not content:
-                        if task_trace:
+                        if work_trace:
                             yield AIMessage(
                                 type="tool", tool_name="thinking", content="",
                                 stream_id=state.part_stream_id(event.index), stream_complete=True,
@@ -1751,7 +1751,7 @@ class Agent(AgentRuntime):
                         tool_name="thinking",
                         content=content,
                         stream_id=state.part_stream_id(event.index),
-                        stream_complete=True if task_trace else None,
+                        stream_complete=True if work_trace else None,
                         cost=0.0,
                     )
                     self.messages.append(msg)
@@ -1791,7 +1791,7 @@ class Agent(AgentRuntime):
                     type="text",
                     content=content,
                     stream_id=uuid4().hex if content else None,
-                    stream_complete=True if task_trace and content else None,
+                    stream_complete=True if work_trace and content else None,
                     cost=cost,
                     usage=_normalized_usage(result, self.llm, cost),
                     success=True,
@@ -1849,7 +1849,7 @@ class Agent(AgentRuntime):
                 retryable=True,
                 retry_limit=message.tool_retry_limit,
                 will_retry=True if message.tool_retry_limit is not None else None,
-                task_id=self._task_id,
+                work_id=self._work_id,
                 conversation_round_id=self._conversation_round_id,
                 agent_id=self._agent_id,
                 run_uuid=self._agent_run_id,
@@ -1866,7 +1866,7 @@ class Agent(AgentRuntime):
                     "tool_result": result_part,
                     "normalized_message": message.model_dump(mode="json"),
                     "correlation": {
-                        "task_id": self._task_id,
+                        "work_id": self._work_id,
                         "run_uuid": self._agent_run_id,
                         "conversation_round_id": self._conversation_round_id,
                         "agent_id": self._agent_id,
@@ -2069,7 +2069,7 @@ async def create_agent(
     tools: Optional[List[Any]] = None,
     mcp_servers: Optional[List[Any]] = None,
     capabilities: Optional[List[Any]] = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     agent_run_id: UUID | None = None,
     conversation_round_id: UUID | None = None,
     agent_id: int | None = None,
@@ -2088,7 +2088,7 @@ async def create_agent(
         tools=tools,
         mcp_servers=mcp_servers,
         capabilities=capabilities,
-        task_id=task_id,
+        work_id=work_id,
         agent_run_id=agent_run_id,
         conversation_round_id=conversation_round_id,
         agent_id=agent_id,

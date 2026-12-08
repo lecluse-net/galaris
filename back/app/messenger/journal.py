@@ -251,7 +251,7 @@ async def record(
         identity_ids.get(sender.id) if sender is not None else None
     )
     # An email From header is a contact observation. Mail proves the processing requester
-    # separately when admitting the authorized receipt as a Task.
+    # separately when admitting the authorized receipt as a work item.
     requester_user_id = (
         await get_db().scalar(
             select(MessengerUser.galaris_user_id).where(

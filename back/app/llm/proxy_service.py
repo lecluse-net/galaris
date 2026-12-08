@@ -53,7 +53,7 @@ from .reasoning import (
     normalize_reasoning_effort,
 )
 from .trace import StreamTrace, response_trace
-from .subscription_policy import enforce_subscription_access
+from .subscription_policy import route_subscription_provider
 from .stream_updates import StreamUpdates
 
 
@@ -77,9 +77,9 @@ def provider_stream_error_status(error: object) -> int | None:
     return 529 if provider_reports_overload(json.dumps(error, ensure_ascii=False)) else None
 
 
-async def require_managed_runtime_context(managed_runtime_request: bool, task_id: UUID | None) -> None:
-    if managed_runtime_request and task_id is None and current_deep_session() is None:
-        raise ValueError(await tr("llm_api.errors.managed_runtime_task_required"))
+async def require_managed_runtime_context(managed_runtime_request: bool, work_id: UUID | None) -> None:
+    if managed_runtime_request and work_id is None and current_deep_session() is None:
+        raise ValueError(await tr("llm_api.errors.managed_runtime_work_required"))
 
 
 async def _send_best_effort(
@@ -247,73 +247,73 @@ async def resolve_proxy_llm(
     return llm
 
 
-async def resolve_task_executor_llm(task_id: UUID | None) -> LLM | None:
-    """Return a task-specific high or standard executor override."""
-    if task_id is None:
+async def resolve_work_executor_llm(work_id: UUID | None) -> LLM | None:
+    """Return a work-specific high or standard executor override."""
+    if work_id is None:
         return None
 
-    from app.task import task_service
+    from app.work import work_service
 
-    task = await task_service.get_by_id(task_id)
-    if task is None:
+    work = await work_service.get_by_id(work_id)
+    if work is None:
         return None
-    effort = str(task.effort or "standard").strip().lower()
+    effort = str(work.effort or "standard").strip().lower()
     if effort != "high":
         return None
-    return await llm_service.get_executor_llm_for_task(task)
+    return await llm_service.get_executor_llm_for_work(work)
 
 
 @dataclass(frozen=True, slots=True)
-class TaskReasoningPolicy:
-    """A task policy distinguishes frozen automatic mode from no task policy."""
+class WorkReasoningPolicy:
+    """A work item policy distinguishes frozen automatic mode from no work policy."""
 
     resolved: bool
     effort: ReasoningEffort | None = None
 
 
-async def resolve_task_reasoning_effort(
-    task_id: UUID | None,
+async def resolve_work_reasoning_effort(
+    work_id: UUID | None,
     agent_run_id: UUID | None,
-) -> TaskReasoningPolicy:
-    """Return the effort frozen for a run, with a profile fallback for legacy tasks."""
+) -> WorkReasoningPolicy:
+    """Return the effort frozen for a run, with a profile fallback for legacy work_items."""
 
-    if task_id is None:
-        return TaskReasoningPolicy(resolved=False)
-    from app.task import task_service
+    if work_id is None:
+        return WorkReasoningPolicy(resolved=False)
+    from app.work import work_service
 
-    task = await task_service.get_by_id(task_id)
-    if task is None:
-        return TaskReasoningPolicy(resolved=False)
-    task_override = normalize_reasoning_effort(
-        getattr(task, "reasoning_effort_override", None)
+    work = await work_service.get_by_id(work_id)
+    if work is None:
+        return WorkReasoningPolicy(resolved=False)
+    work_override = normalize_reasoning_effort(
+        getattr(work, "reasoning_effort_override", None)
     )
-    if task_override is not None:
-        return TaskReasoningPolicy(resolved=True, effort=task_override)
-    task_data = as_dict(task.data)
-    identity = as_dict(task_data.get("_agent_run_identity"))
+    if work_override is not None:
+        return WorkReasoningPolicy(resolved=True, effort=work_override)
+    work_data = as_dict(work.data)
+    identity = as_dict(work_data.get("_agent_run_identity"))
     frozen_run_id = str(identity.get("request_run_id") or "")
     if (
         (agent_run_id is None or frozen_run_id == str(agent_run_id))
         and "reasoning_effort" in identity
     ):
-        return TaskReasoningPolicy(
+        return WorkReasoningPolicy(
             resolved=True,
             effort=normalize_reasoning_effort(identity.get("reasoning_effort")),
         )
 
     model_field = model_usages.EXECUTOR
-    if str(task.effort or "standard").strip().lower() == "high":
+    if str(work.effort or "standard").strip().lower() == "high":
         high_llm = await llm_service.get_profile_llm(
             model_usages.EXECUTOR_HIGH,
-            agent=task.agent,
+            agent=work.agent,
         )
         if high_llm is not None:
             model_field = model_usages.EXECUTOR_HIGH
-    return TaskReasoningPolicy(
+    return WorkReasoningPolicy(
         resolved=True,
         effort=await llm_service.get_profile_reasoning_effort(
             model_field,
-            agent=task.agent,
+            agent=work.agent,
         ),
     )
 
@@ -450,8 +450,8 @@ async def proxy_chat_completion(
     body: dict[str, Any],
     *,
     purpose: str | None = None,
-    task_id: Optional[UUID],
-    task_attempt_id: UUID | None = None,
+    work_id: Optional[UUID],
+    work_attempt_id: UUID | None = None,
     agent_run_id: Optional[UUID] = None,
     conversation_round_id: Optional[UUID] = None,
     process_run_id: Optional[UUID] = None,
@@ -472,7 +472,7 @@ async def proxy_chat_completion(
     # message cleanup remains limited to Galaris-owned conversations.
     from .message_cleanup import clean_request_messages
 
-    await require_managed_runtime_context(managed_runtime_request, task_id)
+    await require_managed_runtime_context(managed_runtime_request, work_id)
 
     if not preserve_message_history:
         body["messages"] = clean_request_messages(body.get("messages"))
@@ -480,13 +480,13 @@ async def proxy_chat_completion(
     requested_model = str(body.get("model") or "")
     async with get_db_session():
         cancelled_message = await tr("llm_api.client_disconnected") if body.get("stream") else ""
-        task_reasoning = (
-            await resolve_task_reasoning_effort(task_id, agent_run_id)
+        work_reasoning = (
+            await resolve_work_reasoning_effort(work_id, agent_run_id)
             if route_executor_model
-            else TaskReasoningPolicy(resolved=False)
+            else WorkReasoningPolicy(resolved=False)
         )
         configured_reasoning = (
-            task_reasoning.effort if task_reasoning.resolved else reasoning_effort
+            work_reasoning.effort if work_reasoning.resolved else reasoning_effort
         )
         applied_reasoning = effective_reasoning_effort(
             (
@@ -499,12 +499,12 @@ async def proxy_chat_completion(
         )
         if applied_reasoning is not None and not sdk_request:
             forwarded["reasoning_effort"] = applied_reasoning
-        task_llm = (
+        work_llm = (
             None
             if llm_override is not None or not route_executor_model
-            else await resolve_task_executor_llm(task_id)
+            else await resolve_work_executor_llm(work_id)
         )
-        llm = llm_override or task_llm or await resolve_proxy_llm(
+        llm = llm_override or work_llm or await resolve_proxy_llm(
             body.get("model"),
             agent_id=agent_id,
         )
@@ -516,7 +516,13 @@ async def proxy_chat_completion(
                     llm_code=llm.code,
                 )
             )
-        provider, api_key = provider_data
+        configured_provider, api_key = provider_data
+        provider, requester_user_id = await route_subscription_provider(
+            configured_provider, work_id=work_id, conversation_round_id=conversation_round_id,
+            process_run_id=process_run_id,
+        )
+        if provider.id != configured_provider.id:
+            api_key = llm_provider_service.decrypt_api_key(provider.api_key)
         if not provider.is_active:
             raise ProviderUnavailableError(
                 render_prompt(
@@ -524,12 +530,6 @@ async def proxy_chat_completion(
                     provider_name=provider.name,
                 )
             )
-        requester_user_id = await enforce_subscription_access(
-            provider,
-            task_id=task_id,
-            conversation_round_id=conversation_round_id,
-            process_run_id=process_run_id,
-        )
         connection = provider_connection(provider, api_key)
         transport = chat_transport_for(connection)
         _remove_galaris_fields(forwarded)
@@ -562,14 +562,15 @@ async def proxy_chat_completion(
         async def start_call(trace_body: dict[str, Any]) -> LLMCall:
             return await llm_call_service.create_running_call(
                 purpose=purpose,
-                task_id=task_id,
-                task_attempt_id=task_attempt_id,
+                work_id=work_id,
+                work_attempt_id=work_attempt_id,
                 agent_run_id=agent_run_id,
                 conversation_round_id=conversation_round_id,
                 process_run_id=process_run_id,
                 requester_user_id=requester_user_id,
                 agent_id=agent_id,
                 llm_id=llm.id,
+                transport_provider_id=provider.id,
                 provider_name=provider.name,
                 provider_code=provider.catalog_code or (
                     provider.provider_type
@@ -602,7 +603,7 @@ async def proxy_chat_completion(
     expects_embedded_output = embedded_origin is not None and purpose == embedded_origin.purpose
 
     forwarded["model"] = llm.llm_name
-    forwarded.pop("galaris_task_id", None)
+    forwarded.pop("galaris_work_id", None)
     forwarded.pop("galaris_agent_run_id", None)
     forwarded.pop("galaris_conversation_round_id", None)
     forwarded.pop("galaris_process_run_id", None)
@@ -640,8 +641,8 @@ async def proxy_chat_completion(
                 if bridge_transport_nonstream:
                     logger.info(
                         "LLM proxy: bridging a non-streaming call through a stream-only "
-                        "provider task={} agent={}",
-                        task_id,
+                        "provider work={} agent={}",
+                        work_id,
                         agent_id,
                     )
             else:
@@ -910,7 +911,7 @@ async def proxy_chat_completion(
         except asyncio.CancelledError:
             # Some clients disconnect after the terminal chunk without waiting for SSE [DONE].
             # A provider finish reason proves generation completed, so do not turn successful
-            # work and tool effects into a task error.
+            # work and tool effects into a work item error.
             if trace.finish_reason:
                 status = "completed"
                 error = None
@@ -951,7 +952,7 @@ async def proxy_chat_completion(
 
             # Persist the terminal trace before potentially slow HTTP shutdown. In the
             # incident this ordering left a cancelled provider call marked ``running`` for
-            # another complete Task timeout window.
+            # another complete Work timeout window.
             await _run_stream_cleanup(
                 finalize_trace,
                 call_id=call.id,
@@ -981,8 +982,8 @@ async def proxy_responses(
     *,
     operation: ResponsesOperation = "create",
     purpose: str | None = None,
-    task_id: UUID | None,
-    task_attempt_id: UUID | None = None,
+    work_id: UUID | None,
+    work_attempt_id: UUID | None = None,
     agent_run_id: UUID | None = None,
     conversation_round_id: UUID | None = None,
     process_run_id: UUID | None = None,
@@ -998,7 +999,7 @@ async def proxy_responses(
 ) -> JSONResponse | StreamingResponse:
     """Forward a native Responses call and persist one correlated ``LLMCall``."""
 
-    await require_managed_runtime_context(managed_runtime_request, task_id)
+    await require_managed_runtime_context(managed_runtime_request, work_id)
     if operation == "compact" and body.get("stream"):
         raise ValueError("Responses compaction does not support streaming.")
 
@@ -1007,13 +1008,13 @@ async def proxy_responses(
     trace_body = {"messages": responses_request_messages(body)}
     async with get_db_session():
         cancelled_message = await tr("llm_api.client_disconnected") if body.get("stream") else ""
-        task_reasoning = (
-            await resolve_task_reasoning_effort(task_id, agent_run_id)
+        work_reasoning = (
+            await resolve_work_reasoning_effort(work_id, agent_run_id)
             if route_executor_model
-            else TaskReasoningPolicy(resolved=False)
+            else WorkReasoningPolicy(resolved=False)
         )
         configured_reasoning = (
-            task_reasoning.effort if task_reasoning.resolved else reasoning_effort
+            work_reasoning.effort if work_reasoning.resolved else reasoning_effort
         )
         applied_reasoning = (
             None
@@ -1037,12 +1038,12 @@ async def proxy_responses(
                 "effort": applied_reasoning,
             }
         forwarded.pop("reasoning_effort", None)
-        task_llm = (
+        work_llm = (
             None
             if llm_override is not None or model_code is not None or not route_executor_model
-            else await resolve_task_executor_llm(task_id)
+            else await resolve_work_executor_llm(work_id)
         )
-        llm = llm_override or task_llm or await resolve_proxy_llm(
+        llm = llm_override or work_llm or await resolve_proxy_llm(
             requested_model,
             agent_id=agent_id,
         )
@@ -1056,7 +1057,13 @@ async def proxy_responses(
                     llm_code=llm.code,
                 )
             )
-        provider, api_key = provider_data
+        configured_provider, api_key = provider_data
+        provider, requester_user_id = await route_subscription_provider(
+            configured_provider, work_id=work_id, conversation_round_id=conversation_round_id,
+            process_run_id=process_run_id,
+        )
+        if provider.id != configured_provider.id:
+            api_key = llm_provider_service.decrypt_api_key(provider.api_key)
         if not provider.is_active:
             raise ProviderUnavailableError(
                 render_prompt(
@@ -1064,12 +1071,6 @@ async def proxy_responses(
                     provider_name=provider.name,
                 )
             )
-        requester_user_id = await enforce_subscription_access(
-            provider,
-            task_id=task_id,
-            conversation_round_id=conversation_round_id,
-            process_run_id=process_run_id,
-        )
         connection = provider_connection(provider, api_key)
         transport = responses_transport_for(connection)
         _remove_galaris_fields(forwarded)
@@ -1097,8 +1098,8 @@ async def proxy_responses(
         deadline = LLMCallDeadline()
         call = await llm_call_service.create_running_call(
             purpose=purpose,
-            task_id=task_id,
-            task_attempt_id=task_attempt_id,
+            work_id=work_id,
+            work_attempt_id=work_attempt_id,
             sdk_request=sdk_request,
             agent_run_id=agent_run_id,
             conversation_round_id=conversation_round_id,
@@ -1106,6 +1107,7 @@ async def proxy_responses(
             requester_user_id=requester_user_id,
             agent_id=agent_id,
             llm_id=llm.id,
+            transport_provider_id=provider.id,
             provider_name=provider.name,
             provider_code=provider.catalog_code or (
                 provider.provider_type

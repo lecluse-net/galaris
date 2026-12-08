@@ -18,7 +18,7 @@ from app.goal.models import Goal, GoalCycle, GoalCycleStatus, GoalReferrerType, 
 from app.goal.schemas import GoalCommand, GoalDecision, GoalUpdate
 from app.goal.tests.factories import make_goal
 from app.llm.structured_service import StructuredInferenceResult
-from app.task import Task, TaskCreate, TaskStatus, initialize_scope, task_service
+from app.work import Work, WorkCreate, WorkStatus, initialize_scope, work_service
 from core.user import UserModel
 
 
@@ -29,8 +29,8 @@ pytestmark = pytest.mark.asyncio
 def boundaries(monkeypatch):
     monkeypatch.setattr(goal_service, "get_tracking_llm", AsyncMock(return_value=SimpleNamespace(id=None)))
     monkeypatch.setattr(goal_service, "emit_updated", AsyncMock())
-    monkeypatch.setattr(task_service, "publish_created", AsyncMock())
-    monkeypatch.setattr("app.task.scheduler.wake", lambda *_args: None)
+    monkeypatch.setattr(work_service, "publish_created", AsyncMock())
+    monkeypatch.setattr("app.work.scheduler.wake", lambda *_args: None)
 
 
 def decision(action="CONTINUE"):
@@ -54,17 +54,17 @@ async def setup_cycle(db, *, sequence=1):
         agent_id=agent.id, requester_user_id=owner.id, cycle_delay_seconds=0, status=GoalStatus.ACTIVE)
     db.add(goal)
     await db.flush()
-    task = task_service.build(TaskCreate(
+    work = work_service.build(WorkCreate(
         label="Improve the manual", objective=goal.description, agent_id=agent.id,
-        goal_id=goal.id, status=TaskStatus.SUCCESS, feedback="A first version exists.", cost=0.4))
-    task.requester_user_id = owner.id
-    await initialize_scope(task, source_reference=f"galaris://goal/{goal.id}")
-    db.add(task)
+        goal_id=goal.id, status=WorkStatus.SUCCESS, feedback="A first version exists.", cost=0.4))
+    work.requester_user_id = owner.id
+    await initialize_scope(work, source_reference=f"galaris://goal/{goal.id}")
+    db.add(work)
     await db.flush()
-    cycle = GoalCycle(goal_id=goal.id, sequence=sequence, task=task, status=GoalCycleStatus.RUNNING)
+    cycle = GoalCycle(goal_id=goal.id, sequence=sequence, work=work, status=GoalCycleStatus.RUNNING)
     db.add(cycle)
     await db.commit()
-    return goal, cycle, task
+    return goal, cycle, work
 
 
 def model(monkeypatch, *decisions):
@@ -75,7 +75,7 @@ def model(monkeypatch, *decisions):
 
 
 @pytest.mark.parametrize("action", ["CONTINUE", "STOP"])
-async def test_judgement_finishes_without_an_extra_task(db, monkeypatch, action):
+async def test_judgement_finishes_without_an_extra_work(db, monkeypatch, action):
     goal, cycle, _ = await setup_cycle(db)
     inference = model(monkeypatch, decision(action))
     await runner.process_terminal_cycle()
@@ -83,7 +83,7 @@ async def test_judgement_finishes_without_an_extra_task(db, monkeypatch, action)
     assert goal.status == (GoalStatus.COMPLETED if action == "STOP" else GoalStatus.ACTIVE)
     assert goal.next_cycle_at is not None if action != "STOP" else goal.next_cycle_at is None
     assert inference.await_count == 1
-    assert len(list(await db.scalars(select(Task).where(Task.goal_id == goal.id)))) == 1
+    assert len(list(await db.scalars(select(Work).where(Work.goal_id == goal.id)))) == 1
 
 
 async def test_stagnation_continues_on_schedule(db, monkeypatch):
@@ -97,7 +97,7 @@ async def test_stagnation_continues_on_schedule(db, monkeypatch):
     assert goal.status == GoalStatus.ACTIVE and goal.next_cycle_at is not None
 
 
-async def test_monitoring_preserves_tracking_and_passes_task_result_to_next_cycle(db, monkeypatch):
+async def test_monitoring_preserves_tracking_and_passes_work_result_to_next_cycle(db, monkeypatch):
     goal, cycle, source = await setup_cycle(db)
     tracking = "<p>Keep this human-maintained constraint and evidence.</p>"
     await get_goal_document_store().update(goal.tracking_document_id, content=tracking)
@@ -109,7 +109,7 @@ async def test_monitoring_preserves_tracking_and_passes_task_result_to_next_cycl
     assert (await goal_service.read_markdown(goal)).tracking == tracking
     assert await get_goal_document_store().revision(goal.tracking_document_id) == revision
     assert cycle.continuation_context == source.feedback
-    assert source.feedback in await runner._cycle_task_objective(goal, 2)
+    assert source.feedback in await runner._cycle_work_objective(goal, 2)
     assert cycle.progress_changed is None and cycle.progress_summary is None
 
 
@@ -144,11 +144,11 @@ async def test_new_cycle_uses_updated_write_target_without_inheriting_other_targ
     assert await runner.start_due_cycle(manual_only=True)
 
     next_cycle = await db.scalar(select(GoalCycle).where(GoalCycle.goal_id == goal.id, GoalCycle.sequence == 2))
-    assert next_cycle is not None and next_cycle.task_id is not None
-    task = await db.get(Task, next_cycle.task_id)
-    assert task is not None and task.data is not None
-    assert source.feedback in (task.objective or "")
-    scope = parse_scope(task.data)
+    assert next_cycle is not None and next_cycle.work_id is not None
+    work = await db.get(Work, next_cycle.work_id)
+    assert work is not None and work.data is not None
+    assert source.feedback in (work.objective or "")
+    scope = parse_scope(work.data)
     assert scope is not None
     assert preflight(scope, descriptor, "file_edit", {"uri": target}).decision == "allow"
     assert preflight(scope, descriptor, "file_edit", {"uri": unrelated}).decision == "clarify"
@@ -189,7 +189,7 @@ async def test_existing_human_pause_cannot_be_completed_by_judgement(db, monkeyp
     assert cycle.verdict == GoalVerdict.CONTINUE
 
 
-async def test_expired_judge_lease_recovers_once_without_new_tasks(db, monkeypatch):
+async def test_expired_judge_lease_recovers_once_without_new_work_items(db, monkeypatch):
     goal, cycle, _ = await setup_cycle(db)
     cycle.lease_token = uuid4()
     cycle.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
@@ -219,7 +219,7 @@ async def test_concurrent_judges_apply_only_one_decision(committed_database, mon
     await asyncio.wait_for(asyncio.gather(finish(), finish()), timeout=10)
     async with get_db_session() as session:
         cycle = await session.get(GoalCycle, cycle_id)
-        assert len(list(await session.scalars(select(Task).where(Task.goal_id == goal_id)))) == 1
+        assert len(list(await session.scalars(select(Work).where(Work.goal_id == goal_id)))) == 1
         assert cycle.verdict == GoalVerdict.STOP and cycle.judge_cost == pytest.approx(0.01)
 
 
@@ -240,7 +240,7 @@ async def test_recovery_only_resumes_obsolete_automatic_pauses(db, monkeypatch, 
     goal.pause_reason = reason
     cycle.status = GoalCycleStatus.DECIDED
     cycle.verdict = GoalVerdict.CONTINUE
-    cycle.task_finished_at = datetime.now(timezone.utc)
+    cycle.work_finished_at = datetime.now(timezone.utc)
     await db.commit()
     obsolete = reason in {"BLOCKED", "REVIEW_UNAVAILABLE"}
     assert await goal_service.recover_obsolete_supervision_pause() is obsolete
@@ -251,7 +251,7 @@ async def test_recovery_only_resumes_obsolete_automatic_pauses(db, monkeypatch, 
 
 async def test_provisional_work_error_does_not_start_judgement(db, monkeypatch):
     goal, cycle, source = await setup_cycle(db)
-    source.status = TaskStatus.ERROR
+    source.status = WorkStatus.ERROR
     source.lease_token = uuid4()
     source.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=1)
     await db.commit()

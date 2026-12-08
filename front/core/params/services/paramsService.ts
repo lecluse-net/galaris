@@ -1,6 +1,7 @@
-import api, { usesNativeWork } from '@/core/api'
+import api from '@/core/api'
 import type { AxiosResponse } from 'axios'
-import { parameterAccess } from '../generatedAccess'
+
+
 
 // Parameter response. Labels and descriptions are frontend translations keyed by
 // parameter name and are no longer returned by the API.
@@ -36,33 +37,13 @@ export interface ParamUpdateResponse extends ParamItem {
     status: string
 }
 
-const legacyObjective = 'ai.task-objective-system-prompt'
-const nativeObjective = 'ai.work-objective-system-prompt'
-
-/** Keep the shared preference catalogue unchanged while Rust owns canonical Work keys. */
-function nativeName(previous: string): string {
-    if (previous === legacyObjective) return nativeObjective
-    return previous.startsWith('TASK_') && Object.hasOwn(parameterAccess, previous)
-        ? `WORK_${previous.slice(5)}` : previous
-}
-
-function preferenceItem<T extends ParamItem>(item: T): T {
-    if (item.name === nativeObjective) return { ...item, name: legacyObjective }
-    if (!item.name.startsWith('WORK_')) return item
-    const previous = `TASK_${item.name.slice(5)}`
-    return Object.hasOwn(parameterAccess, previous) ? { ...item, name: previous } : item
-}
-
 // Parameter API.
 export const paramsService = {
     /**
      * Return every parameter name and value.
      */
-    async getParamsList(): Promise<AxiosResponse<ParamsListResponse>> {
-        const response = await api.get<ParamsListResponse>('/params')
-        return usesNativeWork
-            ? { ...response, data: { ...response.data, params: response.data.params.map(preferenceItem) } }
-            : response
+    getParamsList(): Promise<AxiosResponse<ParamsListResponse>> {
+        return api.get('/params')
     },
 
     /**
@@ -71,9 +52,7 @@ export const paramsService = {
      * @param update Payload containing the new value.
      */
     async updateParam(name: string, update: ParamUpdate): Promise<AxiosResponse<ParamUpdateResponse>> {
-        const key = usesNativeWork ? nativeName(name) : name
-        const response = await api.put<ParamUpdateResponse>(`/params/${encodeURIComponent(key)}`, update)
-        return usesNativeWork ? { ...response, data: preferenceItem(response.data) } : response
+        return api.put<ParamUpdateResponse>(`/params/${encodeURIComponent(name)}`, update)
     },
 
     async sendPlatformSmtpTest(recipient: string): Promise<void> {

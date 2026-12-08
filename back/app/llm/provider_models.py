@@ -7,6 +7,18 @@ from sqlalchemy.dialects.postgresql import JSONB
 from core.database import Base, HistoryMixin
 
 
+class LLMChatGPTSettings(Base):
+    """A single installation-wide configuration for all ChatGPT connections."""
+
+    __tablename__ = "llm_chatgpt_settings"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    max_concurrent_calls: Mapped[int] = mapped_column(nullable=False)
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_llm_chatgpt_settings_singleton"),
+        CheckConstraint("max_concurrent_calls >= 0", name="ck_llm_chatgpt_settings_concurrency"),
+    )
+
+
 class LLMProvider(HistoryMixin, Base):
     """
     User-owned connection to either a built-in catalog provider or a custom endpoint.
@@ -42,9 +54,14 @@ class LLMProvider(HistoryMixin, Base):
     subscription_acknowledged: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False,
     )
+    # Keep configured but unassigned connections visible independently of activation/consent.
+    chatgpt_configured: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
     # Encrypted JSON containing the OAuth access and refresh tokens. A text column is required
     # because JWTs and rotating refresh tokens are substantially larger than ordinary API keys.
     oauth_credentials: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    oauth_device_challenge: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
     # Non-secret provider-specific values accepted by the registered bridge profile.
     configuration: Mapped[dict[str, Any]] = mapped_column(
@@ -87,13 +104,18 @@ class LLMProvider(HistoryMixin, Base):
             unique=True,
             postgresql_where=text("deleted_at IS NULL"),
         ),
-        # PostgreSQL permits multiple nulls, so every fixed catalog entry is unique while custom
-        # providers remain unlimited.
+        # Fixed catalog entries are singletons except for personal ChatGPT connections.
         Index(
             "uq_llm_provider_catalog_code",
             "catalog_code",
             unique=True,
-            postgresql_where=text("deleted_at IS NULL"),
+            postgresql_where=text("deleted_at IS NULL AND catalog_code <> 'openai-codex'"),
+        ),
+        Index(
+            "uq_llm_provider_chatgpt_owner",
+            "user_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL AND catalog_code = 'openai-codex'"),
         ),
     )
 
@@ -119,6 +141,16 @@ class LLMProvider(HistoryMixin, Base):
     def oauth_connected(self) -> bool:
         """Expose OAuth connection state without exposing the encrypted credentials."""
         return bool(self.oauth_credentials)
+
+    @property
+    def chatgpt_connection_present(self) -> bool:
+        """A model can retain this row after its personal connection has been removed."""
+        return bool(self.chatgpt_configured or self.is_active or self.subscription_acknowledged or self.oauth_connected)
+
+    def can_stage_chatgpt_login(self, actor_id: int | None) -> bool:
+        """Identify a staged card. Interactive access also requires provider edit privileges."""
+        return (actor_id is not None and self.catalog_code == "openai-codex" and self.chatgpt_configured
+                and self.user_id is None)
 
 
 class LLM(HistoryMixin, Base):

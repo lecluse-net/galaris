@@ -478,57 +478,57 @@
     </q-dialog>
 
     <q-dialog data-confirmation
-      v-model="showPausedHarnessTasksConfirm"
-      @hide="settlePausedHarnessTasksConfirmation(false)"
+      v-model="showPausedHarnessWorkItemsConfirm"
+      @hide="settlePausedHarnessWorkItemsConfirmation(false)"
     >
       <q-card class="galaris-dialog-card" style="width: 620px; max-width: 92vw">
-        <DialogHeader :title="$t('agent.harness.blockingTasksTitle')" :close-label="$t('common.close')" :close-popup="false" @close="settlePausedHarnessTasksConfirmation(false)" />
+        <DialogHeader :title="$t('agent.harness.blockingWorkItemsTitle')" :close-label="$t('common.close')" :close-popup="false" @close="settlePausedHarnessWorkItemsConfirmation(false)" />
         <q-card-section class="galaris-dialog-body">
-          <q-banner v-if="pausedHarnessTasks.length > 0" rounded class="bg-warning text-dark">
+          <q-banner v-if="pausedHarnessWorkItems.length > 0" rounded class="bg-warning text-dark">
             <template v-slot:avatar><q-icon name="pause_circle" /></template>
-            {{ $t('agent.harness.pausedTasksMessage', { count: pausedHarnessTasks.length }) }}
+            {{ $t('agent.harness.pausedWorkItemsMessage', { count: pausedHarnessWorkItems.length }) }}
           </q-banner>
-          <q-list v-if="pausedHarnessTasks.length > 0" bordered separator class="q-mt-md">
-            <q-item v-for="task in pausedHarnessTaskPreview" :key="task.id">
+          <q-list v-if="pausedHarnessWorkItems.length > 0" bordered separator class="q-mt-md">
+            <q-item v-for="work in pausedHarnessWorkPreview" :key="work.id">
               <q-item-section avatar><q-icon name="task_alt" color="warning" /></q-item-section>
               <q-item-section>
-                <q-item-label>{{ task.label }}</q-item-label>
+                <q-item-label>{{ work.label }}</q-item-label>
               </q-item-section>
             </q-item>
-            <q-item v-if="pausedHarnessTasksRemaining > 0">
+            <q-item v-if="pausedHarnessWorkItemsRemaining > 0">
               <q-item-section class="text-grey-7">
-                {{ $t('agent.harness.pausedTasksMore', { count: pausedHarnessTasksRemaining }) }}
+                {{ $t('agent.harness.pausedWorkItemsMore', { count: pausedHarnessWorkItemsRemaining }) }}
               </q-item-section>
             </q-item>
           </q-list>
-          <p v-if="pausedHarnessTasks.length > 0 && activeHarnessTaskCount === 0" class="q-mb-none q-mt-md">
-            {{ $t('agent.harness.pausedTasksConsequence') }}
+          <p v-if="pausedHarnessWorkItems.length > 0 && activeHarnessWorkCount === 0" class="q-mb-none q-mt-md">
+            {{ $t('agent.harness.pausedWorkItemsConsequence') }}
           </p>
           <q-banner
-            v-if="activeHarnessTaskCount > 0"
+            v-if="activeHarnessWorkCount > 0"
             rounded
             class="bg-solaire-orange-light text-dark q-mt-md"
           >
             <template v-slot:avatar><q-icon name="schedule" color="warning" /></template>
-            {{ $t('agent.harness.activeTasksMessage', { count: activeHarnessTaskCount }) }}
+            {{ $t('agent.harness.activeWorkItemsMessage', { count: activeHarnessWorkCount }) }}
           </q-banner>
-          <q-list v-if="activeHarnessTasks.length > 0" bordered separator class="q-mt-md">
+          <q-list v-if="activeHarnessWorkItems.length > 0" bordered separator class="q-mt-md">
             <q-item
-              v-for="task in activeHarnessTasks"
-              :key="task.id"
-              :clickable="canViewBlockingTasks"
-              :role="canViewBlockingTasks ? 'button' : undefined"
-              @click="canViewBlockingTasks && (blockingTaskId = task.id)"
+              v-for="work in activeHarnessWorkItems"
+              :key="work.id"
+              :clickable="canViewBlockingWorkItems"
+              :role="canViewBlockingWorkItems ? 'button' : undefined"
+              @click="canViewBlockingWorkItems && (blockingWorkId = work.id)"
             >
               <q-item-section>
-                <q-item-label>{{ task.label }}</q-item-label>
-                <q-item-label caption>{{ `galaris://task/${task.id}` }}</q-item-label>
+                <q-item-label>{{ work.label }}</q-item-label>
+                <q-item-label caption>{{ `galaris://work/${work.id}` }}</q-item-label>
               </q-item-section>
-              <q-item-section v-if="canViewBlockingTasks" side><q-icon name="visibility" /></q-item-section>
+              <q-item-section v-if="canViewBlockingWorkItems" side><q-icon name="visibility" /></q-item-section>
             </q-item>
           </q-list>
-          <ResourceDetailDialog v-if="blockingTaskTarget && canViewBlockingTasks" :target="blockingTaskTarget"
-            @close="blockingTaskId = null" />
+          <ResourceDetailDialog v-if="blockingWorkTarget && canViewBlockingWorkItems" :target="blockingWorkTarget"
+            @close="blockingWorkId = null" />
         </q-card-section>
         <q-separator />
         <q-card-actions align="right" class="galaris-dialog-actions">
@@ -536,14 +536,14 @@
 
             color="grey-7"
             :label="$t('common.cancel')"
-            @click="settlePausedHarnessTasksConfirmation(false)"
+            @click="settlePausedHarnessWorkItemsConfirmation(false)"
           />
           <q-btn data-autofocus
-            v-if="pausedHarnessTasks.length > 0 && activeHarnessTaskCount === 0"
+            v-if="pausedHarnessWorkItems.length > 0 && activeHarnessWorkCount === 0"
             color="negative"
             icon="cancel_schedule_send"
-            :label="$t('agent.harness.pausedTasksAction')"
-            @click="settlePausedHarnessTasksConfirmation(true)"
+            :label="$t('agent.harness.pausedWorkItemsAction')"
+            @click="settlePausedHarnessWorkItemsConfirmation(true)"
           />
         </q-card-actions>
       </q-card>
@@ -613,8 +613,8 @@ import { AgentCard, getAgentDriverTab, titleLabel } from '@/app/agent/interface'
 import { harnessService, useHarnessCatalogueStore } from '@/app/harnesses'
 import type {
   HarnessSelection,
-  HarnessTaskBlocker,
-  HarnessTaskBlockers,
+  HarnessWorkBlocker,
+  HarnessWorkBlockers,
 } from '@/app/harnesses'
 import { useLLMProviderStore } from '@/app/llm/facade'
 import { llmProviderService } from '@/app/llm/facade'
@@ -811,13 +811,13 @@ const harnessSelectionLoaded = ref(false)
 const showHarnessChangeConfirm = ref(false)
 let harnessChangeConfirmation: ((confirmed: boolean) => void) | null = null
 const harnessChangePending = ref(false)
-const showPausedHarnessTasksConfirm = ref(false)
-const { id: blockingTaskId, target: blockingTaskTarget } = useResourceDetail('task')
-const canViewBlockingTasks = computed(() => privilegeStore.hasPrivilege(privileges.TASK_ACCESS))
-const pausedHarnessTasks = ref<HarnessTaskBlocker[]>([])
-const activeHarnessTasks = ref<HarnessTaskBlocker[]>([])
-const activeHarnessTaskCount = ref(0)
-let pausedHarnessTasksConfirmation: ((confirmed: boolean) => void) | null = null
+const showPausedHarnessWorkItemsConfirm = ref(false)
+const { id: blockingWorkId, target: blockingWorkTarget } = useResourceDetail('work')
+const canViewBlockingWorkItems = computed(() => privilegeStore.hasPrivilege(privileges.WORK_ACCESS))
+const pausedHarnessWorkItems = ref<HarnessWorkBlocker[]>([])
+const activeHarnessWorkItems = ref<HarnessWorkBlocker[]>([])
+const activeHarnessWorkCount = ref(0)
+let pausedHarnessWorkItemsConfirmation: ((confirmed: boolean) => void) | null = null
 let pageDisposed = false
 
 const managerOptions = computed(() => {
@@ -918,31 +918,31 @@ function settleHarnessChangeConfirmation(confirmed: boolean): void {
   resolve?.(confirmed)
 }
 
-const pausedHarnessTaskPreview = computed(() => pausedHarnessTasks.value.slice(0, 5))
-const pausedHarnessTasksRemaining = computed(() => Math.max(
+const pausedHarnessWorkPreview = computed(() => pausedHarnessWorkItems.value.slice(0, 5))
+const pausedHarnessWorkItemsRemaining = computed(() => Math.max(
   0,
-  pausedHarnessTasks.value.length - pausedHarnessTaskPreview.value.length,
+  pausedHarnessWorkItems.value.length - pausedHarnessWorkPreview.value.length,
 ))
 
-function confirmPausedHarnessTasksTermination(): Promise<boolean> {
-  showPausedHarnessTasksConfirm.value = true
+function confirmPausedHarnessWorkItemsTermination(): Promise<boolean> {
+  showPausedHarnessWorkItemsConfirm.value = true
   return new Promise(resolve => {
-    pausedHarnessTasksConfirmation = resolve
+    pausedHarnessWorkItemsConfirmation = resolve
   })
 }
 
-function settlePausedHarnessTasksConfirmation(confirmed: boolean): void {
-  blockingTaskId.value = null
-  const resolve = pausedHarnessTasksConfirmation
-  pausedHarnessTasksConfirmation = null
-  showPausedHarnessTasksConfirm.value = false
+function settlePausedHarnessWorkItemsConfirmation(confirmed: boolean): void {
+  blockingWorkId.value = null
+  const resolve = pausedHarnessWorkItemsConfirmation
+  pausedHarnessWorkItemsConfirmation = null
+  showPausedHarnessWorkItemsConfirm.value = false
   resolve?.(confirmed)
 }
 
-function updateHarnessTaskBlockers(blockers: HarnessTaskBlockers): void {
-  pausedHarnessTasks.value = blockers.paused_tasks
-  activeHarnessTasks.value = blockers.active_tasks ?? []
-  activeHarnessTaskCount.value = blockers.active_count
+function updateHarnessWorkBlockers(blockers: HarnessWorkBlockers): void {
+  pausedHarnessWorkItems.value = blockers.paused_work_items
+  activeHarnessWorkItems.value = blockers.active_work_items ?? []
+  activeHarnessWorkCount.value = blockers.active_count
 }
 
 const codeRules = [
@@ -1189,9 +1189,9 @@ const resetAgentForm = () => {
   selectedHarness.value = null
   initialHarness.value = null
   harnessSelectionLoaded.value = false
-  pausedHarnessTasks.value = []
-  activeHarnessTasks.value = []
-  activeHarnessTaskCount.value = 0
+  pausedHarnessWorkItems.value = []
+  activeHarnessWorkItems.value = []
+  activeHarnessWorkCount.value = 0
 }
 
 const openAgentDialog = (agent: Agent | null = null) => {
@@ -1292,27 +1292,27 @@ const onAgentSubmit = async () => {
     if (harnessChanged && initialHarness.value?.containerized) {
       if (!await confirmHarnessReplacement() || !inDialog()) return
     }
-    if (harnessChanged && privilegeStore.hasPrivilege(privileges.TASK_EDIT)) {
+    if (harnessChanged && privilegeStore.hasPrivilege(privileges.WORK_EDIT)) {
       try {
-        const { data: blockers } = await harnessService.taskBlockers(agentId)
+        const { data: blockers } = await harnessService.workBlockers(agentId)
         if (!inDialog()) return
-        updateHarnessTaskBlockers(blockers)
+        updateHarnessWorkBlockers(blockers)
       } catch {
-        if (inDialog()) $q.notify({ type: 'negative', message: t('agent.harness.pausedTasksCheckError') })
+        if (inDialog()) $q.notify({ type: 'negative', message: t('agent.harness.pausedWorkItemsCheckError') })
         return
       }
-      if (pausedHarnessTasks.value.length > 0 || activeHarnessTaskCount.value > 0) {
-        if (!await confirmPausedHarnessTasksTermination() || !inDialog() || activeHarnessTaskCount.value > 0) return
+      if (pausedHarnessWorkItems.value.length > 0 || activeHarnessWorkCount.value > 0) {
+        if (!await confirmPausedHarnessWorkItemsTermination() || !inDialog() || activeHarnessWorkCount.value > 0) return
         try {
-          const { data: blockers } = await harnessService.terminatePausedTasks(agentId)
+          const { data: blockers } = await harnessService.terminatePausedWorkItems(agentId)
           if (!inDialog()) return
-          updateHarnessTaskBlockers(blockers)
+          updateHarnessWorkBlockers(blockers)
         } catch {
-          if (inDialog()) $q.notify({ type: 'negative', message: t('agent.harness.pausedTasksTerminateError') })
+          if (inDialog()) $q.notify({ type: 'negative', message: t('agent.harness.pausedWorkItemsTerminateError') })
           return
         }
-        if (pausedHarnessTasks.value.length > 0 || activeHarnessTaskCount.value > 0) {
-          $q.notify({ type: 'warning', message: t('agent.harness.activeTasksStillBlock'), multiLine: true })
+        if (pausedHarnessWorkItems.value.length > 0 || activeHarnessWorkCount.value > 0) {
+          $q.notify({ type: 'warning', message: t('agent.harness.activeWorkItemsStillBlock'), multiLine: true })
           return
         }
       }

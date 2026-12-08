@@ -113,7 +113,7 @@ async def test_observer_waits_for_durable_instruction_and_completed_work_before_
         if path == "/api/auth/login-json":
             state["logins"] += 1
             return httpx.Response(200, json={"access_token": "synthetic-token"})
-        if path.endswith("/tasks"):
+        if path.endswith("/work"):
             state["polls"] += 1
             done = bool(state["restarted"])
             return httpx.Response(200, json={"total": 3, "items": [
@@ -132,13 +132,13 @@ async def test_observer_waits_for_durable_instruction_and_completed_work_before_
         if path.endswith("/activity"):
             return httpx.Response(200, json={"total": 1, "items": [{"id": "round", "finished_at": "2040-01-01" if state["restarted"] else None}]})
         if path.endswith("/dataset"):
-            return httpx.Response(200, json={"task_amendments": [{"id": "amendment", "applied_at": "2040-01-01T00:00:02Z" if state["restarted"] else None}],
-                "task_links": [{"notification_state": "DELIVERED" if state["restarted"] else "PENDING", "notification_message_id": "final-message"}]})
+            return httpx.Response(200, json={"work_amendments": [{"id": "amendment", "applied_at": "2040-01-01T00:00:02Z" if state["restarted"] else None}],
+                "work_links": [{"notification_state": "DELIVERED" if state["restarted"] else "PENDING", "notification_message_id": "final-message"}]})
         if path.endswith("/history"):
-            return httpx.Response(200, json={"items": [{"id": "one-peer-call", "task_id": "peer-a"}], "total": 1})
+            return httpx.Response(200, json={"items": [{"id": "one-peer-call", "work_id": "peer-a"}], "total": 1})
         if path == "/api/llm-calls":
-            assert request.url.params.get_list("task_ids") == ["peer-a"]
-            return httpx.Response(200, json=[{"id": "one-peer-call", "task_id": "peer-a"}])
+            assert request.url.params.get_list("work_ids") == ["peer-a"]
+            return httpx.Response(200, json=[{"id": "one-peer-call", "work_id": "peer-a"}])
         if path == "/api/documents/target":
             return httpx.Response(200, json={"item": {"id": "target", "revision": 2 if write_phase else 1, "payload": {"text": "<p>Original</p>"}}})
         if path.endswith("/content-revisions"):
@@ -153,7 +153,7 @@ async def test_observer_waits_for_durable_instruction_and_completed_work_before_
         assert (directory / "before-restart.json").exists()
         assert json.loads((directory / "before-restart.json").read_text())["documents"][0]["item"]["revision"] == (2 if write_phase else 1)
         request = json.loads((directory / "restart-request.json").read_text())
-        assert request["pending_amendments"][0]["id"] == "amendment" and request["completed_peer_tasks"] == ["peer-a"]
+        assert request["pending_amendments"][0]["id"] == "amendment" and request["completed_peer_work_items"] == ["peer-a"]
         state["restarted"] += 1
         (directory / "boots.jsonl").write_text('{"seeded":true}\n{"seeded":false}\n')
         db = {"container": "database", "pid": 20}
@@ -167,7 +167,7 @@ async def test_observer_waits_for_durable_instruction_and_completed_work_before_
     result = json.loads((tmp_path / "assessment.json").read_text())
     assert result["restart_exercised"] and result["content_acceptance"] == "pending_human_review"
     assert result["recovery_observations"]["target_written_before_fault"] is write_phase
-    assert result["recovery_observations"]["completed_peer_tasks_retained_without_new_model_calls"] == ["peer-a"]
+    assert result["recovery_observations"]["completed_peer_work_items_retained_without_new_model_calls"] == ["peer-a"]
     assert state["submitted"] == state["restarted"] == 1 and state["logins"] == 2
 
 
@@ -177,17 +177,17 @@ def test_success_states_do_not_invent_restart_or_preserved_work(missing):
                 "criteria": [], "restart_after_amendment": True}
     backend = {"container": "backend", "pid": 11, "started_at": "old"}
     db = {"container": "database", "pid": 20}
-    evidence = {"termination": "completed", "amendment_sent": True, "tasks": [],
+    evidence = {"termination": "completed", "amendment_sent": True, "work_items": [],
         "restart": {"backend-before": backend, "backend-after": {**backend, "pid": 12, "started_at": "new"},
                     "backend-killed": {"exit_code": 137, "status": "exited"}, "database-before": db, "database-after": db},
         "boots": [{"seeded": True}, {"seeded": False}],
         "restart_request": {"pending_amendments": [{"id": "amendment", "applied_at": None}]},
-        "after-restart": {"round_inspections": [{"task_amendments": [{"id": "amendment", "applied_at": None}]}]},
-        "before-restart": {"tasks": [{"id": "peer", "agent_id": 2, "status": "SUCCESS"}]}}
+        "after-restart": {"round_inspections": [{"work_amendments": [{"id": "amendment", "applied_at": None}]}]},
+        "before-restart": {"work_items": [{"id": "peer", "agent_id": 2, "status": "SUCCESS"}]}}
     assert assess(manifest, evidence)["restart_exercised"]
     if missing == "applied_before_fault":
         evidence["restart"]["backend-after"]["started_at"] = "2040-01-01T00:00:01Z"
-        evidence["after-restart"]["round_inspections"][0]["task_amendments"][0]["applied_at"] = "2040-01-01T00:00:00Z"
+        evidence["after-restart"]["round_inspections"][0]["work_amendments"][0]["applied_at"] = "2040-01-01T00:00:00Z"
     else:
         del evidence[missing]
     result = assess(manifest, evidence)
@@ -202,7 +202,7 @@ def test_committed_write_requires_its_original_revision_and_delivery_after_resta
                 "target_uri": "document://target"}
     revision = {"revision": 2, "content_hash": "synthetic-committed-content"}
     database = {"container": "database", "pid": 20}
-    evidence = {"termination": "completed", "amendment_sent": True, "tasks": [],
+    evidence = {"termination": "completed", "amendment_sent": True, "work_items": [],
         "restart": {"backend-before": {"container": "backend", "pid": 11, "started_at": "old"},
                     "backend-after": {"container": "backend", "pid": 12, "started_at": "2040-01-01T00:00:01Z"},
                     "backend-killed": {"exit_code": 137, "status": "exited"},

@@ -12,7 +12,7 @@
         <q-spinner v-else-if="!execution" size="12px" :aria-label="t('agenda.statesLoading')" />
         <q-icon v-else-if="execution.failed" name="help_outline" size="13px" :title="t('agenda.statesError')" />
         <template v-else-if="execution.total"><ExecutionBadge v-for="item in stateCounts" :key="item.state" :state="item.state" :count="item.count" :compact="compact" /></template>
-        <span v-else-if="!compact" class="text-caption">{{ t('agenda.noTasks') }}</span>
+        <span v-else-if="!compact" class="text-caption">{{ t('agenda.noWorkItems') }}</span>
       </div>
     </div>
     <q-tooltip>{{ event.summary }} · {{ event.calendar_label }}<br />{{ event.memory_event ? t('agenda.memoryInformational') : t('agenda.executions', { count: execution?.total ?? 0 }) }}</q-tooltip>

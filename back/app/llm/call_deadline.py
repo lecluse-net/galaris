@@ -1,4 +1,4 @@
-"""Absolute per-provider-call deadline, independent of Task activity and retries."""
+"""Absolute per-provider-call deadline, independent of Work activity and retries."""
 
 from __future__ import annotations
 

@@ -19,16 +19,16 @@ from app.connection.models import ConnectionFunctionState
 from app.document.data.models import Dataset
 from app.harness import claude_driver
 from app.harness.tests.test_ssh_checkpoint_recovery import ssh_with_lost_acknowledgement  # noqa: F401 - shared SSH fixture
-from app.llm.embedded_runtime import EmbeddedTaskInference
+from app.llm.embedded_runtime import EmbeddedWorkInference
 from app.llm.models import LLMCall, LLMCallEvent
 from app.llm.profile_models import LlmProfile
 from app.messenger import MessengerUser
 from app.services import ServiceModel
 from app.services.authorization_models import ActionAuthorization
 from app.services.facade import answer_action, wake_authorization_context
-from app.task import Task, TaskStatus
-from app.task import runner, scheduler, task_service
-from app.task.models import TaskAttempt
+from app.work import Work, WorkStatus
+from app.work import runner, scheduler, work_service
+from app.work.models import WorkAttempt
 from core.authorize import Assignment, Privilege, Role
 from core.database import get_db_session, middleware
 from core.params import runtime_settings
@@ -107,26 +107,26 @@ async def test_agent_openai_completion_keeps_the_selected_harness_and_exact_line
         assert choice["message"]["role"] == "assistant" and choice["message"]["content"] == answer
         assert choice["finish_reason"] == "stop"
 
-    [task] = (await db.scalars(select(Task).where(Task.agent_id == agent.id))).all()
-    assert task.status == TaskStatus.SUCCESS and task.requester_user_id == user.id
-    assert task.data["conversation_id"] == f"human:{user.id}:{conversation_id}"
-    result = task.get_execution_result()
+    [work] = (await db.scalars(select(Work).where(Work.agent_id == agent.id))).all()
+    assert work.status == WorkStatus.SUCCESS and work.requester_user_id == user.id
+    assert work.data["conversation_id"] == f"human:{user.id}:{conversation_id}"
+    result = work.get_execution_result()
     assert result is not None and result.success and result.result == answer
     assert result.metadata["driver_code"] == driver
     calls = (await db.scalars(select(LLMCall).where(LLMCall.llm_id == model.id).order_by(LLMCall.started_at))).all()
     assert len(requests) == len(receipts) == len(calls) == 2
     assert [call.upstream_request_id for call in calls] == receipts
     assert [call.purpose for call in calls] == ["agent.dispatch", "agent.exec"]
-    assert all(call.task_id == task.id and call.agent_id == agent.id and call.status == "completed" for call in calls)
+    assert all(call.work_id == work.id and call.agent_id == agent.id and call.status == "completed" for call in calls)
     assert all(question in json.dumps(request["messages"]) for request in requests)
-    attempts = (await db.scalars(select(TaskAttempt).where(TaskAttempt.task_id == task.id)
-                                  .order_by(TaskAttempt.attempt_number))).all()
+    attempts = (await db.scalars(select(WorkAttempt).where(WorkAttempt.work_id == work.id)
+                                  .order_by(WorkAttempt.attempt_number))).all()
     # The audit stores the state at claim, before dispatch or execution advances it.
-    assert [attempt.phase for attempt in attempts] == [TaskStatus.CREATE.value, TaskStatus.DISPATCH.value]
-    assert [call.task_attempt_id for call in calls] == [attempt.id for attempt in attempts]
+    assert [attempt.phase for attempt in attempts] == [WorkStatus.CREATE.value, WorkStatus.DISPATCH.value]
+    assert [call.work_attempt_id for call in calls] == [attempt.id for attempt in attempts]
     assert str(calls[1].agent_run_id) == result.metadata["run_id"]
     if driver == "claude_embedded":
-        assert calls[1].correlation_ref == f"task:{task.id}:attempt:{calls[1].task_attempt_id}"
+        assert calls[1].correlation_ref == f"work:{work.id}:attempt:{calls[1].work_attempt_id}"
     assert list(tmp_path.iterdir()) == []
 
 
@@ -185,7 +185,7 @@ async def test_claude_retry_cannot_exceed_the_physical_request_budget(
 ):
     db, model, requests, mode = runtime
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
-    monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", limit)
+    monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_REQUESTS", limit)
     monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
     mode.update(concurrent=True, first_error=first_error)
     refreshes = []
@@ -210,24 +210,24 @@ async def test_claude_retry_cannot_exceed_the_physical_request_budget(
     db.add(agent)
     await db.flush()
     lease = uuid4()
-    task = Task(label="Synthetic request-budget task", objective="Answer one synthetic question without tools.",
-                agent=agent, requester_user_id=user.id, status=TaskStatus.EXEC, effort="standard",
+    work = Work(label="Synthetic request-budget work", objective="Answer one synthetic question without tools.",
+                agent=agent, requester_user_id=user.id, status=WorkStatus.EXEC, effort="standard",
                 lease_token=lease, lease_owner="claude-budget-test", attempt_count=1,
                 lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
-    db.add(task)
+    db.add(work)
     await db.flush()
-    db.add(TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", worker_id="claude-budget-test",
+    db.add(WorkAttempt(work_id=work.id, attempt_number=1, phase="EXEC", worker_id="claude-budget-test",
                        lease_token=lease))
     await db.commit()
     await db.refresh(agent, attribute_names=["title"])
-    request = await build_run_request(task)
+    request = await build_run_request(work)
     assert request.limits.request_limit == limit
     await db.commit()
     assert request.attempt_id is not None
 
     if first_error is None:
-        origin = EmbeddedTaskInference(
-            agent_id=agent.id, task_id=task.id, attempt_id=request.attempt_id, run_id=request.run_id,
+        origin = EmbeddedWorkInference(
+            agent_id=agent.id, work_id=work.id, attempt_id=request.attempt_id, run_id=request.run_id,
             model_id=model.id, model_code=model.code, request_limit=limit,
             executor_profile_effort=request.model.executor_profile_effort,
         )
@@ -253,7 +253,7 @@ async def test_claude_retry_cannot_exceed_the_physical_request_budget(
 
     calls = (await db.scalars(select(LLMCall).where(LLMCall.llm_id == model.id).order_by(LLMCall.started_at))).all()
     assert len(requests) == len(calls) == limit
-    assert all(call.task_id == task.id and call.task_attempt_id == request.attempt_id
+    assert all(call.work_id == work.id and call.work_attempt_id == request.attempt_id
                and call.agent_run_id == request.run_id for call in calls)
     assert [call.status for call in calls] == expected_statuses
     if first_error is None:
@@ -270,23 +270,23 @@ async def test_claude_retry_cannot_exceed_the_physical_request_budget(
     if limit == 1 and first_error is not None and first_error[0] == 503:
         from app.agent.facade import _apply_run_result, prepare_run_retry
 
-        monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", 2)
+        monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_REQUESTS", 2)
         resumed, resumed_result = request, result
         async with _gateway(monkeypatch), asyncio.timeout(25):
             for number in (2, 3):
-                await db.refresh(task)
+                await db.refresh(work)
                 if number == 3:
-                    _apply_run_result(task, resumed_result, resumed)
-                    assert "_agent_run_identity" not in task.data
-                    task.data = prepare_run_retry(task.data)
-                task.lease_token = uuid4()
-                task.lease_owner = "replacement-worker"
-                task.attempt_count = number
-                db.add(TaskAttempt(task_id=task.id, attempt_number=number, phase="EXEC", worker_id=task.lease_owner,
-                                   lease_token=task.lease_token))
+                    _apply_run_result(work, resumed_result, resumed)
+                    assert "_agent_run_identity" not in work.data
+                    work.data = prepare_run_retry(work.data)
+                work.lease_token = uuid4()
+                work.lease_owner = "replacement-worker"
+                work.attempt_count = number
+                db.add(WorkAttempt(work_id=work.id, attempt_number=number, phase="EXEC", worker_id=work.lease_owner,
+                                   lease_token=work.lease_token))
                 await db.commit()
                 previous_attempt = resumed.attempt_id
-                resumed = await build_run_request(task)
+                resumed = await build_run_request(work)
                 await db.commit()
                 assert resumed.attempt_id != previous_attempt and resumed.run_id == request.run_id
                 resumed_events = [event async for event in stream(resumed)]
@@ -345,17 +345,17 @@ async def test_embedded_reconciles_a_lost_console_receipt_before_another_model_c
     alternate_policy = ConnectionFunctionState(connection_id=connection.id, function_name=alternate_tool,
                                                state="enabled", enabled=True)
     lease = uuid4()
-    task = Task(label="Synthetic lost Console receipt", objective="Run the synthetic Console command once.",
-                agent=agent, requester_user_id=user.id, status=TaskStatus.EXEC, effort="standard",
+    work = Work(label="Synthetic lost Console receipt", objective="Run the synthetic Console command once.",
+                agent=agent, requester_user_id=user.id, status=WorkStatus.EXEC, effort="standard",
                 lease_token=lease, lease_owner="initial-console-worker", attempt_count=1,
                 lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
-    db.add_all([policy, alternate_policy, task])
+    db.add_all([policy, alternate_policy, work])
     await db.flush()
-    db.add(TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC",
-                       worker_id=task.lease_owner, lease_token=lease))
+    db.add(WorkAttempt(work_id=work.id, attempt_number=1, phase="EXEC",
+                       worker_id=work.lease_owner, lease_token=lease))
     await db.commit()
     await db.refresh(agent, attribute_names=["title"])
-    request = await build_run_request(task)
+    request = await build_run_request(work)
     await db.commit()
 
     command = "printf x >> effect; printf 'Exact synthetic receipt'" if real_ssh else "printf synthetic"
@@ -368,14 +368,14 @@ async def test_embedded_reconciles_a_lost_console_receipt_before_another_model_c
         if not lost:
             await request.save_checkpoint(checkpoint)
 
-    async def lose_receipt(self, sent_command, *, operation_id, task_id, **kwargs):
-        assert sent_command == command and task_id == task.id
+    async def lose_receipt(self, sent_command, *, operation_id, work_id, **kwargs):
+        assert sent_command == command and work_id == work.id
         executions.append(operation_id)
         if real_ssh and not rechecking:
             if reported:
-                return await exec_operation(self, sent_command, operation_id=operation_id, task_id=task_id, **kwargs)
+                return await exec_operation(self, sent_command, operation_id=operation_id, work_id=work_id, **kwargs)
             with pytest.raises(RuntimeError, match="no acknowledged operation receipt"):
-                await exec_operation(self, sent_command, operation_id=operation_id, task_id=task_id, **kwargs)
+                await exec_operation(self, sent_command, operation_id=operation_id, work_id=work_id, **kwargs)
         if not rechecking:
             acknowledgement.set()
             await asyncio.Future()
@@ -453,9 +453,9 @@ async def test_embedded_reconciles_a_lost_console_receipt_before_another_model_c
                 with pytest.raises(asyncio.CancelledError):
                     await worker
         [operation_id] = executions
-        await db.refresh(task)
-        assert has_resumable_run_checkpoint(task)
-        checkpoint = task.data["_agent_run_checkpoint"]["data"]["effects"]
+        await db.refresh(work)
+        assert has_resumable_run_checkpoint(work)
+        checkpoint = work.data["_agent_run_checkpoint"]["data"]["effects"]
         assert checkpoint[0]["operation_id"] == str(operation_id)
         assert checkpoint[0]["status"] == ("outcome_unknown" if reported else "started")
 
@@ -471,14 +471,14 @@ async def test_embedded_reconciles_a_lost_console_receipt_before_another_model_c
             await connection_service.set_params_bulk(connection.id, {"host": "replacement.example.test"})
         if recovery == "revoked-tool":
             policy.state, policy.enabled = "disabled", False
-        task.lease_token = uuid4()
-        task.lease_owner = "new-console-worker"
-        task.attempt_count = 2
-        db.add(TaskAttempt(task_id=task.id, attempt_number=2, phase="EXEC",
-                           worker_id=task.lease_owner, lease_token=task.lease_token))
+        work.lease_token = uuid4()
+        work.lease_owner = "new-console-worker"
+        work.attempt_count = 2
+        db.add(WorkAttempt(work_id=work.id, attempt_number=2, phase="EXEC",
+                           worker_id=work.lease_owner, lease_token=work.lease_token))
         await db.commit()
         await db.refresh(agent, attribute_names=["title"])
-        resumed = await build_run_request(task)
+        resumed = await build_run_request(work)
         assert resumed.run_id == request.run_id and resumed.attempt_id != request.attempt_id
         await db.commit()
         previous_calls = len(requests)
@@ -503,40 +503,40 @@ async def test_embedded_reconciles_a_lost_console_receipt_before_another_model_c
         assert "Exact synthetic receipt" in json.dumps(requests[previous_calls]["messages"])
         if driver == "claude_embedded" and recovery != "quiet-recovery":
             assert json.dumps(requests[-1]["messages"]).count("already recorded") == 2
-        await db.refresh(task)
-        [stored] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+        await db.refresh(work)
+        [stored] = work.data["_agent_run_checkpoint"]["data"]["effects"]
         assert stored["operation_id"] == str(operation_id) and stored["status"] == "completed"
         assert stored["result"]["stdout"] == "Exact synthetic receipt"
         assert stored["result"]["status"] == ("running" if recovery == "running-start" else "completed")
-        saved = task.get_execution_result()
+        saved = work.get_execution_result()
         assert saved is not None
         for trace in (result.messages, saved.messages):
             assert any(message.type == "tool" and str(operation_id) in json.dumps(message.tool_result)
                        for message in trace)
             assert any(message.type == "tool" and "Exact synthetic receipt" in
                        (message.content + json.dumps(message.tool_result)) for message in trace)
-        recovered_calls = (await db.scalars(select(LLMCall).where(LLMCall.task_attempt_id == resumed.attempt_id))).all()
+        recovered_calls = (await db.scalars(select(LLMCall).where(LLMCall.work_attempt_id == resumed.attempt_id))).all()
         assert len(recovered_calls) == len(requests) - previous_calls > 0
         assert {call.upstream_request_id for call in recovered_calls} == set(receipts[previous_calls:])
-        assert all(call.task_id == task.id and call.agent_run_id == request.run_id for call in recovered_calls)
+        assert all(call.work_id == work.id and call.agent_run_id == request.run_id for call in recovered_calls)
     else:
         assert len(requests) == previous_calls
-        await db.refresh(task)
-        assert task.data["_agent_run_checkpoint"]["data"]["effects"][0]["status"] in {"started", "outcome_unknown"}
+        await db.refresh(work)
+        assert work.data["_agent_run_checkpoint"]["data"]["effects"][0]["status"] in {"started", "outcome_unknown"}
     assert list(workspace.iterdir()) == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver", ["internal", "claude_embedded"], ids=["pydantic", "claude"])
 @pytest.mark.parametrize("completed", [False, True], ids=["model-in-progress", "result-saved-before-worker-loss"])
-async def test_embedded_task_recovers_worker_loss_without_a_tool_effect(
+async def test_embedded_work_recovers_worker_loss_without_a_tool_effect(
     runtime, committed_database, monkeypatch, tmp_path, completed, driver,
 ):
     from app.agent import has_resumable_run_checkpoint
 
     db, model, requests, mode = runtime
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
-    monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", 2)
+    monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_REQUESTS", 2)
     monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
     monkeypatch.setattr(scheduler, "wake", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(scheduler, "_last_lease_recovery", 0.0)
@@ -545,7 +545,7 @@ async def test_embedded_task_recovers_worker_loss_without_a_tool_effect(
         gate.set()
     receipts, closed = [], set()
     mode.update(concurrent=True, partial_gate=gate, chat_response_ids=receipts, closed_streams=closed)
-    user = User(email=f"task-recovery-{uuid4()}@example.test", hashed_password="unused")
+    user = User(email=f"work-recovery-{uuid4()}@example.test", hashed_password="unused")
     profile = LlmProfile(label="Synthetic recovery without effects", text_standard_llm_id=model.id)
     db.add_all([user, profile])
     await db.flush()
@@ -554,17 +554,17 @@ async def test_embedded_task_recovers_worker_loss_without_a_tool_effect(
                   agent_driver=driver)
     db.add(agent)
     await db.flush()
-    task = Task(label="Synthetic read-only work", objective="Return a short synthetic answer without using tools.",
-                agent=agent, requester_user_id=user.id, status=TaskStatus.EXEC, effort="standard",
+    work = Work(label="Synthetic read-only work", objective="Return a short synthetic answer without using tools.",
+                agent=agent, requester_user_id=user.id, status=WorkStatus.EXEC, effort="standard",
                 ai=True, lease_token=uuid4(), lease_owner="lost-worker", attempt_count=1,
                 lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
-    db.add(task)
+    db.add(work)
     await db.flush()
-    db.add(TaskAttempt(task_id=task.id, attempt_number=1, phase=TaskStatus.DISPATCH.value,
-                       worker_id=task.lease_owner, lease_token=task.lease_token))
+    db.add(WorkAttempt(work_id=work.id, attempt_number=1, phase=WorkStatus.DISPATCH.value,
+                       worker_id=work.lease_owner, lease_token=work.lease_token))
     await db.commit()
     await db.refresh(agent, attribute_names=["title"])
-    original = await build_run_request(task)
+    original = await build_run_request(work)
     await db.commit()
     emitted = asyncio.Event()
     lost = False
@@ -575,7 +575,7 @@ async def test_embedded_task_recovers_worker_loss_without_a_tool_effect(
 
     interrupted = replace(original, control=replace(original.control, save_checkpoint=save_while_worker_is_live))
 
-    async def abandon_before_task_result():
+    async def abandon_before_work_result():
         async with aclosing(stream(interrupted)) as events:
             async for event in events:
                 if event.result is not None:
@@ -584,13 +584,13 @@ async def test_embedded_task_recovers_worker_loss_without_a_tool_effect(
                     await asyncio.Future()
 
     async with _gateway(monkeypatch), asyncio.timeout(35):
-        worker = asyncio.create_task(abandon_before_task_result())
+        worker = asyncio.create_task(abandon_before_work_result())
         try:
             if completed:
                 await emitted.wait()
             else:
                 partial = select(LLMCallEvent.id).join(LLMCall).where(
-                    LLMCall.task_id == task.id, LLMCallEvent.payload["message"]["type"].astext == "text",
+                    LLMCall.work_id == work.id, LLMCallEvent.payload["message"]["type"].astext == "text",
                 ).limit(1)
                 while not worker.done():
                     async with get_db_session() as reader:
@@ -614,42 +614,42 @@ async def test_embedded_task_recovers_worker_loss_without_a_tool_effect(
             finally:
                 gate.set()
             assert closed == set(receipts)
-        await db.refresh(task)
-        task.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await db.refresh(work)
+        work.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         await db.commit()
         await scheduler._recover_expired_leases()
-        await db.refresh(task)
-        assert task.status == TaskStatus.DISPATCH
-        assert has_resumable_run_checkpoint(task)
-        checkpoint = task.data["_agent_run_checkpoint"]
+        await db.refresh(work)
+        assert work.status == WorkStatus.DISPATCH
+        assert has_resumable_run_checkpoint(work)
+        checkpoint = work.data["_agent_run_checkpoint"]
         assert checkpoint["driver_code"] == driver and checkpoint["data"]["effects"] == []
         assert checkpoint["status"] == ("completed" if completed else "running")
-        monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", 1)
-        task.next_attempt_at = None
+        monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_REQUESTS", 1)
+        work.next_attempt_at = None
         await db.commit()
-        claim = await scheduler._claim_specific(task.id, priority=0)
+        claim = await scheduler._claim_specific(work.id, priority=0)
         assert claim is not None
-        task_id, phase, _priority, _agent_id, lease = claim
-        await scheduler._run_claimed_action(task_id, phase, lease)
-        await db.refresh(task)
-    assert task.status == TaskStatus.SUCCESS and task.get_execution_result().result == "Bonjour !"
+        work_id, phase, _priority, _agent_id, lease = claim
+        await scheduler._run_claimed_action(work_id, phase, lease)
+        await db.refresh(work)
+    assert work.status == WorkStatus.SUCCESS and work.get_execution_result().result == "Bonjour !"
     assert len(requests) == (1 if completed else 2)
-    calls = (await db.scalars(select(LLMCall).where(LLMCall.task_id == task.id).order_by(LLMCall.started_at))).all()
+    calls = (await db.scalars(select(LLMCall).where(LLMCall.work_id == work.id).order_by(LLMCall.started_at))).all()
     assert len(calls) == len(requests)
     assert calls[-1].upstream_request_id == receipts[-1] and calls[-1].status == "completed"
     assert all(call.agent_run_id == original.run_id for call in calls)
-    assert calls[0].task_attempt_id == original.attempt_id
+    assert calls[0].work_attempt_id == original.attempt_id
     if completed:
-        assert calls[0].cost > 0 and task.cost == pytest.approx(calls[0].cost)
+        assert calls[0].cost > 0 and work.cost == pytest.approx(calls[0].cost)
     else:
-        assert calls[0].status == "cancelled" and calls[1].task_attempt_id != original.attempt_id
+        assert calls[0].status == "cancelled" and calls[1].work_attempt_id != original.attempt_id
     assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver", ["internal", "claude_embedded"], ids=["pydantic", "claude"])
 @pytest.mark.parametrize("boundary", ["before-journal", "waiting-for-provider", "after-dispatch"])
-async def test_embedded_preserves_provider_lineage_when_the_task_attempt_is_replaced(
+async def test_embedded_preserves_provider_lineage_when_the_work_attempt_is_replaced(
     runtime, committed_database, monkeypatch, tmp_path, driver, boundary,
 ):
     from app.agent import HarnessExecutionError
@@ -671,17 +671,17 @@ async def test_embedded_preserves_provider_lineage_when_the_task_attempt_is_repl
     db.add(agent)
     await db.flush()
     expiration = datetime.now(timezone.utc) + timedelta(minutes=5)
-    task = Task(label="Synthetic frozen inference", objective="Reply with a short synthetic answer.",
-                agent=agent, requester_user_id=user.id, status=TaskStatus.EXEC, effort="standard",
+    work = Work(label="Synthetic frozen inference", objective="Reply with a short synthetic answer.",
+                agent=agent, requester_user_id=user.id, status=WorkStatus.EXEC, effort="standard",
                 lease_token=uuid4(), lease_owner="old-inference-worker", lease_expires_at=expiration, attempt_count=1)
-    db.add(task)
+    db.add(work)
     await db.flush()
-    first = TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", worker_id=task.lease_owner,
-                        lease_token=task.lease_token)
+    first = WorkAttempt(work_id=work.id, attempt_number=1, phase="EXEC", worker_id=work.lease_owner,
+                        lease_token=work.lease_token)
     db.add(first)
     await db.commit()
     await db.refresh(agent, attribute_names=["title"])
-    old = await build_run_request(task)
+    old = await build_run_request(work)
     await db.commit()
 
     reached, release = asyncio.Event(), asyncio.Event()
@@ -712,21 +712,21 @@ async def test_embedded_preserves_provider_lineage_when_the_task_attempt_is_repl
                 async with asyncio.timeout(12):
                     while not requests:
                         await asyncio.sleep(0.01)
-                [running] = (await db.scalars(select(LLMCall).where(LLMCall.task_id == task.id))).all()
-                assert running.status == "running" and running.task_attempt_id == old.attempt_id
+                [running] = (await db.scalars(select(LLMCall).where(LLMCall.work_id == work.id))).all()
+                assert running.status == "running" and running.work_attempt_id == old.attempt_id
             else:
                 await asyncio.wait_for(reached.wait(), 12)
                 assert requests == []
-            await db.refresh(task)
+            await db.refresh(work)
             await db.refresh(first)
             first.status, first.finished_at = "RETRY", datetime.now(timezone.utc)
-            task.lease_token, task.lease_owner, task.attempt_count = uuid4(), "replacement-inference-worker", 2
-            replacement = TaskAttempt(task_id=task.id, attempt_number=2, phase="EXEC", worker_id=task.lease_owner,
-                                      lease_token=task.lease_token)
+            work.lease_token, work.lease_owner, work.attempt_count = uuid4(), "replacement-inference-worker", 2
+            replacement = WorkAttempt(work_id=work.id, attempt_number=2, phase="EXEC", worker_id=work.lease_owner,
+                                      lease_token=work.lease_token)
             db.add(replacement)
             await db.commit()
             await db.refresh(agent, attribute_names=["title"])
-            current = await build_run_request(task)
+            current = await build_run_request(work)
             await db.commit()
             assert current.run_id == old.run_id and current.attempt_id != old.attempt_id
         finally:
@@ -741,13 +741,13 @@ async def test_embedded_preserves_provider_lineage_when_the_task_attempt_is_repl
         assert finished.result.success and finished.result.result == "Bonjour !"
 
     assert len(requests) == (2 if after_dispatch else 1)
-    calls = (await db.scalars(select(LLMCall).where(LLMCall.task_id == task.id)
+    calls = (await db.scalars(select(LLMCall).where(LLMCall.work_id == work.id)
                              .order_by(LLMCall.started_at).execution_options(populate_existing=True))).all()
     assert [call.upstream_request_id for call in calls] == receipts
     assert [call.agent_run_id for call in calls] == [current.run_id] * len(calls)
     assert [call.requester_user_id for call in calls] == [user.id] * len(calls)
     assert current.attempt_id == replacement.id
-    assert [call.task_attempt_id for call in calls] == ([old.attempt_id, current.attempt_id] if after_dispatch
+    assert [call.work_attempt_id for call in calls] == ([old.attempt_id, current.attempt_id] if after_dispatch
                                                        else [current.attempt_id])
     assert closed == set(receipts)
     assert all(call.completed_at is not None for call in calls)
@@ -773,7 +773,7 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
     from app.document import Document
     from app.file_share import ResourceContext, recover_native_file_creation, resource_create
     from app.services import resource_effects
-    from app.task import parse_working_set
+    from app.work import parse_working_set
 
     db, model, requests, mode = runtime
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
@@ -781,7 +781,7 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
     approved = scenario == "approved-budget"
     capped = scenario in {"tool-budget", "approved-budget"}
     if capped:
-        monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_TOOL_CALLS", 1)
+        monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_TOOL_CALLS", 1)
     user = User(email=f"creation-recovery-{uuid4()}@example.test", hashed_password="unused")
     profile = LlmProfile(label="Synthetic document recovery", text_standard_llm_id=model.id)
     db.add_all([user, profile])
@@ -802,17 +802,17 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
     await db.flush()
     policy = ConnectionFunctionState(connection_id=connection.id, function_name="file_create",
                                      state="ask" if approved else "enabled", enabled=True)
-    task = Task(label="Synthetic confirmed document creation", objective="Create the synthetic inventory once.",
-                agent=agent, requester_user_id=user.id, status=TaskStatus.EXEC, effort="standard",
+    work = Work(label="Synthetic confirmed document creation", objective="Create the synthetic inventory once.",
+                agent=agent, requester_user_id=user.id, status=WorkStatus.EXEC, effort="standard",
                 lease_token=uuid4(), lease_owner="before-interruption", attempt_count=1,
                 lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
-    db.add_all([policy, task])
+    db.add_all([policy, work])
     await db.flush()
-    db.add(TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", worker_id=task.lease_owner,
-                       lease_token=task.lease_token))
+    db.add(WorkAttempt(work_id=work.id, attempt_number=1, phase="EXEC", worker_id=work.lease_owner,
+                       lease_token=work.lease_token))
     await db.commit()
     await db.refresh(agent, attribute_names=["title"])
-    request = await build_run_request(task)
+    request = await build_run_request(work)
     await db.commit()
     title = "Synthetic receipt inventory"
     text_document = scenario in {"text-confirmed", "text-unconfirmed", "live-text-link-unavailable"}
@@ -926,8 +926,8 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
         documents = select(resource).where(resource.owner_agent_id == agent.id, resource.title == title)
         if live_failure:
             from app.agent import HarnessExecutionError
-            from app.task import file_links
-            from app.task.models import TaskFileLinkRepair
+            from app.work import file_links
+            from app.work.models import WorkFileLinkRepair
 
             try:
                 [result] = [event.result for event in await collect(request) if event.result is not None]
@@ -936,24 +936,24 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
                 failure = blocked.failure
             else:
                 failure = result.failure
-            await db.refresh(task)
-            [effect] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+            await db.refresh(work)
+            [effect] = work.data["_agent_run_checkpoint"]["data"]["effects"]
             operation_id = UUID(effect["operation_id"])
             if proof_missing:
                 assert failure is not None and failure.code == "effect_unknown"
                 assert effect["status"] == "outcome_unknown"
-                assert has_resumable_run_checkpoint(task)
+                assert has_resumable_run_checkpoint(work)
                 assert failed_operations == [operation_id]
                 created = await db.scalar(documents)
                 if revoke_tool:
                     assert created is not None
                     assert all(f"{scheme}://{created.id}" not in json.dumps(body["messages"]) for body in requests)
-                    assert await file_links.process_task_file_links() == 1
-                    await db.refresh(task)
-                    assert f"{scheme}://{created.id}" not in {item.reference for item in parse_working_set(task).active()}
+                    assert await file_links.process_work_file_links() == 1
+                    await db.refresh(work)
+                    assert f"{scheme}://{created.id}" not in {item.reference for item in parse_working_set(work).active()}
                 else:
                     assert created is None
-                assert await db.scalar(select(TaskFileLinkRepair).where(TaskFileLinkRepair.task_id == task.id)) is None
+                assert await db.scalar(select(WorkFileLinkRepair).where(WorkFileLinkRepair.work_id == work.id)) is None
                 return
             assert failure is None and result.success
             [created] = (await db.scalars(documents)).all()
@@ -963,48 +963,48 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
             assert any(message.type == "tool" and message.success and uri in json.dumps(message.tool_result)
                        for message in result.messages)
             assert any(uri in json.dumps(body["messages"]) for body in requests[1:])
-            linked = {item.reference for item in parse_working_set(task).active()}
+            linked = {item.reference for item in parse_working_set(work).active()}
             assert (uri in linked) == (scenario == "live-link-error")
-            pending = await db.scalar(select(TaskFileLinkRepair).where(TaskFileLinkRepair.task_id == task.id))
+            pending = await db.scalar(select(WorkFileLinkRepair).where(WorkFileLinkRepair.work_id == work.id))
             if not link_unavailable:
                 assert pending is None
                 return
 
             assert pending is not None and pending.operation_uuid == operation_id
-            task.status, task.lease_token, task.lease_expires_at = TaskStatus.SUCCESS, None, None
+            work.status, work.lease_token, work.lease_expires_at = WorkStatus.SUCCESS, None, None
             if text_document:
                 from app.agent.contracts import WorkingResource
-                from app.task import upsert_working_resource
+                from app.work import upsert_working_resource
 
-                newer = await resource_create(ResourceContext(agent.id, "internal", task.id), "document://",
+                newer = await resource_create(ResourceContext(agent.id, "internal", work.id), "document://",
                                               b"<p>Newer working document</p>", name="Synthetic newer draft")
-                await upsert_working_resource(task.id, WorkingResource(
+                await upsert_working_resource(work.id, WorkingResource(
                     resource_type="memory_document", role="primary_working_document", reference=newer.uri,
                 ))
             await db.commit()
             calls_before_repair = len(requests)
 
             async def failed_projection(*args, **kwargs):
-                raise OSError("Synthetic Task working-set outage")
+                raise OSError("Synthetic Work working-set outage")
 
             with monkeypatch.context() as outage:
                 outage.setattr(file_links, "record_created_file", failed_projection)
-                assert await file_links.process_task_file_links() == 0
+                assert await file_links.process_work_file_links() == 0
             await db.refresh(pending)
             assert pending.available_at > datetime.now(timezone.utc)
             pending.available_at = datetime.now(timezone.utc)
             await db.commit()
 
-            assert sum(await asyncio.gather(file_links.process_task_file_links(), file_links.process_task_file_links())) == 1
-            await db.refresh(task)
-            working_set = parse_working_set(task)
+            assert sum(await asyncio.gather(file_links.process_work_file_links(), file_links.process_work_file_links())) == 1
+            await db.refresh(work)
+            working_set = parse_working_set(work)
             [restored] = [item for item in working_set.active() if item.reference == uri]
-            assert restored.revision == 1 and restored.producer_task_id == task.id
+            assert restored.revision == 1 and restored.producer_work_id == work.id
             if text_document:
                 assert working_set.active("primary_working_document")[0].reference == newer.uri
-            assert task.status == TaskStatus.SUCCESS and len(requests) == calls_before_repair
+            assert work.status == WorkStatus.SUCCESS and len(requests) == calls_before_repair
             assert [row.id for row in (await db.scalars(documents)).all()] == [created.id]
-            assert await db.scalar(select(TaskFileLinkRepair).where(TaskFileLinkRepair.task_id == task.id)) is None
+            assert await db.scalar(select(WorkFileLinkRepair).where(WorkFileLinkRepair.work_id == work.id)) is None
             return
         if approved:
             [pending] = [event.result for event in await collect(request) if event.result is not None]
@@ -1025,27 +1025,27 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
         created_before_resume = (await db.scalars(documents)).one_or_none()
         assert (created_before_resume is None) == (approved or before_creation)
         original_identity = created_before_resume.id if created_before_resume is not None else None
-        await db.refresh(task)
+        await db.refresh(work)
         if before_working_set:
-            assert f"{scheme}://{original_identity}" not in {item.reference for item in parse_working_set(task).active()}
-        [original] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+            assert f"{scheme}://{original_identity}" not in {item.reference for item in parse_working_set(work).active()}
+        [original] = work.data["_agent_run_checkpoint"]["data"]["effects"]
         expected_status = "started" if before_creation or missing_receipt else "waiting_for_authorization" if approved else "completed"
         assert original["status"] == expected_status
-        assert has_resumable_run_checkpoint(task)
+        assert has_resumable_run_checkpoint(work)
         if scenario in {"document-removed", "unconfirmed-document-removed"}:
             created_before_resume.soft_delete()
         if scenario in {"tool-disabled", "unconfirmed-tool-disabled"}:
             policy.state, policy.enabled = "disabled", False
         if capped:
-            monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_TOOL_CALLS", 4)
-        task.lease_token = uuid4()
-        task.lease_owner = "replacement-worker"
-        task.attempt_count = 2
-        db.add(TaskAttempt(task_id=task.id, attempt_number=2, phase="EXEC", worker_id=task.lease_owner,
-                           lease_token=task.lease_token))
+            monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_TOOL_CALLS", 4)
+        work.lease_token = uuid4()
+        work.lease_owner = "replacement-worker"
+        work.attempt_count = 2
+        db.add(WorkAttempt(work_id=work.id, attempt_number=2, phase="EXEC", worker_id=work.lease_owner,
+                           lease_token=work.lease_token))
         await db.commit()
         await db.refresh(agent, attribute_names=["title"])
-        resumed = await build_run_request(task)
+        resumed = await build_run_request(work)
         await db.commit()
         previous_calls = len(requests)
         assert resumed.run_id == request.run_id and resumed.attempt_id != request.attempt_id
@@ -1068,7 +1068,7 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
     uri = f"{scheme}://{created.id}"
     if missing_receipt:
         operation_id = UUID(original["operation_id"])
-        ctx = ResourceContext(agent.id, "internal", task.id)
+        ctx = ResourceContext(agent.id, "internal", work.id)
         recovered = await recover_native_file_creation(ctx, operation_id)
         assert recovered is not None and recovered.uri == uri and recovered.revision == 1
         assert await recover_native_file_creation(ResourceContext(agent.id, "internal", uuid4()), operation_id) is None
@@ -1091,15 +1091,15 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
     [receipt] = [message for message in result.messages if message.type == "tool" and message.success
                  and uri in json.dumps(message.tool_result)]
     assert receipt.tool_name == "file_create"
-    await db.refresh(task)
+    await db.refresh(work)
     if before_working_set:
-        assert uri in {item.reference for item in parse_working_set(task).active()}
-    stored, *later_effects = task.data["_agent_run_checkpoint"]["data"]["effects"]
+        assert uri in {item.reference for item in parse_working_set(work).active()}
+    stored, *later_effects = work.data["_agent_run_checkpoint"]["data"]["effects"]
     assert stored["operation_id"] == original["operation_id"]
     assert len(later_effects) == (1 if changed_content else 0)
     if before_creation:
         assert stored["status"] == "completed" and stored["tool_call_id"] == original["tool_call_id"]
-        recovered = await recover_native_file_creation(ResourceContext(agent.id, "internal", task.id), UUID(original["operation_id"]))
+        recovered = await recover_native_file_creation(ResourceContext(agent.id, "internal", work.id), UUID(original["operation_id"]))
         assert recovered is not None and recovered.uri == uri
     if changed_content:
         [second] = later_effects
@@ -1107,10 +1107,10 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
         second_uri = f"{scheme}://{next(row.id for row in creations if row.id != original_identity)}"
         assert any(message.type == "tool" and message.success and second_uri in json.dumps(message.tool_result)
                    for message in result.messages)
-    calls = (await db.scalars(select(LLMCall).where(LLMCall.task_attempt_id == resumed.attempt_id))).all()
+    calls = (await db.scalars(select(LLMCall).where(LLMCall.work_attempt_id == resumed.attempt_id))).all()
     assert len(calls) == len(requests) - previous_calls > 0
     assert {call.upstream_request_id for call in calls} == set(receipts[previous_calls:])
-    assert all(call.task_id == task.id and call.agent_run_id == request.run_id for call in calls)
+    assert all(call.work_id == work.id and call.agent_run_id == request.run_id for call in calls)
 
 
 @pytest.mark.asyncio
@@ -1125,13 +1125,13 @@ async def test_embedded_recovers_mcp_calls_across_dispatch_boundaries(
     from app.file_share import ResourceContext, resource_create
     from app.services import mcp_authorization
     from app.services.contracts import ToolExecutionContext, tool_execution
-    from app.services.facade import recover_task_mcp_receipt, task_mcp_dispatch_status
+    from app.services.facade import recover_work_mcp_receipt, work_mcp_dispatch_status
 
     db, model, requests, mode = runtime
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
     monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
     if scenario == "unclaimed":
-        monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_TOOL_CALLS", 1)
+        monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_TOOL_CALLS", 1)
     user = User(email=f"mcp-receipt-{uuid4().hex}@example.test", hashed_password="unused")
     profile = LlmProfile(label="Synthetic MCP recovery", text_standard_llm_id=model.id)
     db.add_all([user, profile])
@@ -1144,19 +1144,19 @@ async def test_embedded_recovers_mcp_calls_across_dispatch_boundaries(
                            service_id=await db.scalar(select(ServiceModel.id).where(ServiceModel.code == "file_sharing")))
     db.add(connection)
     await db.flush()
-    task = Task(label="Synthetic MCP copy", objective="Copy the synthetic dataset once.", agent=agent,
-                requester_user_id=user.id, status=TaskStatus.EXEC, effort="standard", attempt_count=1,
+    work = Work(label="Synthetic MCP copy", objective="Copy the synthetic dataset once.", agent=agent,
+                requester_user_id=user.id, status=WorkStatus.EXEC, effort="standard", attempt_count=1,
                 lease_token=uuid4(), lease_owner="first-worker", lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
-    db.add_all([task, ConnectionFunctionState(connection_id=connection.id, function_name="file_copy",
+    db.add_all([work, ConnectionFunctionState(connection_id=connection.id, function_name="file_copy",
                                              state="enabled", enabled=True)])
     await db.flush()
-    db.add(TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", worker_id=task.lease_owner,
-                       lease_token=task.lease_token))
+    db.add(WorkAttempt(work_id=work.id, attempt_number=1, phase="EXEC", worker_id=work.lease_owner,
+                       lease_token=work.lease_token))
     await db.commit()
     args = {"source": (await resource_create(ResourceContext(agent.id, "internal"), "data://", b'{"stock":42}',
                                             name="Synthetic MCP inventory")).uri, "destination": "data://"}
     await db.refresh(agent, attribute_names=["title"])
-    initial = await build_run_request(task)
+    initial = await build_run_request(work)
     await db.commit()
     reached = asyncio.Event()
     proposal = 0
@@ -1230,48 +1230,48 @@ async def test_embedded_recovers_mcp_calls_across_dispatch_boundaries(
                 worker.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await worker
-        await db.refresh(task)
-        [effect] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+        await db.refresh(work)
+        [effect] = work.data["_agent_run_checkpoint"]["data"]["effects"]
         assert effect["status"] == ("waiting_for_authorization" if scenario == "approval" else "started")
-        assert has_resumable_run_checkpoint(task)
+        assert has_resumable_run_checkpoint(work)
         operation_id = UUID(effect["operation_id"])
-        assert bool(await recover_task_mcp_receipt(agent.id, task.id, "file_copy", operation_id)) is acknowledged
-        assert await task_mcp_dispatch_status(agent.id, task.id, "file_copy", operation_id) == (
+        assert bool(await recover_work_mcp_receipt(agent.id, work.id, "file_copy", operation_id)) is acknowledged
+        assert await work_mcp_dispatch_status(agent.id, work.id, "file_copy", operation_id) == (
             "acknowledged" if acknowledged else "claimed" if scenario == "claimed" else "unclaimed"
         )
-        assert await recover_task_mcp_receipt(agent.id, task.id, "file_create", operation_id) is None
-        assert await recover_task_mcp_receipt(agent.id, uuid4(), "file_copy", operation_id) is None
+        assert await recover_work_mcp_receipt(agent.id, work.id, "file_create", operation_id) is None
+        assert await recover_work_mcp_receipt(agent.id, uuid4(), "file_copy", operation_id) is None
         copies = select(Dataset.id).where(Dataset.owner_agent_id == agent.id,
                                          Dataset.id != UUID(args["source"].removeprefix("data://")))
         before = (await db.scalars(copies)).all()
         assert len(before) == int(acknowledged)
 
-        task.lease_token = uuid4()
-        task.lease_owner = "replacement-worker"
-        task.attempt_count = 2
+        work.lease_token = uuid4()
+        work.lease_owner = "replacement-worker"
+        work.attempt_count = 2
         if scenario == "newly-required-approval":
             policy.state, policy.enabled = "ask", False
-        db.add(TaskAttempt(task_id=task.id, attempt_number=2, phase="EXEC", worker_id=task.lease_owner,
-                           lease_token=task.lease_token))
+        db.add(WorkAttempt(work_id=work.id, attempt_number=2, phase="EXEC", worker_id=work.lease_owner,
+                           lease_token=work.lease_token))
         await db.commit()
         await db.refresh(agent, attribute_names=["title"])
-        resumed = await build_run_request(task)
+        resumed = await build_run_request(work)
         await db.commit()
         previous_calls = len(requests)
         proposal = 0
         if scenario == "unclaimed":
-            from app.harness.mcp_toolset import build_mounted_mcp_client, task_mcp_dispatch_claim
+            from app.harness.mcp_toolset import build_mounted_mcp_client, work_mcp_dispatch_claim
 
-            old_origin = EmbeddedTaskInference(agent_id=agent.id, task_id=task.id, attempt_id=initial.attempt_id,
+            old_origin = EmbeddedWorkInference(agent_id=agent.id, work_id=work.id, attempt_id=initial.attempt_id,
                 run_id=initial.run_id, model_id=model.id, model_code=model.code)
-            old_mount = await build_mounted_mcp_client(agent.id, task_id=task.id, include_effects=True,
-                resources={"claim_mcp_dispatch": task_mcp_dispatch_claim(old_origin)})
+            old_mount = await build_mounted_mcp_client(agent.id, work_id=work.id, include_effects=True,
+                resources={"claim_mcp_dispatch": work_mcp_dispatch_claim(old_origin)})
             stale = ToolExecutionContext(operation_id, "file_copy", track_mcp_dispatch=True)
             async with old_mount.client:
                 with tool_execution(stale):
                     call = await old_mount.client.call_tool("file_copy", args)
             assert call.is_error and stale.permission_rejected
-            assert await task_mcp_dispatch_status(agent.id, task.id, "file_copy", operation_id) == "unclaimed"
+            assert await work_mcp_dispatch_status(agent.id, work.id, "file_copy", operation_id) == "unclaimed"
         if scenario in {"receipt", "unclaimed"}:
             if not acknowledged:
                 proposal = 1  # The harness must dispatch before any new model call.
@@ -1279,8 +1279,8 @@ async def test_embedded_recovers_mcp_calls_across_dispatch_boundaries(
             assert result.success
             assert proposal == 1 and len(requests) > previous_calls
             if not acknowledged:
-                assert await recover_task_mcp_receipt(agent.id, task.id, "file_copy", operation_id) is not None
-                [stored] = (await db.get(Task, task.id, populate_existing=True)).data["_agent_run_checkpoint"]["data"]["effects"]
+                assert await recover_work_mcp_receipt(agent.id, work.id, "file_copy", operation_id) is not None
+                [stored] = (await db.get(Work, work.id, populate_existing=True)).data["_agent_run_checkpoint"]["data"]["effects"]
                 assert stored["tool_call_id"] == effect["tool_call_id"] and stored["operation_id"] == str(operation_id)
                 assert stored["arguments"] == effect["arguments"]
             evidence = str(operation_id) if acknowledged else effect["tool_call_id"]
@@ -1300,8 +1300,8 @@ async def test_embedded_recovers_mcp_calls_across_dispatch_boundaries(
             [approval_id] = (await db.scalars(approvals)).all()
             assert previous_approvals == ([approval_id] if scenario == "approval-before-checkpoint" else [])
             assert waiting.authorization_requests == [approval_id] and len(requests) == previous_calls
-            await db.refresh(task)
-            [stored] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+            await db.refresh(work)
+            [stored] = work.data["_agent_run_checkpoint"]["data"]["effects"]
             assert stored["operation_id"] == str(operation_id) and stored["tool_call_id"] == effect["tool_call_id"]
         else:
             approval = await db.scalar(select(ActionAuthorization).where(ActionAuthorization.agent_id == agent.id))
@@ -1323,20 +1323,20 @@ async def test_embedded_recovers_mcp_calls_across_dispatch_boundaries(
                 worker.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await worker
-            await db.refresh(task)
-            task.lease_token = uuid4()
-            task.lease_owner = "third-worker"
-            task.attempt_count = 3
-            db.add(TaskAttempt(task_id=task.id, attempt_number=3, phase="EXEC", worker_id=task.lease_owner,
-                               lease_token=task.lease_token))
+            await db.refresh(work)
+            work.lease_token = uuid4()
+            work.lease_owner = "third-worker"
+            work.attempt_count = 3
+            db.add(WorkAttempt(work_id=work.id, attempt_number=3, phase="EXEC", worker_id=work.lease_owner,
+                               lease_token=work.lease_token))
             await db.commit()
             await db.refresh(agent, attribute_names=["title"])
-            third = await build_run_request(task)
+            third = await build_run_request(work)
             await db.commit()
             proposal = 1  # Continuation must call the approved operation itself.
             [result] = await collect(third)
             assert result.success
-            assert await recover_task_mcp_receipt(agent.id, task.id, "file_copy", operation_id) is not None
+            assert await recover_work_mcp_receipt(agent.id, work.id, "file_copy", operation_id) is not None
         after = (await db.scalars(copies)).all()
         if scenario in {"unclaimed", "approval"}:
             assert len(after) == 1
@@ -1349,7 +1349,7 @@ async def test_embedded_recovers_mcp_calls_across_dispatch_boundaries(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver", ["internal", "claude_embedded"])
 @pytest.mark.parametrize("delivery_state", ["sent", "remote-sent", "unconfirmed", "changed-account"])
-async def test_task_recovers_a_lost_mail_result_without_resubmitting(
+async def test_work_recovers_a_lost_mail_result_without_resubmitting(
     runtime, committed_database, monkeypatch, tmp_path, driver, delivery_state,
 ):
     from email import policy
@@ -1358,7 +1358,7 @@ async def test_task_recovers_a_lost_mail_result_without_resubmitting(
 
     from app.agent import HarnessCheckpointError
     from app.connection import facade as connections
-    from app.services.facade import recover_task_mcp_receipt
+    from app.services.facade import recover_work_mcp_receipt
     from bridge.mail import connection_service as mail_connections, service as mail
     from bridge.mail.models import MailOutboundDelivery
     from bridge.mail.tests.test_service import _config, _persist_connection
@@ -1374,17 +1374,17 @@ async def test_task_recovers_a_lost_mail_result_without_resubmitting(
     agent = await db.get(Agent, agent_id)
     agent.profile_id, agent.agent_driver = profile.id, driver
     await connections.set_connection_function_state(connection_id, "mail_send", "enabled")
-    task = Task(label="Synthetic Mail effect", objective="Send a synthetic email once.", agent=agent,
-                requester_user_id=user.id, status=TaskStatus.EXEC, effort="standard", attempt_count=1,
+    work = Work(label="Synthetic Mail effect", objective="Send a synthetic email once.", agent=agent,
+                requester_user_id=user.id, status=WorkStatus.EXEC, effort="standard", attempt_count=1,
                 lease_token=uuid4(), lease_owner="first-mail-worker",
                 lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
-    db.add(task)
+    db.add(work)
     await db.flush()
-    db.add(TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", worker_id=task.lease_owner,
-                       lease_token=task.lease_token))
+    db.add(WorkAttempt(work_id=work.id, attempt_number=1, phase="EXEC", worker_id=work.lease_owner,
+                       lease_token=work.lease_token))
     await db.commit()
     await db.refresh(agent, attribute_names=["title"])
-    request = await build_run_request(task)
+    request = await build_run_request(work)
     await db.commit()
 
     config = _config(connection_id, agent_id=agent_id).model_copy(update={"sent_mailbox": "Sent"})
@@ -1456,23 +1456,23 @@ async def test_task_recovers_a_lost_mail_result_without_resubmitting(
                     await worker
         smtp.assert_called_once()
         sent_lookup.assert_not_called()
-        await db.refresh(task)
-        [effect] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+        await db.refresh(work)
+        [effect] = work.data["_agent_run_checkpoint"]["data"]["effects"]
         operation_id = UUID(effect["operation_id"])
         assert effect["status"] == "started" and effect["mcp_receipt"] is True
-        assert await recover_task_mcp_receipt(agent_id, task.id, "mail_send", operation_id) is None
+        assert await recover_work_mcp_receipt(agent_id, work.id, "mail_send", operation_id) is None
         delivery_query = select(MailOutboundDelivery).where(MailOutboundDelivery.idempotency_key == key)
         delivery = await db.scalar(delivery_query)
         assert delivery.status == ("sent" if delivery_state == "sent" else "uncertain")
         if delivery_state == "changed-account":
             config = config.model_copy(update={"imap": config.imap.model_copy(update={"host": "other.example.test"})})
             mailbox[delivery.rfc_message_id] = b"Synthetic message on a different mailbox"
-        task.lease_token, task.lease_owner, task.attempt_count = uuid4(), "replacement-mail-worker", 2
-        db.add(TaskAttempt(task_id=task.id, attempt_number=2, phase="EXEC", worker_id=task.lease_owner,
-                           lease_token=task.lease_token))
+        work.lease_token, work.lease_owner, work.attempt_count = uuid4(), "replacement-mail-worker", 2
+        db.add(WorkAttempt(work_id=work.id, attempt_number=2, phase="EXEC", worker_id=work.lease_owner,
+                           lease_token=work.lease_token))
         await db.commit()
         await db.refresh(agent, attribute_names=["title"])
-        resumed = await build_run_request(task)
+        resumed = await build_run_request(work)
         await db.commit()
         previous_calls = len(requests)
         if delivery_state in {"sent", "remote-sent"}:
@@ -1496,7 +1496,7 @@ async def test_task_recovers_a_lost_mail_result_without_resubmitting(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("discovery", ["eager", "deferred", "revoked", "approved", "native"])
-async def test_planned_claude_task_executes_its_child_through_the_scheduler(
+async def test_planned_claude_work_executes_its_child_through_the_scheduler(
     runtime, committed_database, monkeypatch, tmp_path, discovery,
 ):
     from fastmcp import Context, FastMCP
@@ -1507,7 +1507,7 @@ async def test_planned_claude_task_executes_its_child_through_the_scheduler(
     from app.services import tool_search_service
     from app.services.contracts import EXECUTION_META_KEY
     from app.services.facade import AUTHORIZATION_META_KEY
-    from app.services.models import TaskMcpReceipt
+    from app.services.models import WorkMcpReceipt
 
     db, model, requests, mode = runtime
     # Keep the language-model transport scripted while FastMCP uses real HTTP.
@@ -1549,8 +1549,8 @@ async def test_planned_claude_task_executes_its_child_through_the_scheduler(
         meta = ctx.request_context.meta or {}
         assert AUTHORIZATION_META_KEY not in meta and EXECUTION_META_KEY not in meta
         async with get_db_session() as receipt_db:
-            states = (await receipt_db.scalars(select(TaskMcpReceipt.acknowledged).where(
-                TaskMcpReceipt.agent_id == agent.id, TaskMcpReceipt.tool_name == tool_name,
+            states = (await receipt_db.scalars(select(WorkMcpReceipt.acknowledged).where(
+                WorkMcpReceipt.agent_id == agent.id, WorkMcpReceipt.tool_name == tool_name,
             ))).all()
             assert states == [False]
         receipts.append(value)
@@ -1588,8 +1588,8 @@ async def test_planned_claude_task_executes_its_child_through_the_scheduler(
         return []
 
     mode["tool_calls_for"] = choose_tools
-    parent = Task(label="Synthetic planned work", objective=objective, agent=agent, requester_user_id=user.id,
-                  status=TaskStatus.CREATE, ai=True, forced_route="PLAN", forced_effort="high")
+    parent = Work(label="Synthetic planned work", objective=objective, agent=agent, requester_user_id=user.id,
+                  status=WorkStatus.CREATE, ai=True, forced_route="PLAN", forced_effort="high")
     db.add(parent)
     await db.commit()
 
@@ -1598,7 +1598,7 @@ async def test_planned_claude_task_executes_its_child_through_the_scheduler(
     planner_calls = []
 
     async def planner_reply(**kwargs):
-        planner_calls.append((kwargs["output_type"], kwargs["task_id"]))
+        planner_calls.append((kwargs["output_type"], kwargs["work_id"]))
         if kwargs["output_type"] is Plan:
             return SimpleNamespace(output=Plan(brief=PlanBrief(objective=objective),
                 steps=[PlanStep(label="Draft the note", objective=step_objective,
@@ -1631,11 +1631,11 @@ async def test_planned_claude_task_executes_its_child_through_the_scheduler(
         await db.commit()
         assert await scheduler.run_once()
         await db.refresh(parent)
-        assert parent.status == TaskStatus.PLAN and parent.get_dispatch_result().decision.route == "PLAN"
+        assert parent.status == WorkStatus.PLAN and parent.get_dispatch_result().decision.route == "PLAN"
         assert await scheduler.run_once()
-        [child] = await task_service.get_children(parent.id)
+        [child] = await work_service.get_children(parent.id)
         assert child.agent_id == agent.id and child.requester_user_id == user.id
-        assert child.status == TaskStatus.DISPATCH and not child.paused
+        assert child.status == WorkStatus.DISPATCH and not child.paused
         if discovery == "revoked":
             async def run_child():
                 async with get_db_session():
@@ -1655,28 +1655,28 @@ async def test_planned_claude_task_executes_its_child_through_the_scheduler(
             assert await scheduler.run_once()
         await db.refresh(child)
         if discovery == "approved":
-            assert task_service.is_paused_for(child, task_service.PAUSE_APPROVAL)
+            assert work_service.is_paused_for(child, work_service.PAUSE_APPROVAL)
             approval = await db.scalar(select(ActionAuthorization).where(
-                ActionAuthorization.agent_id == agent.id, ActionAuthorization.context_key == f"task:{child.id}",
+                ActionAuthorization.agent_id == agent.id, ActionAuthorization.context_key == f"work:{child.id}",
             ))
             assert approval is not None and approval.capability_name == "record_apricots" and receipts == []
             assert await answer_action(approval.id, user_id=user.id, approved=True)
             monkeypatch.setattr(runner, "go_next", lambda *_args, **_kwargs: None)
-            assert await wake_authorization_context(agent.id, f"task:{child.id}")
+            assert await wake_authorization_context(agent.id, f"work:{child.id}")
             assert await scheduler.run_once()
             await db.refresh(child)
-        assert child.status == TaskStatus.SUCCESS and "Bonjour !" in child.get_execution_result().result
+        assert child.status == WorkStatus.SUCCESS and "Bonjour !" in child.get_execution_result().result
         await db.refresh(parent)
-        if parent.status != TaskStatus.SUCCESS:
+        if parent.status != WorkStatus.SUCCESS:
             assert await scheduler.run_once()
             await db.refresh(parent)
-        assert parent.status == TaskStatus.SUCCESS and "Synthetic plan completed." in parent.feedback
+        assert parent.status == WorkStatus.SUCCESS and "Synthetic plan completed." in parent.feedback
         assert planner_calls == [(Plan, parent.id), (str, parent.id)]
         expected_calls = 2 if discovery == "eager" else 4
         assert len(requests) == expected_calls
         assert receipts == ([] if discovery in {"revoked", "native"} else ["one fictional apricot"])
-        acknowledged_tools = (await db.scalars(select(TaskMcpReceipt.tool_name).where(
-            TaskMcpReceipt.task_id == child.id, TaskMcpReceipt.agent_id == agent.id, TaskMcpReceipt.acknowledged.is_(True),
+        acknowledged_tools = (await db.scalars(select(WorkMcpReceipt.tool_name).where(
+            WorkMcpReceipt.work_id == child.id, WorkMcpReceipt.agent_id == agent.id, WorkMcpReceipt.acknowledged.is_(True),
         ))).all()
         assert acknowledged_tools == ([tool_name] if receipts else [])
         initial = {item["function"]["name"] for item in requests[0]["tools"]}
@@ -1703,16 +1703,16 @@ async def test_planned_claude_task_executes_its_child_through_the_scheduler(
         assert all(message.tool_name != "call_discovered_tool" for message in result_messages)
         calls = list(await db.scalars(select(LLMCall).where(LLMCall.agent_id == agent.id)))
         assert len(calls) == expected_calls
-        execution_attempts = list(await db.scalars(select(TaskAttempt).where(
-            TaskAttempt.task_id == child.id, TaskAttempt.phase == TaskStatus.DISPATCH.value,
-        ).order_by(TaskAttempt.attempt_number)))
-        assert {call.task_attempt_id for call in calls} == {attempt.id for attempt in execution_attempts}
+        execution_attempts = list(await db.scalars(select(WorkAttempt).where(
+            WorkAttempt.work_id == child.id, WorkAttempt.phase == WorkStatus.DISPATCH.value,
+        ).order_by(WorkAttempt.attempt_number)))
+        assert {call.work_attempt_id for call in calls} == {attempt.id for attempt in execution_attempts}
         if discovery == "approved":
-            [resumed_call] = [call for call in calls if call.task_attempt_id == execution_attempts[-1].id]
+            [resumed_call] = [call for call in calls if call.work_attempt_id == execution_attempts[-1].id]
             assert "Galaris has resolved the earlier tool authorization" in json.dumps(resumed_call.request_messages)
         for call in calls:
-            assert call.task_id == child.id and call.requester_user_id == user.id and call.purpose == "agent.exec"
-            assert call.task_attempt_id is not None and call.agent_run_id is not None
+            assert call.work_id == child.id and call.requester_user_id == user.id and call.purpose == "agent.exec"
+            assert call.work_attempt_id is not None and call.agent_run_id is not None
             assert step_objective in json.dumps(call.request_messages)
         assert list(tmp_path.iterdir()) == []
 
@@ -1730,7 +1730,7 @@ async def test_embedded_peer_request_drains_the_batch_and_parent_resumes_once(
 ):
     from app.agent import facade as agent_facade
     from app.agent.models import AgentTeam
-    from app.task import collab
+    from app.work import collab
     from core.team import TeamModel
 
     db, model, requests, mode = runtime
@@ -1759,8 +1759,8 @@ async def test_embedded_peer_request_drains_the_batch_and_parent_resumes_once(
     db.add_all([Connection(agent_id=agent.id, service_id=chat.id, active=True) for agent in (parent_agent, peer)])
     db.add(Connection(agent_id=parent_agent.id, service_id=files.id, active=True))
     db.add(MessengerUser(service_id=chat.id, agent_id=peer.id, external_id=f"agent:{peer.id}", is_ai=True))
-    parent = Task(label="Synthetic peer collaboration", objective="<p>Ask the synthetic peer and save a receipt.</p>",
-                  agent=parent_agent, requester_user_id=user.id, status=TaskStatus.DISPATCH, ai=True,
+    parent = Work(label="Synthetic peer collaboration", objective="<p>Ask the synthetic peer and save a receipt.</p>",
+                  agent=parent_agent, requester_user_id=user.id, status=WorkStatus.DISPATCH, ai=True,
                   forced_route="EXEC", forced_effort="standard", data={"language": "en"})
     db.add(parent)
     await db.commit()
@@ -1775,15 +1775,15 @@ async def test_embedded_peer_request_drains_the_batch_and_parent_resumes_once(
         observed = set()
         async with aclosing(original_stream(request)) as events:
             async for event in events:
-                if (request.task_id == parent_id and event.message is not None
+                if (request.work_id == parent_id and event.message is not None
                         and event.message.type == "tool" and event.message.success):
                     observed.add(event.message.tool_name)
                 if early_reply and not replied and tool in observed:
                     replied = True
                     async with get_db_session():
-                        [child] = await task_service.get_children(parent_id)
-                        child.status, child.feedback = TaskStatus.SUCCESS, note
-                        await task_service.save(child)
+                        [child] = await work_service.get_children(parent_id)
+                        child.status, child.feedback = WorkStatus.SUCCESS, note
+                        await work_service.save(child)
                         await collab.maybe_fan_in(parent_id)
                 yield event
                 if lose_worker and not interrupted and {tool, "file_schemes"} <= observed:
@@ -1810,29 +1810,29 @@ async def test_embedded_peer_request_drains_the_batch_and_parent_resumes_once(
     async with _gateway(monkeypatch), asyncio.timeout(55):
         assert await scheduler.run_once()
         await db.refresh(parent)
-        [child] = await task_service.get_children(parent.id)
+        [child] = await work_service.get_children(parent.id)
         assert child.requester_agent_id == parent_agent.id and child.agent_id == peer.id
-        [first_attempt] = (await db.scalars(select(TaskAttempt).where(TaskAttempt.task_id == parent.id))).all()
+        [first_attempt] = (await db.scalars(select(WorkAttempt).where(WorkAttempt.work_id == parent.id))).all()
         if lose_worker:
             assert first_attempt.status == "RETRY" and interrupted
-            assert len(requests) == 1 and parent.status == TaskStatus.DISPATCH
+            assert len(requests) == 1 and parent.status == WorkStatus.DISPATCH
             saved = first_attempt.data["agent_checkpoint"]["result"]
             assert saved is None or saved["disposition"] != "waiting_for_children"
             # Keep the peer runnable only after the replacement parent has parked.
-            task_service.suspend(child, task_service.PAUSE_USER)
-            await task_service.save(child)
+            work_service.suspend(child, work_service.PAUSE_USER)
+            await work_service.save(child)
             parent.next_attempt_at = None
-            await task_service.save(parent)
+            await work_service.save(parent)
             assert await scheduler.run_once()
             await db.refresh(parent)
-            parked = await db.scalar(select(TaskAttempt).where(TaskAttempt.task_id == parent.id,
-                TaskAttempt.id != first_attempt.id))
+            parked = await db.scalar(select(WorkAttempt).where(WorkAttempt.work_id == parent.id,
+                WorkAttempt.id != first_attempt.id))
             assert parked is not None
             assert {event["message"]["tool_name"] for event in first_attempt.data["agent_events"]
                     if event.get("message") and event["message"]["type"] == "tool"} >= {
                 tool, "file_schemes"
             }
-            [paid] = (await db.scalars(select(LLMCall).where(LLMCall.task_id == parent.id))).all()
+            [paid] = (await db.scalars(select(LLMCall).where(LLMCall.work_id == parent.id))).all()
             assert paid.inference_cost > 0 and parent.cost == pytest.approx(paid.inference_cost)
         else:
             parked = first_attempt
@@ -1842,9 +1842,9 @@ async def test_embedded_peer_request_drains_the_batch_and_parent_resumes_once(
             receipts = {message.tool_name: message for message in partial.messages if message.type == "tool"}
             assert receipts[tool].success and receipts["file_schemes"].success
         if early_reply:
-            assert replied and not parent.paused and parent.status == TaskStatus.DISPATCH
+            assert replied and not parent.paused and parent.status == WorkStatus.DISPATCH
         else:
-            assert parked.status == "WAITING_CHILDREN" and task_service.is_paused_for(parent, task_service.PAUSE_CHILD)
+            assert parked.status == "WAITING_CHILDREN" and work_service.is_paused_for(parent, work_service.PAUSE_CHILD)
         assert parked.error is None and "partial_execution_failure" not in parked.data
         assert len(requests) == (1 if wait else 2)
         assert partial.disposition == ("waiting_for_children" if wait else "completed")
@@ -1852,25 +1852,25 @@ async def test_embedded_peer_request_drains_the_batch_and_parent_resumes_once(
         assert parked.data["agent_checkpoint"]["result"]["disposition"] == partial.disposition
 
         if not early_reply:
-            task_service.release(child, task_service.PAUSE_USER)
-            child.status, child.feedback = TaskStatus.SUCCESS, note
-            await task_service.save(child)
+            work_service.release(child, work_service.PAUSE_USER)
+            child.status, child.feedback = WorkStatus.SUCCESS, note
+            await work_service.save(child)
             await collab.maybe_fan_in(parent.id)
             await db.commit()
         await db.refresh(parent)
         assert not parent.paused and note in parent.data[collab.COLLAB_CONTEXT_KEY]
         assert await scheduler.run_once()
         await db.refresh(parent)
-        assert parent.status == TaskStatus.SUCCESS and "Bonjour !" in parent.get_execution_result().result
+        assert parent.status == WorkStatus.SUCCESS and "Bonjour !" in parent.get_execution_result().result
         assert note in json.dumps(requests[-1]["messages"])
-        [same_child] = await task_service.get_children(parent.id)
+        [same_child] = await work_service.get_children(parent.id)
         assert same_child.id == child.id
 
-    calls = (await db.scalars(select(LLMCall).where(LLMCall.task_id == parent.id).order_by(LLMCall.started_at))).all()
+    calls = (await db.scalars(select(LLMCall).where(LLMCall.work_id == parent.id).order_by(LLMCall.started_at))).all()
     assert len(calls) == len(requests) == (2 if wait else 3)
     assert [call.upstream_request_id for call in calls] == provider_receipts
     assert parent.cost == pytest.approx(sum(call.inference_cost for call in calls))
     assert {call.requester_user_id for call in calls} == {user.id}
     assert calls[0].agent_run_id is not None and calls[-1].agent_run_id is not None
     assert calls[0].agent_run_id != calls[-1].agent_run_id
-    assert calls[0].task_attempt_id == first_attempt.id != calls[-1].task_attempt_id
+    assert calls[0].work_attempt_id == first_attempt.id != calls[-1].work_attempt_id

@@ -154,7 +154,7 @@ class TopicLinkedMemoryRead(BaseModel):
 class TopicContentSummary(BaseModel):
     datasets: int = Field(default=0, ge=0)
     rooms: int = Field(default=0, ge=0)
-    tasks: int = Field(default=0, ge=0)
+    work_items: int = Field(default=0, ge=0)
     conversation_rounds: int = Field(default=0, ge=0)
     voice_turns: int = Field(default=0, ge=0)
     memories: int = Field(default=0, ge=0)
@@ -170,7 +170,7 @@ class TopicRoomRead(BaseModel):
     conversation_type: str
 
 
-class TopicTaskRead(BaseModel):
+class TopicWorkRead(BaseModel):
     id: UUID
     label: str
     objective: str | None = None
@@ -200,7 +200,7 @@ class TopicContentRead(BaseModel):
     topic: TopicRead
     summary: TopicContentSummary
     rooms: list[TopicRoomRead]
-    tasks: list[TopicTaskRead]
+    work_items: list[TopicWorkRead]
     conversation_rounds: list[TopicRoundRead]
     voice_turns: list[TopicVoiceTurnRead]
     memories: list[TopicLinkedMemoryRead]
@@ -210,7 +210,7 @@ class TopicContentRead(BaseModel):
 class TopicMutationResult(BaseModel):
     topic: TopicRead
     moved_memory_links: int = Field(default=0, ge=0)
-    reassigned_tasks: int = Field(default=0, ge=0)
+    reassigned_work_items: int = Field(default=0, ge=0)
     reassigned_voice_sessions: int = Field(default=0, ge=0)
     reassigned_voice_turns: int = Field(default=0, ge=0)
     reassigned_messages: int = Field(default=0, ge=0)
@@ -218,7 +218,7 @@ class TopicMutationResult(BaseModel):
 
 
 TopicItemKind = Literal[
-    "task",
+    "work",
     "message",
     "conversation_round",
     "voice_turn",
@@ -346,6 +346,6 @@ __all__ = [
     "TopicSplitRequest",
     "TopicSelectionSplitRequest",
     "TopicUpdate",
-    "TopicTaskRead",
+    "TopicWorkRead",
     "TopicVoiceTurnRead",
 ]

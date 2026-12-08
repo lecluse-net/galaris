@@ -134,8 +134,8 @@ async def test_internal_model_routes_pydantic_ai_requests_through_llm_call_proxy
         body: dict[str, Any],
         *,
         purpose: str | None = None,
-        task_id: Any,
-        task_attempt_id: UUID | None = None,
+        work_id: Any,
+        work_attempt_id: UUID | None = None,
         agent_run_id: Any = None,
         conversation_round_id: Any = None,
         agent_id: int | None = None,
@@ -146,8 +146,8 @@ async def test_internal_model_routes_pydantic_ai_requests_through_llm_call_proxy
         request_timeout: dict[str, float | None] | None = None,
     ) -> StreamingResponse:
         captured["body"] = body
-        captured["task_id"] = task_id
-        captured["task_attempt_id"] = task_attempt_id
+        captured["work_id"] = work_id
+        captured["work_attempt_id"] = work_attempt_id
         captured["agent_run_id"] = agent_run_id
         captured["conversation_round_id"] = conversation_round_id
         captured["agent_id"] = agent_id
@@ -179,8 +179,8 @@ async def test_internal_model_routes_pydantic_ai_requests_through_llm_call_proxy
         "proxy_chat_completion",
         fake_proxy_chat_completion,
     )
-    task_id = uuid4()
-    task_attempt_id = uuid4()
+    work_id = uuid4()
+    work_attempt_id = uuid4()
     agent_run_id = uuid4()
     conversation_round_id = uuid4()
     llm = LLM(
@@ -194,8 +194,8 @@ async def test_internal_model_routes_pydantic_ai_requests_through_llm_call_proxy
     )
     model = await pydantic_ai_utils.build_model_for_llm(
         llm,
-        task_id=task_id,
-        task_attempt_id=task_attempt_id,
+        work_id=work_id,
+        work_attempt_id=work_attempt_id,
         agent_run_id=agent_run_id,
         conversation_round_id=conversation_round_id,
         agent_id=7,
@@ -211,8 +211,8 @@ async def test_internal_model_routes_pydantic_ai_requests_through_llm_call_proxy
     assert captured["body"]["stream"] is True
     assert captured["body"]["temperature"] == 0.2
     assert captured["body"]["max_tokens"] == 256
-    assert captured["task_id"] == task_id
-    assert captured["task_attempt_id"] == task_attempt_id
+    assert captured["work_id"] == work_id
+    assert captured["work_attempt_id"] == work_attempt_id
     assert captured["agent_run_id"] == agent_run_id
     assert captured["conversation_round_id"] == conversation_round_id
     assert captured["agent_id"] == 7
@@ -436,10 +436,10 @@ async def test_native_responses_uses_provider_specific_model_profiles() -> None:
         ("openrouter", "openai/gpt-5.6-sol"),
     ],
 )
-async def test_task_objective_output_respects_provider_tool_forcing_and_validation(
+async def test_work_objective_output_respects_provider_tool_forcing_and_validation(
     monkeypatch, catalog_code, model_name, reasoning_effort, responses_sse,
 ) -> None:
-    from app.conversation.task_objective import _GeneratedTaskFields
+    from app.conversation.work_objective import _GeneratedWorkFields
     from app.llm import run_structured
     from app.llm.provider_facade import adapt_request_parameters, request_parameter_policy_for
     from app.llm.resource_discovery import provider_connection
@@ -474,10 +474,10 @@ async def test_task_objective_output_respects_provider_tool_forcing_and_validati
 
     monkeypatch.setattr(pydantic_ai_utils, "proxy_responses", proxy)
     result = await run_structured(
-        llm=llm, output_type=_GeneratedTaskFields,
+        llm=llm, output_type=_GeneratedWorkFields,
         prompt="Créer une image de la finale France 98.",
-        system_prompt="Return the Task label and HTML objective.",
-        task_id=None, agent_id=None, conversation_round_id=round_id,
+        system_prompt="Return the work item label and HTML objective.",
+        work_id=None, agent_id=None, conversation_round_id=round_id,
         temperature=0.0, request_limit=2, output_retries=1,
         reasoning_effort_override=reasoning_effort,
     )
@@ -538,7 +538,9 @@ async def test_native_responses_applies_policy_and_replays_reasoning_identity(
     connection = ProviderConnection(id=2, name="Synthetic ChatGPT", catalog_code="openai-codex",
         provider_type="openai_codex", base_url="https://chatgpt.com/backend-api/codex")
     monkeypatch.setattr(codex_oauth, "get_access_token", AsyncMock(return_value="synthetic-token"))
-    monkeypatch.setattr(subscription_policy, "enforce_subscription_access", AsyncMock(return_value=1))
+    monkeypatch.setattr(subscription_policy, "route_subscription_provider", AsyncMock(
+        side_effect=lambda provider, **_: (provider, 1),
+    ))
     # Provider history and policy are independent of persisted fallback selection.
     monkeypatch.setattr(llm_service, "get_agent_fallback_model", AsyncMock(return_value=None))
 
@@ -650,7 +652,7 @@ async def test_native_responses_applies_policy_and_replays_reasoning_identity(
     monkeypatch.setattr(pydantic_ai_utils, "proxy_responses", fake_proxy_responses)
     model = await pydantic_ai_utils.build_model_for_llm(
         _catalog_llm(catalog_code, "gpt-5.6-sol"),
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent_run_id=uuid4(),
         agent_id=7,
         reasoning_effort="high",

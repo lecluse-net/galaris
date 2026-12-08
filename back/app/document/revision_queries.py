@@ -16,7 +16,7 @@ def _content_version_ids(item_id: UUID) -> Select[tuple[UUID]]:
             DocumentRevision.id,
             DocumentRevision.revision,
             DocumentRevision.document_content_version,
-            DocumentRevision.task_id,
+            DocumentRevision.work_id,
             DocumentRevision.content_hash,
             func.lag(DocumentRevision.content_hash)
             .over(order_by=DocumentRevision.revision)
@@ -33,7 +33,7 @@ def _content_version_ids(item_id: UUID) -> Select[tuple[UUID]]:
                 or_(
                     history.c.revision == 1,
                     and_(
-                        history.c.task_id.is_not(None),
+                        history.c.work_id.is_not(None),
                         history.c.previous_hash.is_not(None),
                         history.c.content_hash != history.c.previous_hash,
                     ),
@@ -55,7 +55,7 @@ async def content_revision(item_id: UUID, revision: int) -> DocumentRevision | N
         return None
     if entry.document_content_version is True or entry.revision == 1:
         return entry
-    if entry.task_id is None:
+    if entry.work_id is None:
         return None
     # The existing (item_id, revision) index also bounds this legacy lookup.
     previous_hash = await get_db().scalar(

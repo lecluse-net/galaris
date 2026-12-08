@@ -10,7 +10,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.llm import LLM
-from app.agent.contracts import TaskMessage as Message
+from app.agent.contracts import WorkMessage as Message
 
 from .schemas import TopicCandidate, TopicClassification
 from .sequential_detection import (

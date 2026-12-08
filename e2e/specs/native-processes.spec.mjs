@@ -117,7 +117,7 @@ test('CASE WHEN keeps its separate outputs and their execution order after reope
   await close()
 })
 
-test('a new IF and task keep their selected processing and execution actor', async ({ page, request }, testInfo) => {
+test('a new IF and work keep their selected processing and execution actor', async ({ page, request }, testInfo) => {
   const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
@@ -146,7 +146,7 @@ test('a new IF and task keep their selected processing and execution actor', asy
   await selectOption(page, page.getByRole('combobox', { name: /^(Assigned agent|Agent affecté)$/ }), agent.label)
   await page.getByRole('button', { name: /^(Output of Start|Sortie de Début)$/ }).click()
   const decisionLabel = /^(Decision|Décision)$/
-  for (const name of [decisionLabel, /^(Task|Tâche)$/]) {
+  for (const name of [decisionLabel, /^(Work|Travail)$/]) {
     await expect(page.getByRole('button', { name })).toBeVisible()
   }
   await expect(page.getByRole('button', { name: /^(MCP call|Appel MCP|API call|Appel API|REST call|Appel REST)$/ })).toHaveCount(0)
@@ -158,14 +158,14 @@ test('a new IF and task keep their selected processing and execution actor', asy
   await panel.getByRole('textbox', { name: /^(Python program|Programme Python)$/ }).fill('return True')
   await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
   await page.getByRole('button', { name: /^(Yes output of Decision|Sortie Oui de Décision)$/ }).click()
-  await page.getByRole('button', { name: /^(Task|Tâche)$/ }).click()
+  await page.getByRole('button', { name: /^(Work|Travail)$/ }).click()
   await panel.getByRole('textbox', { name: /^(Title|Titre)$/ }).fill('Synthetic agentic work')
-  await panel.getByLabel(/^(Task instructions|Instructions de la tâche)$/).fill('Prepare a synthetic result.')
+  await panel.getByLabel(/^(Work instructions|Instructions de le travail)$/).fill('Prepare a synthetic result.')
   const assigned = panel.getByRole('combobox', { name: /^(Responsible actor|Acteur responsable)$/ })
   await selectOption(page, assigned, role)
   await closeProcessSettings(page)
   await page.getByRole('button', { name: /^(Resize|Redimensionner) Synthetic agentic work$/ }).press('ArrowRight')
-  await page.getByRole('button', { name: /^(Flow from if_\w+ to task_\w+|Lien de if_\w+ vers task_\w+)$/ }).press('ArrowDown')
+  await page.getByRole('button', { name: /^(Flow from if_\w+ to work_\w+|Lien de if_\w+ vers work_\w+)$/ }).press('ArrowDown')
   const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith(path))
   await saveDiagram(page)
   expect((await saved).ok()).toBeTruthy()
@@ -173,12 +173,12 @@ test('a new IF and task keep their selected processing and execution actor', asy
   const actor = persisted.graph.actors.find(item => item.name === role)
   expect(actor).toMatchObject({ kind: 'agent', agent_id: fixture.agent_id })
   expect(persisted.graph.nodes.find(node => node.kind === 'if')?.config).toMatchObject({ mode: 'code', code: 'return True' })
-  const task = persisted.graph.nodes.find(node => node.title === 'Synthetic agentic work')
-  expect(task).toMatchObject({ kind: 'task', diagram_width: 210 })
-  expect(task.config.actor).toBe(actor.id)
-  expect(persisted.graph.flows.find(flow => flow.target === task.id)?.waypoints?.length).toBeGreaterThan(2)
+  const work = persisted.graph.nodes.find(node => node.title === 'Synthetic agentic work')
+  expect(work).toMatchObject({ kind: 'work', diagram_width: 210 })
+  expect(work.config.actor).toBe(actor.id)
+  expect(persisted.graph.flows.find(flow => flow.target === work.id)?.waypoints?.length).toBeGreaterThan(2)
   await page.reload()
-  await page.getByRole('button', { name: /^Synthetic agentic work · task_/ }).click()
+  await page.getByRole('button', { name: /^Synthetic agentic work · work_/ }).click()
   await expect(assigned).toHaveValue(role)
   await page.screenshot({ path: testInfo.outputPath('agentic-assignment.png'), fullPage: true, animations: 'disabled' })
   for (const [mode, field, value, kind] of [
@@ -195,12 +195,12 @@ test('a new IF and task keep their selected processing and execution actor', asy
     const response = await saving
     expect(response.ok(), await response.text()).toBeTruthy()
     const revision = await response.json()
-    const automatic = revision.graph.nodes.find(node => node.id === task.id)
-    expect(automatic).toMatchObject({ kind, title: task.title })
+    const automatic = revision.graph.nodes.find(node => node.id === work.id)
+    expect(automatic).toMatchObject({ kind, title: work.title })
     expect(automatic.config.actor).toBeUndefined()
     expect(revision.graph.actors).toContainEqual(actor)
     await page.reload()
-    await page.getByRole('button', { name: /^Synthetic agentic work · task_/ }).click()
+    await page.getByRole('button', { name: /^Synthetic agentic work · work_/ }).click()
     await expect(processing).toHaveValue(mode)
     await expect(assigned).toHaveCount(0)
     await expect(setting).toHaveValue(value)
@@ -1419,7 +1419,7 @@ test('editing one BPMN process preserves the collaboration document', async ({ p
       </bpmn:process>
       <bpmn:process id="Buyer" isExecutable="true">
         <bpmn:startEvent id="begin"/>
-        <bpmn:receiveTask id="check" messageRef="tns:Receipt"/>
+        <bpmn:receiveWork id="check" messageRef="tns:Receipt"/>
         <bpmn:endEvent id="done"/>
         <bpmn:sequenceFlow id="receive" sourceRef="begin" targetRef="check"/>
         <bpmn:sequenceFlow id="finish" sourceRef="check" targetRef="done"/>
@@ -1562,7 +1562,7 @@ test('an imported BPMN Message wait resumes only for its qualified reference', a
   await expect.poll(async () => (await inspect()).status).toBe('success')
 })
 
-for (const form of ['events', 'tasks', 'payload', 'structured payload', 'transformed payload', 'assigned payload', 'start', 'end-to-start', 'receive-start', 'gateway-start', 'parallel-gateway-start', 'parallel-gateway-retry', 'start-conversation', 'pool-conversation', 'message-subprocess', 'message-boundary', 'shared-pools', 'pool-waits', 'pool-start-by-sender', 'pool-start-by-operation']) {
+for (const form of ['events', 'work_items', 'payload', 'structured payload', 'transformed payload', 'assigned payload', 'start', 'end-to-start', 'receive-start', 'gateway-start', 'parallel-gateway-start', 'parallel-gateway-retry', 'start-conversation', 'pool-conversation', 'message-subprocess', 'message-boundary', 'shared-pools', 'pool-waits', 'pool-start-by-sender', 'pool-start-by-operation']) {
   const fromEnd = form === 'end-to-start'
   const receiveStarts = form === 'receive-start'
   const retryParallel = form === 'parallel-gateway-retry'
@@ -1590,7 +1590,7 @@ for (const form of ['events', 'tasks', 'payload', 'structured payload', 'transfo
     : poolConversation ? 'opens two Message Starts in the addressed pool for one BPMN Conversation'
     : startConversation ? 'opens two Message Starts in one BPMN Conversation'
     : gatewayStarts ? 'starts only the winning branch of an instantiating Event-Based Gateway'
-    : receiveStarts ? 'starts its receiving process through an instantiating Receive Task'
+    : receiveStarts ? 'starts its receiving process through an instantiating Receive Work'
     : fromEnd ? 'passes typed data from a Message End to a Message Start'
     : poolStartBySender ? 'starts the branch associated with the sender of a shared Message'
     : poolStartByOperation ? 'starts only the branch for the qualified BPMN operation'
@@ -1626,7 +1626,7 @@ for (const form of ['events', 'tasks', 'payload', 'structured payload', 'transfo
     const definition = poolStartByOperation ? '<messageEventDefinition messageRef="m:Dispatched"><operationRef>m:DispatchNotice</operationRef></messageEventDefinition>'
       : '<messageEventDefinition messageRef="m:Dispatched"/>'
     const emitter = fromEnd ? `<endEvent id="send" name="Dispatch order">${sendPort}${sendAssociation}${sendSet}${definition}</endEvent>`
-      : form !== 'events' ? `<sendTask id="send" name="Dispatch order"${poolStartByOperation ? ' operationRef="m:DispatchNotice"' : ''}>${correlationSelection}${sendData}</sendTask>`
+      : form !== 'events' ? `<sendWork id="send" name="Dispatch order"${poolStartByOperation ? ' operationRef="m:DispatchNotice"' : ''}>${correlationSelection}${sendData}</sendWork>`
       : '<intermediateThrowEvent id="send" name="Dispatch order"><messageEventDefinition messageRef="m:Dispatched"/></intermediateThrowEvent>'
     const recipient = messageSubprocess ? `
         <subProcess id="noticeHandler" triggeredByEvent="true">
@@ -1653,10 +1653,10 @@ for (const form of ['events', 'tasks', 'payload', 'structured payload', 'transfo
         <sequenceFlow id="endMain" sourceRef="work" targetRef="mainEnd"/>
         <sequenceFlow id="finishNotice" sourceRef="receive" targetRef="received"/>`
       : receiveStarts || gatewayStarts
-      ? `<receiveTask id="receive" name="Wait for order" messageRef="m:Dispatched"${receiveStarts ? ' instantiate="true"' : ''}>${receiveData}</receiveTask>`
+      ? `<receiveWork id="receive" name="Wait for order" messageRef="m:Dispatched"${receiveStarts ? ' instantiate="true"' : ''}>${receiveData}</receiveWork>`
       : startsProcess
       ? `<startEvent id="receive" name="Wait for order">${fromEnd || startConversation ? receivePort + receiveAssociation + receiveSet : ''}${definition}</startEvent>`
-      : form !== 'events' ? `<receiveTask id="receive" name="Wait for order" messageRef="m:Dispatched">${receiveData}</receiveTask>`
+      : form !== 'events' ? `<receiveWork id="receive" name="Wait for order" messageRef="m:Dispatched">${receiveData}</receiveWork>`
         : '<intermediateCatchEvent id="receive" name="Wait for order"><messageEventDefinition messageRef="m:Dispatched"/></intermediateCatchEvent>'
     const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:m="${namespace}" targetNamespace="${namespace}"
       xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:galaris="https://galaris.ai/bpmn/v1"${structured ? ' xmlns:orders="urn:synthetic:notice-types"' : ''}>
@@ -1679,7 +1679,7 @@ for (const form of ['events', 'tasks', 'payload', 'structured payload', 'transfo
         <startEvent id="open">${withPayload ? `<extensionElements><galaris:variables>{"inputs":["outgoing"${parallel ? ',"order"' : ''}]}</galaris:variables></extensionElements>` : ''}</startEvent>
         ${emitter}
         ${twoMessages ? `<startEvent id="openBackOrder"><extensionElements><galaris:variables>{"inputs":[${parallel ? '"order"' : '"outgoing"'}]}</galaris:variables></extensionElements></startEvent>
-          <sendTask id="sendBackOrder" messageRef="m:BackOrder">${parallel ? correlationSelection : sendData.replaceAll('sendPort', 'backOrderPort')}</sendTask>
+          <sendWork id="sendBackOrder" messageRef="m:BackOrder">${parallel ? correlationSelection : sendData.replaceAll('sendPort', 'backOrderPort')}</sendWork>
           <sequenceFlow id="toBackOrder" sourceRef="openBackOrder" targetRef="sendBackOrder"/>
           <sequenceFlow id="sentBackOrder" sourceRef="sendBackOrder" targetRef="sent"/>` : ''}
         ${fromEnd ? '' : '<endEvent id="sent"/>'}
@@ -1691,12 +1691,12 @@ for (const form of ['events', 'tasks', 'payload', 'structured payload', 'transfo
         ${startsProcess ? '' : '<startEvent id="receiveStart"/>'}
         ${recipient}
         ${poolWaits ? `<startEvent id="alternateStart"/>
-          <receiveTask id="alternateReceive" messageRef="m:Dispatched"/>
+          <receiveWork id="alternateReceive" messageRef="m:Dispatched"/>
           <sequenceFlow id="toAlternate" sourceRef="alternateStart" targetRef="alternateReceive"/>
           <sequenceFlow id="finishAlternate" sourceRef="alternateReceive" targetRef="received"/>` : ''}
         ${poolStartBySender ? `<startEvent id="alternateReceive">${definition}</startEvent>
           <sequenceFlow id="finishAlternate" sourceRef="alternateReceive" targetRef="received"/>` : ''}
-        ${poolStartByOperation ? `<receiveTask id="replaceOrder" instantiate="true" messageRef="m:Dispatched" operationRef="m:Replace"/>
+        ${poolStartByOperation ? `<receiveWork id="replaceOrder" instantiate="true" messageRef="m:Dispatched" operationRef="m:Replace"/>
           <sequenceFlow id="finishReplace" sourceRef="replaceOrder" targetRef="received"/>` : ''}
         ${startConversation ? `<startEvent id="awaitBackOrder"><messageEventDefinition messageRef="m:BackOrder"/></startEvent>
           <intermediateCatchEvent id="holdOrder"><timerEventDefinition><timeDuration>PT1H</timeDuration></timerEventDefinition></intermediateCatchEvent>
@@ -1704,7 +1704,7 @@ for (const form of ['events', 'tasks', 'payload', 'structured payload', 'transfo
           <sequenceFlow id="receiveBackOrder" sourceRef="awaitBackOrder" targetRef="received"/>` : ''}
         ${gatewayStarts ? `
           <eventBasedGateway id="chooseArrival" instantiate="true"${parallel ? ' eventGatewayType="Parallel"' : ''}/>
-          <receiveTask id="awaitBackOrder" messageRef="m:BackOrder"/>
+          <receiveWork id="awaitBackOrder" messageRef="m:BackOrder"/>
           <endEvent id="doneBackOrder"/>
           <sequenceFlow id="order" sourceRef="chooseArrival" targetRef="receive"/>
           <sequenceFlow id="backOrder" sourceRef="chooseArrival" targetRef="awaitBackOrder"/>
@@ -2477,7 +2477,7 @@ test('a multi-instance subprocess publishes its scoped outputs as an array', asy
   expect((await inspect()).output).toEqual({ results: { type: 'array', value: [6, 12].map(integer) } })
 })
 
-test('a multi-instance task updates the total and publishes the per-instance result array', async ({ page, request }) => {
+test('a multi-instance work updates the total and publishes the per-instance result array', async ({ page, request }) => {
   const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
@@ -2508,8 +2508,8 @@ test('a multi-instance task updates the total and publishes the per-instance res
   const definition = await created.json()
   const path = `/api/processes/internal/definitions/${definition.code}`
   await page.goto(`/process/internal/${definition.code}`)
-  const task = page.getByRole('button', { name: 'Count a batch · batch', exact: true })
-  await task.click()
+  const work = page.getByRole('button', { name: 'Count a batch · batch', exact: true })
+  await work.click()
   const source = page.getByRole('combobox', { name: /^(Instance source|Source des instances)$/ })
   await selectOption(page, source, /^(One per array item|Une instance par élément du tableau)$/)
   await selectOption(page, page.getByRole('combobox', { name: /^(List to process|Liste à parcourir)$/ }), 'batches')
@@ -2529,9 +2529,9 @@ test('a multi-instance task updates the total and publishes the per-instance res
   expect(persisted.xml).toContain('<bpmn:dataInputAssociation>')
   expect(persisted.xml).toContain('<bpmn:dataOutputAssociation>')
   await page.reload()
-  await task.click()
+  await work.click()
   await expect(source).toHaveValue(/^(One per array item|Une instance par élément du tableau)$/)
-  await page.screenshot({ path: test.info().outputPath('multi-instance-task-editor.png'), animations: 'disabled' })
+  await page.screenshot({ path: test.info().outputPath('multi-instance-work-editor.png'), animations: 'disabled' })
 
   const launched = await request.post(`${path}/runs`, { headers, data: { agent_id: fixture.agent_id, input: {} } })
   expect(launched.ok(), await launched.text()).toBeTruthy()
@@ -2557,7 +2557,7 @@ test('a new FOREACH is saved, reopened and continues when its array is empty', a
   ], nodes: [
     { id: 'start', kind: 'start', inputs: ['batches'] },
     { id: 'repeat', kind: 'foreach', config: { array_variable: 'batches', item_variable: 'current' } },
-    { id: 'batch', kind: 'task', inputs: ['current'], config: { prompt: 'Review the synthetic batch.' } },
+    { id: 'batch', kind: 'work', inputs: ['current'], config: { prompt: 'Review the synthetic batch.' } },
     { id: 'end', kind: 'end' },
   ], flows: [
     { id: 'entry', source: 'start', target: 'repeat' }, { id: 'each', source: 'repeat', target: 'batch', foreach_branch: 'each' },
@@ -2724,7 +2724,7 @@ test(fileOnly ? 'a file-only chat reply completes its pending process with the o
     agent_id: fixture.agent_id, title: 'Synthetic typed review', owner: 'user', graph: {
       schema_version: 'galaris.bpmn/v2', variables: outputs,
       actors: [{ id: 'reviewer', name: 'Reviewer', kind: 'human', user_id: user.id }],
-      nodes: [{ id: 'start', kind: 'start' }, { id: 'review', kind: 'human_task', title: 'Synthetic typed review',
+      nodes: [{ id: 'start', kind: 'start' }, { id: 'review', kind: 'human_work', title: 'Synthetic typed review',
         inputs: [], outputs: outputs.map(variable => variable.name), config: { prompt: 'Review this entirely invented case.', actor: 'reviewer' } },
         { id: 'end', kind: 'end', outputs: outputs.map(variable => variable.name) }],
       flows: [{ id: 'a', source: 'start', target: 'review' }, { id: 'b', source: 'review', target: 'end' }],
@@ -2772,7 +2772,7 @@ test(fileOnly ? 'a file-only chat reply completes its pending process with the o
 })
 }
 
-test('an execution failure stops the run before its next task and displays the error code', async ({ page, request }) => {
+test('an execution failure stops the run before its next work and displays the error code', async ({ page, request }) => {
   const fixture = await (await request.post('/api/__test/seed')).json()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
@@ -2786,7 +2786,7 @@ test('an execution failure stops the run before its next task and displays the e
     agent_id: fixture.agent_id, title: 'Invented failing process', owner: 'user', graph: {
       nodes: [{ id: 'start', kind: 'start' },
         { id: 'fails', kind: 'program', config: { program_uri: 'document://00000000-0000-0000-0000-000000000001' } },
-        { id: 'forbidden', kind: 'task', config: { prompt: 'This task must never be admitted.' } }, { id: 'end', kind: 'end' }],
+        { id: 'forbidden', kind: 'work', config: { prompt: 'This work item must never be admitted.' } }, { id: 'end', kind: 'end' }],
       flows: [{ id: 'a', source: 'start', target: 'fails' }, { id: 'b', source: 'fails', target: 'forbidden' }, { id: 'c', source: 'forbidden', target: 'end' }],
     },
   } })
@@ -2806,7 +2806,7 @@ test('an execution failure stops the run before its next task and displays the e
   expect(run.data).toEqual({ kept: 'Invented data' })
 })
 
-test('a visually edited native process runs its saved Task and retains its own graph and data', async ({ page, request }) => {
+test('a visually edited native process runs its saved Work and retains its own graph and data', async ({ page, request }) => {
   const fixture = await (await request.post('/api/__test/seed')).json()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')
@@ -2825,7 +2825,7 @@ test('a visually edited native process runs its saved Task and retains its own g
         { id: 'validator', name: 'Validator', kind: 'agent', color: 'cyan' },
       ], nodes: [
         { id: 'start', kind: 'start', inputs: ['subject'] },
-        { id: 'work', kind: 'task', title: 'Draft note', inputs: ['subject'], config: { prompt: 'Invent a synthetic note.', actor: 'executor' } },
+        { id: 'work', kind: 'work', title: 'Draft note', inputs: ['subject'], config: { prompt: 'Invent a synthetic note.', actor: 'executor' } },
         { id: 'end', kind: 'end', outputs: ['subject'] },
       ], flows: [{ id: 'first', source: 'start', target: 'work' }, { id: 'last', source: 'work', target: 'end' }],
     },
@@ -2851,7 +2851,7 @@ test('a visually edited native process runs its saved Task and retains its own g
   expect((await documents.json()).entries).toEqual([])
   await page.goto(`/process/internal/${definition.code}`)
   await page.getByRole('button', { name: 'Draft note · work', exact: true }).click()
-  const instructions = page.getByLabel(/^(Task instructions|Instructions de la tâche)$/)
+  const instructions = page.getByLabel(/^(Work instructions|Instructions de le travail)$/)
   await instructions.fill('Invent a synthetic note from the supplied input.')
   await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
   await expect(instructions).toHaveCount(0)
@@ -2930,15 +2930,15 @@ test('an activity inserted from a handle waits for its human and resumes after o
   const path = `/api/processes/internal/definitions/${definition.code}`
   await page.goto(`/process/internal/${definition.code}`)
   await page.getByRole('button', { name: /^(Output of Start|Sortie de Début)$/ }).click()
-  await page.getByRole('button', { name: /^(Task|Tâche)$/ }).click()
+  await page.getByRole('button', { name: /^(Work|Travail)$/ }).click()
   await page.getByRole('combobox', { name: /^(Processing|Traitement)$/ }).press('ArrowDown')
   await page.getByRole('option', { name: /^(Human|Humain)$/ }).click()
   const activityTitle = page.getByRole('dialog', { name: /^(Activity settings|Paramètres de l’activité)$/ }).getByRole('textbox', { name: /^(Title|Titre)$/ })
   // Clicking waits for the newly opened inspector to settle before native paste.
   await activityTitle.click()
   await activityTitle.fill('Review invented note')
-  await expect(page.getByRole('button', { name: /^Review invented note · task_/ })).toBeVisible()
-  await page.getByLabel(/^(Task instructions|Instructions de la tâche)$/).fill('Review the invented note and respond.')
+  await expect(page.getByRole('button', { name: /^Review invented note · work_/ })).toBeVisible()
+  await page.getByLabel(/^(Work instructions|Instructions de le travail)$/).fill('Review the invented note and respond.')
   await selectOption(page, page.getByRole('combobox', { name: /^(Responsible actor|Acteur responsable)$/ }), 'Reviewer')
   await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
   await expect(activityTitle).toHaveCount(0)
@@ -2946,7 +2946,7 @@ test('an activity inserted from a handle waits for its human and resumes after o
   await saveDiagram(page)
   const savedResponse = await saved
   expect(savedResponse.ok()).toBeTruthy()
-  expect((await savedResponse.json()).graph.nodes.find(node => node.kind === 'human_task'))
+  expect((await savedResponse.json()).graph.nodes.find(node => node.kind === 'human_work'))
     .toMatchObject({ title: 'Review invented note', config: { actor: 'reviewer' } })
   const admission = await request.post(`${path}/runs`, { headers, data: { agent_id: fixture.agent_id, input: {} } })
   expect(admission.ok(), await admission.text()).toBeTruthy()
@@ -2967,9 +2967,9 @@ test('an activity inserted from a handle waits for its human and resumes after o
     return (await reply.json()).status
   }, { timeout: 30_000 }).toBe('success')
   await page.goto(`/process/internal/run/${identity}`)
-  await expect(page.getByRole('button', { name: /^Review invented note · task_/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Review invented note · work_/ })).toBeVisible()
   const run = await (await request.get(`/api/processes/internal/runs/${identity}`, { headers })).json()
   expect(run.nodes.map(node => node.status)).toEqual(['success', 'success', 'success'])
   expect(run.output).toEqual({})
-  expect(run.nodes.find(node => node.node_key.startsWith('task_')).output).toEqual({ text: 'Approved synthetic note' })
+  expect(run.nodes.find(node => node.node_key.startsWith('work_')).output).toEqual({ text: 'Approved synthetic note' })
 })

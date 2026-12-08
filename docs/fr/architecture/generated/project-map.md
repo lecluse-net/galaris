@@ -11,14 +11,14 @@ tests restent l’autorité sur le comportement.
 
 - 80 modules backend déclarés ;
 - 41 modules frontend déclarés ;
-- 663 arêtes de dépendance backend ;
+- 664 arêtes de dépendance backend ;
 - 230 arêtes de dépendance frontend ;
 - 311 arêtes entre domaines `app`/`bridge` ;
 - 30 paires de domaines directement bidirectionnelles ;
 - 1 composantes fortement connexes ;
 - 0 paires frontend directement bidirectionnelles ;
-- 872 handlers HTTP/WebSocket détectés ;
-- 224 tables SQLAlchemy détectées ;
+- 878 handlers HTTP/WebSocket détectés ;
+- 225 tables SQLAlchemy détectées ;
 - 290 outils MCP natifs détectés ;
 - 61 pages Vue détectées.
 
@@ -50,7 +50,7 @@ tests restent l’autorité sur le comportement.
 | `app.memory` | app | non | oui | `contracts.py`, `facade.py`, `i18n/`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.contact` | app | non | oui | `contracts.py`, `facade.py`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.dream` | app | non | oui | `contracts.py`, `i18n/`, `interface.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
-| `app.task` | app | non | oui | `facade.py`, `i18n/`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
+| `app.work` | app | non | oui | `facade.py`, `i18n/`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.goal` | app | non | oui | `facade.py`, `i18n/`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.dashboard` | app | non | oui | `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.lab` | app | non | oui | `contracts.py`, `i18n/`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
@@ -125,7 +125,7 @@ tests restent l’autorité sur le comportement.
 | `app/calendar` | oui | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 1 |
 | `app/skill` | oui | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 1 |
 | `app/llm` | oui | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 3 |
-| `app/task` | oui | `components`, `i18n.ts`, `navigation.ts`, `services`, `stores` | 0 |
+| `app/work` | oui | `components`, `i18n.ts`, `navigation.ts`, `services`, `stores` | 0 |
 | `app/conversation` | oui | `components`, `i18n.ts`, `services` | 0 |
 | `app/chat` | oui | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 1 |
 | `app/voice` | oui | `components`, `i18n.ts`, `services` | 0 |
@@ -178,7 +178,7 @@ tests restent l’autorité sur le comportement.
 | `app.audio` | `app.llm` | `back/app/audio/mcp.py`, `back/app/audio/summary_service.py` |
 | `app.audio` | `app.messenger` | `back/app/audio/mcp.py` |
 | `app.audio` | `app.services` | `back/app/audio/mcp.py` |
-| `app.audio` | `app.task` | `back/app/audio/summary_service.py` |
+| `app.audio` | `app.work` | `back/app/audio/summary_service.py` |
 | `app.audio` | `bridge.youtube` | `back/app/audio/mcp.py` |
 | `app.audio` | `core.i18n` | `back/app/audio/mcp.py` |
 | `app.audio` | `core.params` | `back/app/audio/summary_service.py` |
@@ -254,31 +254,31 @@ tests restent l’autorité sur le comportement.
 | `app.contact` | `app.memory` | `back/app/contact/countries.py`, `back/app/contact/directory.py`, `back/app/contact/discovery.py`, `back/app/contact/discovery_inference.py`, `back/app/contact/facade.py`, `back/app/contact/mcp.py`, `back/app/contact/reconciliation.py`, `back/app/contact/resources.py`, `back/app/contact/router.py`, `back/app/contact/schemas.py`, `back/app/contact/service.py` |
 | `app.contact` | `app.messenger` | `back/app/contact/service.py` |
 | `app.contact` | `app.services` | `back/app/contact/mcp.py` |
-| `app.contact` | `app.task` | `back/app/contact/service.py` |
+| `app.contact` | `app.work` | `back/app/contact/service.py` |
 | `app.contact` | `core.authorize` | `back/app/contact/router.py` |
 | `app.contact` | `core.database` | `back/app/contact/directory.py`, `back/app/contact/discovery.py`, `back/app/contact/discovery_inference.py`, `back/app/contact/models.py`, `back/app/contact/reconciliation.py`, `back/app/contact/service.py` |
 | `app.contact` | `core.params` | `back/app/contact/countries.py`, `back/app/contact/discovery.py`, `back/app/contact/reconciliation.py` |
 | `app.contact` | `core.util` | `back/app/contact/countries.py`, `back/app/contact/directory.py`, `back/app/contact/discovery.py`, `back/app/contact/discovery_inference.py` |
-| `app.conversation` | `app.agent` | `back/app/conversation/artifact_delivery.py`, `back/app/conversation/checkpoint_journal.py`, `back/app/conversation/contact_authorization.py`, `back/app/conversation/context.py`, `back/app/conversation/contracts.py`, `back/app/conversation/deep.py`, `back/app/conversation/deep_failures.py`, `back/app/conversation/directives.py`, `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/mcp.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/router.py`, `back/app/conversation/runtime.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/service.py`, `back/app/conversation/task_objective.py` |
+| `app.conversation` | `app.agent` | `back/app/conversation/artifact_delivery.py`, `back/app/conversation/checkpoint_journal.py`, `back/app/conversation/contact_authorization.py`, `back/app/conversation/context.py`, `back/app/conversation/contracts.py`, `back/app/conversation/deep.py`, `back/app/conversation/deep_failures.py`, `back/app/conversation/directives.py`, `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/mcp.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/router.py`, `back/app/conversation/runtime.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/service.py`, `back/app/conversation/work_objective.py` |
 | `app.conversation` | `app.code` | `back/app/conversation/repository_display.py`, `back/app/conversation/service.py` |
-| `app.conversation` | `app.connection` | `back/app/conversation/contact_authorization.py`, `back/app/conversation/context.py`, `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/resource_facade.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/service.py`, `back/app/conversation/task_projection.py` |
+| `app.conversation` | `app.connection` | `back/app/conversation/contact_authorization.py`, `back/app/conversation/context.py`, `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/resource_facade.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/service.py`, `back/app/conversation/work_link_projection.py` |
 | `app.conversation` | `app.file_share` | `back/app/conversation/artifact_delivery.py`, `back/app/conversation/context.py`, `back/app/conversation/mcp.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/process_outputs.py`, `back/app/conversation/service.py` |
-| `app.conversation` | `app.llm` | `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/management_service.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/schemas.py`, `back/app/conversation/service.py`, `back/app/conversation/task_objective.py` |
-| `app.conversation` | `app.messenger` | `back/app/conversation/contact_authorization.py`, `back/app/conversation/context.py`, `back/app/conversation/deep.py`, `back/app/conversation/document_display.py`, `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/mcp.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_editor_context.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/process_outputs.py`, `back/app/conversation/repository_display.py`, `back/app/conversation/resource_facade.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/service.py`, `back/app/conversation/task_projection.py`, `back/app/conversation/work_projection.py` |
+| `app.conversation` | `app.llm` | `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/management_service.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/schemas.py`, `back/app/conversation/service.py`, `back/app/conversation/work_objective.py` |
+| `app.conversation` | `app.messenger` | `back/app/conversation/activity_facade.py`, `back/app/conversation/contact_authorization.py`, `back/app/conversation/context.py`, `back/app/conversation/deep.py`, `back/app/conversation/document_display.py`, `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/mcp.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_editor_context.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/process_outputs.py`, `back/app/conversation/repository_display.py`, `back/app/conversation/resource_facade.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/service.py`, `back/app/conversation/work_link_projection.py`, `back/app/conversation/work_projection.py` |
 | `app.conversation` | `app.process` | `back/app/conversation/contracts.py`, `back/app/conversation/facade.py`, `back/app/conversation/mcp.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/progress.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/service.py`, `back/app/conversation/work_projection.py` |
 | `app.conversation` | `app.services` | `back/app/conversation/checkpoint_journal.py`, `back/app/conversation/contracts.py`, `back/app/conversation/deep.py`, `back/app/conversation/facade.py`, `back/app/conversation/mcp.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/repository_display.py`, `back/app/conversation/resource_facade.py`, `back/app/conversation/service.py` |
-| `app.conversation` | `app.task` | `back/app/conversation/contracts.py`, `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/mcp.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/progress.py`, `back/app/conversation/repository_display.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/schemas.py`, `back/app/conversation/service.py`, `back/app/conversation/task_projection.py`, `back/app/conversation/work_projection.py` |
+| `app.conversation` | `app.work` | `back/app/conversation/contracts.py`, `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/mcp.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/progress.py`, `back/app/conversation/repository_display.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/schemas.py`, `back/app/conversation/service.py`, `back/app/conversation/work_link_projection.py`, `back/app/conversation/work_projection.py` |
 | `app.conversation` | `core.authorize` | `back/app/conversation/router.py` |
-| `app.conversation` | `core.database` | `back/app/conversation/activity_facade.py`, `back/app/conversation/checkpoint_journal.py`, `back/app/conversation/contact_authorization.py`, `back/app/conversation/context.py`, `back/app/conversation/deep.py`, `back/app/conversation/deep_failures.py`, `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/management_service.py`, `back/app/conversation/mcp.py`, `back/app/conversation/models.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/preparation.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/process_outputs.py`, `back/app/conversation/progress.py`, `back/app/conversation/repository_display.py`, `back/app/conversation/resource_facade.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/service.py`, `back/app/conversation/task_projection.py`, `back/app/conversation/work_projection.py` |
+| `app.conversation` | `core.database` | `back/app/conversation/activity_facade.py`, `back/app/conversation/checkpoint_journal.py`, `back/app/conversation/contact_authorization.py`, `back/app/conversation/context.py`, `back/app/conversation/deep.py`, `back/app/conversation/deep_failures.py`, `back/app/conversation/facade.py`, `back/app/conversation/inspection_service.py`, `back/app/conversation/management_service.py`, `back/app/conversation/mcp.py`, `back/app/conversation/models.py`, `back/app/conversation/monitoring_service.py`, `back/app/conversation/preparation.py`, `back/app/conversation/process_admission.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/process_outputs.py`, `back/app/conversation/progress.py`, `back/app/conversation/repository_display.py`, `back/app/conversation/resource_facade.py`, `back/app/conversation/scheduler.py`, `back/app/conversation/service.py`, `back/app/conversation/work_link_projection.py`, `back/app/conversation/work_projection.py` |
 | `app.conversation` | `core.failure_journal` | `back/app/conversation/deep_failures.py`, `back/app/conversation/scheduler.py` |
-| `app.conversation` | `core.i18n` | `back/app/conversation/contact_authorization.py`, `back/app/conversation/deep.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/process_outputs.py`, `back/app/conversation/router.py`, `back/app/conversation/service.py`, `back/app/conversation/task_objective.py` |
-| `app.conversation` | `core.params` | `back/app/conversation/deep.py`, `back/app/conversation/service.py`, `back/app/conversation/task_objective.py` |
+| `app.conversation` | `core.i18n` | `back/app/conversation/contact_authorization.py`, `back/app/conversation/deep.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/process_outputs.py`, `back/app/conversation/router.py`, `back/app/conversation/service.py`, `back/app/conversation/work_objective.py` |
+| `app.conversation` | `core.params` | `back/app/conversation/deep.py`, `back/app/conversation/service.py`, `back/app/conversation/work_objective.py` |
 | `app.conversation` | `core.settings` | `back/app/conversation/mcp.py` |
 | `app.conversation` | `core.user` | `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py` |
-| `app.conversation` | `core.util` | `back/app/conversation/checkpoint_journal.py`, `back/app/conversation/deep.py`, `back/app/conversation/service.py`, `back/app/conversation/task_objective.py` |
+| `app.conversation` | `core.util` | `back/app/conversation/checkpoint_journal.py`, `back/app/conversation/deep.py`, `back/app/conversation/service.py`, `back/app/conversation/work_objective.py` |
 | `app.dashboard` | `app.agent` | `back/app/dashboard/dashboard_service.py`, `back/app/dashboard/router.py` |
 | `app.dashboard` | `app.llm` | `back/app/dashboard/dashboard_service.py` |
-| `app.dashboard` | `app.task` | `back/app/dashboard/dashboard_service.py` |
+| `app.dashboard` | `app.work` | `back/app/dashboard/dashboard_service.py` |
 | `app.dashboard` | `core.authorize` | `back/app/dashboard/router.py` |
 | `app.dashboard` | `core.database` | `back/app/dashboard/dashboard_service.py` |
 | `app.dashboard` | `core.util` | `back/app/dashboard/dashboard_service.py` |
@@ -292,7 +292,7 @@ tests restent l’autorité sur le comportement.
 | `app.document` | `app.process` | `back/app/document/internal_attachments.py`, `back/app/document/process_references.py` |
 | `app.document` | `app.services` | `back/app/document/data/mcp.py`, `back/app/document/item_sharing.py`, `back/app/document/mcp.py`, `back/app/document/tool_access.py` |
 | `app.document` | `app.share` | `back/app/document/access.py`, `back/app/document/data/access.py`, `back/app/document/data/compatibility.py`, `back/app/document/data/dbadmin.py`, `back/app/document/data/library.py`, `back/app/document/data/models.py`, `back/app/document/data/ownership.py`, `back/app/document/data/router.py`, `back/app/document/data/service.py`, `back/app/document/data/sharing.py`, `back/app/document/dataset_migration.py`, `back/app/document/dataset_port.py`, `back/app/document/folder_resources.py`, `back/app/document/folder_sharing.py`, `back/app/document/goal_document_adapter.py`, `back/app/document/item_sharing.py`, `back/app/document/library_queries.py`, `back/app/document/models.py`, `back/app/document/process_migration.py`, `back/app/document/resource_service.py`, `back/app/document/schemas.py`, `back/app/document/sharing_inheritance.py` |
-| `app.document` | `app.task` | `back/app/document/data/provider.py`, `back/app/document/data/service.py`, `back/app/document/document_service.py`, `back/app/document/file_facade.py`, `back/app/document/mcp.py`, `back/app/document/resource_service.py` |
+| `app.document` | `app.work` | `back/app/document/data/provider.py`, `back/app/document/data/service.py`, `back/app/document/document_service.py`, `back/app/document/file_facade.py`, `back/app/document/mcp.py`, `back/app/document/resource_service.py` |
 | `app.document` | `core.authorize` | `back/app/document/access.py`, `back/app/document/assertions.py`, `back/app/document/bulk_moves.py`, `back/app/document/data/access.py`, `back/app/document/data/bootstrap.py`, `back/app/document/data/router.py`, `back/app/document/dataset_usage.py`, `back/app/document/document_policy.py`, `back/app/document/item_sharing.py`, `back/app/document/router.py` |
 | `app.document` | `core.database` | `back/app/document/access.py`, `back/app/document/agent_library.py`, `back/app/document/automation.py`, `back/app/document/bulk_moves.py`, `back/app/document/content.py`, `back/app/document/conversation_document_adapter.py`, `back/app/document/creation_keys.py`, `back/app/document/data/access.py`, `back/app/document/data/apps.py`, `back/app/document/data/attachments.py`, `back/app/document/data/bootstrap.py`, `back/app/document/data/compatibility.py`, `back/app/document/data/library.py`, `back/app/document/data/migration.py`, `back/app/document/data/models.py`, `back/app/document/data/organization.py`, `back/app/document/data/ownership.py`, `back/app/document/data/projection.py`, `back/app/document/data/provider.py`, `back/app/document/data/resource_summaries.py`, `back/app/document/data/router.py`, `back/app/document/data/search.py`, `back/app/document/data/search_index.py`, `back/app/document/data/service.py`, `back/app/document/data/sharing.py`, `back/app/document/data/topic_assignment.py`, `back/app/document/data/usage.py`, `back/app/document/dataset_attachments.py`, `back/app/document/dataset_migration.py`, `back/app/document/dataset_port.py`, `back/app/document/dataset_references.py`, `back/app/document/dataset_usage.py`, `back/app/document/document_app_security.py`, `back/app/document/document_app_service.py`, `back/app/document/document_attachment_service.py`, `back/app/document/document_icons.py`, `back/app/document/document_library_filters.py`, `back/app/document/document_nesting.py`, `back/app/document/document_order.py`, `back/app/document/document_service.py`, `back/app/document/document_structure.py`, `back/app/document/document_tags.py`, `back/app/document/document_thumbnail_service.py`, `back/app/document/effective_sharing.py`, `back/app/document/events.py`, `back/app/document/file_facade.py`, `back/app/document/folder_resources.py`, `back/app/document/folder_sharing.py`, `back/app/document/folder_tree.py`, `back/app/document/goal_document_adapter.py`, `back/app/document/inline_content.py`, `back/app/document/interface.py`, `back/app/document/item_sharing.py`, `back/app/document/keyword_actions.py`, `back/app/document/library_queries.py`, `back/app/document/lifecycle.py`, `back/app/document/models.py`, `back/app/document/process_migration.py`, `back/app/document/query_policy.py`, `back/app/document/resource_service.py`, `back/app/document/resource_summaries.py`, `back/app/document/revision_batching.py`, `back/app/document/revision_queries.py`, `back/app/document/router.py`, `back/app/document/sharing_inheritance.py`, `back/app/document/tool_access.py`, `back/app/document/topic_assignment.py`, `back/app/document/topic_library.py`, `back/app/document/workflow_documents.py` |
 | `app.document` | `core.dbadmin` | `back/app/document/data/dbadmin.py`, `back/app/document/dbadmin.py`, `back/app/document/document_backup.py`, `back/app/document/format_migration.py`, `back/app/document/independence.py`, `back/app/document/privilege_migration.py`, `back/app/document/summary_retirement.py`, `back/app/document/tool_migration.py`, `back/app/document/unification.py` |
@@ -311,21 +311,21 @@ tests restent l’autorité sur le comportement.
 | `app.dream` | `app.contact` | `back/app/dream/mechanisms/contact_reconciliation.py` |
 | `app.dream` | `app.conversation` | `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/monitoring_service.py` |
 | `app.dream` | `app.dataset` | `back/app/dream/mechanisms/dataset_index.py`, `back/app/dream/mechanisms/resource_summaries.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/monitoring_service.py` |
-| `app.dream` | `app.document` | `back/app/dream/manual.py`, `back/app/dream/mechanisms/document_structure.py`, `back/app/dream/mechanisms/file_thumbnails.py`, `back/app/dream/mechanisms/memory_extraction.py`, `back/app/dream/mechanisms/resource_summaries.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/mechanisms/task_outcome_reflection.py`, `back/app/dream/monitoring_service.py`, `back/app/dream/outcome_evidence.py`, `back/app/dream/router.py` |
+| `app.dream` | `app.document` | `back/app/dream/manual.py`, `back/app/dream/mechanisms/document_structure.py`, `back/app/dream/mechanisms/file_thumbnails.py`, `back/app/dream/mechanisms/memory_extraction.py`, `back/app/dream/mechanisms/resource_summaries.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/mechanisms/work_outcome_reflection.py`, `back/app/dream/monitoring_service.py`, `back/app/dream/outcome_evidence.py`, `back/app/dream/router.py` |
 | `app.dream` | `app.goal` | `back/app/dream/outcome_evidence.py` |
-| `app.dream` | `app.llm` | `back/app/dream/attachment_processing.py`, `back/app/dream/evaluation.py`, `back/app/dream/evidence_access.py`, `back/app/dream/live_topics.py`, `back/app/dream/manual.py`, `back/app/dream/mechanisms/attachment_memory.py`, `back/app/dream/mechanisms/contact_reconciliation.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/dataset_index.py`, `back/app/dream/mechanisms/memory_decisions.py`, `back/app/dream/mechanisms/memory_extraction.py`, `back/app/dream/mechanisms/resource_summaries.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/task_memory.py`, `back/app/dream/mechanisms/task_outcome_reflection.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/monitoring_service.py`, `back/app/dream/scheduler.py`, `back/app/dream/schemas.py` |
-| `app.dream` | `app.memory` | `back/app/dream/__init__.py`, `back/app/dream/contracts.py`, `back/app/dream/manual.py`, `back/app/dream/mechanisms/attachment_memory.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/document_structure.py`, `back/app/dream/mechanisms/file_thumbnails.py`, `back/app/dream/mechanisms/memory_extraction.py`, `back/app/dream/mechanisms/memory_maintenance.py`, `back/app/dream/mechanisms/process_memory.py`, `back/app/dream/mechanisms/stale_memory.py`, `back/app/dream/mechanisms/task_memory.py`, `back/app/dream/mechanisms/task_outcome_reflection.py`, `back/app/dream/outcome_evidence.py`, `back/app/dream/router.py`, `back/app/dream/scheduler.py` |
+| `app.dream` | `app.llm` | `back/app/dream/attachment_processing.py`, `back/app/dream/evaluation.py`, `back/app/dream/evidence_access.py`, `back/app/dream/live_topics.py`, `back/app/dream/manual.py`, `back/app/dream/mechanisms/attachment_memory.py`, `back/app/dream/mechanisms/contact_reconciliation.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/dataset_index.py`, `back/app/dream/mechanisms/memory_decisions.py`, `back/app/dream/mechanisms/memory_extraction.py`, `back/app/dream/mechanisms/resource_summaries.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/mechanisms/work_memory.py`, `back/app/dream/mechanisms/work_outcome_reflection.py`, `back/app/dream/monitoring_service.py`, `back/app/dream/scheduler.py`, `back/app/dream/schemas.py` |
+| `app.dream` | `app.memory` | `back/app/dream/__init__.py`, `back/app/dream/contracts.py`, `back/app/dream/manual.py`, `back/app/dream/mechanisms/attachment_memory.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/document_structure.py`, `back/app/dream/mechanisms/file_thumbnails.py`, `back/app/dream/mechanisms/memory_extraction.py`, `back/app/dream/mechanisms/memory_maintenance.py`, `back/app/dream/mechanisms/process_memory.py`, `back/app/dream/mechanisms/stale_memory.py`, `back/app/dream/mechanisms/work_memory.py`, `back/app/dream/mechanisms/work_outcome_reflection.py`, `back/app/dream/outcome_evidence.py`, `back/app/dream/router.py`, `back/app/dream/scheduler.py` |
 | `app.dream` | `app.messenger` | `back/app/dream/dbadmin.py`, `back/app/dream/evidence_access.py`, `back/app/dream/live_topics.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/monitoring_service.py` |
 | `app.dream` | `app.process` | `back/app/dream/mechanisms/process_memory.py` |
-| `app.dream` | `app.task` | `back/app/dream/dbadmin.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/task_memory.py`, `back/app/dream/mechanisms/task_outcome_reflection.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/monitoring_service.py`, `back/app/dream/outcome_evidence.py`, `back/app/dream/scheduler.py` |
-| `app.dream` | `app.topic` | `back/app/dream/dbadmin.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/task_memory.py`, `back/app/dream/mechanisms/task_outcome_reflection.py`, `back/app/dream/mechanisms/topic_classification.py` |
+| `app.dream` | `app.topic` | `back/app/dream/dbadmin.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/mechanisms/work_memory.py`, `back/app/dream/mechanisms/work_outcome_reflection.py` |
 | `app.dream` | `app.voice` | `back/app/dream/monitoring_service.py`, `back/app/dream/scheduler.py` |
+| `app.dream` | `app.work` | `back/app/dream/dbadmin.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/mechanisms/work_memory.py`, `back/app/dream/mechanisms/work_outcome_reflection.py`, `back/app/dream/monitoring_service.py`, `back/app/dream/outcome_evidence.py`, `back/app/dream/scheduler.py` |
 | `app.dream` | `core.authorize` | `back/app/dream/events.py`, `back/app/dream/router.py` |
-| `app.dream` | `core.database` | `back/app/dream/attachment_processing.py`, `back/app/dream/events.py`, `back/app/dream/evidence_access.py`, `back/app/dream/live_topics.py`, `back/app/dream/manual.py`, `back/app/dream/mechanisms/attachment_memory.py`, `back/app/dream/mechanisms/contact_reconciliation.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/dataset_index.py`, `back/app/dream/mechanisms/document_structure.py`, `back/app/dream/mechanisms/file_catalogue.py`, `back/app/dream/mechanisms/file_thumbnails.py`, `back/app/dream/mechanisms/memory_maintenance.py`, `back/app/dream/mechanisms/process_memory.py`, `back/app/dream/mechanisms/resource_index.py`, `back/app/dream/mechanisms/resource_summaries.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/stale_memory.py`, `back/app/dream/mechanisms/task_memory.py`, `back/app/dream/mechanisms/task_outcome_reflection.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/models.py`, `back/app/dream/monitoring_service.py`, `back/app/dream/scheduler.py`, `back/app/dream/service.py` |
+| `app.dream` | `core.database` | `back/app/dream/attachment_processing.py`, `back/app/dream/events.py`, `back/app/dream/evidence_access.py`, `back/app/dream/live_topics.py`, `back/app/dream/manual.py`, `back/app/dream/mechanisms/attachment_memory.py`, `back/app/dream/mechanisms/contact_reconciliation.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/dataset_index.py`, `back/app/dream/mechanisms/document_structure.py`, `back/app/dream/mechanisms/file_catalogue.py`, `back/app/dream/mechanisms/file_thumbnails.py`, `back/app/dream/mechanisms/memory_maintenance.py`, `back/app/dream/mechanisms/process_memory.py`, `back/app/dream/mechanisms/resource_index.py`, `back/app/dream/mechanisms/resource_summaries.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/stale_memory.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/mechanisms/work_memory.py`, `back/app/dream/mechanisms/work_outcome_reflection.py`, `back/app/dream/models.py`, `back/app/dream/monitoring_service.py`, `back/app/dream/scheduler.py`, `back/app/dream/service.py` |
 | `app.dream` | `core.dbadmin` | `back/app/dream/dbadmin.py` |
 | `app.dream` | `core.document` | `back/app/dream/attachment_processing.py`, `back/app/dream/manual.py`, `back/app/dream/mechanisms/file_thumbnails.py` |
-| `app.dream` | `core.i18n` | `back/app/dream/attachment_processing.py`, `back/app/dream/language.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/task_outcome_reflection.py`, `back/app/dream/mechanisms/topic_classification.py` |
-| `app.dream` | `core.params` | `back/app/dream/mechanisms/attachment_memory.py`, `back/app/dream/mechanisms/contact_reconciliation.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/file_catalogue.py`, `back/app/dream/mechanisms/memory_extraction.py`, `back/app/dream/mechanisms/memory_maintenance.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/mechanisms/stale_memory.py`, `back/app/dream/mechanisms/task_memory.py`, `back/app/dream/mechanisms/task_outcome_reflection.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/registry.py`, `back/app/dream/scheduler.py`, `back/app/dream/service.py` |
+| `app.dream` | `core.i18n` | `back/app/dream/attachment_processing.py`, `back/app/dream/language.py`, `back/app/dream/mechanisms/sequential_topic_classification.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/mechanisms/work_outcome_reflection.py` |
+| `app.dream` | `core.params` | `back/app/dream/mechanisms/attachment_memory.py`, `back/app/dream/mechanisms/contact_reconciliation.py`, `back/app/dream/mechanisms/conversation_memory.py`, `back/app/dream/mechanisms/file_catalogue.py`, `back/app/dream/mechanisms/memory_extraction.py`, `back/app/dream/mechanisms/memory_maintenance.py`, `back/app/dream/mechanisms/resource_topic_classification.py`, `back/app/dream/mechanisms/stale_memory.py`, `back/app/dream/mechanisms/topic_classification.py`, `back/app/dream/mechanisms/work_memory.py`, `back/app/dream/mechanisms/work_outcome_reflection.py`, `back/app/dream/registry.py`, `back/app/dream/scheduler.py`, `back/app/dream/service.py` |
 | `app.dream` | `core.preview` | `back/app/dream/manual.py`, `back/app/dream/mechanisms/file_thumbnails.py` |
 | `app.dream` | `core.user` | `back/app/dream/events.py`, `back/app/dream/manual.py`, `back/app/dream/mechanisms/file_thumbnails.py` |
 | `app.dream` | `core.util` | `back/app/dream/attachment_processing.py`, `back/app/dream/contracts.py`, `back/app/dream/mechanisms/resource_topic_classification.py` |
@@ -340,9 +340,9 @@ tests restent l’autorité sur le comportement.
 | `app.file_share` | `app.memory` | `back/app/file_share/__init__.py`, `back/app/file_share/browser_router.py`, `back/app/file_share/catalogue.py`, `back/app/file_share/catalogue_resources.py`, `back/app/file_share/enrichment.py`, `back/app/file_share/fingerprinting.py`, `back/app/file_share/galaris_provider.py`, `back/app/file_share/indexing.py`, `back/app/file_share/managed_files.py`, `back/app/file_share/models.py`, `back/app/file_share/operation_memos.py`, `back/app/file_share/resource_analysis.py`, `back/app/file_share/resource_contracts.py`, `back/app/file_share/resource_description.py`, `back/app/file_share/resource_index_content.py`, `back/app/file_share/resource_index_query.py`, `back/app/file_share/resource_observation.py`, `back/app/file_share/resource_service.py` |
 | `app.file_share` | `app.messenger` | `back/app/file_share/browser_policy.py`, `back/app/file_share/catalogue.py`, `back/app/file_share/file_share_service.py` |
 | `app.file_share` | `app.process` | `back/app/file_share/galaris_provider.py`, `back/app/file_share/process_provider.py` |
-| `app.file_share` | `app.services` | `back/app/file_share/__init__.py`, `back/app/file_share/bridges.py`, `back/app/file_share/catalogue.py`, `back/app/file_share/catalogue_resources.py`, `back/app/file_share/connection_diagnostics.py`, `back/app/file_share/documentation_provider.py`, `back/app/file_share/file_share_service.py`, `back/app/file_share/galaris_provider.py`, `back/app/file_share/indexing.py`, `back/app/file_share/mcp.py`, `back/app/file_share/resource_contracts.py`, `back/app/file_share/resource_observation.py`, `back/app/file_share/thumbnail_service.py`, `back/app/file_share/transport.py` |
+| `app.file_share` | `app.services` | `back/app/file_share/__init__.py`, `back/app/file_share/bridges.py`, `back/app/file_share/catalogue.py`, `back/app/file_share/catalogue_resources.py`, `back/app/file_share/connection_diagnostics.py`, `back/app/file_share/documentation_provider.py`, `back/app/file_share/file_share_service.py`, `back/app/file_share/galaris_provider.py`, `back/app/file_share/indexing.py`, `back/app/file_share/mcp.py`, `back/app/file_share/resource_contracts.py`, `back/app/file_share/resource_observation.py`, `back/app/file_share/resource_service.py`, `back/app/file_share/thumbnail_service.py`, `back/app/file_share/transport.py` |
 | `app.file_share` | `app.skill` | `back/app/file_share/browser.py`, `back/app/file_share/galaris_provider.py`, `back/app/file_share/mcp.py`, `back/app/file_share/skill_provider.py` |
-| `app.file_share` | `app.task` | `back/app/file_share/galaris_provider.py`, `back/app/file_share/messenger_transport.py`, `back/app/file_share/resource_index.py`, `back/app/file_share/resource_index_query.py` |
+| `app.file_share` | `app.work` | `back/app/file_share/galaris_provider.py`, `back/app/file_share/messenger_transport.py`, `back/app/file_share/resource_index.py`, `back/app/file_share/resource_index_query.py` |
 | `app.file_share` | `bridge.affine` | `back/app/file_share/bridges.py` |
 | `app.file_share` | `core.authorize` | `back/app/file_share/browser_policy.py`, `back/app/file_share/browser_router.py`, `back/app/file_share/catalogue.py`, `back/app/file_share/document_import.py`, `back/app/file_share/facade.py`, `back/app/file_share/media_access.py`, `back/app/file_share/media_router.py`, `back/app/file_share/router.py` |
 | `app.file_share` | `core.database` | `back/app/file_share/browser_policy.py`, `back/app/file_share/browser_router.py`, `back/app/file_share/catalogue.py`, `back/app/file_share/catalogue_resources.py`, `back/app/file_share/document_import.py`, `back/app/file_share/document_rag_cache.py`, `back/app/file_share/enrichment.py`, `back/app/file_share/facade.py`, `back/app/file_share/fingerprinting.py`, `back/app/file_share/indexing.py`, `back/app/file_share/managed_files.py`, `back/app/file_share/media_access.py`, `back/app/file_share/models.py`, `back/app/file_share/operation_memos.py`, `back/app/file_share/resource_description.py`, `back/app/file_share/resource_index.py`, `back/app/file_share/resource_index_query.py`, `back/app/file_share/resource_observation.py`, `back/app/file_share/resource_service.py`, `back/app/file_share/router.py`, `back/app/file_share/thumbnail_service.py` |
@@ -361,8 +361,8 @@ tests restent l’autorité sur le comportement.
 | `app.goal` | `app.llm` | `back/app/goal/evaluation.py`, `back/app/goal/goal_service.py`, `back/app/goal/models.py`, `back/app/goal/runner.py` |
 | `app.goal` | `app.messenger` | `back/app/goal/goal_service.py`, `back/app/goal/referrer_wait.py` |
 | `app.goal` | `app.process` | `back/app/goal/goal_service.py`, `back/app/goal/mcp.py`, `back/app/goal/router.py`, `back/app/goal/runner.py` |
-| `app.goal` | `app.services` | `back/app/goal/access.py`, `back/app/goal/mcp.py` |
-| `app.goal` | `app.task` | `back/app/goal/calendar.py`, `back/app/goal/goal_service.py`, `back/app/goal/models.py`, `back/app/goal/referrer_wait.py`, `back/app/goal/resource_facade.py`, `back/app/goal/retrospective.py`, `back/app/goal/runner.py` |
+| `app.goal` | `app.services` | `back/app/goal/access.py`, `back/app/goal/goal_service.py`, `back/app/goal/mcp.py`, `back/app/goal/retrospective.py` |
+| `app.goal` | `app.work` | `back/app/goal/calendar.py`, `back/app/goal/goal_service.py`, `back/app/goal/models.py`, `back/app/goal/referrer_wait.py`, `back/app/goal/resource_facade.py`, `back/app/goal/retrospective.py`, `back/app/goal/runner.py` |
 | `app.goal` | `core.authorize` | `back/app/goal/router.py` |
 | `app.goal` | `core.database` | `back/app/goal/calendar.py`, `back/app/goal/category_service.py`, `back/app/goal/context.py`, `back/app/goal/events.py`, `back/app/goal/facade.py`, `back/app/goal/goal_service.py`, `back/app/goal/models.py`, `back/app/goal/referrer_wait.py`, `back/app/goal/resource_facade.py`, `back/app/goal/retrospective.py`, `back/app/goal/router.py`, `back/app/goal/runner.py` |
 | `app.goal` | `core.dbadmin` | `back/app/goal/agenda_upgrade.py`, `back/app/goal/dbadmin.py` |
@@ -372,22 +372,22 @@ tests restent l’autorité sur le comportement.
 | `app.goal` | `core.storage` | `back/app/goal/dbadmin.py` |
 | `app.goal` | `core.user` | `back/app/goal/category_service.py`, `back/app/goal/events.py`, `back/app/goal/goal_service.py`, `back/app/goal/hierarchy.py`, `back/app/goal/router.py` |
 | `app.goal` | `core.util` | `back/app/goal/router.py`, `back/app/goal/schemas.py` |
-| `app.harness` | `app.agent` | `back/app/harness/__init__.py`, `back/app/harness/checkpoint.py`, `back/app/harness/checkpoint_policy.py`, `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_diagnostics.py`, `back/app/harness/claude_driver.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_media.py`, `back/app/harness/claude_runtime.py`, `back/app/harness/claude_tool_discovery.py`, `back/app/harness/contracts.py`, `back/app/harness/conversation.py`, `back/app/harness/conversation_protocol.py`, `back/app/harness/driver.py`, `back/app/harness/executor.py`, `back/app/harness/facade.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/media.py`, `back/app/harness/prompt.py`, `back/app/harness/router.py`, `back/app/harness/run_control.py`, `back/app/harness/runtime.py`, `back/app/harness/task_tool_scope.py` |
-| `app.harness` | `app.console` | `back/app/harness/claude_driver.py`, `back/app/harness/claude_memory.py`, `back/app/harness/executor.py`, `back/app/harness/task_tool_scope.py` |
+| `app.harness` | `app.agent` | `back/app/harness/__init__.py`, `back/app/harness/checkpoint.py`, `back/app/harness/checkpoint_policy.py`, `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_diagnostics.py`, `back/app/harness/claude_driver.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_media.py`, `back/app/harness/claude_runtime.py`, `back/app/harness/claude_tool_discovery.py`, `back/app/harness/contracts.py`, `back/app/harness/conversation.py`, `back/app/harness/conversation_protocol.py`, `back/app/harness/driver.py`, `back/app/harness/executor.py`, `back/app/harness/facade.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/media.py`, `back/app/harness/prompt.py`, `back/app/harness/router.py`, `back/app/harness/run_control.py`, `back/app/harness/runtime.py`, `back/app/harness/work_tool_scope.py` |
+| `app.harness` | `app.console` | `back/app/harness/claude_driver.py`, `back/app/harness/claude_memory.py`, `back/app/harness/executor.py`, `back/app/harness/work_tool_scope.py` |
 | `app.harness` | `app.conversation` | `back/app/harness/conversation.py` |
-| `app.harness` | `app.file_share` | `back/app/harness/claude_driver.py`, `back/app/harness/claude_media.py`, `back/app/harness/claude_memory.py`, `back/app/harness/executor.py`, `back/app/harness/media.py`, `back/app/harness/runtime.py`, `back/app/harness/task_tool_scope.py` |
+| `app.harness` | `app.file_share` | `back/app/harness/claude_driver.py`, `back/app/harness/claude_media.py`, `back/app/harness/claude_memory.py`, `back/app/harness/executor.py`, `back/app/harness/media.py`, `back/app/harness/runtime.py`, `back/app/harness/work_tool_scope.py` |
 | `app.harness` | `app.llm` | `back/app/harness/claude_driver.py`, `back/app/harness/claude_media.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/media.py`, `back/app/harness/runtime.py` |
 | `app.harness` | `app.messenger` | `back/app/harness/conversation.py`, `back/app/harness/executor.py` |
 | `app.harness` | `app.process` | `back/app/harness/conversation.py`, `back/app/harness/executor.py` |
-| `app.harness` | `app.services` | `back/app/harness/checkpoint.py`, `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_driver.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_tool_discovery.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/runtime.py`, `back/app/harness/task_tool_scope.py` |
+| `app.harness` | `app.services` | `back/app/harness/checkpoint.py`, `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_driver.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_tool_discovery.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/runtime.py`, `back/app/harness/work_tool_scope.py` |
 | `app.harness` | `app.skill` | `back/app/harness/__init__.py`, `back/app/harness/claude_skills.py`, `back/app/harness/skills.py` |
 | `app.harness` | `core.authorize` | `back/app/harness/router.py` |
-| `app.harness` | `core.database` | `back/app/harness/claude_driver.py`, `back/app/harness/claude_memory.py`, `back/app/harness/claude_skills.py`, `back/app/harness/claude_tool_discovery.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/runtime.py`, `back/app/harness/task_tool_scope.py` |
+| `app.harness` | `core.database` | `back/app/harness/claude_driver.py`, `back/app/harness/claude_memory.py`, `back/app/harness/claude_skills.py`, `back/app/harness/claude_tool_discovery.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/runtime.py`, `back/app/harness/work_tool_scope.py` |
 | `app.harness` | `core.document` | `back/app/harness/media.py` |
 | `app.harness` | `core.failure_journal` | `back/app/harness/runtime.py` |
 | `app.harness` | `core.i18n` | `back/app/harness/claude_runtime.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/media.py`, `back/app/harness/runtime.py` |
 | `app.harness` | `core.params` | `back/app/harness/claude_driver.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/media.py`, `back/app/harness/runtime.py` |
-| `app.harness` | `core.util` | `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_memory.py`, `back/app/harness/claude_runtime.py`, `back/app/harness/tool_results.py` |
+| `app.harness` | `core.util` | `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_memory.py`, `back/app/harness/claude_runtime.py`, `back/app/harness/media.py`, `back/app/harness/tool_results.py` |
 | `app.harnesses` | `app.agent` | `back/app/harnesses/agent_adapter.py`, `back/app/harnesses/agent_driver.py`, `back/app/harnesses/checkpoint_policy.py`, `back/app/harnesses/configuration.py`, `back/app/harnesses/contracts.py`, `back/app/harnesses/dbadmin.py`, `back/app/harnesses/driver.py`, `back/app/harnesses/facade.py`, `back/app/harnesses/mcp.py`, `back/app/harnesses/models.py`, `back/app/harnesses/openai_client.py`, `back/app/harnesses/openai_provider.py`, `back/app/harnesses/router.py`, `back/app/harnesses/service.py`, `back/app/harnesses/skill_sync.py`, `back/app/harnesses/supervision.py` |
 | `app.harnesses` | `app.services` | `back/app/harnesses/driver.py`, `back/app/harnesses/mcp.py`, `back/app/harnesses/openai_client.py` |
 | `app.harnesses` | `core.authorize` | `back/app/harnesses/router.py` |
@@ -418,9 +418,9 @@ tests restent l’autorité sur le comportement.
 | `app.lab` | `app.process` | `back/app/lab/evidence_service.py`, `back/app/lab/mechanism_evaluation_service.py`, `back/app/lab/process_evaluation.py` |
 | `app.lab` | `app.services` | `back/app/lab/evidence_service.py`, `back/app/lab/mcp.py`, `back/app/lab/mcp_access.py`, `back/app/lab/mcp_service.py`, `back/app/lab/mechanism_registry.py`, `back/app/lab/operation_execution.py`, `back/app/lab/operation_worker.py`, `back/app/lab/operations.py`, `back/app/lab/run_claims.py` |
 | `app.lab` | `app.skill` | `back/app/lab/evidence_service.py` |
-| `app.lab` | `app.task` | `back/app/lab/dispatcher_evaluation_service.py`, `back/app/lab/evaluation_service.py`, `back/app/lab/evidence_service.py`, `back/app/lab/judgment_service.py`, `back/app/lab/mechanism_evaluation_service.py`, `back/app/lab/operations.py` |
 | `app.lab` | `app.topic` | `back/app/lab/contracts.py`, `back/app/lab/mechanism_evaluation_service.py`, `back/app/lab/mechanism_registry.py`, `back/app/lab/schemas.py`, `back/app/lab/synthetic_service.py` |
 | `app.lab` | `app.voice` | `back/app/lab/mechanism_evaluation_service.py` |
+| `app.lab` | `app.work` | `back/app/lab/dispatcher_evaluation_service.py`, `back/app/lab/evaluation_service.py`, `back/app/lab/evidence_service.py`, `back/app/lab/judgment_service.py`, `back/app/lab/mechanism_evaluation_service.py`, `back/app/lab/operations.py` |
 | `app.lab` | `core.authorize` | `back/app/lab/access.py`, `back/app/lab/assertions.py`, `back/app/lab/process_evaluation_router.py`, `back/app/lab/router.py` |
 | `app.lab` | `core.database` | `back/app/lab/agent_review_service.py`, `back/app/lab/capture_service.py`, `back/app/lab/comparison_evidence.py`, `back/app/lab/comparison_service.py`, `back/app/lab/comparison_summary.py`, `back/app/lab/cost_report.py`, `back/app/lab/dataset_counts.py`, `back/app/lab/diagnosis_service.py`, `back/app/lab/dispatcher_evaluation_service.py`, `back/app/lab/evaluation_service.py`, `back/app/lab/evidence_service.py`, `back/app/lab/human_review_service.py`, `back/app/lab/judge_repeatability.py`, `back/app/lab/judgment_service.py`, `back/app/lab/mcp_access.py`, `back/app/lab/mcp_service.py`, `back/app/lab/mechanism_evaluation_service.py`, `back/app/lab/models.py`, `back/app/lab/operation_execution.py`, `back/app/lab/operation_models.py`, `back/app/lab/operation_store.py`, `back/app/lab/operation_worker.py`, `back/app/lab/operations.py`, `back/app/lab/process_evaluation.py`, `back/app/lab/process_evaluation_models.py`, `back/app/lab/run_claims.py`, `back/app/lab/run_lease.py`, `back/app/lab/run_publication.py`, `back/app/lab/synthetic_service.py`, `back/app/lab/transactions.py` |
 | `app.lab` | `core.i18n` | `back/app/lab/analysis_service.py`, `back/app/lab/diagnosis_service.py`, `back/app/lab/dispatcher_evaluation_service.py`, `back/app/lab/evaluation_service.py`, `back/app/lab/human_review_service.py`, `back/app/lab/judgment_service.py`, `back/app/lab/mechanism_evaluation_service.py`, `back/app/lab/router.py`, `back/app/lab/synthetic_service.py` |
@@ -436,17 +436,17 @@ tests restent l’autorité sur le comportement.
 | `app.llm` | `app.messenger` | `back/app/llm/budget.py`, `back/app/llm/events.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/subscription_policy.py` |
 | `app.llm` | `app.process` | `back/app/llm/anthropic_router.py`, `back/app/llm/call_router.py`, `back/app/llm/events.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/mcp.py`, `back/app/llm/runtime_correlation.py`, `back/app/llm/subscription_policy.py` |
 | `app.llm` | `app.services` | `back/app/llm/anthropic_router.py`, `back/app/llm/call_router.py`, `back/app/llm/document_service.py`, `back/app/llm/mcp.py`, `back/app/llm/runtime_correlation.py` |
-| `app.llm` | `app.task` | `back/app/llm/embedded_runtime.py`, `back/app/llm/events.py`, `back/app/llm/inference_store.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/mcp.py`, `back/app/llm/proxy_service.py`, `back/app/llm/retention.py`, `back/app/llm/runtime_correlation.py`, `back/app/llm/subscription_policy.py` |
+| `app.llm` | `app.work` | `back/app/llm/embedded_runtime.py`, `back/app/llm/events.py`, `back/app/llm/inference_store.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/mcp.py`, `back/app/llm/proxy_service.py`, `back/app/llm/retention.py`, `back/app/llm/runtime_correlation.py`, `back/app/llm/subscription_policy.py` |
 | `app.llm` | `core.authorize` | `back/app/llm/anthropic_router.py`, `back/app/llm/budget_router.py`, `back/app/llm/call_router.py`, `back/app/llm/dataset_usage.py`, `back/app/llm/personal_router.py`, `back/app/llm/profile_inference_router.py`, `back/app/llm/profile_router.py`, `back/app/llm/provider_router.py` |
-| `app.llm` | `core.database` | `back/app/llm/anthropic_router.py`, `back/app/llm/budget.py`, `back/app/llm/budget_models.py`, `back/app/llm/budget_router.py`, `back/app/llm/call_router.py`, `back/app/llm/cost_report.py`, `back/app/llm/dataset_usage.py`, `back/app/llm/document_evidence.py`, `back/app/llm/document_service.py`, `back/app/llm/document_store.py`, `back/app/llm/events.py`, `back/app/llm/facade.py`, `back/app/llm/inference_execution.py`, `back/app/llm/inference_journal.py`, `back/app/llm/inference_notifications.py`, `back/app/llm/inference_store.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/llm_provider_service.py`, `back/app/llm/llm_service.py`, `back/app/llm/mcp.py`, `back/app/llm/models.py`, `back/app/llm/personal_service.py`, `back/app/llm/pricing_sync.py`, `back/app/llm/profile_gateway.py`, `back/app/llm/profile_models.py`, `back/app/llm/profile_service.py`, `back/app/llm/protocol_inference.py`, `back/app/llm/provider_models.py`, `back/app/llm/provider_permits.py`, `back/app/llm/proxy_service.py`, `back/app/llm/retention.py`, `back/app/llm/structured_service.py`, `back/app/llm/subscription_policy.py`, `back/app/llm/text_inference.py` |
+| `app.llm` | `core.database` | `back/app/llm/anthropic_router.py`, `back/app/llm/budget.py`, `back/app/llm/budget_models.py`, `back/app/llm/budget_router.py`, `back/app/llm/call_router.py`, `back/app/llm/cost_report.py`, `back/app/llm/dataset_usage.py`, `back/app/llm/document_evidence.py`, `back/app/llm/document_service.py`, `back/app/llm/document_store.py`, `back/app/llm/events.py`, `back/app/llm/facade.py`, `back/app/llm/inference_execution.py`, `back/app/llm/inference_journal.py`, `back/app/llm/inference_notifications.py`, `back/app/llm/inference_store.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/llm_provider_service.py`, `back/app/llm/llm_service.py`, `back/app/llm/mcp.py`, `back/app/llm/models.py`, `back/app/llm/personal_service.py`, `back/app/llm/pricing_sync.py`, `back/app/llm/profile_gateway.py`, `back/app/llm/profile_models.py`, `back/app/llm/profile_service.py`, `back/app/llm/protocol_inference.py`, `back/app/llm/provider_capacity.py`, `back/app/llm/provider_models.py`, `back/app/llm/provider_permits.py`, `back/app/llm/provider_router.py`, `back/app/llm/proxy_service.py`, `back/app/llm/retention.py`, `back/app/llm/structured_service.py`, `back/app/llm/subscription_policy.py`, `back/app/llm/text_inference.py` |
 | `app.llm` | `core.dbadmin` | `back/app/llm/dbadmin.py`, `back/app/llm/initial_configuration.py` |
 | `app.llm` | `core.document` | `back/app/llm/document_analysis.py`, `back/app/llm/document_budget.py`, `back/app/llm/document_input.py`, `back/app/llm/document_rag.py` |
 | `app.llm` | `core.failure_journal` | `back/app/llm/llm_call_service.py` |
-| `app.llm` | `core.i18n` | `back/app/llm/anthropic_router.py`, `back/app/llm/anthropic_service.py`, `back/app/llm/budget_router.py`, `back/app/llm/call_router.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/llm_provider_service.py`, `back/app/llm/llm_service.py`, `back/app/llm/personal_router.py`, `back/app/llm/profile_gateway.py`, `back/app/llm/profile_inference_router.py`, `back/app/llm/profile_router.py`, `back/app/llm/profile_service.py`, `back/app/llm/provider_quota.py`, `back/app/llm/provider_router.py`, `back/app/llm/proxy_service.py`, `back/app/llm/runtime_correlation.py`, `back/app/llm/subscription_policy.py` |
+| `app.llm` | `core.i18n` | `back/app/llm/anthropic_router.py`, `back/app/llm/anthropic_service.py`, `back/app/llm/budget_router.py`, `back/app/llm/call_router.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/llm_provider_service.py`, `back/app/llm/llm_service.py`, `back/app/llm/personal_router.py`, `back/app/llm/profile_gateway.py`, `back/app/llm/profile_inference_router.py`, `back/app/llm/profile_router.py`, `back/app/llm/profile_service.py`, `back/app/llm/provider_quota.py`, `back/app/llm/provider_router.py`, `back/app/llm/proxy_service.py`, `back/app/llm/resource_discovery.py`, `back/app/llm/runtime_correlation.py`, `back/app/llm/subscription_policy.py` |
 | `app.llm` | `core.params` | `back/app/llm/call_deadline.py`, `back/app/llm/dbadmin.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/profile_service.py`, `back/app/llm/retention.py` |
 | `app.llm` | `core.scheduling` | `back/app/llm/__init__.py` |
 | `app.llm` | `core.team` | `back/app/llm/budget_router.py` |
-| `app.llm` | `core.user` | `back/app/llm/anthropic_router.py`, `back/app/llm/budget_router.py`, `back/app/llm/call_router.py`, `back/app/llm/dataset_usage.py`, `back/app/llm/document_service.py`, `back/app/llm/events.py`, `back/app/llm/inference_execution.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/llm_provider_service.py`, `back/app/llm/personal_router.py`, `back/app/llm/profile_inference.py`, `back/app/llm/subscription_policy.py` |
+| `app.llm` | `core.user` | `back/app/llm/anthropic_router.py`, `back/app/llm/budget_router.py`, `back/app/llm/call_router.py`, `back/app/llm/dataset_usage.py`, `back/app/llm/document_service.py`, `back/app/llm/events.py`, `back/app/llm/inference_execution.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/llm_provider_service.py`, `back/app/llm/personal_router.py`, `back/app/llm/profile_inference.py`, `back/app/llm/provider_router.py`, `back/app/llm/subscription_policy.py` |
 | `app.llm` | `core.util` | `back/app/llm/document_analysis.py`, `back/app/llm/document_input.py`, `back/app/llm/document_rag.py`, `back/app/llm/document_responses.py`, `back/app/llm/embedded_runtime.py`, `back/app/llm/embedding_service.py`, `back/app/llm/generation_capacity.py`, `back/app/llm/handlers/openai_compatible.py`, `back/app/llm/image_generation_service.py`, `back/app/llm/image_trace.py`, `back/app/llm/inference_execution.py`, `back/app/llm/llm_call_service.py`, `back/app/llm/llm_provider_service.py`, `back/app/llm/media_facade.py`, `back/app/llm/media_transport.py`, `back/app/llm/message_cleanup.py`, `back/app/llm/personal_service.py`, `back/app/llm/pricing_sync.py`, `back/app/llm/protocol_inference.py`, `back/app/llm/provider_quota.py`, `back/app/llm/proxy_service.py`, `back/app/llm/responses_stream.py`, `back/app/llm/responses_trace.py`, `back/app/llm/runtime_correlation.py`, `back/app/llm/trace.py`, `back/app/llm/transcription_service.py`, `back/app/llm/tts_service.py` |
 | `app.mcp` | `app.agent` | `back/app/mcp/router.py` |
 | `app.mcp` | `app.services` | `back/app/mcp/router.py`, `back/app/mcp/runtime_adapter.py` |
@@ -462,9 +462,9 @@ tests restent l’autorité sur le comportement.
 | `app.memory` | `app.llm` | `back/app/memory/__init__.py`, `back/app/memory/acquisition_service.py`, `back/app/memory/conversation_summary.py`, `back/app/memory/embedding.py` |
 | `app.memory` | `app.process` | `back/app/memory/link_reconciliation.py`, `back/app/memory/process_projection.py` |
 | `app.memory` | `app.services` | `back/app/memory/mcp.py` |
-| `app.memory` | `app.task` | `back/app/memory/automation.py`, `back/app/memory/link_reconciliation.py`, `back/app/memory/mcp.py`, `back/app/memory/recall_scope.py`, `back/app/memory/service.py` |
 | `app.memory` | `app.topic` | `back/app/memory/link_reconciliation.py` |
 | `app.memory` | `app.voice` | `back/app/memory/automation.py` |
+| `app.memory` | `app.work` | `back/app/memory/automation.py`, `back/app/memory/link_reconciliation.py`, `back/app/memory/mcp.py`, `back/app/memory/recall_scope.py`, `back/app/memory/service.py` |
 | `app.memory` | `core.authorize` | `back/app/memory/assertions.py`, `back/app/memory/router.py` |
 | `app.memory` | `core.database` | `back/app/memory/access.py`, `back/app/memory/acquisition_service.py`, `back/app/memory/admission.py`, `back/app/memory/agenda.py`, `back/app/memory/attachment_analysis.py`, `back/app/memory/attachment_description.py`, `back/app/memory/automation.py`, `back/app/memory/catalogue_projection.py`, `back/app/memory/contact_directory.py`, `back/app/memory/deduplication.py`, `back/app/memory/document_projection.py`, `back/app/memory/document_structure.py`, `back/app/memory/dream_actions.py`, `back/app/memory/events.py`, `back/app/memory/facade.py`, `back/app/memory/graph_state.py`, `back/app/memory/html_migration.py`, `back/app/memory/inline_content.py`, `back/app/memory/library_queries.py`, `back/app/memory/link_reconciliation.py`, `back/app/memory/maintenance.py`, `back/app/memory/media_analysis.py`, `back/app/memory/messenger_contact.py`, `back/app/memory/models.py`, `back/app/memory/native_content.py`, `back/app/memory/process_projection.py`, `back/app/memory/query_policy.py`, `back/app/memory/recall_scope.py`, `back/app/memory/retrieval.py`, `back/app/memory/semantic_index.py`, `back/app/memory/service.py`, `back/app/memory/source_access.py`, `back/app/memory/source_projection.py`, `back/app/memory/topic_maintenance.py`, `back/app/memory/topic_ranking.py`, `back/app/memory/urls.py`, `back/app/memory/usage.py`, `back/app/memory/vector.py` |
 | `app.memory` | `core.dbadmin` | `back/app/memory/content_migration.py`, `back/app/memory/dbadmin.py`, `back/app/memory/file_attributes_migration.py`, `back/app/memory/html_migration.py`, `back/app/memory/url_migration.py` |
@@ -481,7 +481,7 @@ tests restent l’autorité sur le comportement.
 | `app.messenger` | `app.llm` | `back/app/messenger/ingest.py`, `back/app/messenger/mcp.py` |
 | `app.messenger` | `app.memory` | `back/app/messenger/agent_identity.py`, `back/app/messenger/contact_memory.py`, `back/app/messenger/service.py` |
 | `app.messenger` | `app.services` | `back/app/messenger/__init__.py`, `back/app/messenger/configuration.py`, `back/app/messenger/connection_diagnostics.py`, `back/app/messenger/contact_access.py`, `back/app/messenger/contact_memory.py`, `back/app/messenger/contracts.py`, `back/app/messenger/directory.py`, `back/app/messenger/journal.py`, `back/app/messenger/mcp.py`, `back/app/messenger/native_facade.py`, `back/app/messenger/native_interactions.py`, `back/app/messenger/service.py`, `back/app/messenger/session.py`, `back/app/messenger/user_service.py` |
-| `app.messenger` | `app.task` | `back/app/messenger/contact_memory.py`, `back/app/messenger/inbound.py`, `back/app/messenger/mcp.py`, `back/app/messenger/service.py` |
+| `app.messenger` | `app.work` | `back/app/messenger/contact_memory.py`, `back/app/messenger/inbound.py`, `back/app/messenger/mcp.py`, `back/app/messenger/service.py` |
 | `app.messenger` | `core.authorize` | `back/app/messenger/interactions.py`, `back/app/messenger/native_resources.py`, `back/app/messenger/permission_router.py`, `back/app/messenger/permissions.py`, `back/app/messenger/router.py` |
 | `app.messenger` | `core.database` | `back/app/messenger/configuration.py`, `back/app/messenger/contact_access.py`, `back/app/messenger/contact_memory.py`, `back/app/messenger/events.py`, `back/app/messenger/facade.py`, `back/app/messenger/inbound.py`, `back/app/messenger/ingest.py`, `back/app/messenger/interactions.py`, `back/app/messenger/journal.py`, `back/app/messenger/mcp.py`, `back/app/messenger/models.py`, `back/app/messenger/native_facade.py`, `back/app/messenger/native_interactions.py`, `back/app/messenger/native_resources.py`, `back/app/messenger/permissions.py`, `back/app/messenger/room_service.py`, `back/app/messenger/service.py`, `back/app/messenger/session.py`, `back/app/messenger/user_service.py`, `back/app/messenger/voice_journal.py` |
 | `app.messenger` | `core.dbadmin` | `back/app/messenger/dbadmin.py` |
@@ -490,7 +490,7 @@ tests restent l’autorité sur le comportement.
 | `app.messenger` | `core.params` | `back/app/messenger/configuration.py`, `back/app/messenger/facade.py`, `back/app/messenger/ingest.py`, `back/app/messenger/link_preview.py`, `back/app/messenger/mcp.py`, `back/app/messenger/service.py`, `back/app/messenger/session.py` |
 | `app.messenger` | `core.storage` | `back/app/messenger/journal.py`, `back/app/messenger/native_facade.py` |
 | `app.messenger` | `core.user` | `back/app/messenger/interactions.py`, `back/app/messenger/native_facade.py`, `back/app/messenger/native_resources.py`, `back/app/messenger/permission_router.py`, `back/app/messenger/permissions.py` |
-| `app.messenger` | `core.util` | `back/app/messenger/ingest.py`, `back/app/messenger/interface.py`, `back/app/messenger/link_preview.py` |
+| `app.messenger` | `core.util` | `back/app/messenger/ingest.py`, `back/app/messenger/interface.py`, `back/app/messenger/link_preview.py`, `back/app/messenger/native_facade.py` |
 | `app.multimedia` | `app.agent` | `back/app/multimedia/generation_execution.py`, `back/app/multimedia/router.py` |
 | `app.multimedia` | `app.audio` | `back/app/multimedia/transcripts.py` |
 | `app.multimedia` | `app.file_share` | `back/app/multimedia/delivery.py`, `back/app/multimedia/generation_execution.py`, `back/app/multimedia/provider_results.py`, `back/app/multimedia/service.py`, `back/app/multimedia/transcripts.py`, `back/app/multimedia/video_frames.py` |
@@ -527,7 +527,7 @@ tests restent l’autorité sur le comportement.
 | `app.process` | `app.memory` | `back/app/process/events.py`, `back/app/process/native_actors.py`, `back/app/process/native_router.py`, `back/app/process/native_runs.py`, `back/app/process/router.py` |
 | `app.process` | `app.services` | `back/app/process/__init__.py`, `back/app/process/activity_jobs.py`, `back/app/process/bpmn.py`, `back/app/process/catalogue.py`, `back/app/process/code_broker.py`, `back/app/process/dbadmin.py`, `back/app/process/facade.py`, `back/app/process/input_preparation.py`, `back/app/process/mcp.py`, `back/app/process/native_access.py`, `back/app/process/native_definitions.py`, `back/app/process/native_engine.py`, `back/app/process/native_runs.py`, `back/app/process/process_service.py`, `back/app/process/resource_facade.py`, `back/app/process/run_resources.py` |
 | `app.process` | `app.share` | `back/app/process/definition_migration.py`, `back/app/process/models.py`, `back/app/process/native_access.py`, `back/app/process/native_router.py`, `back/app/process/native_sharing.py` |
-| `app.process` | `app.task` | `back/app/process/activity_controls.py`, `back/app/process/activity_jobs.py`, `back/app/process/code_broker.py`, `back/app/process/native_engine.py`, `back/app/process/process_service.py`, `back/app/process/retention.py`, `back/app/process/run_observation.py`, `back/app/process/run_resources.py` |
+| `app.process` | `app.work` | `back/app/process/activity_controls.py`, `back/app/process/activity_jobs.py`, `back/app/process/code_broker.py`, `back/app/process/native_engine.py`, `back/app/process/process_service.py`, `back/app/process/retention.py`, `back/app/process/run_observation.py`, `back/app/process/run_resources.py` |
 | `app.process` | `core.authorize` | `back/app/process/dataset_usage.py`, `back/app/process/facade.py`, `back/app/process/native_access.py`, `back/app/process/native_router.py`, `back/app/process/native_sharing.py`, `back/app/process/router.py` |
 | `app.process` | `core.database` | `back/app/process/activity_controls.py`, `back/app/process/activity_jobs.py`, `back/app/process/catalogue.py`, `back/app/process/code_broker.py`, `back/app/process/dataset_usage.py`, `back/app/process/events.py`, `back/app/process/export.py`, `back/app/process/facade.py`, `back/app/process/human_requests.py`, `back/app/process/input_editing.py`, `back/app/process/input_preparation.py`, `back/app/process/input_provenance.py`, `back/app/process/interface.py`, `back/app/process/llm_decisions.py`, `back/app/process/message_dispatch.py`, `back/app/process/models.py`, `back/app/process/native_actors.py`, `back/app/process/native_compensation.py`, `back/app/process/native_definitions.py`, `back/app/process/native_engine.py`, `back/app/process/native_runs.py`, `back/app/process/native_sharing.py`, `back/app/process/parallel_starts.py`, `back/app/process/process_service.py`, `back/app/process/progress.py`, `back/app/process/query_policy.py`, `back/app/process/replacement.py`, `back/app/process/resource_facade.py`, `back/app/process/resource_previews.py`, `back/app/process/retention.py`, `back/app/process/retry_planning.py`, `back/app/process/run_data.py`, `back/app/process/run_observation.py`, `back/app/process/run_resources.py`, `back/app/process/signal_dispatch.py`, `back/app/process/wait_events.py`, `back/app/process/workers.py` |
 | `app.process` | `core.dbadmin` | `back/app/process/dbadmin.py`, `back/app/process/definition_migration.py`, `back/app/process/document_format_migration.py` |
@@ -545,17 +545,17 @@ tests restent l’autorité sur le comportement.
 | `app.services` | `app.file_share` | `back/app/services/authorization_presentation.py`, `back/app/services/capabilities.py`, `back/app/services/facade.py`, `back/app/services/parameter_definitions.py`, `back/app/services/resource_effects.py`, `back/app/services/rest_uploads.py`, `back/app/services/router.py`, `back/app/services/service.py` |
 | `app.services` | `app.llm` | `back/app/services/documentation_service.py`, `back/app/services/mcp_loader.py`, `back/app/services/tool_search_service.py` |
 | `app.services` | `app.messenger` | `back/app/services/authorization_notifications.py`, `back/app/services/capabilities.py`, `back/app/services/mcp_loader.py`, `back/app/services/service.py` |
-| `app.services` | `app.task` | `back/app/services/mcp_loader.py`, `back/app/services/resource_effects.py` |
 | `app.services` | `app.util` | `back/app/services/search_tool.py` |
+| `app.services` | `app.work` | `back/app/services/mcp_loader.py`, `back/app/services/resource_effects.py` |
 | `app.services` | `core.authorize` | `back/app/services/assertions.py`, `back/app/services/authorization.py`, `back/app/services/authorization_notifications.py`, `back/app/services/authorization_router.py`, `back/app/services/conversation_catalog.py`, `back/app/services/desktop_relay_router.py`, `back/app/services/router.py`, `back/app/services/runtime_authorization_router.py` |
-| `app.services` | `core.database` | `back/app/services/admin_service.py`, `back/app/services/administration_lock.py`, `back/app/services/authorization.py`, `back/app/services/authorization_models.py`, `back/app/services/authorization_notifications.py`, `back/app/services/authorization_presentation.py`, `back/app/services/authorization_router.py`, `back/app/services/authorization_views.py`, `back/app/services/catalog_refresh_service.py`, `back/app/services/conversation_catalog.py`, `back/app/services/deletion.py`, `back/app/services/desktop_relay.py`, `back/app/services/desktop_relay_models.py`, `back/app/services/documentation_service.py`, `back/app/services/facade.py`, `back/app/services/mandatory_services.py`, `back/app/services/mcp_loader.py`, `back/app/services/models.py`, `back/app/services/resource_effects.py`, `back/app/services/runtime_authorization.py`, `back/app/services/runtime_authorization_router.py`, `back/app/services/runtime_permissions.py`, `back/app/services/service.py`, `back/app/services/task_mcp_receipts.py`, `back/app/services/tool_inventory.py`, `back/app/services/tool_search_service.py` |
+| `app.services` | `core.database` | `back/app/services/admin_service.py`, `back/app/services/administration_lock.py`, `back/app/services/authorization.py`, `back/app/services/authorization_models.py`, `back/app/services/authorization_notifications.py`, `back/app/services/authorization_presentation.py`, `back/app/services/authorization_router.py`, `back/app/services/authorization_views.py`, `back/app/services/catalog_refresh_service.py`, `back/app/services/conversation_catalog.py`, `back/app/services/deletion.py`, `back/app/services/desktop_relay.py`, `back/app/services/desktop_relay_models.py`, `back/app/services/documentation_service.py`, `back/app/services/facade.py`, `back/app/services/mandatory_services.py`, `back/app/services/mcp_loader.py`, `back/app/services/models.py`, `back/app/services/resource_effects.py`, `back/app/services/runtime_authorization.py`, `back/app/services/runtime_authorization_router.py`, `back/app/services/runtime_permissions.py`, `back/app/services/service.py`, `back/app/services/tool_inventory.py`, `back/app/services/tool_search_service.py`, `back/app/services/work_mcp_receipts.py` |
 | `app.services` | `core.dbadmin` | `back/app/services/capability_migration.py`, `back/app/services/dbadmin.py`, `back/app/services/mandatory_services.py`, `back/app/services/naming_migration.py`, `back/app/services/protocol_migration.py` |
 | `app.services` | `core.failure_journal` | `back/app/services/mcp_loader.py` |
 | `app.services` | `core.i18n` | `back/app/services/agent_registry.py`, `back/app/services/authorization_notifications.py`, `back/app/services/authorization_presentation.py`, `back/app/services/authorization_router.py`, `back/app/services/connection_diagnostics.py`, `back/app/services/connection_functions.py`, `back/app/services/mcp.py`, `back/app/services/mcp_diagnostics.py`, `back/app/services/mcp_loader.py`, `back/app/services/router.py`, `back/app/services/search_tool.py`, `back/app/services/service.py`, `back/app/services/skill_generation.py`, `back/app/services/tool_errors.py` |
 | `app.services` | `core.params` | `back/app/services/builtin_merge.py`, `back/app/services/mandatory_services.py`, `back/app/services/mcp_loader.py` |
 | `app.services` | `core.settings` | `back/app/services/router.py` |
 | `app.services` | `core.user` | `back/app/services/authorization.py`, `back/app/services/authorization_notifications.py`, `back/app/services/authorization_presentation.py`, `back/app/services/authorization_router.py`, `back/app/services/conversation_catalog.py`, `back/app/services/desktop_relay_router.py`, `back/app/services/router.py`, `back/app/services/skill_generation.py` |
-| `app.services` | `core.util` | `back/app/services/admin_candidates.py`, `back/app/services/admin_service.py`, `back/app/services/agent_registry.py`, `back/app/services/assertions.py`, `back/app/services/authorization.py`, `back/app/services/authorization_notifications.py`, `back/app/services/authorization_presentation.py`, `back/app/services/authorization_router.py`, `back/app/services/authorization_views.py`, `back/app/services/catalog.py`, `back/app/services/desktop_relay.py`, `back/app/services/mcp_authentication.py`, `back/app/services/rest_uploads.py`, `back/app/services/runtime_authorization.py`, `back/app/services/secrets.py`, `back/app/services/service.py`, `back/app/services/task_mcp_receipts.py` |
+| `app.services` | `core.util` | `back/app/services/admin_candidates.py`, `back/app/services/admin_service.py`, `back/app/services/agent_registry.py`, `back/app/services/assertions.py`, `back/app/services/authorization.py`, `back/app/services/authorization_notifications.py`, `back/app/services/authorization_presentation.py`, `back/app/services/authorization_router.py`, `back/app/services/authorization_views.py`, `back/app/services/catalog.py`, `back/app/services/desktop_relay.py`, `back/app/services/mcp_authentication.py`, `back/app/services/rest_uploads.py`, `back/app/services/runtime_authorization.py`, `back/app/services/secrets.py`, `back/app/services/service.py`, `back/app/services/work_mcp_receipts.py` |
 | `app.share` | `core.database` | `back/app/share/models.py`, `back/app/share/service.py` |
 | `app.share` | `core.dbadmin` | `back/app/share/dbadmin.py` |
 | `app.skill` | `app.agent` | `back/app/skill/dbadmin.py`, `back/app/skill/interface.py`, `back/app/skill/learning_service.py`, `back/app/skill/models.py`, `back/app/skill/ownership_recovery.py`, `back/app/skill/personal_catalogue.py`, `back/app/skill/router.py`, `back/app/skill/skill_service.py` |
@@ -567,18 +567,6 @@ tests restent l’autorité sur le comportement.
 | `app.skill` | `core.params` | `back/app/skill/dbadmin.py`, `back/app/skill/learning_policy.py` |
 | `app.skill` | `core.user` | `back/app/skill/interface.py`, `back/app/skill/router.py` |
 | `app.skill` | `core.util` | `back/app/skill/interface.py`, `back/app/skill/learning_service.py`, `back/app/skill/ownership_recovery.py`, `back/app/skill/projection.py`, `back/app/skill/skill_service.py` |
-| `app.task` | `app.agent` | `back/app/task/__init__.py`, `back/app/task/activity_snapshot.py`, `back/app/task/agent_adapter.py`, `back/app/task/amendment_service.py`, `back/app/task/budget.py`, `back/app/task/call_recovery.py`, `back/app/task/checkpoint_storage.py`, `back/app/task/collab.py`, `back/app/task/execution_scope.py`, `back/app/task/facade.py`, `back/app/task/live_checkpoint.py`, `back/app/task/mcp.py`, `back/app/task/models.py`, `back/app/task/operational_state.py`, `back/app/task/outcome.py`, `back/app/task/replacement.py`, `back/app/task/router.py`, `back/app/task/run_events.py`, `back/app/task/runner.py`, `back/app/task/scheduler.py`, `back/app/task/schemas.py`, `back/app/task/task_service.py`, `back/app/task/work_tracking.py`, `back/app/task/working_set.py` |
-| `app.task` | `app.goal` | `back/app/task/models.py`, `back/app/task/router.py`, `back/app/task/task_service.py` |
-| `app.task` | `app.llm` | `back/app/task/activity_snapshot.py`, `back/app/task/budget.py`, `back/app/task/cost_report.py`, `back/app/task/mcp.py`, `back/app/task/scheduler.py`, `back/app/task/startup_timing.py`, `back/app/task/task_service.py` |
-| `app.task` | `app.messenger` | `back/app/task/collab.py`, `back/app/task/facade.py`, `back/app/task/scheduler.py`, `back/app/task/task_service.py` |
-| `app.task` | `app.services` | `back/app/task/access.py`, `back/app/task/agent_adapter.py`, `back/app/task/collab.py`, `back/app/task/file_links.py`, `back/app/task/mcp.py`, `back/app/task/work_tracking.py` |
-| `app.task` | `core.authorize` | `back/app/task/router.py`, `back/app/task/run_events.py` |
-| `app.task` | `core.database` | `back/app/task/active_lease.py`, `back/app/task/activity.py`, `back/app/task/activity_snapshot.py`, `back/app/task/agent_adapter.py`, `back/app/task/amendment_service.py`, `back/app/task/call_recovery.py`, `back/app/task/checkpoint_storage.py`, `back/app/task/collab.py`, `back/app/task/conversation.py`, `back/app/task/cost_report.py`, `back/app/task/execution_scope.py`, `back/app/task/facade.py`, `back/app/task/file_links.py`, `back/app/task/input_requests.py`, `back/app/task/live_checkpoint.py`, `back/app/task/mcp.py`, `back/app/task/models.py`, `back/app/task/outcome.py`, `back/app/task/progress.py`, `back/app/task/replacement.py`, `back/app/task/replacement_tree.py`, `back/app/task/resource_facade.py`, `back/app/task/router.py`, `back/app/task/run_events.py`, `back/app/task/scheduler.py`, `back/app/task/startup_timing.py`, `back/app/task/task_service.py`, `back/app/task/work_projection.py`, `back/app/task/work_tracking.py`, `back/app/task/working_set.py` |
-| `app.task` | `core.dbadmin` | `back/app/task/dbadmin.py`, `back/app/task/html_migration.py` |
-| `app.task` | `core.i18n` | `back/app/task/amendment_service.py`, `back/app/task/budget.py`, `back/app/task/call_recovery.py`, `back/app/task/collab.py`, `back/app/task/facade.py`, `back/app/task/mcp.py`, `back/app/task/replacement.py`, `back/app/task/router.py`, `back/app/task/scheduler.py`, `back/app/task/task_service.py` |
-| `app.task` | `core.params` | `back/app/task/budget.py`, `back/app/task/collab.py`, `back/app/task/mcp.py`, `back/app/task/scheduler.py`, `back/app/task/settings_service.py` |
-| `app.task` | `core.user` | `back/app/task/mcp.py`, `back/app/task/run_events.py`, `back/app/task/task_service.py` |
-| `app.task` | `core.util` | `back/app/task/activity_snapshot.py`, `back/app/task/facade.py`, `back/app/task/html_migration.py`, `back/app/task/mcp.py`, `back/app/task/models.py`, `back/app/task/operational_state.py`, `back/app/task/router.py`, `back/app/task/schemas.py` |
 | `app.topic` | `app.agent` | `back/app/topic/evaluation.py`, `back/app/topic/router.py`, `back/app/topic/sequential_detection.py`, `back/app/topic/service.py` |
 | `app.topic` | `app.connection` | `back/app/topic/resource_facade.py`, `back/app/topic/router.py`, `back/app/topic/service.py` |
 | `app.topic` | `app.conversation` | `back/app/topic/service.py` |
@@ -589,7 +577,7 @@ tests restent l’autorité sur le comportement.
 | `app.topic` | `app.messenger` | `back/app/topic/service.py` |
 | `app.topic` | `app.process` | `back/app/topic/service.py` |
 | `app.topic` | `app.services` | `back/app/topic/mcp.py` |
-| `app.topic` | `app.task` | `back/app/topic/service.py` |
+| `app.topic` | `app.work` | `back/app/topic/service.py` |
 | `app.topic` | `core.authorize` | `back/app/topic/router.py` |
 | `app.topic` | `core.database` | `back/app/topic/models.py`, `back/app/topic/resource_facade.py`, `back/app/topic/resource_index.py`, `back/app/topic/router.py`, `back/app/topic/runtime_detection.py`, `back/app/topic/service.py` |
 | `app.topic` | `core.i18n` | `back/app/topic/classifier.py`, `back/app/topic/service.py` |
@@ -605,7 +593,7 @@ tests restent l’autorité sur le comportement.
 | `app.voice` | `app.messenger` | `back/app/voice/conversation_service.py`, `back/app/voice/events.py`, `back/app/voice/facade.py`, `back/app/voice/mcp.py`, `back/app/voice/monitoring_service.py`, `back/app/voice/session.py` |
 | `app.voice` | `app.process` | `back/app/voice/realtime_tools.py` |
 | `app.voice` | `app.services` | `back/app/voice/conversation_service.py`, `back/app/voice/facade.py`, `back/app/voice/management_service.py`, `back/app/voice/mcp.py`, `back/app/voice/monitoring_service.py`, `back/app/voice/realtime_tools.py` |
-| `app.voice` | `app.task` | `back/app/voice/mcp.py` |
+| `app.voice` | `app.work` | `back/app/voice/mcp.py` |
 | `app.voice` | `core.authorize` | `back/app/voice/router.py` |
 | `app.voice` | `core.database` | `back/app/voice/conversation_service.py`, `back/app/voice/engine.py`, `back/app/voice/events.py`, `back/app/voice/facade.py`, `back/app/voice/inspection_service.py`, `back/app/voice/management_service.py`, `back/app/voice/models.py`, `back/app/voice/monitoring_service.py`, `back/app/voice/realtime_engine.py`, `back/app/voice/realtime_tools.py`, `back/app/voice/runtime_control.py`, `back/app/voice/session.py` |
 | `app.voice` | `core.i18n` | `back/app/voice/call_manager.py`, `back/app/voice/engine.py`, `back/app/voice/mcp.py`, `back/app/voice/realtime_engine.py`, `back/app/voice/relay.py`, `back/app/voice/router.py` |
@@ -616,9 +604,21 @@ tests restent l’autorité sur le comportement.
 | `app.webhook` | `app.agent` | `back/app/webhook/functions.py` |
 | `app.webhook` | `app.connection` | `back/app/webhook/functions.py` |
 | `app.webhook` | `app.services` | `back/app/webhook/functions.py` |
-| `app.webhook` | `app.task` | `back/app/webhook/functions.py` |
+| `app.webhook` | `app.work` | `back/app/webhook/functions.py` |
 | `app.webhook` | `core.database` | `back/app/webhook/functions.py` |
 | `app.webhook` | `core.i18n` | `back/app/webhook/functions.py` |
+| `app.work` | `app.agent` | `back/app/work/__init__.py`, `back/app/work/activity_snapshot.py`, `back/app/work/agent_adapter.py`, `back/app/work/amendment_service.py`, `back/app/work/budget.py`, `back/app/work/call_recovery.py`, `back/app/work/checkpoint_storage.py`, `back/app/work/collab.py`, `back/app/work/execution_scope.py`, `back/app/work/facade.py`, `back/app/work/live_checkpoint.py`, `back/app/work/mcp.py`, `back/app/work/models.py`, `back/app/work/operational_state.py`, `back/app/work/outcome.py`, `back/app/work/replacement.py`, `back/app/work/router.py`, `back/app/work/run_events.py`, `back/app/work/runner.py`, `back/app/work/scheduler.py`, `back/app/work/schemas.py`, `back/app/work/work_service.py`, `back/app/work/work_tracking.py`, `back/app/work/working_set.py` |
+| `app.work` | `app.goal` | `back/app/work/models.py`, `back/app/work/router.py`, `back/app/work/work_service.py` |
+| `app.work` | `app.llm` | `back/app/work/activity_snapshot.py`, `back/app/work/budget.py`, `back/app/work/cost_report.py`, `back/app/work/mcp.py`, `back/app/work/scheduler.py`, `back/app/work/startup_timing.py`, `back/app/work/work_service.py` |
+| `app.work` | `app.messenger` | `back/app/work/collab.py`, `back/app/work/facade.py`, `back/app/work/scheduler.py`, `back/app/work/work_service.py` |
+| `app.work` | `app.services` | `back/app/work/access.py`, `back/app/work/agent_adapter.py`, `back/app/work/collab.py`, `back/app/work/file_links.py`, `back/app/work/mcp.py`, `back/app/work/work_tracking.py` |
+| `app.work` | `core.authorize` | `back/app/work/router.py`, `back/app/work/run_events.py` |
+| `app.work` | `core.database` | `back/app/work/active_lease.py`, `back/app/work/activity.py`, `back/app/work/activity_snapshot.py`, `back/app/work/agent_adapter.py`, `back/app/work/amendment_service.py`, `back/app/work/call_recovery.py`, `back/app/work/checkpoint_storage.py`, `back/app/work/collab.py`, `back/app/work/conversation.py`, `back/app/work/cost_report.py`, `back/app/work/execution_scope.py`, `back/app/work/facade.py`, `back/app/work/file_links.py`, `back/app/work/input_requests.py`, `back/app/work/live_checkpoint.py`, `back/app/work/mcp.py`, `back/app/work/models.py`, `back/app/work/outcome.py`, `back/app/work/progress.py`, `back/app/work/replacement.py`, `back/app/work/replacement_tree.py`, `back/app/work/resource_facade.py`, `back/app/work/router.py`, `back/app/work/run_events.py`, `back/app/work/scheduler.py`, `back/app/work/startup_timing.py`, `back/app/work/work_projection.py`, `back/app/work/work_service.py`, `back/app/work/work_tracking.py`, `back/app/work/working_set.py` |
+| `app.work` | `core.dbadmin` | `back/app/work/dbadmin.py`, `back/app/work/html_migration.py` |
+| `app.work` | `core.i18n` | `back/app/work/amendment_service.py`, `back/app/work/budget.py`, `back/app/work/call_recovery.py`, `back/app/work/collab.py`, `back/app/work/facade.py`, `back/app/work/mcp.py`, `back/app/work/replacement.py`, `back/app/work/router.py`, `back/app/work/scheduler.py`, `back/app/work/work_service.py` |
+| `app.work` | `core.params` | `back/app/work/budget.py`, `back/app/work/collab.py`, `back/app/work/mcp.py`, `back/app/work/scheduler.py`, `back/app/work/settings_service.py` |
+| `app.work` | `core.user` | `back/app/work/mcp.py`, `back/app/work/run_events.py`, `back/app/work/work_service.py` |
+| `app.work` | `core.util` | `back/app/work/activity_snapshot.py`, `back/app/work/facade.py`, `back/app/work/html_migration.py`, `back/app/work/mcp.py`, `back/app/work/models.py`, `back/app/work/operational_state.py`, `back/app/work/router.py`, `back/app/work/schemas.py` |
 | `bridge.affine` | `core.i18n` | `back/bridge/affine/client.py` |
 | `bridge.affine` | `core.util` | `back/bridge/affine/client.py` |
 | `bridge.anthropic` | `app.llm` | `back/bridge/anthropic/__init__.py`, `back/bridge/anthropic/parameters.py`, `back/bridge/anthropic/resources.py` |
@@ -743,6 +743,7 @@ tests restent l’autorité sur le comportement.
 | `bridge.openai` | `app.llm` | `back/bridge/openai/__init__.py`, `back/bridge/openai/codex.py`, `back/bridge/openai/codex_oauth.py`, `back/bridge/openai/codex_quota.py`, `back/bridge/openai/image.py`, `back/bridge/openai/parameters.py`, `back/bridge/openai/realtime.py`, `back/bridge/openai/resources.py`, `back/bridge/openai/transcription.py` |
 | `bridge.openai` | `core.database` | `back/bridge/openai/codex_oauth.py` |
 | `bridge.openai` | `core.i18n` | `back/bridge/openai/codex_oauth.py`, `back/bridge/openai/codex_quota.py` |
+| `bridge.openai` | `core.user` | `back/bridge/openai/codex_oauth.py` |
 | `bridge.openai` | `core.util` | `back/bridge/openai/codex_models.py`, `back/bridge/openai/codex_oauth.py`, `back/bridge/openai/codex_quota.py`, `back/bridge/openai/codex_responses.py`, `back/bridge/openai/image.py`, `back/bridge/openai/realtime.py` |
 | `bridge.openrouter` | `app.llm` | `back/bridge/openrouter/__init__.py`, `back/bridge/openrouter/decisions.py`, `back/bridge/openrouter/image.py`, `back/bridge/openrouter/multimedia.py`, `back/bridge/openrouter/quota.py`, `back/bridge/openrouter/resources.py`, `back/bridge/openrouter/transcription.py` |
 | `bridge.openrouter` | `core.i18n` | `back/bridge/openrouter/resources.py` |
@@ -840,22 +841,22 @@ tests restent l’autorité sur le comportement.
 | `app/calendar` | `app/agent` | `front/app/calendar/components/CalendarWorkspace.vue` |
 | `app/calendar` | `app/goal` | `front/app/calendar/components/CalendarWorkspace.vue`, `front/app/calendar/services/calendarService.ts` |
 | `app/calendar` | `app/memory` | `front/app/calendar/components/CalendarEventEditor.vue`, `front/app/calendar/components/CalendarEventPanel.vue`, `front/app/calendar/components/CalendarWorkspace.vue`, `front/app/calendar/services/calendarService.ts` |
-| `app/calendar` | `core/api` | `front/app/calendar/components/CalendarEventEditor.vue`, `front/app/calendar/components/CalendarEventPanel.vue`, `front/app/calendar/components/CalendarEventTasks.vue`, `front/app/calendar/components/CalendarResourceDialog.vue`, `front/app/calendar/components/CalendarSettings.vue`, `front/app/calendar/components/CalendarSyncMonitor.vue`, `front/app/calendar/components/CalendarWorkspace.vue`, `front/app/calendar/services/calendarService.ts`, `front/app/calendar/stores/calendarCatalogueStore.ts` |
-| `app/calendar` | `core/authorize` | `front/app/calendar/components/CalendarEventEditor.vue`, `front/app/calendar/components/CalendarEventTasks.vue`, `front/app/calendar/components/CalendarSettings.vue`, `front/app/calendar/components/CalendarWorkspace.vue`, `front/app/calendar/navigation.ts` |
+| `app/calendar` | `core/api` | `front/app/calendar/components/CalendarEventEditor.vue`, `front/app/calendar/components/CalendarEventPanel.vue`, `front/app/calendar/components/CalendarEventWorkItems.vue`, `front/app/calendar/components/CalendarResourceDialog.vue`, `front/app/calendar/components/CalendarSettings.vue`, `front/app/calendar/components/CalendarSyncMonitor.vue`, `front/app/calendar/components/CalendarWorkspace.vue`, `front/app/calendar/services/calendarService.ts`, `front/app/calendar/stores/calendarCatalogueStore.ts` |
+| `app/calendar` | `core/authorize` | `front/app/calendar/components/CalendarEventEditor.vue`, `front/app/calendar/components/CalendarEventWorkItems.vue`, `front/app/calendar/components/CalendarSettings.vue`, `front/app/calendar/components/CalendarWorkspace.vue`, `front/app/calendar/navigation.ts` |
 | `app/calendar` | `core/navigation` | `front/app/calendar/navigation.ts` |
 | `app/calendar` | `core/user` | `front/app/calendar/components/CalendarWorkspace.vue` |
-| `app/calendar` | `core/util` | `front/app/calendar/calendarDates.ts`, `front/app/calendar/components/CalendarBoard.vue`, `front/app/calendar/components/CalendarColorSelect.vue`, `front/app/calendar/components/CalendarConfirmDialog.vue`, `front/app/calendar/components/CalendarEventChip.vue`, `front/app/calendar/components/CalendarEventEditor.vue`, `front/app/calendar/components/CalendarEventPanel.vue`, `front/app/calendar/components/CalendarEventTasks.vue`, `front/app/calendar/components/CalendarResourceDialog.vue`, `front/app/calendar/components/CalendarRowMenu.vue`, `front/app/calendar/components/CalendarSettings.vue`, `front/app/calendar/components/CalendarWorkspace.vue`, `front/app/calendar/presentation.ts`, `front/app/calendar/richContent.ts`, `front/app/calendar/stores/calendarCatalogueStore.ts` |
+| `app/calendar` | `core/util` | `front/app/calendar/calendarDates.ts`, `front/app/calendar/components/CalendarBoard.vue`, `front/app/calendar/components/CalendarColorSelect.vue`, `front/app/calendar/components/CalendarConfirmDialog.vue`, `front/app/calendar/components/CalendarEventChip.vue`, `front/app/calendar/components/CalendarEventEditor.vue`, `front/app/calendar/components/CalendarEventPanel.vue`, `front/app/calendar/components/CalendarEventWorkItems.vue`, `front/app/calendar/components/CalendarResourceDialog.vue`, `front/app/calendar/components/CalendarRowMenu.vue`, `front/app/calendar/components/CalendarSettings.vue`, `front/app/calendar/components/CalendarWorkspace.vue`, `front/app/calendar/presentation.ts`, `front/app/calendar/richContent.ts`, `front/app/calendar/stores/calendarCatalogueStore.ts` |
 | `app/chat` | `app/agent` | `front/app/chat/components/RoomCreateDialog.vue`, `front/app/chat/components/RoomList.vue`, `front/app/chat/services/chatService.ts`, `front/app/chat/types.ts` |
 | `app/chat` | `app/conversation` | `front/app/chat/components/AgentExecutionTrace.vue` |
-| `app/chat` | `app/task` | `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentTasksPanel.vue`, `front/app/chat/components/CompactTaskOperations.vue`, `front/app/chat/liveState.ts`, `front/app/chat/runtimeState.ts`, `front/app/chat/types.ts` |
-| `app/chat` | `app/topic` | `front/app/chat/components/AgentTasksPanel.vue`, `front/app/chat/components/Composer.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/components/RoomCreateDialog.vue`, `front/app/chat/components/RoomPreferencesDialog.vue` |
-| `app/chat` | `core/api` | `front/app/chat/availability.ts`, `front/app/chat/code/services/codeService.ts`, `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentTasksPanel.vue`, `front/app/chat/components/ChatIdentityMappings.vue`, `front/app/chat/components/ChatNotificationBootstrap.vue`, `front/app/chat/components/ConversationDocumentsPanel.vue`, `front/app/chat/components/ConversationProcessesPanel.vue`, `front/app/chat/components/DocumentConversationPanel.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/messageDirectives.ts`, `front/app/chat/pages/index.vue`, `front/app/chat/services/chatService.ts`, `front/app/chat/stores/chat.ts`, `front/app/chat/stores/inbox.ts`, `front/app/chat/useChatAvatar.ts`, `front/app/chat/useComposerDraft.ts` |
-| `app/chat` | `core/authorize` | `front/app/chat/availability.ts`, `front/app/chat/code/components/CodeWorkspaceDialog.vue`, `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentTasksPanel.vue`, `front/app/chat/components/ChatNotificationBootstrap.vue`, `front/app/chat/components/DocumentConversationPanel.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/navigation.ts`, `front/app/chat/pages/index.vue`, `front/app/chat/stores/chat.ts` |
+| `app/chat` | `app/topic` | `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/Composer.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/components/RoomCreateDialog.vue`, `front/app/chat/components/RoomPreferencesDialog.vue` |
+| `app/chat` | `app/work` | `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/CompactWorkOperations.vue`, `front/app/chat/liveState.ts`, `front/app/chat/runtimeState.ts`, `front/app/chat/types.ts`, `front/app/chat/useChatHomeActivity.ts` |
+| `app/chat` | `core/api` | `front/app/chat/availability.ts`, `front/app/chat/code/services/codeService.ts`, `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/ChatIdentityMappings.vue`, `front/app/chat/components/ChatNotificationBootstrap.vue`, `front/app/chat/components/ConversationDocumentsPanel.vue`, `front/app/chat/components/ConversationProcessesPanel.vue`, `front/app/chat/components/DocumentConversationPanel.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/pages/index.vue`, `front/app/chat/services/chatService.ts`, `front/app/chat/stores/chat.ts`, `front/app/chat/stores/inbox.ts`, `front/app/chat/useChatAvatar.ts`, `front/app/chat/useChatHomeActivity.ts`, `front/app/chat/useComposerDraft.ts` |
+| `app/chat` | `core/authorize` | `front/app/chat/availability.ts`, `front/app/chat/code/components/CodeWorkspaceDialog.vue`, `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/ChatNotificationBootstrap.vue`, `front/app/chat/components/DocumentConversationPanel.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/navigation.ts`, `front/app/chat/pages/index.vue`, `front/app/chat/stores/chat.ts` |
 | `app/chat` | `core/navigation` | `front/app/chat/navigation.ts`, `front/app/chat/pages/index.vue` |
 | `app/chat` | `core/params` | `front/app/chat/settings.ts` |
 | `app/chat` | `core/user` | `front/app/chat/code/components/CodeEditorHost.vue`, `front/app/chat/components/ChatProfilePreferences.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/components/RoomList.vue`, `front/app/chat/useComposerDraft.ts` |
-| `app/chat` | `core/util` | `front/app/chat/code/components/CodeWorkspaceDialog.vue`, `front/app/chat/code/components/CodeWorkspacePane.vue`, `front/app/chat/code/components/RepositoryBrowser.vue`, `front/app/chat/components/AgentTasksPanel.vue`, `front/app/chat/components/ChatDocumentPane.vue`, `front/app/chat/components/ChatDocumentSearchDialog.vue`, `front/app/chat/components/ChatExecutionDetails.vue`, `front/app/chat/components/Composer.vue`, `front/app/chat/components/ConversationDocumentDialog.vue`, `front/app/chat/components/ConversationDocumentsPanel.vue`, `front/app/chat/components/ConversationProcessDialog.vue`, `front/app/chat/components/ConversationProcessesPanel.vue`, `front/app/chat/components/DocumentConversationPanel.vue`, `front/app/chat/components/InteractionChoice.vue`, `front/app/chat/components/InternalParticipantAvatar.vue`, `front/app/chat/components/MarkdownAttachmentPreview.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/components/RoomCreateDialog.vue`, `front/app/chat/components/RoomList.vue`, `front/app/chat/components/RoomPreferencesDialog.vue`, `front/app/chat/components/SafeMessageContent.vue`, `front/app/chat/conversationPanel.ts`, `front/app/chat/pages/index.vue`, `front/app/chat/richContent.ts`, `front/app/chat/services/chatService.ts`, `front/app/chat/stores/chat.ts`, `front/app/chat/types.ts`, `front/app/chat/useChatAvatar.ts` |
-| `app/chat` | `core/websocket` | `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentTasksPanel.vue`, `front/app/chat/components/ConversationDocumentsPanel.vue`, `front/app/chat/components/ConversationProcessesPanel.vue`, `front/app/chat/components/DocumentConversationPanel.vue`, `front/app/chat/pages/index.vue`, `front/app/chat/stores/chat.ts`, `front/app/chat/stores/inbox.ts`, `front/app/chat/useDeepConversation.ts`, `front/app/chat/useMessagePreviewFreshness.ts` |
+| `app/chat` | `core/util` | `front/app/chat/code/components/CodeWorkspaceDialog.vue`, `front/app/chat/code/components/CodeWorkspacePane.vue`, `front/app/chat/code/components/RepositoryBrowser.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/ChatDocumentPane.vue`, `front/app/chat/components/ChatDocumentSearchDialog.vue`, `front/app/chat/components/ChatExecutionDetails.vue`, `front/app/chat/components/Composer.vue`, `front/app/chat/components/ConversationDocumentDialog.vue`, `front/app/chat/components/ConversationDocumentsPanel.vue`, `front/app/chat/components/ConversationProcessDialog.vue`, `front/app/chat/components/ConversationProcessesPanel.vue`, `front/app/chat/components/DocumentConversationPanel.vue`, `front/app/chat/components/InteractionChoice.vue`, `front/app/chat/components/InternalParticipantAvatar.vue`, `front/app/chat/components/MarkdownAttachmentPreview.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/components/RoomCreateDialog.vue`, `front/app/chat/components/RoomList.vue`, `front/app/chat/components/RoomPreferencesDialog.vue`, `front/app/chat/components/SafeMessageContent.vue`, `front/app/chat/conversationPanel.ts`, `front/app/chat/pages/index.vue`, `front/app/chat/richContent.ts`, `front/app/chat/services/chatService.ts`, `front/app/chat/stores/chat.ts`, `front/app/chat/types.ts`, `front/app/chat/useChatAvatar.ts` |
+| `app/chat` | `core/websocket` | `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/ConversationDocumentsPanel.vue`, `front/app/chat/components/ConversationProcessesPanel.vue`, `front/app/chat/components/DocumentConversationPanel.vue`, `front/app/chat/pages/index.vue`, `front/app/chat/stores/chat.ts`, `front/app/chat/stores/inbox.ts`, `front/app/chat/useChatHomeActivity.ts`, `front/app/chat/useDeepConversation.ts`, `front/app/chat/useMessagePreviewFreshness.ts` |
 | `app/connection` | `app/agent` | `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/index.ts`, `front/app/connection/pages/mail.vue`, `front/app/connection/pages/permissions.vue`, `front/app/connection/services/permissionDashboardSources.ts` |
 | `app/connection` | `app/calendar` | `front/app/connection/pages/calendars.vue`, `front/app/connection/services/calendarService.ts` |
 | `app/connection` | `app/console` | `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConsoleSoftwareBadges.vue` |
@@ -871,8 +872,8 @@ tests restent l’autorité sur le comportement.
 | `app/conversation` | `app/agent` | `front/app/conversation/components/ConversationHistory.vue`, `front/app/conversation/components/ConversationRoundDetail.vue` |
 | `app/conversation` | `app/lab` | `front/app/conversation/components/ConversationRoundDetail.vue` |
 | `app/conversation` | `app/llm` | `front/app/conversation/components/ConversationExecutionDetails.vue`, `front/app/conversation/components/ConversationHistory.vue`, `front/app/conversation/components/ConversationRoundDetail.vue`, `front/app/conversation/index.ts`, `front/app/conversation/services/conversationService.ts`, `front/app/conversation/types.ts` |
-| `app/conversation` | `app/task` | `front/app/conversation/components/ConversationExecutionDetails.vue`, `front/app/conversation/components/ConversationRoundDetail.vue`, `front/app/conversation/types.ts` |
 | `app/conversation` | `app/topic` | `front/app/conversation/components/ConversationHistory.vue`, `front/app/conversation/components/ConversationRoundDetail.vue` |
+| `app/conversation` | `app/work` | `front/app/conversation/components/ConversationExecutionDetails.vue`, `front/app/conversation/components/ConversationRoundDetail.vue`, `front/app/conversation/types.ts` |
 | `app/conversation` | `core/api` | `front/app/conversation/components/ConversationRoundDetail.vue`, `front/app/conversation/components/DeliveryResolution.vue`, `front/app/conversation/services/conversationService.ts` |
 | `app/conversation` | `core/authorize` | `front/app/conversation/components/ContactAuthorization.vue`, `front/app/conversation/components/ConversationHistory.vue`, `front/app/conversation/components/ConversationRoundDetail.vue` |
 | `app/conversation` | `core/util` | `front/app/conversation/components/ConversationExecutionDetails.vue`, `front/app/conversation/components/ConversationHistory.vue`, `front/app/conversation/components/ConversationRoundDetail.vue`, `front/app/conversation/components/DeliveryResolution.vue`, `front/app/conversation/index.ts`, `front/app/conversation/richContent.ts` |
@@ -910,7 +911,7 @@ tests restent l’autorité sur le comportement.
 | `app/goal` | `core/websocket` | `front/app/goal/stores/goalStore.ts` |
 | `app/harnesses` | `core/api` | `front/app/harnesses/services/harnessService.ts`, `front/app/harnesses/services/managerService.ts`, `front/app/harnesses/stores/harnessCatalogueStore.ts` |
 | `app/harnesses` | `core/authorize` | `front/app/harnesses/components/HarnessCatalogGrid.vue`, `front/app/harnesses/components/HarnessEditor.vue`, `front/app/harnesses/components/HarnessExecutionSettings.vue`, `front/app/harnesses/components/HarnessManagedProviders.vue`, `front/app/harnesses/components/HarnessManagerConfiguration.vue` |
-| `app/harnesses` | `core/params` | `front/app/harnesses/components/HarnessEditor.vue`, `front/app/harnesses/components/HarnessManagedProviders.vue`, `front/app/harnesses/components/HarnessPipelineSettings.vue`, `front/app/harnesses/components/HarnessPreferences.vue`, `front/app/harnesses/components/TaskExecutionSettings.vue`, `front/app/harnesses/managedSettings.ts`, `front/app/harnesses/runtimeSettings.ts`, `front/app/harnesses/settings.ts` |
+| `app/harnesses` | `core/params` | `front/app/harnesses/components/HarnessEditor.vue`, `front/app/harnesses/components/HarnessManagedProviders.vue`, `front/app/harnesses/components/HarnessPipelineSettings.vue`, `front/app/harnesses/components/HarnessPreferences.vue`, `front/app/harnesses/components/WorkExecutionSettings.vue`, `front/app/harnesses/managedSettings.ts`, `front/app/harnesses/runtimeSettings.ts`, `front/app/harnesses/settings.ts` |
 | `app/harnesses` | `core/util` | `front/app/harnesses/components/HarnessCatalogGrid.vue`, `front/app/harnesses/components/HarnessEditor.vue`, `front/app/harnesses/components/HarnessExecutionSettings.vue`, `front/app/harnesses/components/HarnessManagedProviders.vue`, `front/app/harnesses/components/HarnessManagerConfiguration.vue`, `front/app/harnesses/components/HarnessManagerHelp.vue`, `front/app/harnesses/components/HarnessManagerRelease.vue`, `front/app/harnesses/settings.ts`, `front/app/harnesses/stores/harnessCatalogueStore.ts` |
 | `app/incident` | `core/api` | `front/app/incident/pages/index.vue`, `front/app/incident/services/incidentService.ts` |
 | `app/incident` | `core/authorize` | `front/app/incident/navigation.ts`, `front/app/incident/pages/index.vue` |
@@ -918,34 +919,34 @@ tests restent l’autorité sur le comportement.
 | `app/incident` | `core/util` | `front/app/incident/pages/index.vue` |
 | `app/index` | `app/agent` | `front/app/index/components/AgentPreview.vue`, `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardAgentTable.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/HomeAgentProfile.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/composables/useAgentHarnessRuntime.ts`, `front/app/index/pages/agent.vue` |
 | `app/index` | `app/connection` | `front/app/index/pages/services.vue` |
-| `app/index` | `app/conversation` | `front/app/index/pages/task.vue` |
+| `app/index` | `app/conversation` | `front/app/index/pages/work.vue` |
 | `app/index` | `app/harnesses` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/composables/useAgentHarnessRuntime.ts` |
-| `app/index` | `app/llm` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/Sidebar.vue`, `front/app/index/pages/task.vue` |
+| `app/index` | `app/llm` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/Sidebar.vue`, `front/app/index/pages/work.vue` |
 | `app/index` | `app/onboarding` | `front/app/index/components/HomeActionCenter.vue`, `front/app/index/pages/index.vue`, `front/app/index/pages/welcome.vue` |
-| `app/index` | `app/process` | `front/app/index/pages/task.vue` |
+| `app/index` | `app/process` | `front/app/index/pages/work.vue` |
 | `app/index` | `app/services` | `front/app/index/pages/services.vue`, `front/app/index/pages/tool-inventory.vue` |
-| `app/index` | `app/task` | `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/pages/task.vue` |
-| `app/index` | `app/voice` | `front/app/index/pages/task.vue` |
-| `app/index` | `core/api` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/composables/useAgentHarnessRuntime.ts`, `front/app/index/pages/agent.vue`, `front/app/index/pages/task.vue`, `front/app/index/services/dashboardService.ts`, `front/app/index/services/homeService.ts`, `front/app/index/stores/dashboardStore.ts` |
-| `app/index` | `core/authorize` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomeConnected.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/navigation.ts`, `front/app/index/pages/agent.vue`, `front/app/index/pages/index.vue`, `front/app/index/pages/services.vue`, `front/app/index/pages/task.vue`, `front/app/index/pages/welcome.vue`, `front/app/index/stores/dashboardStore.ts` |
-| `app/index` | `core/navigation` | `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomeConnected.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/components/MainLayout.vue`, `front/app/index/components/Sidebar.vue`, `front/app/index/navigation.ts`, `front/app/index/pages/agent.vue`, `front/app/index/pages/services.vue`, `front/app/index/pages/task.vue` |
+| `app/index` | `app/voice` | `front/app/index/pages/work.vue` |
+| `app/index` | `app/work` | `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/pages/work.vue` |
+| `app/index` | `core/api` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/composables/useAgentHarnessRuntime.ts`, `front/app/index/pages/agent.vue`, `front/app/index/pages/work.vue`, `front/app/index/services/dashboardService.ts`, `front/app/index/services/homeService.ts`, `front/app/index/stores/dashboardStore.ts` |
+| `app/index` | `core/authorize` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomeConnected.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/navigation.ts`, `front/app/index/pages/agent.vue`, `front/app/index/pages/index.vue`, `front/app/index/pages/services.vue`, `front/app/index/pages/welcome.vue`, `front/app/index/pages/work.vue`, `front/app/index/stores/dashboardStore.ts` |
+| `app/index` | `core/navigation` | `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomeConnected.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/components/MainLayout.vue`, `front/app/index/components/Sidebar.vue`, `front/app/index/navigation.ts`, `front/app/index/pages/agent.vue`, `front/app/index/pages/services.vue`, `front/app/index/pages/work.vue` |
 | `app/index` | `core/params` | `front/app/index/components/AgentWorkspace.vue` |
 | `app/index` | `core/settings` | `front/app/index/components/HomePublic.vue`, `front/app/index/components/MainLayout.vue`, `front/app/index/components/Sidebar.vue`, `front/app/index/components/SidebarFooter.vue`, `front/app/index/environmentPresentation.ts`, `front/app/index/navigation.ts`, `front/app/index/pages/about.vue`, `front/app/index/pages/graphic-reference.vue`, `front/app/index/pages/tool-inventory.vue`, `front/app/index/router.ts` |
 | `app/index` | `core/team` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/pages/agent.vue` |
 | `app/index` | `core/user` | `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomePublic.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/components/MainLayout.vue`, `front/app/index/pages/index.vue`, `front/app/index/pages/welcome.vue`, `front/app/index/stores/dashboardStore.ts` |
-| `app/index` | `core/util` | `front/app/index/components/AgentPreview.vue`, `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardAgentTable.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/DashboardUsageChart.vue`, `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomeAgentProfile.vue`, `front/app/index/components/HomeConnected.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/composables/useAgentHarnessRuntime.ts`, `front/app/index/environmentPresentation.ts`, `front/app/index/graphic-reference/GalleryDialogCard.vue`, `front/app/index/graphic-reference/GalleryForms.vue`, `front/app/index/graphic-reference/GalleryNavigation.vue`, `front/app/index/graphic-reference/GalleryPatterns.vue`, `front/app/index/index.ts`, `front/app/index/pages/about.vue`, `front/app/index/pages/agent.vue`, `front/app/index/pages/graphic-reference.vue`, `front/app/index/pages/license.vue`, `front/app/index/pages/services.vue`, `front/app/index/pages/task.vue` |
+| `app/index` | `core/util` | `front/app/index/components/AgentPreview.vue`, `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardAgentTable.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/DashboardUsageChart.vue`, `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomeAgentProfile.vue`, `front/app/index/components/HomeConnected.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/composables/useAgentHarnessRuntime.ts`, `front/app/index/environmentPresentation.ts`, `front/app/index/graphic-reference/GalleryDialogCard.vue`, `front/app/index/graphic-reference/GalleryForms.vue`, `front/app/index/graphic-reference/GalleryNavigation.vue`, `front/app/index/graphic-reference/GalleryPatterns.vue`, `front/app/index/index.ts`, `front/app/index/pages/about.vue`, `front/app/index/pages/agent.vue`, `front/app/index/pages/graphic-reference.vue`, `front/app/index/pages/license.vue`, `front/app/index/pages/services.vue`, `front/app/index/pages/work.vue` |
 | `app/index` | `core/websocket` | `front/app/index/components/DashboardLiveActivity.vue` |
-| `app/lab` | `app/task` | `front/app/lab/pages/ai-evaluations.vue` |
+| `app/lab` | `app/work` | `front/app/lab/pages/ai-evaluations.vue` |
 | `app/lab` | `core/api` | `front/app/lab/components/LabComparisonDialog.vue`, `front/app/lab/components/LabHumanReviewDialog.vue`, `front/app/lab/components/LabSyntheticDatasetDialog.vue`, `front/app/lab/components/LabWorkbench.vue`, `front/app/lab/services/dispatcherEvaluationService.ts`, `front/app/lab/services/evaluationService.ts`, `front/app/lab/services/labWorkbenchService.ts`, `front/app/lab/services/mechanismEvaluationService.ts`, `front/app/lab/services/processCampaignService.ts` |
-| `app/lab` | `core/authorize` | `front/app/lab/access.ts`, `front/app/lab/components/TaskLabCaptureMenu.vue`, `front/app/lab/pages/[section].vue`, `front/app/lab/pages/ai-evaluations.vue`, `front/app/lab/pages/index.vue`, `front/app/lab/pages/processes.vue` |
+| `app/lab` | `core/authorize` | `front/app/lab/access.ts`, `front/app/lab/components/WorkLabCaptureMenu.vue`, `front/app/lab/pages/[section].vue`, `front/app/lab/pages/ai-evaluations.vue`, `front/app/lab/pages/index.vue`, `front/app/lab/pages/processes.vue` |
 | `app/lab` | `core/navigation` | `front/app/lab/navigation.ts`, `front/app/lab/pages/ai-evaluations.vue`, `front/app/lab/pages/index.vue` |
 | `app/lab` | `core/util` | `front/app/lab/components/LabCaptureConfirmation.vue`, `front/app/lab/components/LabComparisonDialog.vue`, `front/app/lab/components/LabCostComparison.vue`, `front/app/lab/components/LabDatasetCaptureDialog.vue`, `front/app/lab/components/LabHumanReviewDialog.vue`, `front/app/lab/components/LabResultsPanel.vue`, `front/app/lab/components/LabValueEditor.vue`, `front/app/lab/components/LabWorkbench.vue`, `front/app/lab/components/MemoryExtractionCaseEditor.vue`, `front/app/lab/components/TopicMessageRangeImportDialog.vue`, `front/app/lab/pages/ai-evaluations.vue`, `front/app/lab/pages/index.vue`, `front/app/lab/pages/processes.vue`, `front/app/lab/stores/evaluationStore.ts`, `front/app/lab/textPresentation.ts` |
 | `app/llm` | `app/agent` | `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCall.vue`, `front/app/llm/components/LlmCallDetails.vue`, `front/app/llm/presentation.ts` |
 | `app/llm` | `core/api` | `front/app/llm/components/ExternalClientConfigDialog.vue`, `front/app/llm/components/LlmCallStopButton.vue`, `front/app/llm/components/LlmCalls.vue`, `front/app/llm/pages/usage.vue`, `front/app/llm/services/budgetService.ts`, `front/app/llm/services/llmCallService.ts`, `front/app/llm/services/llmProfileService.ts`, `front/app/llm/services/llmProviderService.ts`, `front/app/llm/services/personalLlmService.ts`, `front/app/llm/services/profileCatalogService.ts`, `front/app/llm/stores/llmProviderStore.ts`, `front/app/llm/useLlmCallProgress.ts` |
 | `app/llm` | `core/authorize` | `front/app/llm/components/ConfiguredLlmManager.vue`, `front/app/llm/components/CustomProviderDialog.vue`, `front/app/llm/components/ExternalClientConfigButton.vue`, `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCallStopButton.vue`, `front/app/llm/components/LlmCalls.vue`, `front/app/llm/components/LlmUsageManager.vue`, `front/app/llm/components/ProviderConfigPanel.vue`, `front/app/llm/components/ProviderListPanel.vue`, `front/app/llm/components/ProviderModelsPanel.vue`, `front/app/llm/components/ProviderWorkspace.vue`, `front/app/llm/navigation.ts`, `front/app/llm/pages/index.vue`, `front/app/llm/useLlmCallProgress.ts` |
 | `app/llm` | `core/navigation` | `front/app/llm/navigation.ts`, `front/app/llm/pages/index.vue` |
-| `app/llm` | `core/user` | `front/app/llm/components/SidebarBudget.vue`, `front/app/llm/pages/usage.vue`, `front/app/llm/tokenAction.ts`, `front/app/llm/userTab.ts` |
-| `app/llm` | `core/util` | `front/app/llm/components/BudgetCreditRequests.vue`, `front/app/llm/components/BudgetGauge.vue`, `front/app/llm/components/ConfiguredLlmManager.vue`, `front/app/llm/components/ExternalClientConfigDialog.vue`, `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCall.vue`, `front/app/llm/components/LlmCallDetails.vue`, `front/app/llm/components/LlmCallStopButton.vue`, `front/app/llm/components/LlmCallTaskDetail.vue`, `front/app/llm/components/LlmCalls.vue`, `front/app/llm/components/LlmUsageManager.vue`, `front/app/llm/components/ProviderConfigPanel.vue`, `front/app/llm/components/ProviderModelsPanel.vue`, `front/app/llm/components/ProviderQuotaPanel.vue`, `front/app/llm/components/ProviderWorkspace.vue`, `front/app/llm/components/SidebarBudget.vue`, `front/app/llm/index.ts`, `front/app/llm/pages/index.vue`, `front/app/llm/pages/usage.vue`, `front/app/llm/stores/llmProfileStore.ts`, `front/app/llm/stores/llmProviderStore.ts`, `front/app/llm/taskColors.ts`, `front/app/llm/useEditorVoice.ts` |
+| `app/llm` | `core/user` | `front/app/llm/components/ProviderConfigPanel.vue`, `front/app/llm/components/SidebarBudget.vue`, `front/app/llm/pages/usage.vue`, `front/app/llm/tokenAction.ts`, `front/app/llm/userTab.ts` |
+| `app/llm` | `core/util` | `front/app/llm/components/BudgetCreditRequests.vue`, `front/app/llm/components/BudgetGauge.vue`, `front/app/llm/components/ChatGptConnectionCards.vue`, `front/app/llm/components/ConfiguredLlmManager.vue`, `front/app/llm/components/ExternalClientConfigDialog.vue`, `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCall.vue`, `front/app/llm/components/LlmCallDetails.vue`, `front/app/llm/components/LlmCallStopButton.vue`, `front/app/llm/components/LlmCallWorkDetail.vue`, `front/app/llm/components/LlmCalls.vue`, `front/app/llm/components/LlmUsageManager.vue`, `front/app/llm/components/PersonalChatGptConnection.vue`, `front/app/llm/components/ProviderConfigPanel.vue`, `front/app/llm/components/ProviderDeviceDialog.vue`, `front/app/llm/components/ProviderModelsPanel.vue`, `front/app/llm/components/ProviderQuotaPanel.vue`, `front/app/llm/components/ProviderWorkspace.vue`, `front/app/llm/components/SidebarBudget.vue`, `front/app/llm/index.ts`, `front/app/llm/pages/index.vue`, `front/app/llm/pages/usage.vue`, `front/app/llm/stores/llmProfileStore.ts`, `front/app/llm/stores/llmProviderStore.ts`, `front/app/llm/useEditorVoice.ts`, `front/app/llm/workColors.ts` |
 | `app/llm` | `core/websocket` | `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCalls.vue`, `front/app/llm/useLlmCallProgress.ts` |
 | `app/memory` | `app/agent` | `front/app/memory/pages/contacts.vue`, `front/app/memory/pages/index.vue`, `front/app/memory/richContent.ts` |
 | `app/memory` | `app/document` | `front/app/memory/components/MemoryAttachmentButton.vue`, `front/app/memory/components/MemoryContentPreviews.vue`, `front/app/memory/components/MemoryFileResources.vue`, `front/app/memory/components/MemoryGraphNodeDetail.vue`, `front/app/memory/components/MemoryGraphRelations.vue`, `front/app/memory/components/MemoryItemHistory.vue`, `front/app/memory/components/MemoryItemThumbnail.vue`, `front/app/memory/components/MemoryLinkDialog.vue`, `front/app/memory/pages/index.vue`, `front/app/memory/services/memoryService.ts`, `front/app/memory/stores/memoryStore.ts`, `front/app/memory/types.ts` |
@@ -967,7 +968,7 @@ tests restent l’autorité sur le comportement.
 | `app/process` | `app/agent` | `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/ProcessAgentSelect.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/components/ProcessSharingDraft.vue`, `front/app/process/services/processService.ts` |
 | `app/process` | `app/dataset` | `front/app/process/services/nativeProcessService.ts` |
 | `app/process` | `app/share` | `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/ProcessSharingDraft.vue`, `front/app/process/services/nativeProcessService.ts` |
-| `app/process` | `app/task` | `front/app/process/components/ProcessRunDetailContent.vue` |
+| `app/process` | `app/work` | `front/app/process/components/ProcessRunDetailContent.vue` |
 | `app/process` | `core/api` | `front/app/process/services/catalogueService.ts`, `front/app/process/services/nativeProcessService.ts`, `front/app/process/services/processResourceService.ts`, `front/app/process/services/processService.ts`, `front/app/process/stores/catalogueStore.ts` |
 | `app/process` | `core/authorize` | `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeActivityDetails.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/components/ProcessSimulationFixtures.vue`, `front/app/process/navigation.ts`, `front/app/process/pages/index.vue` |
 | `app/process` | `core/navigation` | `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/navigation.ts`, `front/app/process/pages/index.vue` |
@@ -984,17 +985,6 @@ tests restent l’autorité sur le comportement.
 | `app/skill` | `core/authorize` | `front/app/skill/components/PersonalSkillManager.vue`, `front/app/skill/components/SkillAuthorizationManager.vue`, `front/app/skill/navigation.ts`, `front/app/skill/pages/index.vue` |
 | `app/skill` | `core/navigation` | `front/app/skill/navigation.ts`, `front/app/skill/pages/index.vue` |
 | `app/skill` | `core/util` | `front/app/skill/components/PersonalSkillManager.vue`, `front/app/skill/components/SkillPolicyToggle.vue`, `front/app/skill/components/SkillRowMenu.vue`, `front/app/skill/components/SkillViewerDialog.vue`, `front/app/skill/pages/index.vue`, `front/app/skill/stores/skillStore.ts` |
-| `app/task` | `app/agent` | `front/app/task/components/ActiveTaskNode.vue`, `front/app/task/components/ActiveTasksPanel.vue`, `front/app/task/components/TaskDetail.vue`, `front/app/task/components/TaskFormDialog.vue`, `front/app/task/services/taskService.ts`, `front/app/task/stores/taskStore.ts`, `front/app/task/types.ts` |
-| `app/task` | `app/llm` | `front/app/task/activity.ts`, `front/app/task/components/ExecutionResult.vue`, `front/app/task/components/TaskStartupTiming.vue`, `front/app/task/useTaskActivity.ts` |
-| `app/task` | `app/memory` | `front/app/task/components/ExecutionMemoryPanel.vue`, `front/app/task/components/MemoryItemCard.vue` |
-| `app/task` | `app/topic` | `front/app/task/components/ActiveTaskNode.vue`, `front/app/task/components/ActiveTasksPanel.vue`, `front/app/task/components/TaskDetail.vue` |
-| `app/task` | `core/api` | `front/app/task/components/TaskActivitySummary.vue`, `front/app/task/components/TaskBudget.vue`, `front/app/task/components/TaskCosts.vue`, `front/app/task/components/TaskDetail.vue`, `front/app/task/resourceUri.ts`, `front/app/task/services/taskService.ts` |
-| `app/task` | `core/authorize` | `front/app/task/components/TaskActivitySummary.vue`, `front/app/task/components/TaskDetail.vue`, `front/app/task/components/TaskFormDialog.vue`, `front/app/task/components/TaskRowMenu.vue`, `front/app/task/navigation.ts`, `front/app/task/useTaskActivity.ts` |
-| `app/task` | `core/i18n` | `front/app/task/services/taskStatusService.ts` |
-| `app/task` | `core/navigation` | `front/app/task/navigation.ts` |
-| `app/task` | `core/user` | `front/app/task/components/TaskDetail.vue`, `front/app/task/stores/taskStore.ts` |
-| `app/task` | `core/util` | `front/app/task/components/ActiveTaskNode.vue`, `front/app/task/components/ActiveTasksPanel.vue`, `front/app/task/components/DispatchResult.vue`, `front/app/task/components/ExecutionResult.vue`, `front/app/task/components/MemoryItemCard.vue`, `front/app/task/components/PlannerResult.vue`, `front/app/task/components/TaskCosts.vue`, `front/app/task/components/TaskDetail.vue`, `front/app/task/components/TaskFormDialog.vue`, `front/app/task/components/TaskRowMenu.vue`, `front/app/task/index.ts`, `front/app/task/richContent.ts`, `front/app/task/services/taskStatusService.ts`, `front/app/task/useTaskActivity.ts` |
-| `app/task` | `core/websocket` | `front/app/task/stores/taskStore.ts`, `front/app/task/useTaskActivity.ts` |
 | `app/topic` | `core/api` | `front/app/topic/components/TopicBadge.vue`, `front/app/topic/components/TopicSelect.vue`, `front/app/topic/composables/useTopicRefs.ts`, `front/app/topic/services/topicService.ts` |
 | `app/topic` | `core/authorize` | `front/app/topic/components/TopicBadge.vue`, `front/app/topic/components/TopicSelect.vue`, `front/app/topic/navigation.ts`, `front/app/topic/pages/index.vue` |
 | `app/topic` | `core/navigation` | `front/app/topic/components/TopicDetail.vue`, `front/app/topic/navigation.ts`, `front/app/topic/pages/index.vue` |
@@ -1002,12 +992,23 @@ tests restent l’autorité sur le comportement.
 | `app/voice` | `app/agent` | `front/app/voice/components/VoiceCallHistory.vue`, `front/app/voice/components/VoiceConversationDetail.vue` |
 | `app/voice` | `app/lab` | `front/app/voice/components/VoiceConversationDetail.vue` |
 | `app/voice` | `app/llm` | `front/app/voice/components/VoiceConversationDetail.vue`, `front/app/voice/services/voiceConversationService.ts`, `front/app/voice/types.ts` |
-| `app/voice` | `app/task` | `front/app/voice/components/VoiceConversationDetail.vue`, `front/app/voice/types.ts` |
 | `app/voice` | `app/topic` | `front/app/voice/components/VoiceCallHistory.vue`, `front/app/voice/components/VoiceConversationDetail.vue` |
+| `app/voice` | `app/work` | `front/app/voice/components/VoiceConversationDetail.vue`, `front/app/voice/types.ts` |
 | `app/voice` | `core/api` | `front/app/voice/services/voiceConversationService.ts` |
 | `app/voice` | `core/authorize` | `front/app/voice/components/VoiceCallHistory.vue`, `front/app/voice/components/VoiceConversationDetail.vue` |
 | `app/voice` | `core/util` | `front/app/voice/components/VoiceCallHistory.vue`, `front/app/voice/components/VoiceConversationDetail.vue`, `front/app/voice/index.ts`, `front/app/voice/richContent.ts` |
 | `app/voice` | `core/websocket` | `front/app/voice/components/VoiceCallHistory.vue` |
+| `app/work` | `app/agent` | `front/app/work/components/ActiveWorkItemsPanel.vue`, `front/app/work/components/ActiveWorkNode.vue`, `front/app/work/components/WorkDetail.vue`, `front/app/work/components/WorkFormDialog.vue`, `front/app/work/services/workService.ts`, `front/app/work/stores/workStore.ts`, `front/app/work/types.ts` |
+| `app/work` | `app/llm` | `front/app/work/activity.ts`, `front/app/work/components/ExecutionResult.vue`, `front/app/work/components/WorkStartupTiming.vue`, `front/app/work/useWorkActivity.ts` |
+| `app/work` | `app/memory` | `front/app/work/components/ExecutionMemoryPanel.vue`, `front/app/work/components/MemoryItemCard.vue` |
+| `app/work` | `app/topic` | `front/app/work/components/ActiveWorkItemsPanel.vue`, `front/app/work/components/ActiveWorkNode.vue`, `front/app/work/components/WorkDetail.vue` |
+| `app/work` | `core/api` | `front/app/work/components/WorkActivitySummary.vue`, `front/app/work/components/WorkBudget.vue`, `front/app/work/components/WorkCosts.vue`, `front/app/work/components/WorkDetail.vue`, `front/app/work/richContent.ts`, `front/app/work/services/workService.ts` |
+| `app/work` | `core/authorize` | `front/app/work/components/WorkActivitySummary.vue`, `front/app/work/components/WorkDetail.vue`, `front/app/work/components/WorkFormDialog.vue`, `front/app/work/components/WorkRowMenu.vue`, `front/app/work/navigation.ts`, `front/app/work/useWorkActivity.ts` |
+| `app/work` | `core/i18n` | `front/app/work/services/workStatusService.ts` |
+| `app/work` | `core/navigation` | `front/app/work/navigation.ts` |
+| `app/work` | `core/user` | `front/app/work/components/WorkDetail.vue`, `front/app/work/stores/workStore.ts` |
+| `app/work` | `core/util` | `front/app/work/components/ActiveWorkItemsPanel.vue`, `front/app/work/components/ActiveWorkNode.vue`, `front/app/work/components/DispatchResult.vue`, `front/app/work/components/ExecutionResult.vue`, `front/app/work/components/MemoryItemCard.vue`, `front/app/work/components/PlannerResult.vue`, `front/app/work/components/WorkCosts.vue`, `front/app/work/components/WorkDetail.vue`, `front/app/work/components/WorkFormDialog.vue`, `front/app/work/components/WorkRowMenu.vue`, `front/app/work/index.ts`, `front/app/work/richContent.ts`, `front/app/work/services/workStatusService.ts`, `front/app/work/useWorkActivity.ts` |
+| `app/work` | `core/websocket` | `front/app/work/stores/workStore.ts`, `front/app/work/useWorkActivity.ts` |
 | `bridge/hermes` | `app/agent` | `front/bridge/hermes/agentTab.ts` |
 | `bridge/hermes` | `core/api` | `front/bridge/hermes/services/hermesService.ts`, `front/bridge/hermes/stores/hermesCatalogueStore.ts` |
 | `bridge/hermes` | `core/authorize` | `front/bridge/hermes/components/HermesAgentConfiguration.vue` |
@@ -1028,7 +1029,7 @@ tests restent l’autorité sur le comportement.
 | `core/App` | `core/settings` | `front/core/App.vue` |
 | `core/App` | `core/user` | `front/core/App.vue` |
 | `core/api` | `core/i18n` | `front/core/api.ts` |
-| `core/authorize` | `core/api` | `front/core/authorize/components/RoleManager.vue`, `front/core/authorize/services/authorize.service.ts`, `front/core/authorize/services/privilege.service.ts`, `front/core/authorize/stores/authorizeCatalogueStore.ts`, `front/core/authorize/stores/authorizeStore.ts`, `front/core/authorize/stores/privilegeStore.ts` |
+| `core/authorize` | `core/api` | `front/core/authorize/components/RoleManager.vue`, `front/core/authorize/services/authorize.service.ts`, `front/core/authorize/services/privilege.service.ts`, `front/core/authorize/stores/authorizeCatalogueStore.ts`, `front/core/authorize/stores/authorizeStore.ts` |
 | `core/authorize` | `core/i18n` | `front/core/authorize/components/UserPreferencesMenu.vue`, `front/core/authorize/pages/profile.vue`, `front/core/authorize/presentation.ts` |
 | `core/authorize` | `core/navigation` | `front/core/authorize/pages/profile.vue` |
 | `core/authorize` | `core/theme` | `front/core/authorize/components/UserPreferencesMenu.vue`, `front/core/authorize/pages/profile.vue` |
@@ -1065,40 +1066,40 @@ tests restent l’autorité sur le comportement.
 
 | Module | Nombre | Dépendances |
 |---|---:|---|
-| `app.file_share` | 15 | `app.agent`, `app.connection`, `app.console`, `app.conversation`, `app.document`, `app.documentation`, `app.goal`, `app.image`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.task`, `bridge.affine` |
-| `app.lab` | 15 | `app.agent`, `app.connection`, `app.conversation`, `app.dataset`, `app.dream`, `app.goal`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.task`, `app.topic`, `app.voice` |
-| `app.dream` | 14 | `app.agent`, `app.connection`, `app.contact`, `app.conversation`, `app.dataset`, `app.document`, `app.goal`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.task`, `app.topic`, `app.voice` |
+| `app.file_share` | 15 | `app.agent`, `app.connection`, `app.console`, `app.conversation`, `app.document`, `app.documentation`, `app.goal`, `app.image`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.work`, `bridge.affine` |
+| `app.lab` | 15 | `app.agent`, `app.connection`, `app.conversation`, `app.dataset`, `app.dream`, `app.goal`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work` |
+| `app.dream` | 14 | `app.agent`, `app.connection`, `app.contact`, `app.conversation`, `app.dataset`, `app.document`, `app.goal`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.topic`, `app.voice`, `app.work` |
 | `bridge.hermes` | 12 | `app.agent`, `app.connection`, `app.file_share`, `app.harnesses`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `bridge.harness` |
-| `app.topic` | 11 | `app.agent`, `app.connection`, `app.conversation`, `app.dataset`, `app.document`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.task` |
+| `app.topic` | 11 | `app.agent`, `app.connection`, `app.conversation`, `app.dataset`, `app.document`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.work` |
 | `app.chat` | 10 | `app.agent`, `app.browser`, `app.code`, `app.conversation`, `app.document`, `app.file_share`, `app.messenger`, `app.services`, `app.topic`, `app.voice` |
-| `app.document` | 10 | `app.agent`, `app.conversation`, `app.file_share`, `app.goal`, `app.llm`, `app.memory`, `app.process`, `app.services`, `app.share`, `app.task` |
-| `app.memory` | 10 | `app.agent`, `app.conversation`, `app.document`, `app.goal`, `app.llm`, `app.process`, `app.services`, `app.task`, `app.topic`, `app.voice` |
-| `app.process` | 10 | `app.agent`, `app.console`, `app.dataset`, `app.document`, `app.file_share`, `app.llm`, `app.memory`, `app.services`, `app.share`, `app.task` |
-| `app.conversation` | 9 | `app.agent`, `app.code`, `app.connection`, `app.file_share`, `app.llm`, `app.messenger`, `app.process`, `app.services`, `app.task` |
+| `app.document` | 10 | `app.agent`, `app.conversation`, `app.file_share`, `app.goal`, `app.llm`, `app.memory`, `app.process`, `app.services`, `app.share`, `app.work` |
+| `app.memory` | 10 | `app.agent`, `app.conversation`, `app.document`, `app.goal`, `app.llm`, `app.process`, `app.services`, `app.topic`, `app.voice`, `app.work` |
+| `app.process` | 10 | `app.agent`, `app.console`, `app.dataset`, `app.document`, `app.file_share`, `app.llm`, `app.memory`, `app.services`, `app.share`, `app.work` |
+| `app.conversation` | 9 | `app.agent`, `app.code`, `app.connection`, `app.file_share`, `app.llm`, `app.messenger`, `app.process`, `app.services`, `app.work` |
 | `app.harness` | 9 | `app.agent`, `app.console`, `app.conversation`, `app.file_share`, `app.llm`, `app.messenger`, `app.process`, `app.services`, `app.skill` |
-| `app.llm` | 9 | `app.agent`, `app.connection`, `app.conversation`, `app.file_share`, `app.mcp`, `app.messenger`, `app.process`, `app.services`, `app.task` |
-| `app.services` | 9 | `app.agent`, `app.connection`, `app.console`, `app.documentation`, `app.file_share`, `app.llm`, `app.messenger`, `app.task`, `app.util` |
-| `app.voice` | 9 | `app.agent`, `app.connection`, `app.conversation`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.task` |
+| `app.llm` | 9 | `app.agent`, `app.connection`, `app.conversation`, `app.file_share`, `app.mcp`, `app.messenger`, `app.process`, `app.services`, `app.work` |
+| `app.services` | 9 | `app.agent`, `app.connection`, `app.console`, `app.documentation`, `app.file_share`, `app.llm`, `app.messenger`, `app.util`, `app.work` |
+| `app.voice` | 9 | `app.agent`, `app.connection`, `app.conversation`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.work` |
 | `app.agent` | 8 | `app.file_share`, `app.image`, `app.llm`, `app.messenger`, `app.process`, `app.services`, `app.share`, `app.skill` |
-| `app.messenger` | 8 | `app.agent`, `app.connection`, `app.conversation`, `app.file_share`, `app.llm`, `app.memory`, `app.services`, `app.task` |
+| `app.messenger` | 8 | `app.agent`, `app.connection`, `app.conversation`, `app.file_share`, `app.llm`, `app.memory`, `app.services`, `app.work` |
 | `app.calendar` | 7 | `app.agent`, `app.connection`, `app.contact`, `app.file_share`, `app.memory`, `app.process`, `app.services` |
-| `app.contact` | 7 | `app.agent`, `app.conversation`, `app.llm`, `app.memory`, `app.messenger`, `app.services`, `app.task` |
-| `app.goal` | 7 | `app.agent`, `app.connection`, `app.llm`, `app.messenger`, `app.process`, `app.services`, `app.task` |
+| `app.contact` | 7 | `app.agent`, `app.conversation`, `app.llm`, `app.memory`, `app.messenger`, `app.services`, `app.work` |
+| `app.goal` | 7 | `app.agent`, `app.connection`, `app.llm`, `app.messenger`, `app.process`, `app.services`, `app.work` |
 | `app.onboarding` | 7 | `app.agent`, `app.connection`, `app.llm`, `app.messenger`, `app.process`, `app.services`, `app.skill` |
-| `app.audio` | 6 | `app.file_share`, `app.llm`, `app.messenger`, `app.services`, `app.task`, `bridge.youtube` |
+| `app.audio` | 6 | `app.file_share`, `app.llm`, `app.messenger`, `app.services`, `app.work`, `bridge.youtube` |
 | `bridge.codex` | 6 | `app.agent`, `app.harnesses`, `app.llm`, `app.mcp`, `app.skill`, `bridge.harness` |
 | `bridge.deepseek_harness` | 6 | `app.agent`, `app.harnesses`, `app.llm`, `app.mcp`, `app.skill`, `bridge.harness` |
 | `bridge.mail` | 6 | `app.agent`, `app.connection`, `app.contact`, `app.file_share`, `app.messenger`, `app.services` |
 | `bridge.nextcloud` | 6 | `app.agent`, `app.connection`, `app.file_share`, `app.messenger`, `app.services`, `app.voice` |
 | `app.multimedia` | 5 | `app.agent`, `app.audio`, `app.file_share`, `app.llm`, `app.services` |
-| `app.task` | 5 | `app.agent`, `app.goal`, `app.llm`, `app.messenger`, `app.services` |
+| `app.work` | 5 | `app.agent`, `app.goal`, `app.llm`, `app.messenger`, `app.services` |
 | `bridge.matrix` | 5 | `app.agent`, `app.connection`, `app.messenger`, `app.services`, `app.voice` |
 | `app.browser` | 4 | `app.connection`, `app.file_share`, `app.messenger`, `app.services` |
 | `app.console` | 4 | `app.agent`, `app.connection`, `app.file_share`, `app.services` |
-| `app.webhook` | 4 | `app.agent`, `app.connection`, `app.services`, `app.task` |
+| `app.webhook` | 4 | `app.agent`, `app.connection`, `app.services`, `app.work` |
 | `bridge.claude_agent` | 4 | `app.agent`, `app.harnesses`, `app.mcp`, `bridge.harness` |
 | `bridge.code_server` | 4 | `app.agent`, `app.code`, `app.console`, `app.file_share` |
-| `app.dashboard` | 3 | `app.agent`, `app.llm`, `app.task` |
+| `app.dashboard` | 3 | `app.agent`, `app.llm`, `app.work` |
 | `app.image` | 3 | `app.file_share`, `app.llm`, `app.services` |
 | `app.skill` | 3 | `app.agent`, `app.connection`, `app.services` |
 | `bridge.whatsapp` | 3 | `app.connection`, `app.messenger`, `app.services` |
@@ -1140,19 +1141,19 @@ tests restent l’autorité sur le comportement.
 
 | Module | Nombre | Dépendants |
 |---|---:|---|
-| `app.llm` | 45 | `app.agent`, `app.audio`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.goal`, `app.harness`, `app.image`, `app.lab`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.process`, `app.services`, `app.task`, `app.topic`, `app.voice`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.byteplus`, `bridge.cerebras`, `bridge.codex`, `bridge.cohere`, `bridge.deepseek`, `bridge.deepseek_harness`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.hermes`, `bridge.huggingface`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.ollama`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.together`, `bridge.xai` |
-| `app.agent` | 35 | `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.process`, `app.services`, `app.skill`, `app.task`, `app.topic`, `app.voice`, `app.webhook`, `bridge.claude_agent`, `bridge.code_server`, `bridge.codex`, `bridge.deepseek_harness`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud` |
-| `app.services` | 35 | `app.agent`, `app.audio`, `app.browser`, `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.contact`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.plugin`, `app.process`, `app.skill`, `app.task`, `app.topic`, `app.voice`, `app.webhook`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.whatsapp` |
-| `app.messenger` | 24 | `app.agent`, `app.audio`, `app.browser`, `app.chat`, `app.contact`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.onboarding`, `app.services`, `app.task`, `app.topic`, `app.voice`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.telegram`, `bridge.whatsapp` |
+| `app.llm` | 45 | `app.agent`, `app.audio`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.goal`, `app.harness`, `app.image`, `app.lab`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.process`, `app.services`, `app.topic`, `app.voice`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.byteplus`, `bridge.cerebras`, `bridge.codex`, `bridge.cohere`, `bridge.deepseek`, `bridge.deepseek_harness`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.hermes`, `bridge.huggingface`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.ollama`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.together`, `bridge.xai` |
+| `app.agent` | 35 | `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.process`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.webhook`, `app.work`, `bridge.claude_agent`, `bridge.code_server`, `bridge.codex`, `bridge.deepseek_harness`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud` |
+| `app.services` | 35 | `app.agent`, `app.audio`, `app.browser`, `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.contact`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.plugin`, `app.process`, `app.skill`, `app.topic`, `app.voice`, `app.webhook`, `app.work`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.whatsapp` |
+| `app.messenger` | 24 | `app.agent`, `app.audio`, `app.browser`, `app.chat`, `app.contact`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.onboarding`, `app.services`, `app.topic`, `app.voice`, `app.work`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.telegram`, `bridge.whatsapp` |
 | `app.connection` | 22 | `app.browser`, `app.calendar`, `app.console`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.messenger`, `app.onboarding`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.webhook`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.whatsapp` |
 | `app.file_share` | 21 | `app.agent`, `app.audio`, `app.browser`, `app.calendar`, `app.chat`, `app.console`, `app.conversation`, `app.document`, `app.harness`, `app.image`, `app.llm`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `bridge.calendar`, `bridge.code_server`, `bridge.hermes`, `bridge.mail`, `bridge.nextcloud`, `bridge.samba` |
-| `app.task` | 17 | `app.audio`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.topic`, `app.voice`, `app.webhook` |
+| `app.work` | 17 | `app.audio`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.topic`, `app.voice`, `app.webhook` |
 | `app.process` | 16 | `app.agent`, `app.calendar`, `app.conversation`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.memory`, `app.onboarding`, `app.topic`, `app.voice`, `bridge.hermes`, `bridge.n8n` |
 | `app.conversation` | 12 | `app.chat`, `app.contact`, `app.document`, `app.dream`, `app.file_share`, `app.harness`, `app.lab`, `app.llm`, `app.memory`, `app.messenger`, `app.topic`, `app.voice` |
 | `app.memory` | 11 | `app.calendar`, `app.contact`, `app.document`, `app.dream`, `app.file_share`, `app.lab`, `app.messenger`, `app.process`, `app.topic`, `app.voice`, `bridge.hermes` |
 | `app.skill` | 8 | `app.agent`, `app.file_share`, `app.harness`, `app.lab`, `app.onboarding`, `bridge.codex`, `bridge.deepseek_harness`, `bridge.hermes` |
 | `app.document` | 7 | `app.chat`, `app.dataset`, `app.dream`, `app.file_share`, `app.memory`, `app.process`, `app.topic` |
-| `app.goal` | 6 | `app.document`, `app.dream`, `app.file_share`, `app.lab`, `app.memory`, `app.task` |
+| `app.goal` | 6 | `app.document`, `app.dream`, `app.file_share`, `app.lab`, `app.memory`, `app.work` |
 | `app.voice` | 6 | `app.chat`, `app.dream`, `app.lab`, `app.memory`, `bridge.matrix`, `bridge.nextcloud` |
 | `app.console` | 5 | `app.file_share`, `app.harness`, `app.process`, `app.services`, `bridge.code_server` |
 | `app.mcp` | 5 | `app.llm`, `bridge.claude_agent`, `bridge.codex`, `bridge.deepseek_harness`, `bridge.hermes` |
@@ -1194,21 +1195,21 @@ tests restent l’autorité sur le comportement.
 - `app.file_share` ↔ `app.messenger`
 - `app.file_share` ↔ `app.process`
 - `app.file_share` ↔ `app.services`
-- `app.goal` ↔ `app.task`
+- `app.goal` ↔ `app.work`
 - `app.llm` ↔ `app.messenger`
 - `app.llm` ↔ `app.process`
 - `app.llm` ↔ `app.services`
-- `app.llm` ↔ `app.task`
+- `app.llm` ↔ `app.work`
 - `app.memory` ↔ `app.process`
 - `app.memory` ↔ `app.topic`
 - `app.memory` ↔ `app.voice`
 - `app.messenger` ↔ `app.services`
-- `app.messenger` ↔ `app.task`
-- `app.services` ↔ `app.task`
+- `app.messenger` ↔ `app.work`
+- `app.services` ↔ `app.work`
 
 ### Composantes fortement connexes
 
-- `app.agent`, `app.connection`, `app.console`, `app.conversation`, `app.dataset`, `app.document`, `app.file_share`, `app.goal`, `app.image`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.task`, `app.topic`, `app.voice`
+- `app.agent`, `app.connection`, `app.console`, `app.conversation`, `app.dataset`, `app.document`, `app.file_share`, `app.goal`, `app.image`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work`
 
 ## Métriques de couplage des domaines frontend
 
@@ -1218,13 +1219,13 @@ tests restent l’autorité sur le comportement.
 
 | Module | Nombre | Dépendances |
 |---|---:|---|
-| `app/index` | 10 | `app/agent`, `app/connection`, `app/conversation`, `app/harnesses`, `app/llm`, `app/onboarding`, `app/process`, `app/services`, `app/task`, `app/voice` |
-| `app/conversation` | 5 | `app/agent`, `app/lab`, `app/llm`, `app/task`, `app/topic` |
-| `app/voice` | 5 | `app/agent`, `app/lab`, `app/llm`, `app/task`, `app/topic` |
-| `app/chat` | 4 | `app/agent`, `app/conversation`, `app/task`, `app/topic` |
+| `app/index` | 10 | `app/agent`, `app/connection`, `app/conversation`, `app/harnesses`, `app/llm`, `app/onboarding`, `app/process`, `app/services`, `app/voice`, `app/work` |
+| `app/conversation` | 5 | `app/agent`, `app/lab`, `app/llm`, `app/topic`, `app/work` |
+| `app/voice` | 5 | `app/agent`, `app/lab`, `app/llm`, `app/topic`, `app/work` |
+| `app/chat` | 4 | `app/agent`, `app/conversation`, `app/topic`, `app/work` |
 | `app/connection` | 4 | `app/agent`, `app/calendar`, `app/console`, `app/services` |
-| `app/process` | 4 | `app/agent`, `app/dataset`, `app/share`, `app/task` |
-| `app/task` | 4 | `app/agent`, `app/llm`, `app/memory`, `app/topic` |
+| `app/process` | 4 | `app/agent`, `app/dataset`, `app/share`, `app/work` |
+| `app/work` | 4 | `app/agent`, `app/llm`, `app/memory`, `app/topic` |
 | `app/calendar` | 3 | `app/agent`, `app/goal`, `app/memory` |
 | `app/document` | 3 | `app/agent`, `app/share`, `app/topic` |
 | `app/memory` | 3 | `app/agent`, `app/document`, `app/share` |
@@ -1233,7 +1234,7 @@ tests restent l’autorité sur le comportement.
 | `app/dream` | 1 | `app/llm` |
 | `app/file_share` | 1 | `app/agent` |
 | `app/goal` | 1 | `app/agent` |
-| `app/lab` | 1 | `app/task` |
+| `app/lab` | 1 | `app/work` |
 | `app/llm` | 1 | `app/agent` |
 | `app/services` | 1 | `app/agent` |
 | `app/skill` | 1 | `app/agent` |
@@ -1244,15 +1245,15 @@ tests restent l’autorité sur le comportement.
 
 | Module | Nombre | Dépendants |
 |---|---:|---|
-| `app/agent` | 16 | `app/calendar`, `app/chat`, `app/connection`, `app/conversation`, `app/document`, `app/file_share`, `app/goal`, `app/index`, `app/llm`, `app/memory`, `app/process`, `app/services`, `app/skill`, `app/task`, `app/voice`, `bridge/hermes` |
-| `app/llm` | 6 | `app/conversation`, `app/dream`, `app/index`, `app/task`, `app/voice`, `bridge/ollama` |
-| `app/task` | 6 | `app/chat`, `app/conversation`, `app/index`, `app/lab`, `app/process`, `app/voice` |
-| `app/topic` | 5 | `app/chat`, `app/conversation`, `app/document`, `app/task`, `app/voice` |
+| `app/agent` | 16 | `app/calendar`, `app/chat`, `app/connection`, `app/conversation`, `app/document`, `app/file_share`, `app/goal`, `app/index`, `app/llm`, `app/memory`, `app/process`, `app/services`, `app/skill`, `app/voice`, `app/work`, `bridge/hermes` |
+| `app/llm` | 6 | `app/conversation`, `app/dream`, `app/index`, `app/voice`, `app/work`, `bridge/ollama` |
+| `app/work` | 6 | `app/chat`, `app/conversation`, `app/index`, `app/lab`, `app/process`, `app/voice` |
+| `app/topic` | 5 | `app/chat`, `app/conversation`, `app/document`, `app/voice`, `app/work` |
 | `app/share` | 4 | `app/dataset`, `app/document`, `app/memory`, `app/process` |
 | `app/connection` | 2 | `app/browser`, `app/index` |
 | `app/conversation` | 2 | `app/chat`, `app/index` |
 | `app/lab` | 2 | `app/conversation`, `app/voice` |
-| `app/memory` | 2 | `app/calendar`, `app/task` |
+| `app/memory` | 2 | `app/calendar`, `app/work` |
 | `app/services` | 2 | `app/connection`, `app/index` |
 | `app/calendar` | 1 | `app/connection` |
 | `app/console` | 1 | `app/connection` |
@@ -1415,73 +1416,75 @@ Aucune composante cyclique détectée.
 | GET | `/calendars/{calendar_id}/sync-runs` | `app.calendar` | `sync_runs` | oui | `back/app/calendar/router.py:240` |
 | POST | `/calendars/{calendar_id}/test` | `app.calendar` | `test_calendar` | oui | `back/app/calendar/router.py:331` |
 | GET | `/catalogue` | `app.process` | `read_catalogue` | oui | `back/app/process/router.py:104` |
-| GET | `/chat/agents/{agent_id}/avatar` | `app.chat` | `read_agent_avatar` | oui | `back/app/chat/router.py:563` |
-| GET | `/chat/agents/{agent_id}/profile` | `app.chat` | `read_agent_profile` | oui | `back/app/chat/router.py:583` |
-| DELETE | `/chat/desktop-screen` | `app.chat` | `disconnect_desktop_screen` | oui | `back/app/chat/router.py:242` |
-| POST | `/chat/desktop-screen/poll` | `app.chat` | `poll_desktop_screen` | oui | `back/app/chat/router.py:226` |
-| POST | `/chat/desktop-screen/{identifier}/complete` | `app.chat` | `complete_desktop_screen` | oui | `back/app/chat/router.py:251` |
-| GET | `/chat/documents/{document_id}/conversation` | `app.chat` | `read_document_conversation_preference` | oui | `back/app/chat/router.py:271` |
-| PUT | `/chat/documents/{document_id}/conversation` | `app.chat` | `update_document_conversation_preference` | oui | `back/app/chat/router.py:284` |
-| GET | `/chat/emojis/frequent` | `app.chat` | `read_frequent_emojis` | oui | `back/app/chat/router.py:482` |
-| POST | `/chat/emojis/usage` | `app.chat` | `create_emoji_usage` | oui | `back/app/chat/router.py:491` |
-| GET | `/chat/identities` | `app.chat` | `read_identity_mappings` | oui | `back/app/chat/router.py:501` |
-| DELETE | `/chat/identities/{service_id}` | `app.chat` | `delete_identity_mapping` | oui | `back/app/chat/router.py:531` |
-| PUT | `/chat/identities/{service_id}` | `app.chat` | `update_identity_mapping` | oui | `back/app/chat/router.py:510` |
-| GET | `/chat/inbox` | `app.chat` | `read_inbox` | oui | `back/app/chat/router.py:437` |
-| GET | `/chat/push/configuration` | `app.chat` | `read_push_configuration` | oui | `back/app/chat/router.py:449` |
-| DELETE | `/chat/push/subscriptions` | `app.chat` | `remove_push_subscription` | oui | `back/app/chat/router.py:472` |
-| POST | `/chat/push/subscriptions` | `app.chat` | `create_push_subscription` | oui | `back/app/chat/router.py:459` |
-| GET | `/chat/recipients` | `app.chat` | `read_recipients` | oui | `back/app/chat/router.py:538` |
-| GET | `/chat/rooms` | `app.chat` | `read_rooms` | oui | `back/app/chat/router.py:598` |
-| POST | `/chat/rooms` | `app.chat` | `create_room` | oui | `back/app/chat/router.py:630` |
-| GET | `/chat/rooms/{room_id}` | `app.chat` | `read_room` | oui | `back/app/chat/router.py:660` |
-| PATCH | `/chat/rooms/{room_id}` | `app.chat` | `update_room_preferences` | oui | `back/app/chat/router.py:680` |
-| GET | `/chat/rooms/{room_id}/activity` | `app.chat` | `read_activity` | oui | `back/app/chat/router.py:1198` |
-| GET | `/chat/rooms/{room_id}/activity/{round_id}` | `app.chat` | `read_activity_detail` | oui | `back/app/chat/router.py:1213` |
-| POST | `/chat/rooms/{room_id}/activity/{round_id}/control` | `app.chat` | `control_response` | oui | `back/app/chat/router.py:1227` |
-| PATCH | `/chat/rooms/{room_id}/archive` | `app.chat` | `update_room_archive` | oui | `back/app/chat/router.py:698` |
-| POST | `/chat/rooms/{room_id}/attachments` | `app.chat` | `create_attachment_message` | oui | `back/app/chat/router.py:1490` |
-| POST | `/chat/rooms/{room_id}/calls` | `app.chat` | `start_call` | oui | `back/app/chat/router.py:1711` |
-| GET | `/chat/rooms/{room_id}/calls/active` | `app.chat` | `read_active_call` | oui | `back/app/chat/router.py:1770` |
-| GET | `/chat/rooms/{room_id}/calls/status` | `app.chat` | `read_voice_call_status` | oui | `back/app/chat/router.py:1684` |
-| DELETE | `/chat/rooms/{room_id}/calls/{call_id}` | `app.chat` | `stop_call` | oui | `back/app/chat/router.py:1829` |
-| POST | `/chat/rooms/{room_id}/calls/{call_id}/candidates` | `app.chat` | `add_call_candidate` | oui | `back/app/chat/router.py:1794` |
-| GET | `/chat/rooms/{room_id}/commands` | `app.chat` | `read_room_commands` | oui | `back/app/chat/router.py:739` |
-| GET | `/chat/rooms/{room_id}/deep` | `app.chat` | `read_deep_room` | oui | `back/app/chat/router.py:753` |
-| GET | `/chat/rooms/{room_id}/deep/{submission_id}/events` | `app.chat` | `read_deep_events` | oui | `back/app/chat/router.py:759` |
-| POST | `/chat/rooms/{room_id}/deep/{submission_id}/fork` | `app.chat` | `fork_deep_room_submission` | oui | `back/app/chat/router.py:778` |
-| POST | `/chat/rooms/{room_id}/deep/{submission_id}/stop` | `app.chat` | `stop_deep_room_submission` | oui | `back/app/chat/router.py:770` |
-| POST | `/chat/rooms/{room_id}/dictation` | `app.chat` | `transcribe_dictation` | oui | `back/app/chat/router.py:1439` |
-| GET | `/chat/rooms/{room_id}/documents` | `app.chat` | `read_room_documents` | oui | `back/app/chat/router.py:1265` |
-| POST | `/chat/rooms/{room_id}/documents` | `app.chat` | `create_room_document` | oui | `back/app/chat/router.py:1295` |
-| GET | `/chat/rooms/{room_id}/draft` | `app.chat` | `get_private_draft` | oui | `back/app/chat/router.py:1861` |
-| PUT | `/chat/rooms/{room_id}/draft` | `app.chat` | `save_private_draft` | oui | `back/app/chat/router.py:1868` |
-| DELETE | `/chat/rooms/{room_id}/draft/files/{key}` | `app.chat` | `discard_private_draft_file` | oui | `back/app/chat/router.py:1890` |
-| POST | `/chat/rooms/{room_id}/draft/files/{key}` | `app.chat` | `upload_private_draft_file` | oui | `back/app/chat/router.py:1878` |
-| GET | `/chat/rooms/{room_id}/files/{file_id}` | `app.chat` | `download_file` | oui | `back/app/chat/router.py:1639` |
-| PATCH | `/chat/rooms/{room_id}/files/{file_id}` | `app.chat` | `rename_chat_attachment` | oui | `back/app/chat/router.py:1629` |
-| GET | `/chat/rooms/{room_id}/interactions/{interaction_id}` | `app.chat` | `read_interaction` | oui | `back/app/chat/router.py:1341` |
-| POST | `/chat/rooms/{room_id}/interactions/{interaction_id}/answer` | `app.chat` | `answer_interaction` | oui | `back/app/chat/router.py:1350` |
-| GET | `/chat/rooms/{room_id}/messages` | `app.chat` | `read_messages` | oui | `back/app/chat/router.py:796` |
-| POST | `/chat/rooms/{room_id}/messages` | `app.chat` | `create_message` | oui | `back/app/chat/router.py:1370` |
-| GET | `/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}` | `app.chat` | `open_message_mcp_app` | oui | `back/app/chat/router.py:825` |
-| POST | `/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}` | `app.chat` | `filter_message_mcp_app` | oui | `back/app/chat/router.py:833` |
-| GET | `/chat/rooms/{room_id}/messages/{message_id}/previews` | `app.chat` | `read_message_previews` | oui | `back/app/chat/router.py:971` |
-| GET | `/chat/rooms/{room_id}/messages/{message_id}/previews/content` | `app.chat` | `read_message_preview_content` | oui | `back/app/chat/router.py:1152` |
-| GET | `/chat/rooms/{room_id}/messages/{message_id}/previews/image` | `app.chat` | `read_message_preview_image` | oui | `back/app/chat/router.py:1099` |
-| POST | `/chat/rooms/{room_id}/messages/{message_id}/previews/repository` | `app.chat` | `open_message_directory_repository` | oui | `back/app/chat/router.py:1068` |
-| POST | `/chat/rooms/{room_id}/messages/{message_id}/speech` | `app.chat` | `read_message_speech` | oui | `back/app/chat/router.py:872` |
-| PATCH | `/chat/rooms/{room_id}/messages/{message_id}/topic` | `app.chat` | `update_message_topic` | oui | `back/app/chat/router.py:940` |
-| POST | `/chat/rooms/{room_id}/mute` | `app.chat` | `set_muted` | oui | `back/app/chat/router.py:1621` |
-| GET | `/chat/rooms/{room_id}/processes` | `app.chat` | `read_room_processes` | oui | `back/app/chat/router.py:1323` |
-| POST | `/chat/rooms/{room_id}/read` | `app.chat` | `mark_read` | oui | `back/app/chat/router.py:1613` |
-| GET | `/chat/rooms/{room_id}/repositories` | `app.chat` | `discover_room_repositories` | oui | `back/app/chat/router.py:1027` |
-| POST | `/chat/rooms/{room_id}/repositories` | `app.chat` | `open_room_repository` | oui | `back/app/chat/router.py:1045` |
-| GET | `/chat/rooms/{room_id}/speech/status` | `app.chat` | `read_message_speech_status` | oui | `back/app/chat/router.py:846` |
-| GET | `/chat/rooms/{room_id}/tasks` | `app.chat` | `read_room_tasks` | oui | `back/app/chat/router.py:1244` |
-| PATCH | `/chat/rooms/{room_id}/topic` | `app.chat` | `update_room_topic` | oui | `back/app/chat/router.py:715` |
-| GET | `/chat/status` | `app.chat` | `read_status` | oui | `back/app/chat/router.py:427` |
-| GET | `/chat/viewer-agents` | `app.chat` | `read_viewer_agents` | oui | `back/app/chat/router.py:556` |
+| GET | `/chat/agents/{agent_id}/avatar` | `app.chat` | `read_agent_avatar` | oui | `back/app/chat/router.py:566` |
+| GET | `/chat/agents/{agent_id}/profile` | `app.chat` | `read_agent_profile` | oui | `back/app/chat/router.py:586` |
+| DELETE | `/chat/desktop-screen` | `app.chat` | `disconnect_desktop_screen` | oui | `back/app/chat/router.py:245` |
+| POST | `/chat/desktop-screen/poll` | `app.chat` | `poll_desktop_screen` | oui | `back/app/chat/router.py:229` |
+| POST | `/chat/desktop-screen/{identifier}/complete` | `app.chat` | `complete_desktop_screen` | oui | `back/app/chat/router.py:254` |
+| GET | `/chat/documents/{document_id}/conversation` | `app.chat` | `read_document_conversation_preference` | oui | `back/app/chat/router.py:274` |
+| PUT | `/chat/documents/{document_id}/conversation` | `app.chat` | `update_document_conversation_preference` | oui | `back/app/chat/router.py:287` |
+| GET | `/chat/emojis/frequent` | `app.chat` | `read_frequent_emojis` | oui | `back/app/chat/router.py:485` |
+| POST | `/chat/emojis/usage` | `app.chat` | `create_emoji_usage` | oui | `back/app/chat/router.py:494` |
+| GET | `/chat/identities` | `app.chat` | `read_identity_mappings` | oui | `back/app/chat/router.py:504` |
+| DELETE | `/chat/identities/{service_id}` | `app.chat` | `delete_identity_mapping` | oui | `back/app/chat/router.py:534` |
+| PUT | `/chat/identities/{service_id}` | `app.chat` | `update_identity_mapping` | oui | `back/app/chat/router.py:513` |
+| GET | `/chat/inbox` | `app.chat` | `read_inbox` | oui | `back/app/chat/router.py:440` |
+| GET | `/chat/push/configuration` | `app.chat` | `read_push_configuration` | oui | `back/app/chat/router.py:452` |
+| DELETE | `/chat/push/subscriptions` | `app.chat` | `remove_push_subscription` | oui | `back/app/chat/router.py:475` |
+| POST | `/chat/push/subscriptions` | `app.chat` | `create_push_subscription` | oui | `back/app/chat/router.py:462` |
+| GET | `/chat/recipients` | `app.chat` | `read_recipients` | oui | `back/app/chat/router.py:541` |
+| GET | `/chat/rooms` | `app.chat` | `read_rooms` | oui | `back/app/chat/router.py:620` |
+| POST | `/chat/rooms` | `app.chat` | `create_room` | oui | `back/app/chat/router.py:654` |
+| GET | `/chat/rooms/active-agents` | `app.chat` | `read_room_active_agents` | oui | `back/app/chat/router.py:613` |
+| GET | `/chat/rooms/participants` | `app.chat` | `read_room_participants` | oui | `back/app/chat/router.py:601` |
+| GET | `/chat/rooms/{room_id}` | `app.chat` | `read_room` | oui | `back/app/chat/router.py:684` |
+| PATCH | `/chat/rooms/{room_id}` | `app.chat` | `update_room_preferences` | oui | `back/app/chat/router.py:704` |
+| GET | `/chat/rooms/{room_id}/activity` | `app.chat` | `read_activity` | oui | `back/app/chat/router.py:1222` |
+| GET | `/chat/rooms/{room_id}/activity/{round_id}` | `app.chat` | `read_activity_detail` | oui | `back/app/chat/router.py:1237` |
+| POST | `/chat/rooms/{room_id}/activity/{round_id}/control` | `app.chat` | `control_response` | oui | `back/app/chat/router.py:1251` |
+| PATCH | `/chat/rooms/{room_id}/archive` | `app.chat` | `update_room_archive` | oui | `back/app/chat/router.py:722` |
+| POST | `/chat/rooms/{room_id}/attachments` | `app.chat` | `create_attachment_message` | oui | `back/app/chat/router.py:1514` |
+| POST | `/chat/rooms/{room_id}/calls` | `app.chat` | `start_call` | oui | `back/app/chat/router.py:1735` |
+| GET | `/chat/rooms/{room_id}/calls/active` | `app.chat` | `read_active_call` | oui | `back/app/chat/router.py:1794` |
+| GET | `/chat/rooms/{room_id}/calls/status` | `app.chat` | `read_voice_call_status` | oui | `back/app/chat/router.py:1708` |
+| DELETE | `/chat/rooms/{room_id}/calls/{call_id}` | `app.chat` | `stop_call` | oui | `back/app/chat/router.py:1853` |
+| POST | `/chat/rooms/{room_id}/calls/{call_id}/candidates` | `app.chat` | `add_call_candidate` | oui | `back/app/chat/router.py:1818` |
+| GET | `/chat/rooms/{room_id}/commands` | `app.chat` | `read_room_commands` | oui | `back/app/chat/router.py:763` |
+| GET | `/chat/rooms/{room_id}/deep` | `app.chat` | `read_deep_room` | oui | `back/app/chat/router.py:777` |
+| GET | `/chat/rooms/{room_id}/deep/{submission_id}/events` | `app.chat` | `read_deep_events` | oui | `back/app/chat/router.py:783` |
+| POST | `/chat/rooms/{room_id}/deep/{submission_id}/fork` | `app.chat` | `fork_deep_room_submission` | oui | `back/app/chat/router.py:802` |
+| POST | `/chat/rooms/{room_id}/deep/{submission_id}/stop` | `app.chat` | `stop_deep_room_submission` | oui | `back/app/chat/router.py:794` |
+| POST | `/chat/rooms/{room_id}/dictation` | `app.chat` | `transcribe_dictation` | oui | `back/app/chat/router.py:1463` |
+| GET | `/chat/rooms/{room_id}/documents` | `app.chat` | `read_room_documents` | oui | `back/app/chat/router.py:1289` |
+| POST | `/chat/rooms/{room_id}/documents` | `app.chat` | `create_room_document` | oui | `back/app/chat/router.py:1319` |
+| GET | `/chat/rooms/{room_id}/draft` | `app.chat` | `get_private_draft` | oui | `back/app/chat/router.py:1885` |
+| PUT | `/chat/rooms/{room_id}/draft` | `app.chat` | `save_private_draft` | oui | `back/app/chat/router.py:1892` |
+| DELETE | `/chat/rooms/{room_id}/draft/files/{key}` | `app.chat` | `discard_private_draft_file` | oui | `back/app/chat/router.py:1914` |
+| POST | `/chat/rooms/{room_id}/draft/files/{key}` | `app.chat` | `upload_private_draft_file` | oui | `back/app/chat/router.py:1902` |
+| GET | `/chat/rooms/{room_id}/files/{file_id}` | `app.chat` | `download_file` | oui | `back/app/chat/router.py:1663` |
+| PATCH | `/chat/rooms/{room_id}/files/{file_id}` | `app.chat` | `rename_chat_attachment` | oui | `back/app/chat/router.py:1653` |
+| GET | `/chat/rooms/{room_id}/interactions/{interaction_id}` | `app.chat` | `read_interaction` | oui | `back/app/chat/router.py:1365` |
+| POST | `/chat/rooms/{room_id}/interactions/{interaction_id}/answer` | `app.chat` | `answer_interaction` | oui | `back/app/chat/router.py:1374` |
+| GET | `/chat/rooms/{room_id}/messages` | `app.chat` | `read_messages` | oui | `back/app/chat/router.py:820` |
+| POST | `/chat/rooms/{room_id}/messages` | `app.chat` | `create_message` | oui | `back/app/chat/router.py:1394` |
+| GET | `/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}` | `app.chat` | `open_message_mcp_app` | oui | `back/app/chat/router.py:849` |
+| POST | `/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}` | `app.chat` | `filter_message_mcp_app` | oui | `back/app/chat/router.py:857` |
+| GET | `/chat/rooms/{room_id}/messages/{message_id}/previews` | `app.chat` | `read_message_previews` | oui | `back/app/chat/router.py:995` |
+| GET | `/chat/rooms/{room_id}/messages/{message_id}/previews/content` | `app.chat` | `read_message_preview_content` | oui | `back/app/chat/router.py:1176` |
+| GET | `/chat/rooms/{room_id}/messages/{message_id}/previews/image` | `app.chat` | `read_message_preview_image` | oui | `back/app/chat/router.py:1123` |
+| POST | `/chat/rooms/{room_id}/messages/{message_id}/previews/repository` | `app.chat` | `open_message_directory_repository` | oui | `back/app/chat/router.py:1092` |
+| POST | `/chat/rooms/{room_id}/messages/{message_id}/speech` | `app.chat` | `read_message_speech` | oui | `back/app/chat/router.py:896` |
+| PATCH | `/chat/rooms/{room_id}/messages/{message_id}/topic` | `app.chat` | `update_message_topic` | oui | `back/app/chat/router.py:964` |
+| POST | `/chat/rooms/{room_id}/mute` | `app.chat` | `set_muted` | oui | `back/app/chat/router.py:1645` |
+| GET | `/chat/rooms/{room_id}/processes` | `app.chat` | `read_room_processes` | oui | `back/app/chat/router.py:1347` |
+| POST | `/chat/rooms/{room_id}/read` | `app.chat` | `mark_read` | oui | `back/app/chat/router.py:1637` |
+| GET | `/chat/rooms/{room_id}/repositories` | `app.chat` | `discover_room_repositories` | oui | `back/app/chat/router.py:1051` |
+| POST | `/chat/rooms/{room_id}/repositories` | `app.chat` | `open_room_repository` | oui | `back/app/chat/router.py:1069` |
+| GET | `/chat/rooms/{room_id}/speech/status` | `app.chat` | `read_message_speech_status` | oui | `back/app/chat/router.py:870` |
+| PATCH | `/chat/rooms/{room_id}/topic` | `app.chat` | `update_room_topic` | oui | `back/app/chat/router.py:739` |
+| GET | `/chat/rooms/{room_id}/work` | `app.chat` | `read_room_work_items` | oui | `back/app/chat/router.py:1268` |
+| GET | `/chat/status` | `app.chat` | `read_status` | oui | `back/app/chat/router.py:430` |
+| GET | `/chat/viewer-agents` | `app.chat` | `read_viewer_agents` | oui | `back/app/chat/router.py:559` |
 | POST | `/code/agents/{agent_id}/repository` | `app.code` | `open_agent_repository` | oui | `back/app/code/router.py:26` |
 | GET | `/code/rooms/{room_id}` | `app.code` | `room_workspaces` | oui | `back/app/code/router.py:52` |
 | POST | `/code/sessions/{identifier}/heartbeat` | `app.code` | `heartbeat` | oui | `back/app/code/router.py:101` |
@@ -1681,7 +1684,7 @@ Aucune composante cyclique détectée.
 | PATCH | `/evaluation/dispatcher/datasets/{dataset_id}` | `app.lab` | `update_dispatcher_dataset` | oui | `back/app/lab/router.py:326` |
 | GET | `/evaluation/dispatcher/datasets/{dataset_id}/cases` | `app.lab` | `read_dispatcher_cases` | oui | `back/app/lab/router.py:364` |
 | POST | `/evaluation/dispatcher/datasets/{dataset_id}/cases` | `app.lab` | `create_dispatcher_case` | oui | `back/app/lab/router.py:377` |
-| POST | `/evaluation/dispatcher/datasets/{dataset_id}/cases/from-task` | `app.lab` | `import_dispatcher_case` | oui | `back/app/lab/router.py:408` |
+| POST | `/evaluation/dispatcher/datasets/{dataset_id}/cases/from-work` | `app.lab` | `import_dispatcher_case` | oui | `back/app/lab/router.py:408` |
 | GET | `/evaluation/dispatcher/datasets/{dataset_id}/runs` | `app.lab` | `read_dispatcher_runs` | oui | `back/app/lab/router.py:503` |
 | POST | `/evaluation/dispatcher/datasets/{dataset_id}/runs` | `app.lab` | `start_dispatcher_run` | oui | `back/app/lab/router.py:492` |
 | GET | `/evaluation/dispatcher/runs/{run_id}` | `app.lab` | `read_dispatcher_run` | oui | `back/app/lab/router.py:515` |
@@ -1693,16 +1696,16 @@ Aucune composante cyclique détectée.
 | GET | `/evaluation/memory_extraction/prompt-default` | `app.lab` | `read_memory_extraction_prompt_default` | oui | `back/app/lab/router.py:342` |
 | PATCH | `/evaluation/planner/datasets/{dataset_id}/configuration` | `app.lab` | `update_planner_dataset_configuration` | oui | `back/app/lab/router.py:678` |
 | GET | `/evaluation/planner/prompt-default` | `app.lab` | `read_planner_prompt_default` | oui | `back/app/lab/router.py:351` |
-| GET | `/evaluation/tasks` | `app.lab` | `read_lab_tasks` | oui | `back/app/lab/router.py:242` |
-| POST | `/evaluation/tasks` | `app.lab` | `add_lab_task` | oui | `back/app/lab/router.py:253` |
-| DELETE | `/evaluation/tasks/{task_id}` | `app.lab` | `remove_lab_task` | oui | `back/app/lab/router.py:268` |
-| POST | `/evaluation/tasks/{task_id}/analyze` | `app.lab` | `analyze_task` | oui | `back/app/lab/router.py:292` |
-| GET | `/evaluation/tasks/{task_id}/diagnoses` | `app.lab` | `read_task_diagnoses` | oui | `back/app/lab/router.py:279` |
 | POST | `/evaluation/topic-classification/datasets/{dataset_id}/cases/from-message-range` | `app.lab` | `import_topic_messages` | oui | `back/app/lab/router.py:621` |
 | PATCH | `/evaluation/topic-classification/datasets/{dataset_id}/configuration` | `app.lab` | `update_topic_dataset_configuration` | oui | `back/app/lab/router.py:640` |
 | GET | `/evaluation/topic-classification/message-agents` | `app.lab` | `read_topic_message_agents` | oui | `back/app/lab/router.py:567` |
 | GET | `/evaluation/topic-classification/message-people` | `app.lab` | `read_topic_message_people` | oui | `back/app/lab/router.py:577` |
 | GET | `/evaluation/topic-classification/message-preview` | `app.lab` | `preview_topic_messages` | oui | `back/app/lab/router.py:591` |
+| GET | `/evaluation/work` | `app.lab` | `read_lab_work_items` | oui | `back/app/lab/router.py:242` |
+| POST | `/evaluation/work` | `app.lab` | `add_lab_work` | oui | `back/app/lab/router.py:253` |
+| DELETE | `/evaluation/work/{work_id}` | `app.lab` | `remove_lab_work` | oui | `back/app/lab/router.py:268` |
+| POST | `/evaluation/work/{work_id}/analyze` | `app.lab` | `analyze_work` | oui | `back/app/lab/router.py:292` |
+| GET | `/evaluation/work/{work_id}/diagnoses` | `app.lab` | `read_work_diagnoses` | oui | `back/app/lab/router.py:279` |
 | GET | `/evaluation/{mechanism}/candidates` | `app.lab` | `read_mechanism_candidates` | oui | `back/app/lab/router.py:790` |
 | DELETE | `/evaluation/{mechanism}/cases/{case_id}` | `app.lab` | `delete_mechanism_case` | oui | `back/app/lab/router.py:912` |
 | PATCH | `/evaluation/{mechanism}/cases/{case_id}` | `app.lab` | `update_mechanism_case` | oui | `back/app/lab/router.py:894` |
@@ -1718,7 +1721,7 @@ Aucune composante cyclique détectée.
 | POST | `/evaluation/{mechanism}/datasets/{dataset_id}/cases` | `app.lab` | `create_mechanism_case` | oui | `back/app/lab/router.py:772` |
 | POST | `/evaluation/{mechanism}/datasets/{dataset_id}/cases/from-execution` | `app.lab` | `import_executor_execution_case` | oui | `back/app/lab/router.py:868` |
 | POST | `/evaluation/{mechanism}/datasets/{dataset_id}/cases/from-source` | `app.lab` | `import_mechanism_case` | oui | `back/app/lab/router.py:813` |
-| POST | `/evaluation/{mechanism}/datasets/{dataset_id}/cases/from-task` | `app.lab` | `import_mechanism_task_case` | oui | `back/app/lab/router.py:843` |
+| POST | `/evaluation/{mechanism}/datasets/{dataset_id}/cases/from-work` | `app.lab` | `import_mechanism_work_case` | oui | `back/app/lab/router.py:843` |
 | POST | `/evaluation/{mechanism}/datasets/{dataset_id}/preview` | `app.lab` | `preview_lab_input` | oui | `back/app/lab/router.py:169` |
 | GET | `/evaluation/{mechanism}/datasets/{dataset_id}/runs` | `app.lab` | `read_mechanism_runs` | oui | `back/app/lab/router.py:1011` |
 | POST | `/evaluation/{mechanism}/datasets/{dataset_id}/runs` | `app.lab` | `start_mechanism_run` | oui | `back/app/lab/router.py:990` |
@@ -1788,8 +1791,8 @@ Aucune composante cyclique détectée.
 | POST | `/harnesses/agents/{id}/refresh` | `app.harness` | `refresh_harness` | oui | `back/app/harness/router.py:84` |
 | GET | `/harnesses/agents/{id}/status` | `app.harness` | `harness_status` | oui | `back/app/harness/router.py:46` |
 | GET | `/harnesses/agents/{id}/status` | `app.harnesses` | `harness_status` | oui | `back/app/harnesses/router.py:295` |
-| GET | `/harnesses/agents/{id}/task-blockers` | `app.harnesses` | `harness_task_blockers` | oui | `back/app/harnesses/router.py:264` |
-| POST | `/harnesses/agents/{id}/task-blockers/terminate-paused` | `app.harnesses` | `terminate_harness_paused_tasks` | oui | `back/app/harnesses/router.py:273` |
+| GET | `/harnesses/agents/{id}/work-blockers` | `app.harnesses` | `harness_work_blockers` | oui | `back/app/harnesses/router.py:264` |
+| POST | `/harnesses/agents/{id}/work-blockers/terminate-paused` | `app.harnesses` | `terminate_harness_paused_work_items` | oui | `back/app/harnesses/router.py:273` |
 | GET | `/harnesses/catalog` | `app.harnesses` | `list_harness_catalogue` | oui | `back/app/harnesses/router.py:129` |
 | POST | `/harnesses/catalog` | `app.harnesses` | `create_harness` | oui | `back/app/harnesses/router.py:141` |
 | POST | `/harnesses/catalog/probe` | `app.harnesses` | `probe_harness` | oui | `back/app/harnesses/router.py:150` |
@@ -1877,39 +1880,42 @@ Aucune composante cyclique détectée.
 | GET | `/llm-profiles/{profile_id}` | `app.llm` | `get_profile` | oui | `back/app/llm/profile_router.py:91` |
 | PUT | `/llm-profiles/{profile_id}` | `app.llm` | `update_profile` | oui | `back/app/llm/profile_router.py:113` |
 | POST | `/llm-profiles/{profile_id}/use` | `app.llm` | `use_profile` | oui | `back/app/llm/profile_router.py:147` |
-| GET | `/llm-providers` | `app.llm` | `list_providers` | oui | `back/app/llm/provider_router.py:257` |
-| POST | `/llm-providers` | `app.llm` | `create_provider` | oui | `back/app/llm/provider_router.py:265` |
-| GET | `/llm-providers/catalog` | `app.llm` | `get_provider_catalog` | oui | `back/app/llm/provider_router.py:279` |
-| PUT | `/llm-providers/catalog/{catalog_code}` | `app.llm` | `configure_catalog_provider` | oui | `back/app/llm/provider_router.py:320` |
-| GET | `/llm-providers/catalog/{catalog_code}/resources` | `app.llm` | `list_catalog_resources` | oui | `back/app/llm/provider_router.py:286` |
-| POST | `/llm-providers/fetch-pricing` | `app.llm` | `fetch_pricing` | oui | `back/app/llm/provider_router.py:150` |
-| GET | `/llm-providers/llms` | `app.llm` | `list_llms` | oui | `back/app/llm/provider_router.py:111` |
-| POST | `/llm-providers/llms` | `app.llm` | `create_llm` | oui | `back/app/llm/provider_router.py:123` |
-| DELETE | `/llm-providers/llms/{llm_id}` | `app.llm` | `delete_llm` | oui | `back/app/llm/provider_router.py:238` |
-| GET | `/llm-providers/llms/{llm_id}` | `app.llm` | `get_llm` | oui | `back/app/llm/provider_router.py:190` |
-| PUT | `/llm-providers/llms/{llm_id}` | `app.llm` | `update_llm` | oui | `back/app/llm/provider_router.py:205` |
-| POST | `/llm-providers/test` | `app.llm` | `test_provider_connection` | oui | `back/app/llm/provider_router.py:337` |
-| DELETE | `/llm-providers/{provider_id}` | `app.llm` | `delete_provider` | oui | `back/app/llm/provider_router.py:531` |
-| GET | `/llm-providers/{provider_id}` | `app.llm` | `get_provider` | oui | `back/app/llm/provider_router.py:488` |
-| PUT | `/llm-providers/{provider_id}` | `app.llm` | `update_provider` | oui | `back/app/llm/provider_router.py:507` |
-| GET | `/llm-providers/{provider_id}/models` | `app.llm` | `list_provider_models` | oui | `back/app/llm/provider_router.py:546` |
-| POST | `/llm-providers/{provider_id}/models/delete` | `app.llm` | `delete_model` | oui | `back/app/llm/provider_router.py:720` |
-| POST | `/llm-providers/{provider_id}/models/pull` | `app.llm` | `pull_model` | oui | `back/app/llm/provider_router.py:681` |
-| DELETE | `/llm-providers/{provider_id}/oauth` | `app.llm` | `disconnect_provider_authentication` | oui | `back/app/llm/provider_router.py:454` |
-| POST | `/llm-providers/{provider_id}/oauth/device` | `app.llm` | `start_provider_device_login` | oui | `back/app/llm/provider_router.py:392` |
-| POST | `/llm-providers/{provider_id}/oauth/device/poll` | `app.llm` | `poll_provider_device_login` | oui | `back/app/llm/provider_router.py:422` |
-| GET | `/llm-providers/{provider_id}/quota` | `app.llm` | `get_provider_quota` | oui | `back/app/llm/provider_router.py:473` |
-| GET | `/llm-providers/{provider_id}/resources` | `app.llm` | `list_provider_resources` | oui | `back/app/llm/provider_router.py:598` |
-| GET | `/llm-providers/{provider_id}/transcription-models` | `app.llm` | `list_provider_transcription_models` | oui | `back/app/llm/provider_router.py:644` |
+| GET | `/llm-providers` | `app.llm` | `list_providers` | oui | `back/app/llm/provider_router.py:276` |
+| POST | `/llm-providers` | `app.llm` | `create_provider` | oui | `back/app/llm/provider_router.py:284` |
+| GET | `/llm-providers/catalog` | `app.llm` | `get_provider_catalog` | oui | `back/app/llm/provider_router.py:300` |
+| PUT | `/llm-providers/catalog/openai-codex/concurrency` | `app.llm` | `set_chatgpt_concurrency` | oui | `back/app/llm/provider_router.py:312` |
+| PUT | `/llm-providers/catalog/{catalog_code}` | `app.llm` | `configure_catalog_provider` | oui | `back/app/llm/provider_router.py:353` |
+| GET | `/llm-providers/catalog/{catalog_code}/resources` | `app.llm` | `list_catalog_resources` | oui | `back/app/llm/provider_router.py:319` |
+| POST | `/llm-providers/fetch-pricing` | `app.llm` | `fetch_pricing` | oui | `back/app/llm/provider_router.py:169` |
+| GET | `/llm-providers/llms` | `app.llm` | `list_llms` | oui | `back/app/llm/provider_router.py:130` |
+| POST | `/llm-providers/llms` | `app.llm` | `create_llm` | oui | `back/app/llm/provider_router.py:142` |
+| DELETE | `/llm-providers/llms/{llm_id}` | `app.llm` | `delete_llm` | oui | `back/app/llm/provider_router.py:257` |
+| GET | `/llm-providers/llms/{llm_id}` | `app.llm` | `get_llm` | oui | `back/app/llm/provider_router.py:209` |
+| PUT | `/llm-providers/llms/{llm_id}` | `app.llm` | `update_llm` | oui | `back/app/llm/provider_router.py:224` |
+| POST | `/llm-providers/test` | `app.llm` | `test_provider_connection` | oui | `back/app/llm/provider_router.py:372` |
+| DELETE | `/llm-providers/{provider_id}` | `app.llm` | `delete_provider` | oui | `back/app/llm/provider_router.py:575` |
+| GET | `/llm-providers/{provider_id}` | `app.llm` | `get_provider` | oui | `back/app/llm/provider_router.py:530` |
+| PUT | `/llm-providers/{provider_id}` | `app.llm` | `update_provider` | oui | `back/app/llm/provider_router.py:549` |
+| GET | `/llm-providers/{provider_id}/models` | `app.llm` | `list_provider_models` | oui | `back/app/llm/provider_router.py:593` |
+| POST | `/llm-providers/{provider_id}/models/delete` | `app.llm` | `delete_model` | oui | `back/app/llm/provider_router.py:767` |
+| POST | `/llm-providers/{provider_id}/models/pull` | `app.llm` | `pull_model` | oui | `back/app/llm/provider_router.py:728` |
+| DELETE | `/llm-providers/{provider_id}/oauth` | `app.llm` | `disconnect_provider_authentication` | oui | `back/app/llm/provider_router.py:496` |
+| POST | `/llm-providers/{provider_id}/oauth/device` | `app.llm` | `start_provider_device_login` | oui | `back/app/llm/provider_router.py:428` |
+| POST | `/llm-providers/{provider_id}/oauth/device/poll` | `app.llm` | `poll_provider_device_login` | oui | `back/app/llm/provider_router.py:462` |
+| GET | `/llm-providers/{provider_id}/quota` | `app.llm` | `get_provider_quota` | oui | `back/app/llm/provider_router.py:515` |
+| GET | `/llm-providers/{provider_id}/resources` | `app.llm` | `list_provider_resources` | oui | `back/app/llm/provider_router.py:645` |
+| GET | `/llm-providers/{provider_id}/transcription-models` | `app.llm` | `list_provider_transcription_models` | oui | `back/app/llm/provider_router.py:691` |
 | POST | `/llm/anthropic/v1/messages` | `app.llm` | `anthropic_messages` | non | `back/app/llm/anthropic_router.py:286` |
 | POST | `/llm/anthropic/v1/messages/count_tokens` | `app.llm` | `anthropic_count_tokens` | non | `back/app/llm/anthropic_router.py:249` |
 | GET | `/llm/anthropic/v1/models` | `app.llm` | `anthropic_models` | non | `back/app/llm/anthropic_router.py:207` |
-| GET | `/llm/me/native-voices` | `app.llm` | `get_native_voices` | oui | `back/app/llm/personal_router.py:160` |
-| GET | `/llm/me/options` | `app.llm` | `get_options` | oui | `back/app/llm/personal_router.py:57` |
-| GET | `/llm/me/preferences` | `app.llm` | `get_preferences` | oui | `back/app/llm/personal_router.py:42` |
-| PUT | `/llm/me/preferences` | `app.llm` | `put_preferences` | oui | `back/app/llm/personal_router.py:48` |
-| POST | `/llm/me/speech` | `app.llm` | `speech` | oui | `back/app/llm/personal_router.py:135` |
-| POST | `/llm/me/transcription` | `app.llm` | `transcribe` | oui | `back/app/llm/personal_router.py:96` |
+| GET | `/llm/me/chatgpt` | `app.llm` | `get_chatgpt_connection` | oui | `back/app/llm/personal_router.py:54` |
+| PUT | `/llm/me/chatgpt` | `app.llm` | `configure_chatgpt_connection` | oui | `back/app/llm/personal_router.py:63` |
+| GET | `/llm/me/native-voices` | `app.llm` | `get_native_voices` | oui | `back/app/llm/personal_router.py:190` |
+| GET | `/llm/me/options` | `app.llm` | `get_options` | oui | `back/app/llm/personal_router.py:87` |
+| GET | `/llm/me/preferences` | `app.llm` | `get_preferences` | oui | `back/app/llm/personal_router.py:48` |
+| PUT | `/llm/me/preferences` | `app.llm` | `put_preferences` | oui | `back/app/llm/personal_router.py:78` |
+| POST | `/llm/me/speech` | `app.llm` | `speech` | oui | `back/app/llm/personal_router.py:165` |
+| POST | `/llm/me/transcription` | `app.llm` | `transcribe` | oui | `back/app/llm/personal_router.py:126` |
 | POST | `/llm/openai/chat/completions` | `app.llm` | `llm_completion` | non | `back/app/llm/call_router.py:211` |
 | POST | `/llm/openai/inferences` | `app.llm` | `create_inference` | non | `back/app/llm/call_router.py:122` |
 | GET | `/llm/openai/inferences/{inference_id}` | `app.llm` | `get_inference` | non | `back/app/llm/call_router.py:148` |
@@ -1919,8 +1925,8 @@ Aucune composante cyclique détectée.
 | POST | `/llm/openai/responses` | `app.llm` | `llm_responses` | non | `back/app/llm/call_router.py:358` |
 | POST | `/llm/openai/responses/compact` | `app.llm` | `llm_responses` | non | `back/app/llm/call_router.py:358` |
 | GET | `/llm/openai/runs/{agent_run_id}/usage` | `app.llm` | `llm_run_usage` | non | `back/app/llm/call_router.py:466` |
-| GET | `/llm/users/{user_id}/preferences` | `app.llm` | `get_user_preferences` | oui | `back/app/llm/personal_router.py:79` |
-| PUT | `/llm/users/{user_id}/preferences` | `app.llm` | `put_user_preferences` | oui | `back/app/llm/personal_router.py:86` |
+| GET | `/llm/users/{user_id}/preferences` | `app.llm` | `get_user_preferences` | oui | `back/app/llm/personal_router.py:109` |
+| PUT | `/llm/users/{user_id}/preferences` | `app.llm` | `put_user_preferences` | oui | `back/app/llm/personal_router.py:116` |
 | GET | `/mail/approvers` | `bridge.mail` | `list_mail_approvers` | oui | `back/bridge/mail/router.py:172` |
 | GET | `/mail/browser/message` | `bridge.mail` | `read_browser_message` | oui | `back/bridge/mail/router.py:39` |
 | GET | `/mail/connections/{connection_id}/mailboxes` | `bridge.mail` | `list_connection_mailboxes` | oui | `back/bridge/mail/router.py:271` |
@@ -2082,27 +2088,6 @@ Aucune composante cyclique détectée.
 | GET | `/skills/{skill_id}/file` | `app.skill` | `download_skill_file` | oui | `back/app/skill/router.py:594` |
 | GET | `/skills/{skill_id}/files` | `app.skill` | `list_skill_files` | oui | `back/app/skill/router.py:572` |
 | POST | `/skills/{skill_id}/release-ownership` | `app.skill` | `release_skill_ownership` | oui | `back/app/skill/router.py:95` |
-| GET | `/tasks` | `app.task` | `read_tasks` | oui | `back/app/task/router.py:61` |
-| POST | `/tasks` | `app.task` | `create_task` | oui | `back/app/task/router.py:186` |
-| GET | `/tasks/active` | `app.task` | `read_active_tasks` | oui | `back/app/task/router.py:131` |
-| POST | `/tasks/activity` | `app.task` | `read_task_activity` | oui | `back/app/task/router.py:142` |
-| DELETE | `/tasks/cleanup` | `app.task` | `cleanup_tasks` | oui | `back/app/task/router.py:299` |
-| GET | `/tasks/recent` | `app.task` | `read_recent_tasks` | oui | `back/app/task/router.py:81` |
-| DELETE | `/tasks/{task_id}` | `app.task` | `delete_task` | oui | `back/app/task/router.py:309` |
-| GET | `/tasks/{task_id}` | `app.task` | `read_task` | oui | `back/app/task/router.py:149` |
-| PUT | `/tasks/{task_id}` | `app.task` | `update_task` | oui | `back/app/task/router.py:213` |
-| GET | `/tasks/{task_id}/budget` | `app.task` | `read_task_budget` | oui | `back/app/task/router.py:169` |
-| POST | `/tasks/{task_id}/cancel` | `app.task` | `cancel_task` | oui | `back/app/task/router.py:267` |
-| GET | `/tasks/{task_id}/children` | `app.task` | `read_task_children` | oui | `back/app/task/router.py:389` |
-| GET | `/tasks/{task_id}/costs` | `app.task` | `read_task_costs` | oui | `back/app/task/router.py:179` |
-| POST | `/tasks/{task_id}/force-terminate` | `app.task` | `force_terminate_task` | oui | `back/app/task/router.py:282` |
-| GET | `/tasks/{task_id}/full` | `app.task` | `read_task_full` | oui | `back/app/task/router.py:379` |
-| POST | `/tasks/{task_id}/pause` | `app.task` | `pause_task` | oui | `back/app/task/router.py:340` |
-| POST | `/tasks/{task_id}/recover-call` | `app.task` | `recover_task_call` | oui | `back/app/task/router.py:159` |
-| POST | `/tasks/{task_id}/restore` | `app.task` | `restore_task` | oui | `back/app/task/router.py:326` |
-| POST | `/tasks/{task_id}/resume` | `app.task` | `resume_task` | oui | `back/app/task/router.py:357` |
-| POST | `/tasks/{task_id}/retry` | `app.task` | `retry_task` | oui | `back/app/task/router.py:233` |
-| POST | `/tasks/{task_id}/run` | `app.task` | `run_task` | oui | `back/app/task/router.py:412` |
 | GET | `/teams` | `core.team` | `list_teams` | oui | `back/core/team/router.py:14` |
 | POST | `/teams` | `core.team` | `create_team` | oui | `back/core/team/router.py:33` |
 | GET | `/teams/human-selection` | `core.team` | `human_selection` | oui | `back/core/team/router.py:27` |
@@ -2149,6 +2134,28 @@ Aucune composante cyclique détectée.
 | POST | `/whatsapp/webhook` | `bridge.whatsapp` | `receive_webhook` | non | `back/bridge/whatsapp/router.py:254` |
 | GET | `/whatsapp/webhook/{service_id}` | `bridge.whatsapp` | `verify_tool_webhook` | non | `back/bridge/whatsapp/router.py:100` |
 | POST | `/whatsapp/webhook/{service_id}` | `bridge.whatsapp` | `receive_tool_webhook` | non | `back/bridge/whatsapp/router.py:262` |
+| GET | `/work` | `app.work` | `read_work_items` | oui | `back/app/work/router.py:61` |
+| POST | `/work` | `app.work` | `create_work` | oui | `back/app/work/router.py:193` |
+| GET | `/work/active` | `app.work` | `read_active_work_items` | oui | `back/app/work/router.py:131` |
+| GET | `/work/active-agents` | `app.work` | `read_active_agents` | oui | `back/app/work/router.py:142` |
+| POST | `/work/activity` | `app.work` | `read_work_activity` | oui | `back/app/work/router.py:149` |
+| DELETE | `/work/cleanup` | `app.work` | `cleanup_work_items` | oui | `back/app/work/router.py:306` |
+| GET | `/work/recent` | `app.work` | `read_recent_work_items` | oui | `back/app/work/router.py:81` |
+| DELETE | `/work/{work_id}` | `app.work` | `delete_work` | oui | `back/app/work/router.py:316` |
+| GET | `/work/{work_id}` | `app.work` | `read_work` | oui | `back/app/work/router.py:156` |
+| PUT | `/work/{work_id}` | `app.work` | `update_work` | oui | `back/app/work/router.py:220` |
+| GET | `/work/{work_id}/budget` | `app.work` | `read_work_budget` | oui | `back/app/work/router.py:176` |
+| POST | `/work/{work_id}/cancel` | `app.work` | `cancel_work` | oui | `back/app/work/router.py:274` |
+| GET | `/work/{work_id}/children` | `app.work` | `read_work_children` | oui | `back/app/work/router.py:396` |
+| GET | `/work/{work_id}/costs` | `app.work` | `read_work_costs` | oui | `back/app/work/router.py:186` |
+| POST | `/work/{work_id}/force-terminate` | `app.work` | `force_terminate_work` | oui | `back/app/work/router.py:289` |
+| GET | `/work/{work_id}/full` | `app.work` | `read_work_full` | oui | `back/app/work/router.py:386` |
+| POST | `/work/{work_id}/pause` | `app.work` | `pause_work` | oui | `back/app/work/router.py:347` |
+| POST | `/work/{work_id}/recover-call` | `app.work` | `recover_work_call` | oui | `back/app/work/router.py:166` |
+| POST | `/work/{work_id}/restore` | `app.work` | `restore_work` | oui | `back/app/work/router.py:333` |
+| POST | `/work/{work_id}/resume` | `app.work` | `resume_work` | oui | `back/app/work/router.py:364` |
+| POST | `/work/{work_id}/retry` | `app.work` | `retry_work` | oui | `back/app/work/router.py:240` |
+| POST | `/work/{work_id}/run` | `app.work` | `run_work` | oui | `back/app/work/router.py:419` |
 | POST | `/workflows/{workflow_id}/runs/{engine_run_id}/sync` | `app.process` | `sync_engine_run` | oui | `back/app/process/router.py:265` |
 | WEBSOCKET | `/ws/onebot/{platform}/{user_id}` | `bridge.one_bot` | `onebot_endpoint` | non | `back/bridge/one_bot/router.py:161` |
 
@@ -2173,7 +2180,7 @@ Aucune composante cyclique détectée.
 | `calendar_projection_windows` | `CalendarProjectionWindow` | `app.calendar` | non | `calendar_events.id` | `back/app/calendar/models.py:111` |
 | `calendar_sync_operations` | `CalendarSyncOperation` | `app.calendar` | non | `calendar_events.id`, `calendar_feeds.id` | `back/app/calendar/models.py:141` |
 | `calendar_sync_runs` | `CalendarSyncRun` | `app.calendar` | non | `calendar_feeds.id`, `calendar_sync_operations.id` | `back/app/calendar/models.py:164` |
-| `calendar_triggers` | `CalendarTrigger` | `app.calendar` | non | `calendar_events.id`, `calendar_feeds.id`, `process_runs.id`, `tasks.id` | `back/app/calendar/models.py:195` |
+| `calendar_triggers` | `CalendarTrigger` | `app.calendar` | non | `calendar_events.id`, `calendar_feeds.id`, `process_runs.id`, `work.id` | `back/app/calendar/models.py:195` |
 | `chat_desktop_screen_requests` | `ChatDesktopScreenRequest` | `app.chat` | non | `chat_desktop_screen_sessions.id`, `conversation_rounds.id`, `messenger_rooms.id` | `back/app/chat/models.py:36` |
 | `chat_desktop_screen_sessions` | `ChatDesktopScreenSession` | `app.chat` | non | `users.id` | `back/app/chat/models.py:25` |
 | `chat_document_conversations` | `ChatDocumentConversation` | `app.chat` | non | `documents.id`, `messenger_rooms.id`, `users.id` | `back/app/chat/models.py:53` |
@@ -2182,8 +2189,8 @@ Aucune composante cyclique détectée.
 | `chat_emoji_usages` | `ChatEmojiUsage` | `app.chat` | non | `users.id` | `back/app/chat/models.py:74` |
 | `chat_push_deliveries` | `ChatPushDelivery` | `app.chat` | non | `chat_push_subscriptions.id`, `messenger_messages.id`, `messenger_rooms.id`, `users.id` | `back/app/chat/models.py:154` |
 | `chat_push_subscriptions` | `ChatPushSubscription` | `app.chat` | non | `users.id` | `back/app/chat/models.py:111` |
-| `code_conversation_links` | `CodeConversationLink` | `app.code` | non | `code_workspaces.id`, `messenger_rooms.id`, `tasks.id` | `back/app/code/models.py:44` |
-| `code_display_requests` | `CodeDisplayRequest` | `app.code` | non | `code_workspaces.id`, `messenger_rooms.id`, `tasks.id` | `back/app/code/models.py:54` |
+| `code_conversation_links` | `CodeConversationLink` | `app.code` | non | `code_workspaces.id`, `messenger_rooms.id`, `work.id` | `back/app/code/models.py:44` |
+| `code_display_requests` | `CodeDisplayRequest` | `app.code` | non | `code_workspaces.id`, `messenger_rooms.id`, `work.id` | `back/app/code/models.py:54` |
 | `code_grants` | `CodeGrant` | `app.code` | non | `agents.id`, `code_workspaces.id`, `users.id` | `back/app/code/models.py:30` |
 | `code_sessions` | `CodeSession` | `app.code` | non | `code_workspaces.id`, `roles.id`, `users.id` | `back/app/code/models.py:65` |
 | `code_workspaces` | `CodeWorkspace` | `app.code` | non | `agents.id`, `connections.id`, `users.id` | `back/app/code/models.py:12` |
@@ -2194,12 +2201,12 @@ Aucune composante cyclique détectée.
 | `console_exec_credentials` | `ConsoleExecCredential` | `app.console` | non | `connections.id` | `back/app/console/models.py:11` |
 | `contact_discovery_jobs` | `ContactDiscoveryJob` | `app.contact` | oui | `agents.id`, `memory_items.id` | `back/app/contact/models.py:15` |
 | `conversation_delivery_resolutions` | `ConversationDeliveryResolution` | `app.conversation` | non | `conversation_rounds.id`, `users.id` | `back/app/conversation/models.py:100` |
-| `conversation_notification_resolutions` | `ConversationNotificationResolution` | `app.conversation` | non | `conversation_process_links.id`, `conversation_task_links.id`, `users.id` | `back/app/conversation/models.py:112` |
+| `conversation_notification_resolutions` | `ConversationNotificationResolution` | `app.conversation` | non | `conversation_process_links.id`, `conversation_work_links.id`, `users.id` | `back/app/conversation/models.py:112` |
 | `conversation_process_links` | `ConversationProcessLink` | `app.conversation` | non | `conversation_rounds.id`, `messenger_messages.id`, `process_runs.id` | `back/app/conversation/models.py:398` |
 | `conversation_round_attempts` | `ConversationRoundAttempt` | `app.conversation` | non | `conversation_rounds.id` | `back/app/conversation/models.py:319` |
 | `conversation_round_messages` | `ConversationRoundMessage` | `app.conversation` | non | `conversation_rounds.id`, `messenger_messages.id` | `back/app/conversation/models.py:259` |
 | `conversation_rounds` | `ConversationRound` | `app.conversation` | non | `conversation_rounds.id`, `memory_items.id`, `messenger_rooms.id`, `topics.id`, `users.id`, `voice_sessions.id` | `back/app/conversation/models.py:131` |
-| `conversation_task_links` | `ConversationTaskLink` | `app.conversation` | non | `conversation_rounds.id`, `messenger_messages.id`, `tasks.id` | `back/app/conversation/models.py:350` |
+| `conversation_work_links` | `ConversationWorkLink` | `app.conversation` | non | `conversation_rounds.id`, `messenger_messages.id`, `work.id` | `back/app/conversation/models.py:350` |
 | `dataset_aliases` | `DatasetAlias` | `app.document` | non | `documents.id` | `back/app/document/data/models.py:103` |
 | `dataset_app_consents` | `DatasetAppConsent` | `app.document` | oui | `documents.id`, `users.id` | `back/app/document/data/models.py:169` |
 | `dataset_appearances` | `DatasetAppearance` | `app.document` | non | `documents.id`, `users.id` | `back/app/document/data/models.py:139` |
@@ -2229,9 +2236,9 @@ Aucune composante cyclique détectée.
 | `document_icons` | `DocumentIcon` | `app.document` | non | `documents.id`, `users.id` | `back/app/document/models.py:105` |
 | `document_list_positions` | `DocumentListPosition` | `app.document` | non | `documents.id`, `users.id` | `back/app/document/models.py:145` |
 | `document_nesting` | `DocumentNesting` | `app.document` | non | `documents.id`, `users.id` | `back/app/document/models.py:90` |
-| `document_revisions` | `DocumentRevision` | `app.document` | non | `agents.id`, `document_revisions.id`, `documents.id`, `files.id`, `tasks.id`, `users.id` | `back/app/document/models.py:273` |
+| `document_revisions` | `DocumentRevision` | `app.document` | non | `agents.id`, `document_revisions.id`, `documents.id`, `files.id`, `users.id`, `work.id` | `back/app/document/models.py:273` |
 | `document_sharing_intents` | `DocumentSharingIntent` | `app.document` | non | `share_configs.id` | `back/app/document/models.py:35` |
-| `document_sources` | `DocumentSource` | `app.document` | non | `conversation_rounds.id`, `documents.id`, `tasks.id` | `back/app/document/models.py:347` |
+| `document_sources` | `DocumentSource` | `app.document` | non | `conversation_rounds.id`, `documents.id`, `work.id` | `back/app/document/models.py:347` |
 | `document_tag_assignments` | `DocumentTagAssignment` | `app.document` | non | `document_tags.id`, `documents.id` | `back/app/document/models.py:81` |
 | `document_tag_icons` | `DocumentTagIcon` | `app.document` | oui | `users.id` | `back/app/document/models.py:71` |
 | `document_tags` | `DocumentTag` | `app.document` | oui | `document_tags.id`, `memory_items.id`, `users.id` | `back/app/document/models.py:45` |
@@ -2240,7 +2247,7 @@ Aucune composante cyclique détectée.
 | `documents` | `Document` | `app.document` | oui | `agents.id`, `files.id`, `topics.id`, `users.id` | `back/app/document/models.py:171` |
 | `dream_receipts` | `DreamReceipt` | `app.dream` | non | — | `back/app/dream/models.py:26` |
 | `failure_incident_traces` | `FailureIncidentTrace` | `app.incident` | non | `failure_incidents.id` | `back/app/incident/models.py:172` |
-| `failure_incidents` | `FailureIncident` | `app.incident` | non | `agents.id`, `conversation_rounds.id`, `failure_incidents.id`, `failure_patterns.id`, `llm_calls.id`, `process_runs.id`, `task_attempts.id`, `tasks.id` | `back/app/incident/models.py:81` |
+| `failure_incidents` | `FailureIncident` | `app.incident` | non | `agents.id`, `conversation_rounds.id`, `failure_incidents.id`, `failure_patterns.id`, `llm_calls.id`, `process_runs.id`, `work.id`, `work_attempts.id` | `back/app/incident/models.py:81` |
 | `failure_patterns` | `FailurePattern` | `app.incident` | non | — | `back/app/incident/models.py:27` |
 | `file_aliases` | `FileAlias` | `core.storage` | non | `files.id` | `back/core/storage/models.py:35` |
 | `file_catalog_entries` | `FileCatalogEntry` | `app.file_share` | non | `agents.id`, `connections.id`, `memory_urls.id` | `back/app/file_share/models.py:116` |
@@ -2254,42 +2261,43 @@ Aucune composante cyclique détectée.
 | `goal_calendar_plans` | `GoalCalendarPlan` | `app.goal` | non | `goals.id` | `back/app/goal/models.py:381` |
 | `goal_categories` | `GoalCategory` | `app.goal` | oui | — | `back/app/goal/models.py:76` |
 | `goal_cycle_triggers` | `GoalCycleTrigger` | `app.goal` | non | `goal_cycles.id`, `goals.id` | `back/app/goal/models.py:419` |
-| `goal_cycles` | `GoalCycle` | `app.goal` | non | `goal_cycles.id`, `goals.id`, `llms.id`, `memory_items.id`, `tasks.id` | `back/app/goal/models.py:243` |
+| `goal_cycles` | `GoalCycle` | `app.goal` | non | `goal_cycles.id`, `goals.id`, `llms.id`, `memory_items.id`, `work.id` | `back/app/goal/models.py:243` |
 | `goal_occurrences` | `GoalOccurrence` | `app.goal` | non | `goal_calendar_plans.id`, `goal_cycles.id`, `goals.id` | `back/app/goal/models.py:398` |
 | `goals` | `Goal` | `app.goal` | oui | `agents.id`, `connections.id`, `documents.id`, `goal_categories.id`, `goals.id`, `memory_items.id`, `process_definitions.id`, `users.id` | `back/app/goal/models.py:86` |
 | `harness_execution_configurations` | `HarnessExecutionConfiguration` | `app.harnesses` | oui | — | `back/app/harnesses/models.py:18` |
 | `harnesses` | `Harness` | `app.harnesses` | oui | — | `back/app/harnesses/models.py:29` |
 | `hermes_agent_configs` | `HermesAgentConfig` | `bridge.hermes` | non | `agents.id` | `back/bridge/hermes/models.py:14` |
 | `hermes_session_bindings` | `HermesSessionBinding` | `bridge.hermes` | non | `agents.id` | `back/bridge/hermes/models.py:72` |
-| `lab_agent_reviews` | `LabAgentReview` | `app.lab` | oui | `agents.id`, `lab_evaluation_run_cases.id`, `lab_judgment_campaigns.id`, `tasks.id` | `back/app/lab/models.py:428` |
-| `lab_commands` | `LabCommand` | `app.lab` | oui | `agents.id`, `tasks.id` | `back/app/lab/models.py:414` |
+| `lab_agent_reviews` | `LabAgentReview` | `app.lab` | oui | `agents.id`, `lab_evaluation_run_cases.id`, `lab_judgment_campaigns.id`, `work.id` | `back/app/lab/models.py:428` |
+| `lab_commands` | `LabCommand` | `app.lab` | oui | `agents.id`, `work.id` | `back/app/lab/models.py:414` |
 | `lab_evaluation_cases` | `LabEvaluationCase` | `app.lab` | oui | `lab_evaluation_cases.id`, `lab_evaluation_datasets.id` | `back/app/lab/models.py:133` |
 | `lab_evaluation_datasets` | `LabEvaluationDataset` | `app.lab` | oui | — | `back/app/lab/models.py:92` |
 | `lab_evaluation_run_cases` | `LabEvaluationRunCase` | `app.lab` | oui | `lab_evaluation_cases.id`, `lab_evaluation_runs.id` | `back/app/lab/models.py:292` |
-| `lab_evaluation_runs` | `LabEvaluationRun` | `app.lab` | oui | `agents.id`, `lab_evaluation_datasets.id`, `llms.id`, `tasks.id` | `back/app/lab/models.py:194` |
+| `lab_evaluation_runs` | `LabEvaluationRun` | `app.lab` | oui | `agents.id`, `lab_evaluation_datasets.id`, `llms.id`, `work.id` | `back/app/lab/models.py:194` |
 | `lab_human_reviews` | `LabHumanReview` | `app.lab` | oui | `lab_evaluation_run_cases.id`, `lab_judgment_campaigns.id`, `users.id` | `back/app/lab/models.py:392` |
 | `lab_judgment_campaigns` | `LabJudgmentCampaign` | `app.lab` | oui | `lab_evaluation_runs.id`, `llms.id` | `back/app/lab/models.py:340` |
 | `lab_judgment_results` | `LabJudgmentResult` | `app.lab` | oui | `lab_evaluation_run_cases.id`, `lab_judgment_campaigns.id` | `back/app/lab/models.py:367` |
 | `lab_operation_results` | `LabOperationResult` | `app.lab` | oui | `lab_operations.id` | `back/app/lab/models.py:443` |
-| `lab_operations` | `LabOperation` | `app.lab` | non | `agents.id`, `tasks.id` | `back/app/lab/operation_models.py:10` |
+| `lab_operations` | `LabOperation` | `app.lab` | non | `agents.id`, `work.id` | `back/app/lab/operation_models.py:10` |
 | `lab_process_campaigns` | `LabProcessCampaign` | `app.lab` | oui | `agents.id`, `datasets.id`, `documents.id`, `users.id` | `back/app/lab/process_evaluation_models.py:24` |
 | `lab_process_cases` | `LabProcessCase` | `app.lab` | oui | `lab_process_campaigns.id`, `process_runs.id` | `back/app/lab/process_evaluation_models.py:45` |
 | `lab_process_tests` | `LabProcessTest` | `app.lab` | non | `documents.id`, `process_definitions.id` | `back/app/lab/process_evaluation_models.py:14` |
-| `lab_task_diagnoses` | `LabTaskDiagnosis` | `app.lab` | oui | `tasks.id` | `back/app/lab/models.py:46` |
-| `lab_tasks` | `LabTask` | `app.lab` | non | `tasks.id` | `back/app/lab/models.py:30` |
+| `lab_work_diagnoses` | `LabWorkDiagnosis` | `app.lab` | oui | `work.id` | `back/app/lab/models.py:46` |
+| `lab_work_items` | `LabWork` | `app.lab` | non | `work.id` | `back/app/lab/models.py:30` |
 | `llm_call_events` | `LLMCallEvent` | `app.llm` | non | `llm_calls.id`, `llm_inferences.id` | `back/app/llm/models.py:95` |
-| `llm_calls` | `LLMCall` | `app.llm` | oui | `agents.id`, `conversation_rounds.id`, `deep_sessions.id`, `deep_submissions.id`, `llm_inference_attempts.id`, `llm_profiles.id`, `llms.id`, `multimedia_generations.id`, `process_runs.id`, `task_attempts.id`, `tasks.id`, `users.id` | `back/app/llm/models.py:132` |
+| `llm_calls` | `LLMCall` | `app.llm` | oui | `agents.id`, `conversation_rounds.id`, `deep_sessions.id`, `deep_submissions.id`, `llm_inference_attempts.id`, `llm_profiles.id`, `llms.id`, `multimedia_generations.id`, `process_runs.id`, `users.id`, `work.id`, `work_attempts.id` | `back/app/llm/models.py:132` |
+| `llm_chatgpt_settings` | `LLMChatGPTSettings` | `app.llm` | non | — | `back/app/llm/provider_models.py:10` |
 | `llm_credit_grants` | `InferenceCreditGrant` | `app.llm` | non | `llm_credit_requests.id`, `users.id` | `back/app/llm/budget_models.py:52` |
 | `llm_credit_requests` | `InferenceCreditRequest` | `app.llm` | non | `users.id` | `back/app/llm/budget_models.py:32` |
-| `llm_document_analyses` | `LLMDocumentAnalysis` | `app.llm` | non | `agents.id`, `tasks.id` | `back/app/llm/models.py:26` |
+| `llm_document_analyses` | `LLMDocumentAnalysis` | `app.llm` | non | `agents.id`, `work.id` | `back/app/llm/models.py:26` |
 | `llm_inference_attempts` | `LLMInferenceAttempt` | `app.llm` | non | `llm_inferences.id` | `back/app/llm/models.py:66` |
 | `llm_inference_commands` | `LLMInferenceCommand` | `app.llm` | non | `llm_inference_attempts.id`, `llm_inferences.id` | `back/app/llm/models.py:82` |
 | `llm_inferences` | `LLMInference` | `app.llm` | non | `llm_inferences.id`, `users.id` | `back/app/llm/models.py:50` |
 | `llm_profiles` | `LlmProfile` | `app.llm` | non | `llms.id` | `back/app/llm/profile_models.py:19` |
 | `llm_provider_permits` | `LLMProviderPermit` | `app.llm` | non | `llm_calls.id`, `llm_providers.id` | `back/app/llm/models.py:122` |
-| `llm_providers` | `LLMProvider` | `app.llm` | oui | `users.id` | `back/app/llm/provider_models.py:10` |
+| `llm_providers` | `LLMProvider` | `app.llm` | oui | `users.id` | `back/app/llm/provider_models.py:22` |
 | `llm_user_budgets` | `InferenceBudget` | `app.llm` | non | `users.id` | `back/app/llm/budget_models.py:13` |
-| `llms` | `LLM` | `app.llm` | oui | `llm_providers.id` | `back/app/llm/provider_models.py:124` |
+| `llms` | `LLM` | `app.llm` | oui | `llm_providers.id` | `back/app/llm/provider_models.py:156` |
 | `mail_inbound_receipts` | `MailInboundReceipt` | `bridge.mail` | non | `agents.id`, `connections.id`, `service_action_authorizations.id` | `back/bridge/mail/models.py:138` |
 | `mail_outbound_deliveries` | `MailOutboundDelivery` | `bridge.mail` | non | `agents.id`, `connections.id`, `service_action_authorizations.id`, `users.id` | `back/bridge/mail/models.py:28` |
 | `memory_associations` | `MemoryAssociation` | `app.memory` | non | `memory_items.id` | `back/app/memory/models.py:980` |
@@ -2306,12 +2314,12 @@ Aucune composante cyclique détectée.
 | `memory_graph_views` | `MemoryGraphView` | `app.memory` | non | `agents.id`, `users.id` | `back/app/memory/models.py:43` |
 | `memory_items` | `MemoryItem` | `app.memory` | oui | `agents.id`, `topics.id`, `users.id` | `back/app/memory/models.py:142` |
 | `memory_links` | `MemoryLink` | `app.memory` | oui | `agents.id`, `memory_items.id` | `back/app/memory/models.py:516` |
-| `memory_revisions` | `MemoryRevision` | `app.memory` | non | `agents.id`, `memory_items.id`, `tasks.id` | `back/app/memory/models.py:438` |
-| `memory_sources` | `MemorySource` | `app.memory` | non | `conversation_rounds.id`, `memory_items.id`, `tasks.id` | `back/app/memory/models.py:842` |
+| `memory_revisions` | `MemoryRevision` | `app.memory` | non | `agents.id`, `memory_items.id`, `work.id` | `back/app/memory/models.py:438` |
+| `memory_sources` | `MemorySource` | `app.memory` | non | `conversation_rounds.id`, `memory_items.id`, `work.id` | `back/app/memory/models.py:842` |
 | `memory_topic_contact_items` | `MemoryTopicContactItem` | `app.memory` | non | `memory_items.id`, `memory_topic_contact_scopes.id` | `back/app/memory/models.py:803` |
 | `memory_topic_contact_scopes` | `MemoryTopicContactScope` | `app.memory` | non | `agents.id`, `memory_items.id` | `back/app/memory/models.py:762` |
 | `memory_urls` | `MemoryURL` | `app.memory` | non | `memory_items.id` | `back/app/memory/models.py:498` |
-| `memory_usages` | `MemoryUsage` | `app.memory` | non | `agents.id`, `memory_items.id`, `tasks.id` | `back/app/memory/models.py:945` |
+| `memory_usages` | `MemoryUsage` | `app.memory` | non | `agents.id`, `memory_items.id`, `work.id` | `back/app/memory/models.py:945` |
 | `messenger_files` | `File` | `app.messenger` | oui | `connections.id` | `back/app/messenger/models.py:448` |
 | `messenger_interactions` | `Interaction` | `app.messenger` | non | `connections.id` | `back/app/messenger/models.py:194` |
 | `messenger_listener_state` | `ListenerState` | `app.messenger` | non | `connections.id` | `back/app/messenger/models.py:504` |
@@ -2321,7 +2329,7 @@ Aucune composante cyclique détectée.
 | `messenger_rooms` | `Room` | `app.messenger` | oui | `connections.id`, `topics.id` | `back/app/messenger/models.py:65` |
 | `messenger_users` | `MessengerUser` | `app.messenger` | oui | `agents.id`, `services.id`, `users.id` | `back/app/messenger/models.py:98` |
 | `multimedia_delivery_resolutions` | `MediaDeliveryResolution` | `app.multimedia` | non | `multimedia_output_receipts.id`, `users.id` | `back/app/multimedia/models.py:58` |
-| `multimedia_generations` | `MediaGeneration` | `app.multimedia` | non | `agents.id`, `tasks.id` | `back/app/multimedia/models.py:15` |
+| `multimedia_generations` | `MediaGeneration` | `app.multimedia` | non | `agents.id`, `work.id` | `back/app/multimedia/models.py:15` |
 | `multimedia_output_receipts` | `MediaOutputReceipt` | `app.multimedia` | non | `multimedia_generations.id` | `back/app/multimedia/models.py:40` |
 | `params` | `Param` | `core.params` | non | — | `back/core/params/models.py:7` |
 | `permission_decisions` | `PermissionDecision` | `app.messenger` | oui | `agents.id`, `messenger_interactions.id`, `users.id` | `back/app/messenger/models.py:243` |
@@ -2335,12 +2343,12 @@ Aucune composante cyclique détectée.
 | `process_definition_revisions` | `ProcessDefinitionRevision` | `app.process` | non | `agents.id`, `process_definitions.id` | `back/app/process/models.py:96` |
 | `process_definitions` | `ProcessDefinition` | `app.process` | oui | `agents.id`, `documents.id`, `services.id`, `users.id` | `back/app/process/models.py:31` |
 | `process_message_dispatches` | `ProcessMessageDispatch` | `app.process` | non | `process_node_runs.id`, `process_runs.id` | `back/app/process/models.py:312` |
-| `process_node_attempts` | `ProcessNodeAttempt` | `app.process` | non | `process_node_runs.id`, `process_runs.id`, `tasks.id` | `back/app/process/models.py:376` |
+| `process_node_attempts` | `ProcessNodeAttempt` | `app.process` | non | `process_node_runs.id`, `process_runs.id`, `work.id` | `back/app/process/models.py:376` |
 | `process_node_runs` | `ProcessNodeRun` | `app.process` | non | `process_runs.id` | `back/app/process/models.py:276` |
 | `process_parallel_start_groups` | `ProcessParallelStartGroup` | `app.process` | non | `process_definitions.id` | `back/app/process/models.py:114` |
 | `process_run_events` | `ProcessRunEvent` | `app.process` | non | `process_runs.id` | `back/app/process/models.py:233` |
 | `process_run_files` | `ProcessRunFile` | `app.process` | oui | `files.id`, `process_runs.id` | `back/app/process/models.py:217` |
-| `process_runs` | `ProcessRun` | `app.process` | oui | `agents.id`, `process_definitions.id`, `process_node_attempts.id`, `process_runs.id`, `tasks.id`, `users.id` | `back/app/process/models.py:130` |
+| `process_runs` | `ProcessRun` | `app.process` | oui | `agents.id`, `process_definitions.id`, `process_node_attempts.id`, `process_runs.id`, `users.id`, `work.id` | `back/app/process/models.py:130` |
 | `process_signal_deliveries` | `ProcessSignalDelivery` | `app.process` | non | `process_node_runs.id` | `back/app/process/models.py:335` |
 | `process_signal_start_deliveries` | `ProcessSignalStartDelivery` | `app.process` | non | `process_definitions.id`, `process_node_runs.id`, `process_runs.id` | `back/app/process/models.py:356` |
 | `process_start_jobs` | `ProcessStartJob` | `app.process` | non | `process_runs.id` | `back/app/process/models.py:255` |
@@ -2355,7 +2363,7 @@ Aucune composante cyclique détectée.
 | `runtime_run_grants` | `RuntimeRunGrant` | `app.services` | non | `agent_mcp_tokens.id`, `agents.id` | `back/app/services/authorization_models.py:92` |
 | `service_action_authorizations` | `ActionAuthorization` | `app.services` | non | `agents.id`, `connections.id`, `messenger_interactions.id`, `runtime_action_permissions.id`, `runtime_run_grants.id`, `services.id`, `users.id` | `back/app/services/authorization_models.py:13` |
 | `service_function_state` | `ServiceFunctionState` | `app.connection` | non | `services.id` | `back/app/connection/models.py:84` |
-| `service_task_mcp_receipts` | `TaskMcpReceipt` | `app.services` | non | `agents.id`, `tasks.id` | `back/app/services/models.py:28` |
+| `service_work_mcp_receipts` | `WorkMcpReceipt` | `app.services` | non | `agents.id`, `work.id` | `back/app/services/models.py:28` |
 | `services` | `Service` | `app.services` | non | — | `back/app/services/models.py:42` |
 | `share_configs` | `ShareConfig` | `app.share` | oui | — | `back/app/share/models.py:23` |
 | `share_effective_access` | `ShareEffectiveAccess` | `app.share` | non | `agents.id`, `share_configs.id`, `users.id` | `back/app/share/models.py:72` |
@@ -2364,10 +2372,6 @@ Aucune composante cyclique détectée.
 | `skill_learning_evidences` | `SkillLearningEvidence` | `app.skill` | non | `skills.id` | `back/app/skill/models.py:206` |
 | `skill_ownership_releases` | `SkillOwnershipRelease` | `app.skill` | non | `agents.id`, `skills.id`, `users.id` | `back/app/skill/models.py:126` |
 | `skills` | `Skill` | `app.skill` | oui | `agents.id`, `skill_categories.id` | `back/app/skill/models.py:52` |
-| `task_amendments` | `TaskAmendment` | `app.task` | non | `tasks.id` | `back/app/task/models.py:266` |
-| `task_attempts` | `TaskAttempt` | `app.task` | non | `tasks.id` | `back/app/task/models.py:299` |
-| `task_file_link_repairs` | `TaskFileLinkRepair` | `app.task` | non | `tasks.id` | `back/app/task/models.py:253` |
-| `tasks` | `Task` | `app.task` | oui | `agents.id`, `connections.id`, `goals.id`, `memory_items.id`, `messenger_messages.id`, `tasks.id`, `topics.id`, `users.id` | `back/app/task/models.py:84` |
 | `team_audit` | `TeamAudit` | `core.team` | oui | — | `back/core/team/models.py:29` |
 | `team_users` | `TeamUser` | `core.team` | non | `agent_groups.id`, `users.id` | `back/core/team/models.py:20` |
 | `titles` | `Title` | `app.agent` | non | — | `back/app/agent/models.py:27` |
@@ -2380,6 +2384,10 @@ Aucune composante cyclique détectée.
 | `users` | `User` | `core.user` | non | — | `back/core/user/models.py:13` |
 | `voice_sessions` | `VoiceConversationSession` | `app.voice` | oui | `messenger_rooms.id`, `users.id` | `back/app/voice/models.py:59` |
 | `voice_turn_deletions` | `VoiceTurnDeletion` | `app.voice` | non | `agents.id`, `voice_sessions.id` | `back/app/voice/models.py:93` |
+| `work` | `Work` | `app.work` | oui | `agents.id`, `connections.id`, `goals.id`, `memory_items.id`, `messenger_messages.id`, `topics.id`, `users.id`, `work.id` | `back/app/work/models.py:84` |
+| `work_amendments` | `WorkAmendment` | `app.work` | non | `work.id` | `back/app/work/models.py:266` |
+| `work_attempts` | `WorkAttempt` | `app.work` | non | `work.id` | `back/app/work/models.py:299` |
+| `work_file_link_repairs` | `WorkFileLinkRepair` | `app.work` | non | `work.id` | `back/app/work/models.py:253` |
 
 ## Outils MCP natifs
 
@@ -2480,15 +2488,15 @@ Aucune composante cyclique détectée.
 | `document_show` | `document` | `app.conversation` | `document_show` | `back/app/conversation/mcp.py:114` |
 | `dataset_query` | `file_sharing` | `app.document` | `dataset_query` | `back/app/document/data/mcp.py:23` |
 | `file_append` | `file_sharing` | `app.file_share` | `append_file` | `back/app/file_share/mcp.py:545` |
-| `file_copy` | `file_sharing` | `app.file_share` | `copy_file` | `back/app/file_share/mcp.py:640` |
+| `file_copy` | `file_sharing` | `app.file_share` | `copy_file` | `back/app/file_share/mcp.py:649` |
 | `file_create` | `file_sharing` | `app.file_share` | `create_file` | `back/app/file_share/mcp.py:455` |
-| `file_delete` | `file_sharing` | `app.file_share` | `delete_file` | `back/app/file_share/mcp.py:722` |
+| `file_delete` | `file_sharing` | `app.file_share` | `delete_file` | `back/app/file_share/mcp.py:731` |
 | `file_edit` | `file_sharing` | `app.file_share` | `edit_file` | `back/app/file_share/mcp.py:583` |
 | `file_info` | `file_sharing` | `app.file_share` | `file_info` | `back/app/file_share/mcp.py:191` |
 | `file_list` | `file_sharing` | `app.file_share` | `list_files` | `back/app/file_share/mcp.py:163` |
-| `file_move` | `file_sharing` | `app.file_share` | `move_file` | `back/app/file_share/mcp.py:692` |
+| `file_move` | `file_sharing` | `app.file_share` | `move_file` | `back/app/file_share/mcp.py:701` |
 | `file_read` | `file_sharing` | `app.file_share` | `read_file` | `back/app/file_share/mcp.py:310` |
-| `file_rename` | `file_sharing` | `app.file_share` | `rename_file` | `back/app/file_share/mcp.py:671` |
+| `file_rename` | `file_sharing` | `app.file_share` | `rename_file` | `back/app/file_share/mcp.py:680` |
 | `file_schemes` | `file_sharing` | `app.file_share` | `file_schemes` | `back/app/file_share/mcp.py:138` |
 | `file_search` | `file_sharing` | `app.file_share` | `search_files` | `back/app/file_share/mcp.py:239` |
 | `file_to_pdf` | `file_sharing` | `app.file_share` | `file_to_pdf` | `back/app/file_share/mcp.py:344` |
@@ -2499,18 +2507,18 @@ Aucune composante cyclique détectée.
 | `incidents_list` | `galaris` | `app.incident` | `incidents_list` | `back/app/incident/mcp.py:31` |
 | `llm_call` | `galaris` | `app.llm` | `mcp_llm_call` | `back/app/llm/mcp.py:72` |
 | `llm_calls` | `galaris` | `app.llm` | `mcp_llm_calls` | `back/app/llm/mcp.py:90` |
-| `goal_ask_referrer` | `goal` | `app.goal` | `mcp_goal_ask_referrer` | `back/app/goal/mcp.py:168` |
-| `goal_complete` | `goal` | `app.goal` | `mcp_goal_complete` | `back/app/goal/mcp.py:505` |
-| `goal_create` | `goal` | `app.goal` | `mcp_goal_create` | `back/app/goal/mcp.py:221` |
-| `goal_delete` | `goal` | `app.goal` | `mcp_goal_delete` | `back/app/goal/mcp.py:559` |
-| `goal_pause` | `goal` | `app.goal` | `mcp_goal_pause` | `back/app/goal/mcp.py:457` |
-| `goal_resume` | `goal` | `app.goal` | `mcp_goal_resume` | `back/app/goal/mcp.py:481` |
+| `goal_ask_referrer` | `goal` | `app.goal` | `mcp_goal_ask_referrer` | `back/app/goal/mcp.py:169` |
+| `goal_complete` | `goal` | `app.goal` | `mcp_goal_complete` | `back/app/goal/mcp.py:506` |
+| `goal_create` | `goal` | `app.goal` | `mcp_goal_create` | `back/app/goal/mcp.py:222` |
+| `goal_delete` | `goal` | `app.goal` | `mcp_goal_delete` | `back/app/goal/mcp.py:560` |
+| `goal_pause` | `goal` | `app.goal` | `mcp_goal_pause` | `back/app/goal/mcp.py:458` |
+| `goal_resume` | `goal` | `app.goal` | `mcp_goal_resume` | `back/app/goal/mcp.py:482` |
 | `goal_retrospective_evidence` | `goal` | `app.goal` | `goal_retrospective_evidence` | `back/app/goal/mcp.py:41` |
-| `goal_retrospective_learn` | `goal` | `app.goal` | `goal_retrospective_learn` | `back/app/goal/mcp.py:57` |
-| `goal_retrospective_record` | `goal` | `app.goal` | `goal_retrospective_record` | `back/app/goal/mcp.py:68` |
-| `goal_run_now` | `goal` | `app.goal` | `mcp_goal_run_now` | `back/app/goal/mcp.py:531` |
-| `goal_update` | `goal` | `app.goal` | `mcp_goal_update` | `back/app/goal/mcp.py:378` |
-| `goal_update_suivi` | `goal` | `app.goal` | `mcp_goal_update_suivi` | `back/app/goal/mcp.py:340` |
+| `goal_retrospective_learn` | `goal` | `app.goal` | `goal_retrospective_learn` | `back/app/goal/mcp.py:58` |
+| `goal_retrospective_record` | `goal` | `app.goal` | `goal_retrospective_record` | `back/app/goal/mcp.py:69` |
+| `goal_run_now` | `goal` | `app.goal` | `mcp_goal_run_now` | `back/app/goal/mcp.py:532` |
+| `goal_update` | `goal` | `app.goal` | `mcp_goal_update` | `back/app/goal/mcp.py:379` |
+| `goal_update_suivi` | `goal` | `app.goal` | `mcp_goal_update_suivi` | `back/app/goal/mcp.py:341` |
 | `lab_campaign_get` | `lab` | `app.lab` | `lab_campaign_get` | `back/app/lab/mcp.py:611` |
 | `lab_campaign_list` | `lab` | `app.lab` | `lab_campaign_list` | `back/app/lab/mcp.py:598` |
 | `lab_case_create` | `lab` | `app.lab` | `lab_case_create` | `back/app/lab/mcp.py:290` |
@@ -2556,16 +2564,16 @@ Aucune composante cyclique détectée.
 | `lab_run_resume` | `lab` | `app.lab` | `lab_run_resume` | `back/app/lab/mcp.py:543` |
 | `lab_run_start` | `lab` | `app.lab` | `lab_run_start` | `back/app/lab/mcp.py:475` |
 | `lab_source_list` | `lab` | `app.lab` | `lab_source_list` | `back/app/lab/mcp.py:395` |
-| `lab_task_add` | `lab` | `app.lab` | `lab_task_add` | `back/app/lab/mcp.py:778` |
-| `lab_task_analyze` | `lab` | `app.lab` | `lab_task_analyze` | `back/app/lab/mcp.py:709` |
-| `lab_task_candidates` | `lab` | `app.lab` | `lab_task_candidates` | `back/app/lab/mcp.py:752` |
-| `lab_task_diagnoses` | `lab` | `app.lab` | `lab_task_diagnoses` | `back/app/lab/mcp.py:804` |
-| `lab_task_list` | `lab` | `app.lab` | `lab_task_list` | `back/app/lab/mcp.py:765` |
-| `lab_task_remove` | `lab` | `app.lab` | `lab_task_remove` | `back/app/lab/mcp.py:790` |
 | `lab_topic_agent_list` | `lab` | `app.lab` | `lab_topic_agent_list` | `back/app/lab/mcp.py:425` |
 | `lab_topic_messages_import` | `lab` | `app.lab` | `lab_topic_messages_import` | `back/app/lab/mcp.py:462` |
 | `lab_topic_messages_preview` | `lab` | `app.lab` | `lab_topic_messages_preview` | `back/app/lab/mcp.py:449` |
 | `lab_topic_person_list` | `lab` | `app.lab` | `lab_topic_person_list` | `back/app/lab/mcp.py:436` |
+| `lab_work_add` | `lab` | `app.lab` | `lab_work_add` | `back/app/lab/mcp.py:778` |
+| `lab_work_analyze` | `lab` | `app.lab` | `lab_work_analyze` | `back/app/lab/mcp.py:709` |
+| `lab_work_candidates` | `lab` | `app.lab` | `lab_work_candidates` | `back/app/lab/mcp.py:752` |
+| `lab_work_diagnoses` | `lab` | `app.lab` | `lab_work_diagnoses` | `back/app/lab/mcp.py:804` |
+| `lab_work_list` | `lab` | `app.lab` | `lab_work_list` | `back/app/lab/mcp.py:765` |
+| `lab_work_remove` | `lab` | `app.lab` | `lab_work_remove` | `back/app/lab/mcp.py:790` |
 | `mail_connection_status` | `mail` | `bridge.mail` | `mail_connection_status` | `back/bridge/mail/mcp.py:44` |
 | `mail_forward` | `mail` | `bridge.mail` | `mail_forward` | `back/bridge/mail/mcp.py:216` |
 | `mail_get` | `mail` | `bridge.mail` | `mail_get` | `back/bridge/mail/mcp.py:116` |
@@ -2589,7 +2597,7 @@ Aucune composante cyclique détectée.
 | `messenger_send_audio_message` | `messenger` | `app.messenger` | `mcp_send_audio_message` | `back/app/messenger/mcp.py:667` |
 | `messenger_send_file_to_user` | `messenger` | `app.messenger` | `mcp_send_file_to_user` | `back/app/messenger/mcp.py:985` |
 | `messenger_send_message_to_user` | `messenger` | `app.messenger` | `mcp_send_message_to_user` | `back/app/messenger/mcp.py:391` |
-| `audio_read` | `multimedia` | `app.multimedia` | `audio_read` | `back/app/multimedia/mcp.py:14` |
+| `audio_listen` | `multimedia` | `app.multimedia` | `audio_listen` | `back/app/multimedia/mcp.py:14` |
 | `audio_transcribe` | `multimedia` | `app.audio` | `transcribe_audio_file` | `back/app/audio/mcp.py:344` |
 | `image_from_pdf` | `multimedia` | `app.image` | `image_from_pdf` | `back/app/image/mcp.py:140` |
 | `image_generate` | `multimedia` | `app.image` | `generate_image` | `back/app/image/mcp.py:194` |
@@ -2637,7 +2645,7 @@ Aucune composante cyclique détectée.
 | `process_update` | `process` | `app.process` | `process_update` | `back/app/process/mcp.py:124` |
 | `process_validate` | `process` | `app.process` | `process_validate` | `back/app/process/mcp.py:134` |
 | `rest_request` | `rest` | `app.services` | `rest_request` | `back/app/services/mcp.py:43` |
-| `service_catalog_refresh` | `service` | `app.services` | `service_catalog_refresh` | `back/app/services/mcp.py:420` |
+| `service_catalog_refresh` | `service` | `app.services` | `service_catalog_refresh` | `back/app/services/mcp.py:421` |
 | `service_connection_create` | `service` | `app.connection` | `service_connection_create` | `back/app/connection/mcp.py:20` |
 | `service_connection_delete` | `service` | `app.connection` | `service_connection_delete` | `back/app/connection/mcp.py:30` |
 | `service_connection_function_list` | `service` | `app.connection` | `service_connection_function_list` | `back/app/connection/mcp.py:50` |
@@ -2648,33 +2656,33 @@ Aucune composante cyclique détectée.
 | `service_connection_params_set` | `service` | `app.connection` | `service_connection_params_set` | `back/app/connection/mcp.py:35` |
 | `service_connection_test` | `service` | `app.connection` | `service_connection_test` | `back/app/connection/mcp.py:45` |
 | `service_connection_update` | `service` | `app.connection` | `service_connection_update` | `back/app/connection/mcp.py:25` |
-| `service_create` | `service` | `app.services` | `service_create` | `back/app/services/mcp.py:366` |
-| `service_delete` | `service` | `app.services` | `service_delete` | `back/app/services/mcp.py:384` |
-| `service_function_get` | `service` | `app.services` | `service_function_get` | `back/app/services/mcp.py:408` |
-| `service_function_list` | `service` | `app.services` | `service_function_list` | `back/app/services/mcp.py:402` |
-| `service_function_set` | `service` | `app.services` | `service_function_set` | `back/app/services/mcp.py:414` |
-| `service_get` | `service` | `app.services` | `service_get` | `back/app/services/mcp.py:360` |
-| `service_global_params_set` | `service` | `app.services` | `service_global_params_set` | `back/app/services/mcp.py:390` |
-| `service_impact` | `service` | `app.services` | `service_impact` | `back/app/services/mcp.py:378` |
-| `service_list` | `service` | `app.services` | `service_list` | `back/app/services/mcp.py:354` |
-| `service_mcp_test` | `service` | `app.services` | `service_mcp_test` | `back/app/services/mcp.py:396` |
-| `service_update` | `service` | `app.services` | `service_update` | `back/app/services/mcp.py:372` |
-| `services_list` | `service` | `app.services` | `list_mcp_tools` | `back/app/services/mcp.py:116` |
-| `skill_delete` | `skills` | `app.skill` | `mcp_skill_delete` | `back/app/skill/mcp.py:62` |
-| `skill_read` | `skills` | `app.skill` | `mcp_skill_read` | `back/app/skill/mcp.py:29` |
-| `skill_release_ownership` | `skills` | `app.skill` | `mcp_skill_release_ownership` | `back/app/skill/mcp.py:88` |
-| `skill_set_authorization` | `skills` | `app.skill` | `mcp_skill_set_authorization` | `back/app/skill/mcp.py:70` |
-| `skill_set_category_authorization` | `skills` | `app.skill` | `mcp_skill_set_category_authorization` | `back/app/skill/mcp.py:79` |
-| `skill_set_enabled` | `skills` | `app.skill` | `mcp_skill_set_enabled` | `back/app/skill/mcp.py:54` |
-| `skill_update` | `skills` | `app.skill` | `mcp_skill_update` | `back/app/skill/mcp.py:46` |
-| `skills_list` | `skills` | `app.skill` | `mcp_skills_list` | `back/app/skill/mcp.py:13` |
-| `task_cancel` | `task` | `app.conversation` | `task_cancel` | `back/app/conversation/mcp.py:1070` |
-| `task_get` | `task` | `app.conversation` | `task_get` | `back/app/conversation/mcp.py:916` |
-| `task_list` | `task` | `app.conversation` | `task_list` | `back/app/conversation/mcp.py:871` |
-| `task_pause` | `task` | `app.conversation` | `task_pause` | `back/app/conversation/mcp.py:1027` |
-| `task_resume` | `task` | `app.conversation` | `task_resume` | `back/app/conversation/mcp.py:1045` |
-| `task_run` | `task` | `app.conversation` | `task_run` | `back/app/conversation/mcp.py:594` |
-| `task_update` | `task` | `app.task` | `mcp_work_update` | `back/app/task/mcp.py:111` |
+| `service_create` | `service` | `app.services` | `service_create` | `back/app/services/mcp.py:367` |
+| `service_delete` | `service` | `app.services` | `service_delete` | `back/app/services/mcp.py:385` |
+| `service_function_get` | `service` | `app.services` | `service_function_get` | `back/app/services/mcp.py:409` |
+| `service_function_list` | `service` | `app.services` | `service_function_list` | `back/app/services/mcp.py:403` |
+| `service_function_set` | `service` | `app.services` | `service_function_set` | `back/app/services/mcp.py:415` |
+| `service_get` | `service` | `app.services` | `service_get` | `back/app/services/mcp.py:361` |
+| `service_global_params_set` | `service` | `app.services` | `service_global_params_set` | `back/app/services/mcp.py:391` |
+| `service_impact` | `service` | `app.services` | `service_impact` | `back/app/services/mcp.py:379` |
+| `service_list` | `service` | `app.services` | `service_list` | `back/app/services/mcp.py:355` |
+| `service_mcp_test` | `service` | `app.services` | `service_mcp_test` | `back/app/services/mcp.py:397` |
+| `service_update` | `service` | `app.services` | `service_update` | `back/app/services/mcp.py:373` |
+| `services_list` | `service` | `app.services` | `list_mcp_tools` | `back/app/services/mcp.py:117` |
+| `skill_delete` | `skills` | `app.skill` | `mcp_skill_delete` | `back/app/skill/mcp.py:64` |
+| `skill_read` | `skills` | `app.skill` | `mcp_skill_read` | `back/app/skill/mcp.py:31` |
+| `skill_release_ownership` | `skills` | `app.skill` | `mcp_skill_release_ownership` | `back/app/skill/mcp.py:90` |
+| `skill_set_authorization` | `skills` | `app.skill` | `mcp_skill_set_authorization` | `back/app/skill/mcp.py:72` |
+| `skill_set_category_authorization` | `skills` | `app.skill` | `mcp_skill_set_category_authorization` | `back/app/skill/mcp.py:81` |
+| `skill_set_enabled` | `skills` | `app.skill` | `mcp_skill_set_enabled` | `back/app/skill/mcp.py:56` |
+| `skill_update` | `skills` | `app.skill` | `mcp_skill_update` | `back/app/skill/mcp.py:48` |
+| `skills_list` | `skills` | `app.skill` | `mcp_skills_list` | `back/app/skill/mcp.py:14` |
+| `work_cancel` | `work` | `app.conversation` | `work_cancel` | `back/app/conversation/mcp.py:1070` |
+| `work_get` | `work` | `app.conversation` | `work_get` | `back/app/conversation/mcp.py:916` |
+| `work_list` | `work` | `app.conversation` | `work_list` | `back/app/conversation/mcp.py:871` |
+| `work_pause` | `work` | `app.conversation` | `work_pause` | `back/app/conversation/mcp.py:1027` |
+| `work_resume` | `work` | `app.conversation` | `work_resume` | `back/app/conversation/mcp.py:1045` |
+| `work_run` | `work` | `app.conversation` | `work_run` | `back/app/conversation/mcp.py:594` |
+| `work_update` | `work` | `app.work` | `mcp_work_update` | `back/app/work/mcp.py:111` |
 
 ## Privilèges déclarés
 
@@ -2746,12 +2754,12 @@ Aucune composante cyclique détectée.
 | `PLANNER_EVALUATION_EDIT` | `app.lab` | privilege.PLANNER_EVALUATION_EDIT | `back/app/lab/privileges.py:13` |
 | `PROCESS_EVALUATION_ACCESS` | `app.lab` | privilege.PROCESS_EVALUATION_ACCESS | `back/app/lab/privileges.py:5` |
 | `PROCESS_EVALUATION_EDIT` | `app.lab` | privilege.PROCESS_EVALUATION_EDIT | `back/app/lab/privileges.py:6` |
-| `TASK_EXECUTOR_EVALUATION_ACCESS` | `app.lab` | privilege.TASK_EXECUTOR_EVALUATION_ACCESS | `back/app/lab/privileges.py:27` |
-| `TASK_EXECUTOR_EVALUATION_EDIT` | `app.lab` | privilege.TASK_EXECUTOR_EVALUATION_EDIT | `back/app/lab/privileges.py:28` |
 | `TOPIC_CLASSIFICATION_EVALUATION_ACCESS` | `app.lab` | privilege.TOPIC_CLASSIFICATION_EVALUATION_ACCESS | `back/app/lab/privileges.py:15` |
 | `TOPIC_CLASSIFICATION_EVALUATION_EDIT` | `app.lab` | privilege.TOPIC_CLASSIFICATION_EVALUATION_EDIT | `back/app/lab/privileges.py:16` |
 | `VOICE_EXECUTOR_EVALUATION_ACCESS` | `app.lab` | privilege.VOICE_EXECUTOR_EVALUATION_ACCESS | `back/app/lab/privileges.py:33` |
 | `VOICE_EXECUTOR_EVALUATION_EDIT` | `app.lab` | privilege.VOICE_EXECUTOR_EVALUATION_EDIT | `back/app/lab/privileges.py:34` |
+| `WORK_EXECUTOR_EVALUATION_ACCESS` | `app.lab` | privilege.WORK_EXECUTOR_EVALUATION_ACCESS | `back/app/lab/privileges.py:27` |
+| `WORK_EXECUTOR_EVALUATION_EDIT` | `app.lab` | privilege.WORK_EXECUTOR_EVALUATION_EDIT | `back/app/lab/privileges.py:28` |
 | `LLM_API_ACCESS` | `app.llm` | privilege.LLM_API_ACCESS | `back/app/llm/privileges.py:5` |
 | `LLM_BUDGET_ADMIN` | `app.llm` | privilege.LLM_BUDGET_ADMIN | `back/app/llm/privileges.py:13` |
 | `LLM_BUDGET_EDIT_OWN` | `app.llm` | privilege.LLM_BUDGET_EDIT_OWN | `back/app/llm/privileges.py:14` |
@@ -2788,17 +2796,17 @@ Aucune composante cyclique détectée.
 | `SKILL_ACCESS` | `app.skill` | privilege.SKILL_ACCESS | `back/app/skill/privileges.py:3` |
 | `SKILL_ASSIGN` | `app.skill` | privilege.SKILL_ASSIGN | `back/app/skill/privileges.py:5` |
 | `SKILL_EDIT` | `app.skill` | privilege.SKILL_EDIT | `back/app/skill/privileges.py:4` |
-| `TASK_ACCESS` | `app.task` | privilege.TASK_ACCESS | `back/app/task/privileges.py:5` |
-| `TASK_CONFIG_ACCESS` | `app.task` | privilege.TASK_CONFIG_ACCESS | `back/app/task/privileges.py:9` |
-| `TASK_CONFIG_EDIT` | `app.task` | privilege.TASK_CONFIG_EDIT | `back/app/task/privileges.py:11` |
-| `TASK_EDIT` | `app.task` | privilege.TASK_EDIT | `back/app/task/privileges.py:6` |
-| `TASK_PURGE` | `app.task` | privilege.TASK_PURGE | `back/app/task/privileges.py:7` |
 | `TOPIC_ACCESS` | `app.topic` | privilege.TOPIC_ACCESS | `back/app/topic/privileges.py:3` |
 | `TOPIC_EDIT` | `app.topic` | privilege.TOPIC_EDIT | `back/app/topic/privileges.py:4` |
 | `VOICE_CONFIG_ACCESS` | `app.voice` | privilege.VOICE_CONFIG_ACCESS | `back/app/voice/privileges.py:4` |
 | `VOICE_CONFIG_EDIT` | `app.voice` | privilege.VOICE_CONFIG_EDIT | `back/app/voice/privileges.py:6` |
 | `VOICE_HISTORY_ACCESS` | `app.voice` | privilege.VOICE_HISTORY_ACCESS | `back/app/voice/privileges.py:1` |
 | `VOICE_HISTORY_CONTROL` | `app.voice` | privilege.VOICE_HISTORY_CONTROL | `back/app/voice/privileges.py:2` |
+| `WORK_ACCESS` | `app.work` | privilege.WORK_ACCESS | `back/app/work/privileges.py:5` |
+| `WORK_CONFIG_ACCESS` | `app.work` | privilege.WORK_CONFIG_ACCESS | `back/app/work/privileges.py:9` |
+| `WORK_CONFIG_EDIT` | `app.work` | privilege.WORK_CONFIG_EDIT | `back/app/work/privileges.py:11` |
+| `WORK_EDIT` | `app.work` | privilege.WORK_EDIT | `back/app/work/privileges.py:6` |
+| `WORK_PURGE` | `app.work` | privilege.WORK_PURGE | `back/app/work/privileges.py:7` |
 | `MAIL_ACCESS` | `bridge.mail` | privilege.MAIL_ACCESS | `back/bridge/mail/privileges.py:2` |
 | `MAIL_EDIT` | `bridge.mail` | privilege.MAIL_EDIT | `back/bridge/mail/privileges.py:4` |
 | `MANAGE_ASSIGNMENT` | `core.authorize` | privilege.MANAGE_ASSIGNMENT | `back/core/authorize/privileges.py:15` |
@@ -2879,7 +2887,6 @@ Aucune composante cyclique détectée.
 | `/process/new-internal` | `app/process` | `front/app/process/pages/new-internal.vue` |
 | `/services` | `app/index` | `front/app/index/pages/services.vue` |
 | `/skill` | `app/skill` | `front/app/skill/pages/index.vue` |
-| `/task` | `app/index` | `front/app/index/pages/task.vue` |
 | `/team` | `core/team` | `front/core/team/pages/index.vue` |
 | `/tool-inventory` | `app/index` | `front/app/index/pages/tool-inventory.vue` |
 | `/tools` | `app/services` | `front/app/services/pages/legacy.vue` |
@@ -2890,6 +2897,7 @@ Aucune composante cyclique détectée.
 | `/user/register` | `core/user` | `front/core/user/pages/register.vue` |
 | `/user/tokens` | `core/user` | `front/core/user/pages/tokens.vue` |
 | `/users` | `core/user` | `front/core/user/pages/users.vue` |
+| `/work` | `app/index` | `front/app/index/pages/work.vue` |
 
 ## Configuration
 

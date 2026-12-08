@@ -23,7 +23,7 @@ async def summarize_transcript(
     transcript: str,
     *,
     agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     language: str,
 ) -> list[AtomicMemoryFact]:
     agent = await get_agent_record(agent_id)
@@ -56,7 +56,7 @@ async def summarize_transcript(
             f"Use language {language} for raw textual values. Known subjects: {json.dumps(references, ensure_ascii=False)}"
         ),
         prompt=safe,
-        task_id=task_id,
+        work_id=work_id,
         agent_id=agent_id,
         temperature=0,
         request_limit=1,

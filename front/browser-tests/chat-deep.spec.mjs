@@ -35,7 +35,7 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     ['**/api/chat/rooms/room-deep', room],
     ['**/api/chat/rooms/room-*/activity?*', { items: [], total: 0 }],
     ['**/api/chat/rooms/room-*/read', {}],
-    ['**/api/chat/rooms/room-*/commands', { commands: ['task', 'deep'] }],
+    ['**/api/chat/rooms/room-*/commands', { commands: ['work', 'deep'] }],
     ['**/api/chat/rooms/room-*/speech/status*', { available_agent_ids: [] }],
     ['**/api/chat/rooms/room-branch', branch],
     ['**/api/chat/rooms/room-branch/deep', { enabled: true, submissions: [] }],
@@ -110,7 +110,7 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   const deepIndicator = header.getByText(/^Deep(?: off)?$/)
   await expect(deepIndicator).toHaveCount(0)
   const composer = page.getByPlaceholder('Write a message…')
-  const transcript = 'Transcribed synthetic request @task.'
+  const transcript = 'Transcribed synthetic request @work.'
   await page.route('**/api/chat/rooms/room-deep/dictation', route => {
     expect(route.request().headers()['content-type']).toContain('multipart/form-data')
     return route.fulfill({ json: { text: transcript } })
@@ -118,13 +118,13 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   const send = () => width >= 1024 ? composer.press('Enter') : page.getByRole('button', { name: 'Post', exact: true }).click()
   if (exerciseBranching) {
     await page.getByRole('button', { name: 'Show @ commands' }).click()
-    await page.getByText('@task', { exact: true }).click()
-    await expect(composer).toHaveValue(/^@task\s*$/)
-    await composer.fill('@task Summarize the synthetic report')
+    await page.getByText('@work', { exact: true }).click()
+    await expect(composer).toHaveValue(/^@work\s*$/)
+    await composer.fill('@work Summarize the synthetic report')
     await send()
     await expect(composer).toHaveValue('')
     expect(postedBodies.at(-1)).toMatchObject({
-      text: '@task Summarize the synthetic report', task_requested: true, expected_deep: false,
+      text: '@work Summarize the synthetic report', work_requested: true, expected_deep: false,
     })
     expect(postedBodies.at(-1).reasoning_effort_override ?? null).toBeNull()
     await expect(deepIndicator).toHaveCount(0)
@@ -190,7 +190,7 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   expect(postedBodies.at(-1).text).toBe(literal)
   expect(postedBodies.at(-1).expected_deep).toBe(!editorPanel)
   expect(postedBodies.at(-1).text_format).toBe(editorPanel ? 'composer' : 'composer_with_topic')
-  expect(postedBodies.at(-1).task_requested ?? false).toBe(false)
+  expect(postedBodies.at(-1).work_requested ?? false).toBe(false)
   const reply = page.locator('.message-row').filter({ has: page.getByText('Details', { exact: true }) })
   const details = reply.getByRole('button', { name: 'Details', exact: true })
   await expect(reply.getByRole('button', { name: 'Stop this execution' })).toBeVisible()

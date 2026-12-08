@@ -50,7 +50,7 @@ class LegacyDatasetAdapter:
             if revision is not None:
                 entry = await service.revision(identity, actor, revision)
                 state.update(content=entry.content, revision=entry.revision, revision_detail={
-                    "revision": entry.revision, "task_id": None, "content_hash": hashlib.sha256((entry.content or "").encode()).hexdigest(),
+                    "revision": entry.revision, "work_id": None, "content_hash": hashlib.sha256((entry.content or "").encode()).hexdigest(),
                     "media_type": "application/json", "content_profile_version": None, "author_agent_id": entry.author_agent_id,
                     "created_at": entry.created_at})
             return state
@@ -117,7 +117,7 @@ class LegacyDatasetAdapter:
             ).where(DatasetRevision.dataset_id == identity)
                 .order_by(DatasetRevision.revision.desc()).limit(limit).offset(offset))
             return {"total": total, "limit": limit, "offset": offset, "has_more": offset + limit < total,
-                "items": [{"revision": revision, "task_id": None, "content_hash": digest,
+                "items": [{"revision": revision, "work_id": None, "content_hash": digest,
                     "media_type": "application/json", "content_profile_version": None, "author_agent_id": agent_id,
                     "created_at": created_at} for revision, digest, agent_id, created_at in rows]}
 

@@ -37,24 +37,24 @@ def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def delegation_observations(tasks: list[dict[str, Any]], leader: int, peers: set[int]) -> dict[str, Any]:
+def delegation_observations(work_items: list[dict[str, Any]], leader: int, peers: set[int]) -> dict[str, Any]:
     # A planned leaf assigned to the leader is not a colleague contribution.
-    delegated = [task for task in tasks if task.get("agent_id") in peers and
-                 (task.get("parent_id") or task.get("source_task_id")) and
-                 not task.get("is_coordination", False)]
+    delegated = [work for work in work_items if work.get("agent_id") in peers and
+                 (work.get("parent_id") or work.get("source_work_id")) and
+                 not work.get("is_coordination", False)]
     return {
         "leader": leader,
-        "contributor_agents": sorted({task["agent_id"] for task in delegated}),
-        "contribution_tasks": [f"galaris://task/{task['id']}" for task in delegated],
-        "completed_contributions": sum(task.get("status") == "SUCCESS" for task in delegated),
-        "active_contributor_agents": sorted({task["agent_id"] for task in delegated
-            if task.get("status") == "EXEC" and not task.get("paused")}),
+        "contributor_agents": sorted({work["agent_id"] for work in delegated}),
+        "contribution_work_items": [f"galaris://work/{work['id']}" for work in delegated],
+        "completed_contributions": sum(work.get("status") == "SUCCESS" for work in delegated),
+        "active_contributor_agents": sorted({work["agent_id"] for work in delegated
+            if work.get("status") == "EXEC" and not work.get("paused")}),
     }
 
 
 def assess(manifest: dict[str, Any], evidence: dict[str, Any]) -> dict[str, Any]:
-    tasks = evidence.get("tasks", [])
-    observed = delegation_observations(tasks, manifest["leader_id"], set(manifest["peer_ids"]))
+    work_items = evidence.get("work_items", [])
+    observed = delegation_observations(work_items, manifest["leader_id"], set(manifest["peer_ids"]))
     complete = evidence.get("termination") == "completed"
     if not complete:
         collaboration = "not_established"
@@ -75,20 +75,20 @@ def assess(manifest: dict[str, Any], evidence: dict[str, Any]) -> dict[str, Any]
         "followup_amendment_sent": bool(evidence.get("followup_amendment_sent")),
         "scenario_exercised": (manifest["case"] not in {"amendment", "amendments"} or bool(evidence.get("amendment_sent")))
             and (not manifest.get("followup_amendment") or bool(evidence.get("followup_amendment_sent")))
-            and (manifest["case"] != "peer_failure" or any(task.get("agent_id") == (manifest.get("fault") or {}).get("agent_id")
-                 and task.get("status") == "ERROR" for task in tasks))
+            and (manifest["case"] != "peer_failure" or any(work.get("agent_id") == (manifest.get("fault") or {}).get("agent_id")
+                 and work.get("status") == "ERROR" for work in work_items))
             and (not manifest.get("restart_after_amendment") or recovery["restart_exercised"]),
         **recovery,
         "physical_model_call_count": len(evidence.get("physical_model_calls", [])),
         "recorded_inference_cost_usd": sum(call.get("inference_cost", 0) for call in evidence.get("physical_model_calls", [])),
         "cost_is_estimated": any(call.get("cost_estimated", True) for call in evidence.get("physical_model_calls", [])),
-        "task_errors": [f"galaris://task/{task['id']}" for task in tasks if task.get("status") == "ERROR"],
+        "work_errors": [f"galaris://work/{work['id']}" for work in work_items if work.get("status") == "ERROR"],
         "content_acceptance": "pending_human_review",
         "editorial_observations": editorial_observations(manifest, evidence),
         "criteria": [{"criterion": item, "verdict": "unreviewed", "evidence": ""} for item in manifest["criteria"]],
         "evidence_sha256": digest(evidence),
         "limitations": ["A SUCCESS state proves neither complete content nor successful coordination.",
-                        "Task costs may include descendants; they are not summed as an invoice.",
+                        "Work costs may include descendants; they are not summed as an invoice.",
                         "No semantic judge was called; human acceptance remains required."],
     }
 
@@ -105,17 +105,17 @@ def recovery_observations(manifest: dict[str, Any], evidence: dict[str, Any]) ->
     boots = evidence.get("boots", [])
     bootstrap_preserved = len(boots) == 2 and boots[0].get("seeded") is True and boots[1].get("seeded") is False
     baseline = evidence.get("before-restart", {})
-    completed = {item["id"]: item for item in baseline.get("tasks", [])
+    completed = {item["id"]: item for item in baseline.get("work_items", [])
                  if item.get("agent_id") in manifest.get("peer_ids", []) and item.get("status") == "SUCCESS"}
-    final_tasks = {item["id"]: item for item in evidence.get("tasks", [])}
+    final_work_items = {item["id"]: item for item in evidence.get("work_items", [])}
     pending = evidence.get("restart_request", {}).get("pending_amendments", [])
     fault_point_verified = bool(completed and pending) and all(item.get("id") and item.get("applied_at") is None for item in pending)
     restored = {item["id"] for inspection in evidence.get("after-restart", {}).get("round_inspections", [])
-                for item in inspection.get("task_amendments", [])}
+                for item in inspection.get("work_amendments", [])}
     instruction_retained = bool(pending) and all(item["id"] in restored for item in pending)
     pending_across_fault = instruction_retained
     for inspection in evidence.get("after-restart", {}).get("round_inspections", []):
-        for item in inspection.get("task_amendments", []):
+        for item in inspection.get("work_amendments", []):
             if item["id"] not in {amendment["id"] for amendment in pending} or item.get("applied_at") is None:
                 continue
             try:
@@ -125,11 +125,11 @@ def recovery_observations(manifest: dict[str, Any], evidence: dict[str, Any]) ->
             except (KeyError, ValueError, TypeError):
                 pending_across_fault = False
     retained = []
-    for identifier, task in completed.items():
-        final = final_tasks.get(identifier, {})
-        old_calls = {item["id"] for item in baseline.get("physical_model_calls", []) if item.get("task_id") == identifier}
-        new_calls = {item["id"] for item in evidence.get("physical_model_calls", []) if item.get("task_id") == identifier}
-        if final.get("status") == "SUCCESS" and final.get("feedback") == task.get("feedback") and old_calls == new_calls:
+    for identifier, work in completed.items():
+        final = final_work_items.get(identifier, {})
+        old_calls = {item["id"] for item in baseline.get("physical_model_calls", []) if item.get("work_id") == identifier}
+        new_calls = {item["id"] for item in evidence.get("physical_model_calls", []) if item.get("work_id") == identifier}
+        if final.get("status") == "SUCCESS" and final.get("feedback") == work.get("feedback") and old_calls == new_calls:
             retained.append(identifier)
     notification_ids = sorted({item["notification_message_id"] for item in evidence.get("delivery_links", [])
                                if item.get("notification_state") == "DELIVERED" and item.get("notification_message_id")})
@@ -169,7 +169,7 @@ def recovery_observations(manifest: dict[str, Any], evidence: dict[str, Any]) ->
                 "target_written_before_fault": target_written,
                 "committed_target_revision_retained": committed_retained,
                 "final_delivery_after_restart": delivered_after_restart,
-                "completed_peer_tasks_before_restart": sorted(completed), "completed_peer_tasks_retained_without_new_model_calls": retained,
+                "completed_peer_work_items_before_restart": sorted(completed), "completed_peer_work_items_retained_without_new_model_calls": retained,
                 "final_notification_message_ids": notification_ids, "duplicate_document_content_hashes": duplicate_hashes}}
 
 
@@ -269,8 +269,8 @@ def render_report(result: dict[str, Any], evidence: dict[str, Any] | None = None
         lines.extend(f"- {title}" for title in duplicates)
     if evidence is not None:
         lines.extend(["", "## Contributions observées", ""])
-        for task in evidence.get("tasks", []):
-            lines.append(f"- galaris://task/{task['id']} — agent {task.get('agent_id')} — {task.get('status')} — {task.get('label', '')}")
+        for work in evidence.get("work_items", []):
+            lines.append(f"- galaris://work/{work['id']} — agent {work.get('agent_id')} — {work.get('status')} — {work.get('label', '')}")
         target = manifest.get("target_uri", "").removeprefix("document://") if manifest else ""
         for document in evidence.get("documents", []):
             item = document.get("item", {})
@@ -287,7 +287,7 @@ def render_report(result: dict[str, Any], evidence: dict[str, Any] | None = None
             lines.append(f"**{name} — {message.get('created_at', '')}**")
             lines.extend("> " + line for line in str(message.get("text", ""))[:10000].splitlines())
             lines.append("")
-    lines.extend(["", "## Preuves", "", "Consulter evidence.json (messages, activités, Tasks complètes et révisions documentaires),",
+    lines.extend(["", "## Preuves", "", "Consulter evidence.json (messages, activités, WorkItems complètes et révisions documentaires),",
                   "timeline.jsonl (changements observés), et les captures navigateur si disponibles.",
                   f"Empreinte des preuves : `{result['evidence_sha256']}`.", "", "## Limites", ""])
     lines.extend(f"- {item}" for item in result["limitations"])

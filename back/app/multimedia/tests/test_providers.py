@@ -23,7 +23,7 @@ def connection(code):
 async def test_suno_submission_and_two_track_completion(monkeypatch):
     from bridge.sunoapi import media
     transport = AsyncMock(side_effect=[
-        {"code": 200, "data": {"taskId": "job-1"}},
+        {"code": 200, "data": {"workId": "job-1"}},
         {"code": 200, "data": {"status": "SUCCESS", "response": {"sunoData": [
             {"id": "a", "audioUrl": "https://cdn.test/a.mp3"},
             {"id": "b", "audio_url": "https://cdn.test/b.mp3"},
@@ -66,7 +66,7 @@ def test_provider_limits_are_checked_before_admission():
         SunoApiMedia().validate(MediaRequest(operation="music_generate", model="V5", prompt="Music", duration=30))
     with pytest.raises(ValueError, match="30 seconds"):
         ElevenLabsMedia().validate(MediaRequest(operation="sound_generate", model="eleven_text_to_sound_v2", prompt="Waves", duration=40))
-    assert not ElevenLabsMedia().supports("audio_read", "scribe_v2")
+    assert not ElevenLabsMedia().supports("audio_listen", "scribe_v2")
     assert not ElevenLabsMedia().supports("music_generate", "voice:123")
     with pytest.raises(ValueError, match="resolution"):
         BytePlusMedia().validate(MediaRequest(operation="video_generate", model="dreamina-seedance-2-0-fast-260128",
@@ -126,13 +126,13 @@ async def test_openrouter_audio_uses_encoded_content_not_a_url(monkeypatch, tmp_
     from bridge.openrouter import multimedia
     transport = AsyncMock(return_value={"choices": [{"message": {"content": "Bird calls"}}], "usage": {"cost": 0.01}})
     monkeypatch.setattr(multimedia, "media_json", transport)
-    path = tmp_path / "song.wav"
-    path.write_bytes(b"RIFFaudio")
+    path = tmp_path / "song.mp3"
+    path.write_bytes(b"ID3audio")
     result = await OpenRouterMedia().analyze(connection("openrouter"),
-        MediaRequest(operation="audio_read", model="google/gemini", prompt="Identify sounds"), path, "audio/wav")
+        MediaRequest(operation="audio_listen", model="google/gemini", prompt="Identify sounds"), path, "audio/mpeg")
     assert result.text == "Bird calls"
     part = transport.await_args.kwargs["body"]["messages"][0]["content"][1]
-    assert part == {"type": "input_audio", "input_audio": {"format": "wav", "data": base64.b64encode(b"RIFFaudio").decode()}}
+    assert part == {"type": "input_audio", "input_audio": {"format": "mp3", "data": base64.b64encode(b"ID3audio").decode()}}
 
 
 @pytest.mark.asyncio

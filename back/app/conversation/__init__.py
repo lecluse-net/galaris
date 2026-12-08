@@ -1,7 +1,7 @@
 """Priority conversation control plane.
 
 Human messages are grouped into durable room-scoped rounds and executed independently from the
-Task scheduler. Concrete LLM runtimes register through :mod:`app.conversation.controller`.
+Work scheduler. Concrete LLM runtimes register through :mod:`app.conversation.controller`.
 
 Messenger rooms and messages are the only persisted conversational scope and content.
 """
@@ -15,8 +15,8 @@ from .contracts import (
     ConversationDocument,
     ConversationDocumentList,
     ConversationProcessList,
-    ConversationTask,
-    ConversationTaskTree,
+    ConversationWork,
+    ConversationWorkTree,
     ConversationExecutionError,
     ConversationOutcome,
     ConversationProgressPublisher,
@@ -44,7 +44,7 @@ from .runtime import ConversationRuntimeStream
 from .directives import (
     ChatDirective,
     get_agent_chat_directives,
-    parse_direct_task_directive,
+    parse_direct_work_directive,
 )
 from .context import register_recent_conversation_document_context
 from .document_metadata import (
@@ -70,8 +70,8 @@ from .resource_facade import (
     list_conversation_round_resources,
     read_conversation_round_resource,
 )
-from .activity_facade import get_room_activity_detail, list_room_activity
-from .task_projection import list_room_tasks
+from .activity_facade import active_chat_agent_ids, get_room_activity_detail, list_room_activity
+from .work_link_projection import list_room_work_items
 from .work_projection import list_room_documents, list_room_processes
 from .models import (
     DeepSession,
@@ -79,7 +79,7 @@ from .models import (
     ConversationRound,
     ConversationRoundAttempt,
     ConversationRoundMessage,
-    ConversationTaskLink,
+    ConversationWorkLink,
 )
 from .service import (
     LEASE_SECONDS, VOICE_LEASE_PREFIX, ConversationLeaseLostError, admit_round_inference,
@@ -129,8 +129,8 @@ __all__ = [
     "ConversationDocument",
     "ConversationDocumentList",
     "ConversationProcessList",
-    "ConversationTask",
-    "ConversationTaskTree",
+    "ConversationWork",
+    "ConversationWorkTree",
     "ConversationExecutionError",
     "ConversationOutcome",
     "ConversationProgressPublisher",
@@ -141,7 +141,7 @@ __all__ = [
     "ConversationRound",
     "ConversationRoundAttempt",
     "ConversationRoundMessage",
-    "ConversationTaskLink",
+    "ConversationWorkLink",
     "ConversationTurn",
     "ChatDirective",
     "FreshnessGuard",
@@ -161,16 +161,17 @@ __all__ = [
     "inspect_conversation_round",
     "list_conversation_round_resources",
     "list_room_activity",
+    "active_chat_agent_ids",
     "get_room_activity_detail",
     "get_agent_chat_directives",
-    "list_room_tasks",
+    "list_room_work_items",
     "list_room_documents",
     "list_room_processes",
     "linked_work_snapshot",
     "read_conversation_round_resource",
     "publish_round_activity",
     "publish_runtime_event",
-    "parse_direct_task_directive",
+    "parse_direct_work_directive",
     "register_activity_listener",
     "register_runtime_listener",
     "wake",

@@ -63,10 +63,10 @@ async def active_work_for_agent(agent_id: int, *, reader: AgentManagementScope |
             waits.append({"kind": "process_inputs", **observation["input_preparation"]})
         for activity in observation.get("activities", []):
             wait: dict[str, object] = {key: activity[key] for key in
-                ("kind", "node_key", "question", "task_uri", "run_id", "since") if key in activity}
-            task = activity.get("task", {})
-            if task.get("waits"):
-                wait["task_waits"] = task["waits"]
+                ("kind", "node_key", "question", "work_uri", "run_id", "since") if key in activity}
+            work = activity.get("task", {})
+            if work.get("waits"):
+                wait["work_waits"] = work["waits"]
             waits.append(wait)
         items.append({"kind": "process", "id": str(run.id), "run_id": str(run.id), "engine_code": run.engine_code,
             "workflow_id": str(run.launch_snapshot.get("workflow_id") or run.launch_snapshot.get("engine_process_id") or ""),
@@ -298,7 +298,7 @@ async def is_activity_inference_agent(run_id: UUID, agent_id: int, correlation_r
     attempt = await get_db().get(ProcessNodeAttempt, identity)
     occurrence = await get_db().get(ProcessNodeRun, attempt.node_run_id) if attempt else None
     if (attempt is None or occurrence is None or occurrence.run_id != run.id
-            or attempt.status != "llm_waiting" or attempt.task_id is not None):
+            or attempt.status != "llm_waiting" or attempt.work_id is not None):
         return False
     from .native_engine import local_graph
     from .native_actors import execution_agent

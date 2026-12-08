@@ -18,8 +18,8 @@ from app.llm import mcp as llm
 from app.llm.models import LLMCall
 from app.process import mcp as processes
 from app.process.models import ProcessDefinition, ProcessRun
-from app.task.access import agent_task_filter, require_agent_task_access
-from app.task.models import Task, TaskStatus
+from app.work.access import agent_work_filter, require_agent_work_access
+from app.work.models import Work, WorkStatus
 from app.services import admin_service
 from app.services.admin_contracts import AdministrationContext, AdministrationError
 from app.services.contracts import MANAGEMENT_SCOPE_OPTIONS, default_management_scope
@@ -381,14 +381,14 @@ async def test_tool_scope_filters_connections_and_protects_global_settings(db, s
 
 
 @pytest.mark.asyncio
-async def test_services_and_task_scopes_are_independent_and_filter_before_pagination(db, scope_agents):
+async def test_services_and_work_scopes_are_independent_and_filter_before_pagination(db, scope_agents):
     (caller, peer, outsider), team = scope_agents
     now = datetime.now(timezone.utc)
     calls = [LLMCall(agent_id=agent.id, started_at=now + timedelta(seconds=index))
              for index, agent in enumerate((caller, peer, outsider))]
-    tasks = [Task(agent_id=agent.id, label="Synthetic scope task", objective="<p>Synthetic task.</p>",
-                  status=TaskStatus.CREATE) for agent in (caller, peer, outsider)]
-    db.add_all([*calls, *tasks])
+    work_items = [Work(agent_id=agent.id, label="Synthetic scope work", objective="<p>Synthetic work.</p>",
+                  status=WorkStatus.CREATE) for agent in (caller, peer, outsider)]
+    db.add_all([*calls, *work_items])
     await db.commit()
     await delegate(db, caller, "service", "team")
     ctx = McpToolContext(caller.id, "internal")
@@ -397,55 +397,55 @@ async def test_services_and_task_scopes_are_independent_and_filter_before_pagina
     with pytest.raises(ValueError, match="not found"):
         await llm.mcp_llm_call(ctx, str(calls[2].id))
     assert json.loads(await llm.mcp_llm_call(ctx, str(calls[1].id)))["id"] == str(calls[1].id)
-    assert set(await db.scalars(select(Task.id).where(await agent_task_filter(caller.id)))) == {tasks[0].id}
-    await delegate(db, caller, "task", "team")
-    visible = set(await db.scalars(select(Task.id).where(await agent_task_filter(caller.id))))
-    assert {task.id for task in tasks[:2]} <= visible and tasks[2].id not in visible
-    await require_agent_task_access(tasks[1], caller.id, manage=True)
+    assert set(await db.scalars(select(Work.id).where(await agent_work_filter(caller.id)))) == {work_items[0].id}
+    await delegate(db, caller, "work", "team")
+    visible = set(await db.scalars(select(Work.id).where(await agent_work_filter(caller.id))))
+    assert {work.id for work in work_items[:2]} <= visible and work_items[2].id not in visible
+    await require_agent_work_access(work_items[1], caller.id, manage=True)
     await db.execute(delete(AgentTeam).where(AgentTeam.agent_id == peer.id, AgentTeam.team_id == team.id))
     await db.commit()
     with pytest.raises(PermissionError):
-        await require_agent_task_access(tasks[1], caller.id, manage=True)
+        await require_agent_work_access(work_items[1], caller.id, manage=True)
 
 
 @pytest.mark.asyncio
-async def test_conversation_task_commands_use_tasks_delegation(db, scope_agents, monkeypatch):
+async def test_conversation_work_commands_use_work_items_delegation(db, scope_agents, monkeypatch):
     from app.conversation import ConversationTurn, mcp as conversation
 
     (caller, peer, _), team = scope_agents
     await sync_integrated_service_connections(caller.id)
     await delegate(db, caller, "service", "all")
-    task_grant = await delegate(db, caller, "task", "personal")
+    work_grant = await delegate(db, caller, "work", "personal")
     chat = await db.scalar(select(Connection).join(Service).where(
         Connection.agent_id == caller.id, Service.code == "chat",
     ))
     room = str(uuid4())
-    task = Task(agent_id=peer.id, label="Synthetic scoped Task", status=TaskStatus.EXEC,
+    work = Work(agent_id=peer.id, label="Synthetic scoped Work", status=WorkStatus.EXEC,
                 messenger_connection_id=chat.id, message_group_id=room)
-    db.add(task)
+    db.add(work)
     await db.commit()
     turn = ConversationTurn(
         room_id=uuid4(), round_id=uuid4(), agent_id=caller.id, language="en",
-        objective="Manage the Task", messages=(), messaging_context={"connection_id": chat.id, "room_id": room},
+        objective="Manage the Work", messages=(), messaging_context={"connection_id": chat.id, "room_id": room},
     )
     ctx = McpToolContext(caller.id, "internal", resources={"conversation_turn": turn}, conversation_only=True)
-    uri = f"galaris://task/{task.id}"
-    commands = (conversation.task_pause, conversation.task_resume, conversation.task_cancel)
-    monkeypatch.setattr("app.task.runner.go_next", lambda *_args, **_kwargs: None)
+    uri = f"galaris://work/{work.id}"
+    commands = (conversation.work_pause, conversation.work_resume, conversation.work_cancel)
+    monkeypatch.setattr("app.work.runner.go_next", lambda *_args, **_kwargs: None)
 
     async def assert_out_of_scope():
-        assert await conversation.task_list(ctx) == []
+        assert await conversation.work_list(ctx) == []
         for command in commands:
-            with pytest.raises(ValueError, match="Task not found"):
-                await command(ctx, task_id=uri)
+            with pytest.raises(ValueError, match="Work not found"):
+                await command(ctx, work_id=uri)
 
     await assert_out_of_scope()
-    assert task.status == TaskStatus.EXEC
-    await connections.set_management_scope(task_grant.id, "team", authorized=True)
-    assert [row["id"] for row in await conversation.task_list(ctx)] == [str(task.id)]
+    assert work.status == WorkStatus.EXEC
+    await connections.set_management_scope(work_grant.id, "team", authorized=True)
+    assert [row["id"] for row in await conversation.work_list(ctx)] == [str(work.id)]
     for command in commands:
-        assert (await command(ctx, task_id=uri))["id"] == str(task.id)
-    assert (await conversation.task_resume(ctx, task_id=uri))["action"] == "retried"
+        assert (await command(ctx, work_id=uri))["id"] == str(work.id)
+    assert (await conversation.work_resume(ctx, work_id=uri))["action"] == "retried"
     await db.execute(delete(AgentTeam).where(AgentTeam.agent_id == peer.id, AgentTeam.team_id == team.id))
     await db.commit()
     await assert_out_of_scope()

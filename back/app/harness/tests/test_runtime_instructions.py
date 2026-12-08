@@ -14,8 +14,8 @@ from pydantic_ai.usage import RequestUsage
 from app.harness import runtime
 from app.harness.runtime import Agent
 from app.llm import LLM
-from app.task import TaskMessage
-from app.task import TaskMessageAttachment
+from app.work import WorkMessage
+from app.work import WorkMessageAttachment
 from tests.conftest import responses_sse  # noqa: F401
 
 
@@ -95,7 +95,7 @@ async def test_process_evidence_reaches_provider_payload_before_and_after_launch
         tools=[process_start_conversation], capabilities=[Hooks(before_model_request=_process_launch_evidence)])
     await agent.init()
     output = [message async for message in agent.run("Relaunch the synthetic process.", [
-        TaskMessage(text="It was launched earlier.", sender_is_ai=True, sender_agent_id=7)])]
+        WorkMessage(text="It was launched earlier.", sender_is_ai=True, sender_agent_id=7)])]
     assert not agent.error, agent.error
     assert output and launched == ["synthetic"]
     assert len(requests) == 2
@@ -131,12 +131,12 @@ def test_pydantic_history_keeps_file_only_message_reference() -> None:
 
     room_id = "0d9fa1e7-584f-4b47-ab89-9e0b48effb95"
     file_id = "7ea95d47-1859-41da-a5eb-d6a836f25376"
-    message = TaskMessage(
+    message = WorkMessage(
         room_id=room_id,
         room_external_id="!room:test",
         service_code="matrix-primary",
         attachments=[
-            TaskMessageAttachment(
+            WorkMessageAttachment(
                 id=file_id,
                 name="rapport.pdf",
             )
@@ -170,7 +170,7 @@ def test_pydantic_history_keeps_compact_context_with_each_message() -> None:
     file_id = uuid4()
     history = runtime._convert_message_history_to_pydantic(  # pyright: ignore[reportPrivateUsage]
         [
-            TaskMessage(
+            WorkMessage(
                 sender_external_id="nicolas",
                 sender_display_name="Nicolas",
                 timestamp=posted_at,
@@ -178,10 +178,10 @@ def test_pydantic_history_keeps_compact_context_with_each_message() -> None:
                 service_code="nextcloud",
                 room_external_id="talk-room",
                 attachments=[
-                    TaskMessageAttachment(id=file_id, name="rapport.pdf")
+                    WorkMessageAttachment(id=file_id, name="rapport.pdf")
                 ],
             ),
-            TaskMessage(
+            WorkMessage(
                 sender_external_id="aster",
                 sender_display_name="Aster",
                 sender_agent_id=7,
@@ -225,7 +225,7 @@ def test_pydantic_history_context_uses_runtime_self_identity() -> None:
 
     history = runtime._convert_message_history_to_pydantic(  # pyright: ignore[reportPrivateUsage]
         [
-            TaskMessage(
+            WorkMessage(
                 sender_external_id="agent-account",
                 sender_display_name="Aster",
                 text="Réponse précédente",
@@ -261,14 +261,14 @@ async def test_internal_prompt_is_sent_with_existing_message_history(
 
     agent = Agent(
         cast(LLM, SimpleNamespace()),
-        system_prompt="SYSTEM SENTINEL: task_run is available.",
+        system_prompt="SYSTEM SENTINEL: work_run is available.",
         response_only=response_only,
         tools=[forbidden_tool] if response_only else [],
     )
     await agent.init()
 
     history = [
-        TaskMessage(
+        WorkMessage(
             external_message_id="previous-message",
             sender_external_id="human",
             sender_display_name="Nicolas",
@@ -279,7 +279,7 @@ async def test_internal_prompt_is_sent_with_existing_message_history(
 
     instruction_parts = model.last_model_request_parameters.instruction_parts
     assert [part.content for part in instruction_parts] == [
-        "SYSTEM SENTINEL: task_run is available."
+        "SYSTEM SENTINEL: work_run is available."
     ]
     assert output
     if response_only:

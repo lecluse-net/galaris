@@ -110,11 +110,11 @@ class ConversationDeliveryResolution(Base):
 
 
 class ConversationNotificationResolution(Base):
-    """One operator decision for one attempt to notify a Task or Process result."""
+    """One operator decision for one attempt to notify a work item or Process result."""
 
     __tablename__ = "conversation_notification_resolutions"
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
-    task_link_id: Mapped[UUID | None] = mapped_column(ForeignKey("conversation_task_links.id", ondelete="CASCADE"))
+    work_link_id: Mapped[UUID | None] = mapped_column(ForeignKey("conversation_work_links.id", ondelete="CASCADE"))
     process_link_id: Mapped[UUID | None] = mapped_column(ForeignKey("conversation_process_links.id", ondelete="CASCADE"))
     attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
     actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
@@ -122,8 +122,8 @@ class ConversationNotificationResolution(Base):
     evidence: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     __table_args__ = (
-        CheckConstraint("(task_link_id IS NULL) <> (process_link_id IS NULL)", name="ck_notification_resolution_target"),
-        UniqueConstraint("task_link_id", "attempt_number", name="uq_notification_resolution_task_attempt"),
+        CheckConstraint("(work_link_id IS NULL) <> (process_link_id IS NULL)", name="ck_notification_resolution_target"),
+        UniqueConstraint("work_link_id", "attempt_number", name="uq_notification_resolution_work_attempt"),
         UniqueConstraint("process_link_id", "attempt_number", name="uq_notification_resolution_process_attempt"),
     )
 
@@ -347,18 +347,18 @@ class ConversationRoundAttempt(Base):
     )
 
 
-class ConversationTaskLink(Base):
-    """Idempotent lineage from a round to one background Task."""
+class ConversationWorkLink(Base):
+    """Idempotent lineage from a round to one background Work."""
 
-    __tablename__ = "conversation_task_links"
+    __tablename__ = "conversation_work_links"
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     round_id: Mapped[UUID] = mapped_column(
         ForeignKey("conversation_rounds.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    task_id: Mapped[UUID] = mapped_column(
+    work_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("tasks.id", ondelete="CASCADE"),
+        ForeignKey("work.id", ondelete="CASCADE"),
         nullable=False,
         unique=True,
         index=True,
@@ -382,7 +382,7 @@ class ConversationTaskLink(Base):
     notification_attempt_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
-    notification_task_attempt_count: Mapped[int | None] = mapped_column(
+    notification_work_attempt_count: Mapped[int | None] = mapped_column(
         Integer, nullable=True
     )
     notification_error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -391,7 +391,7 @@ class ConversationTaskLink(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("round_id", "action_key", name="uq_conversation_task_action"),
+        UniqueConstraint("round_id", "action_key", name="uq_conversation_work_action"),
     )
 
 
@@ -445,5 +445,5 @@ __all__ = [
     "ConversationRound",
     "ConversationRoundAttempt",
     "ConversationRoundMessage",
-    "ConversationTaskLink",
+    "ConversationWorkLink",
 ]

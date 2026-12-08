@@ -137,14 +137,14 @@ async def _call_costs_transferred(session: AsyncSession, _transitions: SchemaTra
 async def _transfer_call_costs(session: AsyncSession, _transitions: SchemaTransitionSet) -> None:
     await session.execute(text("""
         INSERT INTO public.llm_calls (
-            id, task_id, agent_id, conversation_round_id, correlation_ref, purpose, status,
+            id, work_id, agent_id, conversation_round_id, correlation_ref, purpose, status,
             started_at, completed_at, created_at, updated_at, deleted_at, duration,
             cost, inference_cost, cost_estimated, is_subscription, usage,
             provider_name, requested_model, effective_model, stream, request_messages,
             prompt, system_prompt, response_text, reasoning, tool_calls,
             input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
         )
-        SELECT k.id, k.task_id, k.agent_id, k.conversation_round_id, k.correlation_ref, k.purpose,
+        SELECT k.id, k.work_id, k.agent_id, k.conversation_round_id, k.correlation_ref, k.purpose,
             CASE WHEN k.status = 'running' THEN 'cancelled' ELSE k.status END,
             k.started_at, coalesce(k.completed_at, k.started_at), k.started_at,
             coalesce(k.completed_at, k.started_at), now(),
@@ -156,7 +156,7 @@ async def _transfer_call_costs(session: AsyncSession, _transitions: SchemaTransi
         WHERE NOT EXISTS (SELECT 1 FROM public.llm_calls c WHERE c.id = k.id)
         ON CONFLICT (id) DO NOTHING
     """))
-    # The old register was authoritative for the Task and Lab reports.
+    # The old register was authoritative for the work item and Lab reports.
     await session.execute(text("""
         UPDATE public.llm_calls c
         SET cost = k.cost, inference_cost = k.inference_cost, cost_estimated = k.cost_estimated,
@@ -201,6 +201,6 @@ def register_dbadmin(registry: DbAdminRegistry) -> None:
         predicate=lambda delta: delta.column_added("llm_calls", "user_id"),
         handler=_backfill_call_users, postcondition=_call_users_complete,
         requires_schema=frozenset({"llm_calls.user_id", "lab_evaluation_runs", "multimedia_generations",
-                                   "conversation_task_links", "deep_sessions", "voice_sessions", "dream_receipts",
+                                   "conversation_work_links", "deep_sessions", "voice_sessions", "dream_receipts",
                                    "contact_discovery_jobs"}),
     ))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, time, timedelta, timezone
@@ -59,7 +60,7 @@ class InferenceCallDeletionError(ValueError):
     """The call or a dependent runtime still needs its trace."""
 
 
-_TASK_REQUIRED_PURPOSES = frozenset(
+_WORK_REQUIRED_PURPOSES = frozenset(
     {
         LLMCallPurpose.AGENT_PLANNING.value,
         LLMCallPurpose.AGENT_PLANNING_RECOVERY.value,
@@ -70,7 +71,7 @@ _ROUND_REQUIRED_PURPOSES = frozenset(
     {
         LLMCallPurpose.CONVERSATION_TEXT.value,
         LLMCallPurpose.CONVERSATION_AUDIO.value,
-        LLMCallPurpose.CONVERSATION_TASK_OBJECTIVE.value,
+        LLMCallPurpose.CONVERSATION_WORK_OBJECTIVE.value,
         LLMCallPurpose.CONVERSATION_PROCESS_ADMISSION.value,
         LLMCallPurpose.CONVERSATION_PROCESS_INPUTS.value,
     }
@@ -82,7 +83,7 @@ _ATTEMPT_REQUIRED_PURPOSES = frozenset(
     {
         LLMCallPurpose.AGENT_EXEC.value,
         LLMCallPurpose.AGENT_DISPATCH.value,
-        *_TASK_REQUIRED_PURPOSES,
+        *_WORK_REQUIRED_PURPOSES,
     }
 )
 
@@ -90,16 +91,16 @@ _ATTEMPT_REQUIRED_PURPOSES = frozenset(
 def _validate_semantic_lineage(
     *,
     purpose: str | None,
-    task_id: UUID | None,
-    task_attempt_id: UUID | None,
+    work_id: UUID | None,
+    work_attempt_id: UUID | None,
     conversation_round_id: UUID | None,
     process_run_id: UUID | None,
 ) -> None:
     """Fail before persistence when a first-party purpose lost its durable owner."""
 
     normalized = str(purpose) if purpose is not None else None
-    if normalized in _TASK_REQUIRED_PURPOSES and task_id is None:
-        raise ValueError(f"LLM call purpose {normalized!r} requires a Task.")
+    if normalized in _WORK_REQUIRED_PURPOSES and work_id is None:
+        raise ValueError(f"LLM call purpose {normalized!r} requires a work item.")
     if normalized in _ROUND_REQUIRED_PURPOSES and conversation_round_id is None:
         raise ValueError(
             f"LLM call purpose {normalized!r} requires a conversation round."
@@ -110,19 +111,19 @@ def _validate_semantic_lineage(
         )
     if (
         normalized == LLMCallPurpose.AGENT_DISPATCH.value
-        and task_id is None
+        and work_id is None
         and conversation_round_id is None
     ):
         raise ValueError(
-            "An agent dispatcher LLM call requires a Task or conversation round."
+            "An agent dispatcher LLM call requires a work item or conversation round."
         )
     if (
-        task_id is not None
+        work_id is not None
         and normalized in _ATTEMPT_REQUIRED_PURPOSES
-        and task_attempt_id is None
+        and work_attempt_id is None
     ):
         raise RuntimeError(
-            f"Task {task_id} has no active attempt for LLM call purpose {normalized!r}."
+            f"Work {work_id} has no active attempt for LLM call purpose {normalized!r}."
         )
 
 
@@ -130,11 +131,11 @@ def _project_trace_prompt(
     *,
     purpose: str | None,
     request_prompt: str,
-    task_objective: str,
+    work_objective: str,
 ) -> str:
-    """Prefer the durable Task objective over runtime-added user reminders."""
+    """Prefer the durable Work objective over runtime-added user reminders."""
 
-    objective = task_objective.strip()
+    objective = work_objective.strip()
     if purpose == LLMCallPurpose.AGENT_EXEC and objective:
         return objective
     return request_prompt
@@ -156,16 +157,16 @@ def apply_agent_scope(
     from app.conversation import ConversationRound
     from app.messenger import Room
     from app.process import ProcessRun
-    from app.task import Task
+    from app.work import Work
 
     return query.where(
         or_(
             _call_columns.agent_id.in_(normalized),
             exists(
-                select(Task.id).where(
-                    Task.id == _call_columns.task_id,
-                    Task.agent_id.in_(normalized),
-                    Task.deleted_at.is_(None),
+                select(Work.id).where(
+                    Work.id == _call_columns.work_id,
+                    Work.agent_id.in_(normalized),
+                    Work.deleted_at.is_(None),
                 )
             ),
             exists(
@@ -189,12 +190,12 @@ def apply_agent_scope(
     )
 
 
-def task_owned_call_predicates() -> tuple[ColumnElement[bool], ...]:
-    """Distinguish Task pipeline calls from traces linked only as provenance.
+def work_owned_call_predicates() -> tuple[ColumnElement[bool], ...]:
+    """Distinguish Work pipeline calls from traces linked only as provenance.
 
-    A Task created by a conversation or Process owns its ``agent.*`` pipeline calls
+    A work item created by a conversation or Process owns its ``agent.*`` pipeline calls
     while retaining that provenance. A direct ``process.exec`` or background mechanism
-    can still carry a Task only as context and therefore remains outside Task accounting.
+    can still carry a work item only as context and therefore remains outside Work accounting.
     An embedded attempt's exact reference also includes the specialist calls it started.
     """
 
@@ -203,8 +204,8 @@ def task_owned_call_predicates() -> tuple[ColumnElement[bool], ...]:
             LLMCall.process_run_id.is_(None),
             LLMCall.purpose.in_(tuple(_ATTEMPT_REQUIRED_PURPOSES)),
         )),
-        and_(LLMCall.task_attempt_id.is_not(None), LLMCall.correlation_ref == func.concat(
-            "task:", LLMCall.task_id, ":attempt:", LLMCall.task_attempt_id,
+        and_(LLMCall.work_attempt_id.is_not(None), LLMCall.correlation_ref == func.concat(
+            "work:", LLMCall.work_id, ":attempt:", LLMCall.work_attempt_id,
         )),
     ),)
 
@@ -215,46 +216,46 @@ def _optional_uuid(value: object, *, field: str) -> UUID | None:
     try:
         return UUID(str(value))
     except ValueError as exc:
-        raise ValueError(f"Invalid {field} on the durable Task.") from exc
+        raise ValueError(f"Invalid {field} on the durable Work.") from exc
 
 
-async def _task_call_lineage(
+async def _work_call_lineage(
     *,
-    task_id: UUID,
+    work_id: UUID,
     agent_id: int | None,
     conversation_round_id: UUID | None,
     process_run_id: UUID | None = None,
     admitted_attempt_id: UUID | None = None,
 ) -> tuple[str, UUID | None, UUID | None, UUID | None, int | None]:
-    """Resolve the Task's requester, attempt, conversation, and Process lineage."""
+    """Resolve the Work's requester, attempt, conversation, and Process lineage."""
 
-    from app.conversation import ConversationTaskLink
-    from app.task.models import Task, TaskAttempt
+    from app.conversation import ConversationWorkLink
+    from app.work.models import Work, WorkAttempt
 
     db = get_db()
-    task = await db.get(Task, task_id)
-    if task is None:
+    work = await db.get(Work, work_id)
+    if work is None:
         raise LookupError(
             render_prompt(
-                await tr("llm_api.errors.task_not_found"),
-                task_id=task_id,
+                await tr("llm_api.errors.work_not_found"),
+                work_id=work_id,
             )
         )
-    if agent_id is not None and task.agent_id != agent_id:
+    if agent_id is not None and work.agent_id != agent_id:
         raise ValueError(
             render_prompt(
-                await tr("llm_api.errors.task_wrong_runtime_agent"),
-                task_id=task_id,
+                await tr("llm_api.errors.work_wrong_runtime_agent"),
+                work_id=work_id,
                 agent_id=agent_id,
             )
         )
 
     linked_round_id = await db.scalar(
-        select(ConversationTaskLink.round_id).where(
-            ConversationTaskLink.task_id == task_id
+        select(ConversationWorkLink.round_id).where(
+            ConversationWorkLink.work_id == work_id
         )
     )
-    data = task.data if isinstance(task.data, dict) else {}
+    data = work.data if isinstance(work.data, dict) else {}
     stored_round_id = _optional_uuid(
         data.get("conversation_round_id"),
         field="conversation_round_id",
@@ -265,7 +266,7 @@ async def _task_call_lineage(
         and linked_round_id != stored_round_id
     ):
         raise ValueError(
-            f"Task {task_id} has conflicting conversation round lineage."
+            f"Work {work_id} has conflicting conversation round lineage."
         )
     expected_round_id = linked_round_id or stored_round_id
     if (
@@ -274,7 +275,7 @@ async def _task_call_lineage(
         and conversation_round_id != expected_round_id
     ):
         raise ValueError(
-            f"Task {task_id} belongs to conversation round {expected_round_id}, "
+            f"Work {work_id} belongs to conversation round {expected_round_id}, "
             f"not {conversation_round_id}."
         )
     resolved_round_id = conversation_round_id or expected_round_id
@@ -288,30 +289,30 @@ async def _task_call_lineage(
         and process_run_id != stored_process_run_id
     ):
         raise ValueError(
-            f"Task {task_id} belongs to ProcessRun {stored_process_run_id}, "
+            f"Work {work_id} belongs to ProcessRun {stored_process_run_id}, "
             f"not {process_run_id}."
         )
     resolved_process_run_id = process_run_id or stored_process_run_id
 
-    task_attempt_id: UUID | None = None
+    work_attempt_id: UUID | None = None
     if admitted_attempt_id is not None:
-        attempt = await db.get(TaskAttempt, admitted_attempt_id)
-        if attempt is None or attempt.task_id != task_id:
-            raise ValueError("The admitted attempt does not belong to the task.")
-        task_attempt_id = attempt.id
-    elif task.lease_token is not None:
-        task_attempt_id = await db.scalar(
-            select(TaskAttempt.id).where(
-                TaskAttempt.task_id == task_id,
-                TaskAttempt.lease_token == task.lease_token,
+        attempt = await db.get(WorkAttempt, admitted_attempt_id)
+        if attempt is None or attempt.work_id != work_id:
+            raise ValueError("The admitted attempt does not belong to the work item.")
+        work_attempt_id = attempt.id
+    elif work.lease_token is not None:
+        work_attempt_id = await db.scalar(
+            select(WorkAttempt.id).where(
+                WorkAttempt.work_id == work_id,
+                WorkAttempt.lease_token == work.lease_token,
             )
         )
     return (
-        str(task.objective or ""),
-        task_attempt_id,
+        str(work.objective or ""),
+        work_attempt_id,
         resolved_round_id,
         resolved_process_run_id,
-        task.requester_user_id,
+        work.requester_user_id,
     )
 
 
@@ -366,9 +367,9 @@ def _lineage_score(candidate_messages: Any, current: list[dict[str, Any]]) -> in
 
 async def list_calls(
     *,
-    task_id: Optional[UUID] = None,
-    task_ids: Sequence[UUID] | None = None,
-    task_attempt_id: Optional[UUID] = None,
+    work_id: Optional[UUID] = None,
+    work_ids: Sequence[UUID] | None = None,
+    work_attempt_id: Optional[UUID] = None,
     agent_run_id: Optional[UUID] = None,
     agent_run_ids: Sequence[UUID] | None = None,
     conversation_round_id: Optional[UUID] = None,
@@ -379,21 +380,21 @@ async def list_calls(
 ) -> list[LLMCall]:
     db = get_db()
     query = select(LLMCall).order_by(LLMCall.started_at.desc()).limit(limit)
-    if task_id is not None:
+    if work_id is not None:
         query = query.where(
-            LLMCall.task_id == task_id,
-            *task_owned_call_predicates(),
+            LLMCall.work_id == work_id,
+            *work_owned_call_predicates(),
         )
-    if task_ids is not None:
-        normalized_task_ids = tuple(dict.fromkeys(task_ids))
-        if not normalized_task_ids:
+    if work_ids is not None:
+        normalized_work_ids = tuple(dict.fromkeys(work_ids))
+        if not normalized_work_ids:
             return []
         query = query.where(
-            LLMCall.task_id.in_(normalized_task_ids),
-            *task_owned_call_predicates(),
+            LLMCall.work_id.in_(normalized_work_ids),
+            *work_owned_call_predicates(),
         )
-    if task_attempt_id is not None:
-        query = query.where(LLMCall.task_attempt_id == task_attempt_id)
+    if work_attempt_id is not None:
+        query = query.where(LLMCall.work_attempt_id == work_attempt_id)
     if agent_run_id is not None:
         query = query.where(LLMCall.agent_run_id == agent_run_id)
     if agent_run_ids is not None:
@@ -505,7 +506,7 @@ async def serialize_calls(calls: Sequence[LLMCall]) -> list[LLMCallRead]:
 
     from app.agent.models import Agent
     from app.process.models import ProcessDefinition, ProcessRun
-    from app.task.models import Task, TaskStatus
+    from app.work.models import Work, WorkStatus
 
     db = get_db()
     payloads = {call.id: _public(call) for call in calls}
@@ -520,15 +521,15 @@ async def serialize_calls(calls: Sequence[LLMCall]) -> list[LLMCallRead]:
             if call.deep_session_id is not None:
                 payloads[call.id]["deep_room_id"] = rooms.get(call.deep_session_id)
     by_round: dict[UUID, list[dict[str, Any]]] = {}
-    by_task: dict[UUID, list[dict[str, Any]]] = {}
+    by_work: dict[UUID, list[dict[str, Any]]] = {}
     by_agent: dict[int, list[dict[str, Any]]] = {}
     by_process: dict[UUID, list[dict[str, Any]]] = {}
     for call in calls:
         payload = payloads[call.id]
         if call.conversation_round_id is not None:
             by_round.setdefault(call.conversation_round_id, []).append(payload)
-        if call.task_id is not None:
-            by_task.setdefault(call.task_id, []).append(payload)
+        if call.work_id is not None:
+            by_work.setdefault(call.work_id, []).append(payload)
         if call.agent_id is not None:
             by_agent.setdefault(call.agent_id, []).append(payload)
         if call.process_run_id is not None:
@@ -540,7 +541,7 @@ async def serialize_calls(calls: Sequence[LLMCall]) -> list[LLMCallRead]:
     legacy_conversation_round_ids = {
         call.conversation_round_id
         for call in calls
-        if call.task_id is None
+        if call.work_id is None
         and call.conversation_round_id is not None
         and payloads[call.id].get("purpose")
         in (None, LLMCallPurpose.AGENT_EXEC.value)
@@ -564,21 +565,21 @@ async def serialize_calls(calls: Sequence[LLMCall]) -> list[LLMCallRead]:
             for payload in by_round[conversation_round_id]:
                 payload["purpose"] = purpose.value
 
-    task_ids = set(by_task)
-    if task_ids:
+    work_ids = set(by_work)
+    if work_ids:
         rows = (
             await db.execute(
-                select(Task.id, Task.label, Task.objective, Task.status).where(
-                    Task.id.in_(task_ids),
-                    Task.deleted_at.is_(None),
+                select(Work.id, Work.label, Work.objective, Work.status).where(
+                    Work.id.in_(work_ids),
+                    Work.deleted_at.is_(None),
                 )
             )
         ).all()
-        for task_id, label, objective, status in rows:
-            for payload in by_task[task_id]:
-                payload["task_label"] = label
-                payload["task_status"] = (
-                    status.value if isinstance(status, TaskStatus) else str(status)
+        for work_id, label, objective, status in rows:
+            for payload in by_work[work_id]:
+                payload["work_label"] = label
+                payload["work_status"] = (
+                    status.value if isinstance(status, WorkStatus) else str(status)
                 )
                 if payload["usage"].get("trace_retention") != "expired":
                     payload["prompt"] = _project_trace_prompt(
@@ -588,7 +589,7 @@ async def serialize_calls(calls: Sequence[LLMCall]) -> list[LLMCallRead]:
                             else None
                         ),
                         request_prompt=str(payload.get("prompt") or ""),
-                        task_objective=str(objective or ""),
+                        work_objective=str(objective or ""),
                     )
 
     agent_ids = set(by_agent)
@@ -651,11 +652,11 @@ async def get_call(
     return await get_db().scalar(query)
 
 
-async def cost_for_task(task_id: UUID) -> float | None:
-    """Return total provider-call cost for a task, or ``None`` when no calls exist."""
+async def cost_for_work(work_id: UUID) -> float | None:
+    """Return total provider-call cost for a work item, or ``None`` when no calls exist."""
     result = await get_db().execute(
         select(func.count(LLMCall.id), func.coalesce(func.sum(LLMCall.cost), 0.0))
-        .where(LLMCall.task_id == task_id, *task_owned_call_predicates())
+        .where(LLMCall.work_id == work_id, *work_owned_call_predicates())
         .execution_options(include_historized=True)
     )
     count, cost = result.one()
@@ -684,14 +685,14 @@ async def _cancel_running_calls(
     return len(calls)
 
 
-async def cancel_running_calls_for_tasks(
-    task_ids: Sequence[UUID],
+async def cancel_running_calls_for_work_items(
+    work_ids: Sequence[UUID],
     *,
-    reason: str = "LLM trace stopped because its Task was deleted.",
+    reason: str = "LLM trace stopped because its work item was deleted.",
 ) -> int:
-    """Close running traces for deleted Tasks while retaining their accounting data."""
+    """Close running traces for deleted WorkItems while retaining their accounting data."""
 
-    normalized_ids = tuple(dict.fromkeys(task_ids))
+    normalized_ids = tuple(dict.fromkeys(work_ids))
     if not normalized_ids:
         return 0
     calls = list(
@@ -700,7 +701,7 @@ async def cancel_running_calls_for_tasks(
                 select(LLMCall)
                 .where(
                     LLMCall.status == "running",
-                    LLMCall.task_id.in_(normalized_ids),
+                    LLMCall.work_id.in_(normalized_ids),
                 )
                 .with_for_update(skip_locked=True)
             )
@@ -714,11 +715,11 @@ async def cancel_running_calls_for_tasks(
 
 
 def _default_stale_after() -> timedelta:
-    """Allow the configured Task inactivity timeout plus a finalization safety margin."""
+    """Allow the configured Work inactivity timeout plus a finalization safety margin."""
 
     from core.params import runtime_settings
 
-    seconds = runtime_settings.TASK_ACTION_TIMEOUT_SECONDS + _STALE_CALL_GRACE_SECONDS
+    seconds = runtime_settings.WORK_ACTION_TIMEOUT_SECONDS + _STALE_CALL_GRACE_SECONDS
     return timedelta(seconds=seconds)
 
 
@@ -729,13 +730,13 @@ async def reconcile_stale_running_calls(
 ) -> int:
     """Close abandoned traces, never deleting their usage or partial response.
 
-    A trace is eligible immediately for a deleted Task or a terminal Task execution.
+    A trace is eligible immediately for a deleted Work or a terminal Work execution.
     A terminal Deep submission only needs to outlive its provider permit. Other
     traces must be stale. Silent streams and live permits do not imply abandonment.
     """
 
     from app.conversation import terminal_deep_submission_ids
-    from app.task.models import Task, TaskStatus
+    from app.work.models import Work, WorkStatus
     from .provider_scheduler import active_call_ids
     from .models import LLMProviderPermit
     from .provider_permits import discard_expired_permits
@@ -751,18 +752,18 @@ async def reconcile_stale_running_calls(
     ).exists()
     rows = (
         await get_db().execute(
-            select(LLMCall, Task.deleted_at, Task.status, deep_finished.label("deep_finished"))
-            .outerjoin(Task, Task.id == LLMCall.task_id)
+            select(LLMCall, Work.deleted_at, Work.status, deep_finished.label("deep_finished"))
+            .outerjoin(Work, Work.id == LLMCall.work_id)
             .where(
                 LLMCall.status == "running",
                 # Durable inference leases own recovery for these calls, including
-                # providers that remain silent longer than the Task timeout.
+                # providers that remain silent longer than the work item timeout.
                 LLMCall.inference_attempt_id.is_(None),
                 or_(
-                    Task.deleted_at.is_not(None),
+                    Work.deleted_at.is_not(None),
                     and_(
                         LLMCall.purpose == LLMCallPurpose.AGENT_EXEC,
-                        Task.status.in_((TaskStatus.SUCCESS, TaskStatus.ERROR)),
+                        Work.status.in_((WorkStatus.SUCCESS, WorkStatus.ERROR)),
                     ),
                     and_(or_(deep_finished, LLMCall.updated_at <= stale_before),
                          LLMCall.id.not_in(active_calls), ~live_permit),
@@ -779,7 +780,7 @@ async def reconcile_stale_running_calls(
         return 0
 
     calls: list[LLMCall] = []
-    for call, deleted_at, task_status, deep_ended in rows:
+    for call, deleted_at, work_status, deep_ended in rows:
         if deep_ended and await get_db().scalar(
             select(permit_is_live).where(LLMProviderPermit.call_id == call.id).with_for_update(of=LLMProviderPermit)
         ):
@@ -790,9 +791,9 @@ async def reconcile_stale_running_calls(
         call.duration = max(0.0, (current_time - call.started_at).total_seconds())
         if call.error is None:
             if deleted_at is not None:
-                call.error = "LLM trace stopped because its Task was deleted."
-            elif task_status in (TaskStatus.SUCCESS, TaskStatus.ERROR) and call.purpose == LLMCallPurpose.AGENT_EXEC:
-                call.error = f"LLM trace stopped after its Task reached terminal status {task_status.value}."
+                call.error = "LLM trace stopped because its work item was deleted."
+            elif work_status in (WorkStatus.SUCCESS, WorkStatus.ERROR) and call.purpose == LLMCallPurpose.AGENT_EXEC:
+                call.error = f"LLM trace stopped after its work item reached terminal status {work_status.value}."
             elif deep_ended:
                 call.error = "LLM trace stopped after its Deep submission ended and its provider permit expired."
             else:
@@ -834,7 +835,7 @@ async def delete_call(
 
     db = get_db()
     query = apply_agent_scope(
-        select(LLMCall.id, LLMCall.agent_id, LLMCall.task_id, LLMCall.conversation_round_id,
+        select(LLMCall.id, LLMCall.agent_id, LLMCall.work_id, LLMCall.conversation_round_id,
                LLMCall.process_run_id, LLMCall.deleted_at).where(LLMCall.id == call_id),
         agent_ids,
     ).execution_options(include_historized=True)
@@ -851,7 +852,7 @@ async def delete_call(
     event = {
         "id": str(call_id),
         "agent_id": row.agent_id,
-        "task_id": str(row.task_id) if row.task_id else None,
+        "work_id": str(row.work_id) if row.work_id else None,
         "conversation_round_id": str(row.conversation_round_id) if row.conversation_round_id else None,
         "process_run_id": str(row.process_run_id) if row.process_run_id else None,
     }
@@ -900,13 +901,13 @@ async def attach_tool_results(
     *,
     messages: list[dict[str, Any]],
     agent_id: Optional[int],
-    task_id: Optional[UUID] = None,
+    work_id: Optional[UUID] = None,
     conversation_round_id: Optional[UUID] = None,
 ) -> None:
     """Attach incoming tool results to previously recorded tool calls.
 
     Matching uses ``tool_call_id`` shared by the model request and the next request's tool-result
-    message. The scan is scoped to the calling agent and falls back to task ID when the agent is
+    message. The scan is scoped to the calling agent and falls back to work ID when the agent is
     unknown. Conversation-prefix scoring resolves provider IDs reused across parallel sessions.
     """
     from .retention import call_trace_is_expired
@@ -922,8 +923,8 @@ async def attach_tool_results(
     query = select(LLMCall).options(
         load_only(LLMCall.id, LLMCall.tool_calls, raiseload=True),
     ).where(~call_trace_is_expired()).order_by(LLMCall.started_at.desc()).limit(200)
-    if task_id is not None:
-        query = query.where(LLMCall.task_id == task_id)
+    if work_id is not None:
+        query = query.where(LLMCall.work_id == work_id)
     elif conversation_round_id is not None:
         query = query.where(
             LLMCall.conversation_round_id == conversation_round_id
@@ -1035,7 +1036,7 @@ async def update_running_call(
     response_text, reasoning, current_tools = await asyncio.to_thread(_compact_trace_output, trace)
     # Do not fetch prompts, input messages or raw responses on every heartbeat.
     fields = (
-        "id", "status", "purpose", "task_id", "agent_id", "agent_run_id", "conversation_round_id", "correlation_ref",
+        "id", "status", "purpose", "work_id", "agent_id", "agent_run_id", "conversation_round_id", "correlation_ref",
         "process_run_id", "response_text", "reasoning", "tool_calls", "updated_at",
         "usage", "is_subscription", "provider_code", "first_token_at", "started_at",
         "duration", "completed_at", "cost", "inference_cost", "cost_estimated", "finish_reason",
@@ -1091,12 +1092,13 @@ async def update_running_call(
 async def create_running_call(
     *,
     purpose: str | None,
-    task_id: Optional[UUID],
-    task_attempt_id: UUID | None = None,
+    work_id: Optional[UUID],
+    work_attempt_id: UUID | None = None,
     agent_run_id: Optional[UUID],
     conversation_round_id: Optional[UUID] = None,
     agent_id: Optional[int],
     llm_id: int,
+    transport_provider_id: int | None = None,
     provider_name: str,
     provider_code: Optional[str],
     requested_model: str,
@@ -1115,16 +1117,16 @@ async def create_running_call(
 
     capture = text_call_capture.get()
     embedded_origin = capture.embedded_origin if capture is not None else current_media_inference_origin(purpose)
-    verify_internal_attempt = (sdk_request and embedded_origin is None and task_attempt_id is not None
+    verify_internal_attempt = (sdk_request and embedded_origin is None and work_attempt_id is not None
                                and purpose == LLMCallPurpose.AGENT_EXEC)
     embedded_lineage = None
     if embedded_origin is not None:
         embedded_lineage = bind_embedded_call(
-            embedded_origin, task_id=task_id, task_attempt_id=task_attempt_id, agent_id=agent_id,
+            embedded_origin, work_id=work_id, work_attempt_id=work_attempt_id, agent_id=agent_id,
             agent_run_id=agent_run_id, conversation_round_id=conversation_round_id, process_run_id=process_run_id,
         )
         agent_id, agent_run_id = embedded_origin.agent_id, embedded_origin.run_id
-        task_id, task_attempt_id = embedded_lineage.task_id, embedded_lineage.task_attempt_id
+        work_id, work_attempt_id = embedded_lineage.work_id, embedded_lineage.work_attempt_id
         conversation_round_id = embedded_lineage.round_id
     if capture is not None and capture.call_limit is not None:
         if capture.calls_started >= capture.call_limit:
@@ -1132,26 +1134,26 @@ async def create_running_call(
         capture.calls_started += 1
     messages = as_list(request_body.get("messages"))
     typed_messages = [as_dict(m) for m in messages if isinstance(m, dict)]
-    task_objective = ""
-    task_requester_user_id = None
-    if task_id is not None:
+    work_objective = ""
+    work_requester_user_id = None
+    if work_id is not None:
         (
-            task_objective,
-            task_attempt_id,
+            work_objective,
+            work_attempt_id,
             conversation_round_id,
             process_run_id,
-            task_requester_user_id,
+            work_requester_user_id,
         ) = (
-            await _task_call_lineage(
-                task_id=task_id,
+            await _work_call_lineage(
+                work_id=work_id,
                 agent_id=agent_id,
                 conversation_round_id=conversation_round_id,
                 process_run_id=process_run_id,
-                admitted_attempt_id=task_attempt_id,
+                admitted_attempt_id=work_attempt_id,
             )
         )
-    elif task_attempt_id is not None:
-        raise ValueError("A task attempt requires its task.")
+    elif work_attempt_id is not None:
+        raise ValueError("A work item attempt requires its work item.")
     round_ = None
     if conversation_round_id is not None:
         from app.connection import Connection
@@ -1194,22 +1196,22 @@ async def create_running_call(
                 )
     _validate_semantic_lineage(
         purpose=purpose,
-        task_id=task_id,
-        task_attempt_id=task_attempt_id,
+        work_id=work_id,
+        work_attempt_id=work_attempt_id,
         conversation_round_id=conversation_round_id,
         process_run_id=process_run_id,
     )
     await attach_tool_results(
         messages=typed_messages,
         agent_id=agent_id,
-        task_id=task_id,
+        work_id=work_id,
         conversation_round_id=conversation_round_id,
     )
     prompt, system_prompt = extract_prompts(typed_messages)
     prompt = _project_trace_prompt(
         purpose=purpose,
         request_prompt=prompt,
-        task_objective=task_objective,
+        work_objective=work_objective,
     )
     stored_messages, stored_prompt, stored_system_prompt = await asyncio.to_thread(
         _compact_request_trace,
@@ -1223,12 +1225,12 @@ async def create_running_call(
         api_token_label = await get_current_token_label()
     if requester_user_id is None:
         requester_user_id = (get_current_user_id() or (authority.requester_user_id if authority else None)
-                             or task_requester_user_id)
+                             or work_requester_user_id)
     from .profile_fallback import profile_fallback_route
     from .correlation import current_deep_session
 
     deep_session_id = None
-    if task_id is None and conversation_round_id is None and process_run_id is None and media_generation_id is None:
+    if work_id is None and conversation_round_id is None and process_run_id is None and media_generation_id is None:
         deep_session_id = embedded_lineage.deep_session_id if embedded_lineage is not None else current_deep_session()
         if deep_session_id is not None:
             from app.conversation import deep_session_agent
@@ -1248,8 +1250,8 @@ async def create_running_call(
         purpose=purpose,
         deep_session_id=deep_session_id,
         deep_submission_id=submission_id,
-        task_id=task_id,
-        task_attempt_id=task_attempt_id,
+        work_id=work_id,
+        work_attempt_id=work_attempt_id,
         agent_run_id=agent_run_id,
         conversation_round_id=conversation_round_id,
         process_run_id=process_run_id,
@@ -1276,28 +1278,31 @@ async def create_running_call(
     )
     from .admission import admission_context
 
-    from app.task.facade import task_admission_roots
-    roots = await task_admission_roots({task_id}) if task_id is not None else {}
+    from app.work.facade import work_admission_roots
+    roots = await work_admission_roots({work_id}) if work_id is not None else {}
     context = admission_context(
-        call.purpose, task_id=call.task_id, conversation_round_id=call.conversation_round_id,
+        call.purpose, work_id=call.work_id, conversation_round_id=call.conversation_round_id,
         agent_run_id=call.agent_run_id,
         media_generation_id=call.media_generation_id, process_run_id=call.process_run_id,
         authority=authority, agent_id=call.agent_id, requester_user_id=call.requester_user_id,
         round_is_voice=round_ is not None and round_.voice_session_id is not None,
         voice_dialogue=voice_dialogue,
-        task_root=roots.get(task_id) if task_id is not None else None,
+        work_root=roots.get(work_id) if work_id is not None else None,
     )
     return await _admit_running_call(call, capture, context=context, embedded_origin=embedded_origin,
-                                     verify_internal_attempt=verify_internal_attempt)
+                                     verify_internal_attempt=verify_internal_attempt,
+                                     transport_provider_id=transport_provider_id)
 
 
 async def _admit_running_call(
     call: LLMCall, capture: TextCallCapture | None, *, context: AdmissionContext,
     embedded_origin: EmbeddedInferenceOrigin | None, verify_internal_attempt: bool,
+    transport_provider_id: int | None,
 ) -> LLMCall:
     from . import provider_scheduler
+    from .provider_capacity import CHATGPT_CAPACITY_KEY, chatgpt_limit
     from .provider_models import LLM, LLMProvider
-    from .subscription_policy import enforce_subscription_access
+    from .subscription_policy import CHATGPT_CATALOG_CODE, enforce_subscription_access
     from core.database import release_db_transaction
     import anyio
 
@@ -1306,13 +1311,24 @@ async def _admit_running_call(
         select(LLMProvider).join(LLM, LLM.llm_provider_id == LLMProvider.id)
         .where(LLM.id == call.llm_id).execution_options(populate_existing=True)
     )
+    if provider is not None and transport_provider_id is not None and transport_provider_id != provider.id:
+        selected = await db.get(LLMProvider, transport_provider_id, populate_existing=True)
+        if (
+            provider.catalog_code != CHATGPT_CATALOG_CODE
+            or selected is None or selected.catalog_code != CHATGPT_CATALOG_CODE
+        ):
+            raise LookupError("LLM transport provider does not match the model.")
+        provider = selected
     if provider is None or not provider.is_active:
         raise LookupError("LLM provider is unavailable.")
-    provider_id, limit = provider.id, provider.effective_max_concurrent_calls
+    provider_id = provider.id
+    shared = provider.catalog_code == CHATGPT_CATALOG_CODE
+    queue_key = CHATGPT_CAPACITY_KEY if shared else provider_id
+    limit = await chatgpt_limit() if shared else provider.effective_max_concurrent_calls
     await release_db_transaction()
     queued_at = monotonic()
     permit = await provider_scheduler.acquire_call(
-        provider_id, limit, context.priority, owner=context.owner, requester=context.requester, mission=context.mission,
+        queue_key, limit, context.priority, owner=context.owner, requester=context.requester, mission=context.mission,
     )
     persisted = False
     try:
@@ -1324,18 +1340,20 @@ async def _admit_running_call(
         if embedded_origin is not None:
             call.requester_user_id = await embedded_origin.authorize(model_loop=call.purpose == embedded_origin.purpose)
         elif verify_internal_attempt:
-            from app.task.facade import authorize_internal_task_inference
+            from app.work.facade import authorize_internal_work_inference
 
-            if (call.task_id is None or call.task_attempt_id is None or call.agent_id is None
+            if (call.work_id is None or call.work_attempt_id is None or call.agent_id is None
                     or call.agent_run_id is None):
-                raise PermissionError("The Pydantic request has no complete Task attempt identity.")
-            call.requester_user_id = await authorize_internal_task_inference(
-                call.task_id, call.task_attempt_id, call.agent_id, run_id=call.agent_run_id,
+                raise PermissionError("The Pydantic request has no complete Work attempt identity.")
+            call.requester_user_id = await authorize_internal_work_inference(
+                call.work_id, call.work_attempt_id, call.agent_id, run_id=call.agent_run_id,
             )
-        await enforce_subscription_access(
-            provider, task_id=call.task_id, conversation_round_id=call.conversation_round_id,
+        requester = await enforce_subscription_access(
+            provider, work_id=call.work_id, conversation_round_id=call.conversation_round_id,
             process_run_id=call.process_run_id,
         )
+        if requester is not None:
+            call.requester_user_id = requester
         if embedded_origin is not None and call.purpose == embedded_origin.purpose:
             await _enforce_embedded_request_limit(embedded_origin)
         await _persist_running_call(call, capture, provider_id=provider_id, priority=context.priority)
@@ -1374,14 +1392,14 @@ async def embedded_request_available(origin: EmbeddedInferenceOrigin) -> bool:
         LLMCall.agent_run_id == origin.run_id,
         LLMCall.agent_id == origin.agent_id,
         LLMCall.purpose == origin.purpose,
-        LLMCall.task_id == lineage.task_id,
+        LLMCall.work_id == lineage.work_id,
         LLMCall.deep_session_id == lineage.deep_session_id,
     )
-    # A Task can retain the source round's lineage as well as its own identity.
+    # A work item can retain the source round's lineage as well as its own identity.
     if lineage.round_id is not None:
         query = query.where(LLMCall.conversation_round_id == lineage.round_id)
     count = await get_db().scalar(query.execution_options(include_historized=True))
-    return (count or 0) < (origin.request_limit or runtime_settings.TASK_AGENT_MAX_REQUESTS)
+    return (count or 0) < (origin.request_limit or runtime_settings.WORK_AGENT_MAX_REQUESTS)
 
 
 async def _persist_running_call(call: LLMCall, capture: TextCallCapture | None, *, provider_id: int, priority: int) -> None:
@@ -1649,18 +1667,31 @@ async def _record_failure_incident(db: AsyncSession, call: LLMCall) -> None:
 
     error_message = str(call.error or f"LLM call ended with status {call.status}")
     error_type = error_message.partition(":")[0].strip()
-    if not error_type or len(error_type) > 300 or " " in error_type:
+    if len(error_type) > 300 or not error_type.replace(".", "").isidentifier():
         error_type = "LLMCallError"
+    error_code = None
+    if error_message.lstrip().startswith("{"):
+        try:
+            envelope = as_dict(json.loads(error_message))
+        except (ValueError, RecursionError):
+            envelope = {}
+        provider_error = as_dict(envelope.get("error"))
+        if any(provider_error.get(key) == "usage_limit_reached" for key in ("type", "code")):
+            error_type = "usage_limit_reached"
+            error_code = "rate_limited"
+            # Variable reset timestamps and provider account metadata are not a new failure.
+            error_message = "Provider subscription usage limit reached."
     event = FailureEvent(
         idempotency_key=f"llm-call:{call.id}",
         kind="llm",
         occurred_at=call.completed_at or datetime.now(timezone.utc),
         phase="provider_response",
         error_type=error_type,
+        error_code=error_code,
         error_message=error_message,
         retryable=None,
         will_retry=False,
-        task_id=call.task_id,
+        work_id=call.work_id,
         llm_call_id=call.id,
         conversation_round_id=call.conversation_round_id,
         process_run_id=call.process_run_id,
@@ -1705,7 +1736,7 @@ async def _record_failure_incident(db: AsyncSession, call: LLMCall) -> None:
                 "duration": call.duration,
             },
             "correlation": {
-                "task_id": call.task_id,
+                "work_id": call.work_id,
                 "run_uuid": call.agent_run_id,
                 "conversation_round_id": call.conversation_round_id,
                 "deep_submission_id": call.deep_submission_id,

@@ -20,34 +20,34 @@ for (const picker of [false, true]) for (const width of [1440, 390]) test(`syste
   await jsonRoute(page, '**/api/file-share/browser/schemes?*', [
     { scheme: 'galaris', label: 'Galaris business resources', label_code: 'scheme_galaris', capabilities: ['list'], native: true },
   ])
-  const task = { ...entry('galaris://task/', 'Tasks', true), label_code: 'collection_task' }
-  const custom = entry('galaris://task/custom/', 'Tasks', true)
+  const work = { ...entry('galaris://work/', 'Work', true), label_code: 'collection_work' }
+  const custom = entry('galaris://work/custom/', 'Work', true)
   await page.route('**/api/file-share/browser/entries?*', route => {
     const uri = new URL(route.request().url()).searchParams.get('uri')
-    return route.fulfill({ json: pageOf(uri, uri === 'galaris://' ? [task, custom] : []) })
+    return route.fulfill({ json: pageOf(uri, uri === 'galaris://' ? [work, custom] : []) })
   })
   await mount(page, picker ? 'resourcePicker.vue' : routeComponent, {
     locale: 'fr', route: '/files?agent_id=7', browserHistory: true,
     props: picker ? { modelValue: true, agentId: 7 } : {}, privileges: ['FILE_ACCESS'],
   })
   await page.getByRole('button', { name: 'Ouvrir Ressources Galaris', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Ouvrir Tâches', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Ouvrir Tasks', exact: true })).toBeVisible()
-  if (width >= 1024) await expect(page.locator('.file-tree')).toContainText('Tâches')
+  await expect(page.getByRole('button', { name: 'Ouvrir Travaux', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Ouvrir WorkItems', exact: true })).toBeVisible()
+  if (width >= 1024) await expect(page.locator('.file-tree')).toContainText('Travaux')
   if (picker) {
-    await page.getByRole('checkbox', { name: 'Sélectionner Tâches', exact: true }).check()
-    await expect(page.locator('.picker-selection')).toContainText('Tâches')
+    await page.getByRole('checkbox', { name: 'Sélectionner Travaux', exact: true }).check()
+    await expect(page.locator('.picker-selection')).toContainText('Travaux')
   }
-  await page.getByRole('button', { name: 'Ouvrir Tâches', exact: true }).click()
-  await expect(page.getByRole('navigation', { name: 'Navigation des fichiers' })).toContainText('Tâches')
+  await page.getByRole('button', { name: 'Ouvrir Travaux', exact: true }).click()
+  await expect(page.getByRole('navigation', { name: 'Navigation des fichiers' })).toContainText('Travaux')
   await page.screenshot({ path: testInfo.outputPath('resource-labels-light.png'), fullPage: true })
   await page.evaluate(async () => {
     const { setLocale } = await import('/core/i18n/index.ts')
     await setLocale('en')
   })
-  await expect(page.getByRole('navigation', { name: 'File navigation' })).toContainText('Tasks')
+  await expect(page.getByRole('navigation', { name: 'File navigation' })).toContainText('Work')
   await expect(page.locator('.file-scheme-label')).toHaveText('Galaris resources')
-  if (picker) await expect(page.locator('.picker-selection')).toContainText('Tasks')
+  if (picker) await expect(page.locator('.picker-selection')).toContainText('Work')
   await page.evaluate(() => window.testApp.dark(true))
   await page.screenshot({ path: testInfo.outputPath('resource-labels-dark.png'), fullPage: true })
 })

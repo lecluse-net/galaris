@@ -15,7 +15,7 @@ def upstream(monkeypatch):
     responses = []
     requests = []
     token = AsyncMock(return_value="synthetic-access-token")
-    monkeypatch.setattr(codex_oauth, "get_access_token", token)
+    monkeypatch.setattr(codex_oauth, "get_quota_access_token", token)
     client_type = httpx.AsyncClient
 
     def respond(request):
@@ -102,7 +102,9 @@ async def test_invalid_json_and_network_failure_are_safe(upstream, response):
 
 @pytest.mark.asyncio
 async def test_quota_endpoint_requires_provider_privileges_and_keeps_credentials_private(client, monkeypatch):
+    from core.database import get_db_session
     from main import app
+    from tests.authorization_fixtures import grant_privileges
 
     path = "/api/llm-providers/1/quota"
     assert (await client.get(path)).status_code == 401
@@ -110,34 +112,40 @@ async def test_quota_endpoint_requires_provider_privileges_and_keeps_credentials
     assert (await client.post("/api/auth/register", json=admin)).status_code == 201
     login = await client.post("/api/auth/login-json", json=admin)
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-    owner = await client.get("/api/auth/me", headers=headers)
-    assert owner.status_code == 200
     credentials = {"email": f"quota-reader-{uuid4()}@example.com", "password": "synthetic-password-123"}
-    assert (await client.post("/api/auth/users", json=credentials, headers=headers)).status_code == 201
+    user = await client.post("/api/auth/users", json=credentials, headers=headers)
+    assert user.status_code == 201
+    user_id = user.json()["id"]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=client.base_url) as browser:
         login = await browser.post("/api/auth/login-json", json=credentials)
         assert login.status_code == 200
         denied = await browser.get(path, headers={"Authorization": f"Bearer {login.json()['access_token']}"})
         assert denied.status_code == 403
 
-    provider = await client.put("/api/llm-providers/catalog/openai-codex", headers=headers, json={
-        "is_active": False, "subscription_acknowledged": True, "user_id": owner.json()["id"],
-    })
-    assert provider.status_code == 200
-    provider_id = provider.json()["id"]
-    path = f"/api/llm-providers/{provider_id}/quota"
+    paths = []
+    for owner_id in (user_id, None):
+        provider = await client.post("/api/llm-providers", headers=headers, json={
+            "catalog_code": "openai-codex", "name": "Synthetic ChatGPT", "base_url": "https://synthetic.example",
+            "is_active": False, "user_id": owner_id,
+        })
+        assert provider.status_code == 201, provider.text
+        paths.append(f"/api/llm-providers/{provider.json()['id']}/quota")
+    async with get_db_session() as session:
+        await grant_privileges(session, user_id, "LLM_PROVIDER_ACCESS")
     # Read the real provider service and bridge; replace only the external HTTP/token boundary.
-    monkeypatch.setattr(codex_oauth, "get_access_token", AsyncMock(return_value="synthetic-token"))
+    monkeypatch.setattr(codex_oauth, "get_quota_access_token", AsyncMock(return_value="synthetic-token"))
     client_type = httpx.AsyncClient
     monkeypatch.setattr(codex_quota.httpx, "AsyncClient", lambda **kwargs: client_type(
         transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"rate_limit": {
             "primary_window": {"used_percent": 42, "limit_window_seconds": 18000},
         }, "credits": {"has_credits": True, "unlimited": False, "balance": "125.5"}})), **kwargs,
     ))
-    response = await client.get(path, headers=headers)
-    assert response.status_code == 200, response.text
-    assert response.json()["windows"][0]["used_percent"] == 42
-    assert response.json()["windows"][1]["remaining"] == 125.5
-    assert response.json()["windows"][1]["unit"] == "credits"
-    assert "synthetic-token" not in response.text
+    for request_headers in (headers, {"Authorization": f"Bearer {login.json()['access_token']}"}):
+        for path in paths:
+            response = await client.get(path, headers=request_headers)
+            assert response.status_code == 200, response.text
+            assert response.json()["windows"][0]["used_percent"] == 42
+            assert response.json()["windows"][1]["remaining"] == 125.5
+            assert response.json()["windows"][1]["unit"] == "credits"
+            assert "synthetic-token" not in response.text
     assert (await client.get("/api/llm-providers/999999/quota", headers=headers)).status_code == 404

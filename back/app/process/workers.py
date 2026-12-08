@@ -52,8 +52,8 @@ class EffectSlots:
         self.stopping = True
         if self.active:
             _, pending = await asyncio.wait(tuple(self.active.values()), timeout=6)
-            for task in pending:
-                task.cancel()
+            for work in pending:
+                work.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
 
 
@@ -126,7 +126,7 @@ async def start_engine_jobs(engine_code: str) -> int:
 
     async with asyncio.TaskGroup() as group:
         pending = [group.create_task(start(identifier)) for identifier in ids]
-    return sum(task.result() for task in pending)
+    return sum(work.result() for work in pending)
 
 
 async def refresh_runs(identifiers: list[UUID]) -> int:

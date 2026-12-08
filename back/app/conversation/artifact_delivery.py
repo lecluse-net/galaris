@@ -1,4 +1,4 @@
-"""Project Task artifacts onto ordinary conversation attachments."""
+"""Project Work artifacts onto ordinary conversation attachments."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from app.file_share import (
 )
 
 
-AUTO_DELIVERY_TOOL = "conversation_task_notification"
+AUTO_DELIVERY_TOOL = "conversation_work_notification"
 MAX_PRESENTED_ARTIFACTS = 10
 _LOCAL_LINK_PREFIXES = ("sandbox:", "file:", "/mnt/data/")
 _CANONICAL_URI_PATTERN = re.compile(
@@ -202,8 +202,8 @@ async def resolve_presented_artifacts(
                 # Metadata discovery is optional. A provider failure must not
                 # suppress the terminal text or other available attachments.
                 logger.warning(
-                    "Conversation Task {} could not inspect an optional attachment: {}",
-                    ctx.task_id,
+                    "Conversation Work {} could not inspect an optional attachment: {}",
+                    ctx.work_id,
                     type(exc).__name__,
                 )
                 continue

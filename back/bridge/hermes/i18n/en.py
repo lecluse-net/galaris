@@ -5,7 +5,7 @@ default = {
         "tool_completed": "Completed.",
         "tool_running": "Running...",
         "kanban_completed_without_summary": (
-            "Hermes completed the Kanban task without a handoff summary."
+            "Hermes completed the Kanban work without a handoff summary."
         ),
         "approval_default_description": "potentially dangerous command",
         "approval_reason": "Reason",
@@ -49,7 +49,7 @@ default = {
             "kanban_transport_invalid": (
                 "Unsupported Hermes Kanban transport: ${transport}."
             ),
-            "kanban_task_id_invalid": "Invalid Hermes Kanban task id.",
+            "kanban_work_id_invalid": "Invalid Hermes Kanban work id.",
             "kanban_board_unsupported": (
                 "Unsupported Hermes Kanban board: ${board}."
             ),

@@ -61,10 +61,10 @@ is disabled for managed actors: run cancellation and authorization expiry bound 
 Unmanaged calls retain their timeout. Existing instances need their image rebuilt for this fix.
 
 The tool catalogue
-uses the validated assignment's `openai_messages` driver; the Task comes from the server-issued
+uses the validated assignment's `openai_messages` driver; the work item comes from the server-issued
 context, allowing Process activities to ask a human question and record results in their own run.
 
-The technical context rendered by the adapter keeps the Task and run identifiers in the prompt
+The technical context rendered by the adapter keeps the work item and run identifiers in the prompt
 sent to the gateway; its extractors therefore restore them on every `LLMCall`, even when the
 DeepSeek SDK does not allow arbitrary HTTP headers. At termination, the shared client aggregates
 these persisted traces and their qualified cost. Partial SDK counters are used only as a fallback
@@ -83,7 +83,7 @@ scenarios did not cover this native tool name.
 The first image build downloads and compiles the pinned DSH revision and may therefore take a long
 time. In Galaris supervision, **Restart** or **Update** recreates the selected runtime with
 its credentials; **Refresh** only requests Skill projection. To repair an older container
-with a stale token, use **Restart**, wait until it is ready, then retry the Task. This
+with a stale token, use **Restart**, wait until it is ready, then retry the work item. This
 management operation does not retry any delivery. An instance provisioned with run-scoped
-LLM attribution accepts concurrent Tasks for the same agent, subject to scheduler capacity
-and the optional harness limit. Earlier instances accept one Task at a time.
+LLM attribution accepts concurrent work items for the same agent, subject to scheduler capacity
+and the optional harness limit. Earlier instances accept one work item at a time.

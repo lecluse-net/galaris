@@ -12,17 +12,17 @@ from .contracts import MemoryUsageObservation
 from .models import MemoryItem, MemoryUsage
 
 
-async def list_task_memory_usages(
-    task_id: UUID, *, agent_id: int
+async def list_work_memory_usages(
+    work_id: UUID, *, agent_id: int
 ) -> tuple[MemoryUsageObservation, ...]:
-    """Return owner-scoped memories that were actually injected or read for a Task."""
+    """Return owner-scoped memories that were actually injected or read for a work item."""
 
     rows = (
         await get_db().execute(
             select(MemoryUsage, MemoryItem.metadata_)
             .join(MemoryItem, MemoryItem.id == MemoryUsage.item_id)
             .where(
-                MemoryUsage.task_id == task_id,
+                MemoryUsage.work_id == work_id,
                 MemoryUsage.agent_id == agent_id,
                 MemoryItem.owner_agent_id == agent_id,
             )
@@ -40,4 +40,4 @@ async def list_task_memory_usages(
     )
 
 
-__all__ = ["list_task_memory_usages"]
+__all__ = ["list_work_memory_usages"]

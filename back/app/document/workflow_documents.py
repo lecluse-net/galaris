@@ -48,7 +48,7 @@ async def create_workflow_document(*, owner_agent_id: int, title: str, content: 
             owner_user_id=owner_user_id, deduplicate=False, workflow_metadata=True)
         return item
     return await document_service.create_document(owner_agent_id=owner_agent_id, title=title, content=content,
-        task_id=None, document_format=kind, metadata={"creation_command": command, "process_code": process_code}, workflow_metadata=True)
+        work_id=None, document_format=kind, metadata={"creation_command": command, "process_code": process_code}, workflow_metadata=True)
 
 
 async def read_workflow_document(document_id: UUID, actor: int | HumanActor,
@@ -81,9 +81,9 @@ async def workflow_document_is_orphan(document_id: UUID) -> bool:
 
 
 async def share_workflow_document(document_id: UUID, *, owner_agent_id: int, target_agent_id: int,
-                                  access: Literal["read", "edit", "none"], task_id: UUID | None) -> dict[str, object]:
+                                  access: Literal["read", "edit", "none"], work_id: UUID | None) -> dict[str, object]:
     return await document_service.share_document(document_id, owner_agent_id=owner_agent_id,
-        target_agent_id=target_agent_id, access=access, task_id=task_id)
+        target_agent_id=target_agent_id, access=access, work_id=work_id)
 
 
 async def prepare_workflow_document_read() -> None:

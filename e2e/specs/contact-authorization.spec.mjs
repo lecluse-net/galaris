@@ -113,7 +113,7 @@ for (const width of [390, 1440]) test(`external reception is visible and the man
   const headers = { Authorization: `Bearer ${session.access_token}` }
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   await errors.settle()
-  await page.goto('/task?tab=conversations')
+  await page.goto('/work?tab=conversations')
   await withSidebarDismissal(page, () => page.getByText('Synthetic external message awaiting manager consent', { exact: true }).first().click())
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByText('424200', { exact: true })).toBeVisible()
@@ -130,7 +130,7 @@ for (const width of [390, 1440]) test(`external reception is visible and the man
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: 'Refuser et mémoriser', exact: true })).toHaveCount(0)
   await errors.settle()
-  await page.goto('/task?tab=conversations')
+  await page.goto('/work?tab=conversations')
   await withSidebarDismissal(page, () => page.getByText('Synthetic external message awaiting manager consent', { exact: true }).first().click())
   await expect(dialog).toContainText('Le manager a refusé les échanges avec cette personne.')
   await page.screenshot({ path: testInfo.outputPath('external-contact-denied.png'), fullPage: true, animations: 'disabled' })

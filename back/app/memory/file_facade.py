@@ -70,7 +70,7 @@ async def read_file_resource_text(
     item_id: UUID,
     *,
     agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     expected_kind: Literal["memory", "document"],
     offset: int,
     max_chars: int,
@@ -83,7 +83,7 @@ async def read_file_resource_text(
         item_id,
         agent_id=agent_id,
         record_llm_access=True,
-        task_id=task_id,
+        work_id=work_id,
     )
     if item.node_kind == "document":
         raise service.MemoryConflictError("Use document:// for a working document.")
@@ -112,7 +112,7 @@ async def read_file_resource_text(
 async def search_file_resources(
     *,
     agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     expected_kind: Literal["memory", "document"],
     query: str,
     mode: Literal["name", "text", "semantic"],
@@ -128,7 +128,7 @@ async def search_file_resources(
     await require_deep_memory_scope(agent_id, conversation_turn)
     name_only = expected_kind == "document" and mode == "name"
     topic_item_id, contact_item_id = (None, None) if name_only else recall_scope or await resolve_recall_scope(
-        agent_id=agent_id, task_id=task_id, conversation_turn=conversation_turn,
+        agent_id=agent_id, work_id=work_id, conversation_turn=conversation_turn,
     )
     ranked = bool(query.strip()) and not name_only
     diagnostics: dict[str, object] = {}
@@ -139,7 +139,7 @@ async def search_file_resources(
             agent_id=agent_id,
             limit=min(500, offset + page_limit + 1),
             node_kinds=["document"] if expected_kind == "document" else (),
-            task_id=task_id,
+            work_id=work_id,
             topic_item_id=topic_item_id,
             contact_item_id=contact_item_id,
             record_llm_access=False,
@@ -161,7 +161,7 @@ async def search_file_resources(
         }
         if record_access:
             await service.record_llm_retrieval(agent_id=agent_id,
-                item_scores=[(hit.item.id, hit.score) for hit in hits], query=query, task_id=task_id)
+                item_scores=[(hit.item.id, hit.score) for hit in hits], query=query, work_id=work_id)
     else:
         browse_limit = limit if limit is not None else 50
         browse_page = await service.search_items(
@@ -171,7 +171,7 @@ async def search_file_resources(
                 limit=browse_limit,
                 offset=offset,
                 node_kinds=["document"] if expected_kind == "document" else ["memory"],
-                task_id=task_id,
+                work_id=work_id,
                 topic_item_id=topic_item_id,
                 contact_item_id=contact_item_id,
             ),

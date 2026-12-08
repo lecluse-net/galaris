@@ -216,9 +216,9 @@
     "line_min": 73,
     "branch_min": 51
   },
-  "app/task/": {
+  "app/work/": {
     "prefixes": [
-      "app/task/"
+      "app/work/"
     ],
     "line_min": 77,
     "branch_min": 62

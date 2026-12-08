@@ -1,4 +1,4 @@
-"""Realtime-session helpers that preserve the generic agent and task boundaries."""
+"""Realtime-session helpers that preserve the generic agent and work boundaries."""
 
 from __future__ import annotations
 
@@ -12,11 +12,11 @@ from uuid import UUID
 from .contracts import (
     AgentContextRequest,
     AgentSnapshot,
-    AgentTaskDraft,
+    AgentWorkDraft,
     RealtimeAgentContext,
-    TaskPhase,
+    WorkPhase,
 )
-from .task_port import TaskAmendmentUnavailableError, TaskAmendmentRevisionConflict, task_port
+from .work_port import WorkAmendmentUnavailableError, WorkAmendmentRevisionConflict, work_port
 from .conversation_context import message_line
 from .conversation_context import linked_work_context
 from .instructions import executor_instructions
@@ -59,7 +59,7 @@ async def build_realtime_agent_context(
     from .prompt_tree import render_prompt_tree
     from core.params import Params, params_service
     from core.params import runtime_settings
-    from app.services import build_task_capability_context
+    from app.services import build_work_capability_context
     agent = await agent_service.get(agent_id)
     if agent is None:
         raise ValueError(f"Agent {agent_id} not found")
@@ -80,7 +80,7 @@ async def build_realtime_agent_context(
         job_title=getattr(agent, "job_title", None),
     )
     message_platform = f"voice:{transport_kind}"[:100]
-    task_data: dict[str, Any] = {
+    work_data: dict[str, Any] = {
         "conversation_id": conversation_id,
         "language": language,
         "voice_call": True,
@@ -88,12 +88,12 @@ async def build_realtime_agent_context(
         "transport_kind": transport_kind,
     }
     if messenger_connection_id is not None:
-        task_data["connection_id"] = messenger_connection_id
-        task_data["messenger_connection_id"] = messenger_connection_id
+        work_data["connection_id"] = messenger_connection_id
+        work_data["messenger_connection_id"] = messenger_connection_id
 
     contributed = await build_agent_run_context(
         AgentContextRequest(
-            task_id=None,
+            work_id=None,
             agent=snapshot,
             objective="Live realtime voice conversation",
             label=f"Realtime voice conversation — {agent.code}",
@@ -102,7 +102,7 @@ async def build_realtime_agent_context(
             message_group_id=conversation_id,
             topic_id=topic_id,
             contact_memory_item_id=contact_memory_item_id,
-            task_data=task_data,
+            work_data=work_data,
         )
     )
     from app.process import build_agent_process_advertisement
@@ -147,11 +147,11 @@ async def build_realtime_agent_context(
         tool_advertisement=(
             "Only the bounded realtime conversation functions are available: "
             "`voice_call_stop`, `memory_search`, `memory_remember`, "
-            "`task_list`, "
-            "`task_run`, "
-            "`task_get`, "
+            "`work_list`, "
+            "`work_run`, "
+            "`work_get`, "
             "`file_list` and `file_read` for Processes, and `process_start_conversation`.\n\n"
-            + await build_task_capability_context(agent_id)
+            + await build_work_capability_context(agent_id)
         ),
         process_advertisement=process_advertisement,
         linked_work=linked_work_context(linked_work if active_work is None else active_work),
@@ -176,16 +176,16 @@ async def build_realtime_agent_context(
     )
 
 
-def _amendment_revision_conflict(task_id: UUID, disposition: str) -> dict[str, Any]:
+def _amendment_revision_conflict(work_id: UUID, disposition: str) -> dict[str, Any]:
     return {
         "created": False, "amended": False, "action": "CONFLICT",
         "requested_action": disposition, "conflict": "amendment_revision_changed",
-        "task_uri": f"galaris://task/{task_id}",
-        "next_action": "Re-read this Task and reassess the amendment. Use CREATE_NEW only for an independently requested outcome.",
+        "work_uri": f"galaris://work/{work_id}",
+        "next_action": "Re-read this work item and reassess the amendment. Use CREATE_NEW only for an independently requested outcome.",
     }
 
 
-async def submit_realtime_task(
+async def submit_realtime_work(
     *,
     agent_id: int,
     objective: str,
@@ -194,44 +194,44 @@ async def submit_realtime_task(
     transport_kind: str,
     language: str,
     disposition: Literal["CREATE_NEW", "AMEND_CURRENT", "AMEND_QUEUED", "REPLACE"] = "CREATE_NEW",
-    target_task_id: UUID | None = None,
+    target_work_id: UUID | None = None,
     expected_revision: int | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """Create or amend a durable root Task from a live conversation."""
+    """Create or amend a durable root work item from a live conversation."""
 
     if disposition not in {"CREATE_NEW", "AMEND_CURRENT", "AMEND_QUEUED", "REPLACE"}:
-        raise ValueError(f"Unsupported Task disposition: {disposition}")
+        raise ValueError(f"Unsupported Work disposition: {disposition}")
     normalized_objective = objective.strip()
     if not normalized_objective:
-        raise ValueError("task objective must not be empty")
+        raise ValueError("work objective must not be empty")
     normalized_label = label.strip() or normalized_objective[:120]
     requested_disposition = disposition
     if disposition == "REPLACE":
-        if target_task_id is None or expected_revision is None:
+        if target_work_id is None or expected_revision is None:
             return {"created": False, "action": "CONFLICT", "conflict": "incomplete_replacement_target"}
-        draft = AgentTaskDraft(label=normalized_label[:255], objective=normalized_objective,
-            status=TaskPhase.CREATE, ai=True, effort="standard", agent_id=agent_id,
+        draft = AgentWorkDraft(label=normalized_label[:255], objective=normalized_objective,
+            status=WorkPhase.CREATE, ai=True, effort="standard", agent_id=agent_id,
             requester_agent_id=agent_id, message_platform=f"voice:{transport_kind}"[:100],
             message_group_id=conversation_id, data={"origin": "realtime_voice",
                 "conversation_id": conversation_id, "transport_kind": transport_kind, "language": language})
         action_key = hashlib.sha256("\x1f".join(("replace", conversation_id,
-            str(target_task_id), normalized_objective)).encode()).hexdigest()
+            str(target_work_id), normalized_objective)).encode()).hexdigest()
         try:
-            task, created = await task_port.replace(draft, target_task_id=target_task_id,
+            work, created = await work_port.replace(draft, target_work_id=target_work_id,
                 expected_revision=expected_revision, action_key=action_key)
-        except TaskAmendmentUnavailableError:
+        except WorkAmendmentUnavailableError:
             return {"created": False, "action": "CONFLICT", "conflict": "replacement_unavailable"}
-        task_port.schedule(task.id, fast=True)
+        work_port.schedule(work.id, fast=True)
         return {"created": created, "amended": False, "action": "REPLACE",
-            "task_uri": f"galaris://task/{task.id}", "task_id": f"galaris://task/{task.id}",
-            "status": task.status.value, **(await task_port.operational_state(task.id))}
+            "work_uri": f"galaris://work/{work.id}", "work_id": f"galaris://work/{work.id}",
+            "status": work.status.value, **(await work_port.operational_state(work.id))}
     conflict_reason: str | None = None
     if disposition != "CREATE_NEW":
-        if target_task_id is None or expected_revision is None:
+        if target_work_id is None or expected_revision is None:
             conflict_reason = "incomplete_amendment_target"
         else:
-            target = await task_port.get_by_id(target_task_id)
+            target = await work_port.get_by_id(target_work_id)
             if target is None or target.agent_id != agent_id:
                 conflict_reason = "amendment_target_unavailable"
             else:
@@ -243,9 +243,9 @@ async def submit_realtime_task(
                 if not in_scope or target.parent_id is not None:
                     conflict_reason = "amendment_target_outside_conversation"
                 elif int(getattr(target, "revision", 0)) != expected_revision:
-                    return _amendment_revision_conflict(target_task_id, disposition)
+                    return _amendment_revision_conflict(target_work_id, disposition)
                 else:
-                    state = await task_port.operational_state(target_task_id)
+                    state = await work_port.operational_state(target_work_id)
                     if not bool(state.get("amendable", True)):
                         conflict_reason = "amendment_no_longer_safe"
                     else:
@@ -260,14 +260,14 @@ async def submit_realtime_task(
                             (
                                 "realtime-amend",
                                 conversation_id,
-                                str(target_task_id),
+                                str(target_work_id),
                                 normalized_objective,
                                 disposition,
                             )
                         )
                         try:
-                            amended = await task_port.amend(
-                                task_id=target_task_id,
+                            amended = await work_port.amend(
+                                work_id=target_work_id,
                                 expected_revision=expected_revision,
                                 instruction=normalized_objective,
                                 disposition=effective_disposition,
@@ -278,19 +278,19 @@ async def submit_realtime_task(
                                     key_material.encode()
                                 ).hexdigest(),
                             )
-                        except TaskAmendmentRevisionConflict:
-                            return _amendment_revision_conflict(target_task_id, disposition)
-                        except TaskAmendmentUnavailableError:
+                        except WorkAmendmentRevisionConflict:
+                            return _amendment_revision_conflict(target_work_id, disposition)
+                        except WorkAmendmentUnavailableError:
                             conflict_reason = "amendment_no_longer_safe"
                         else:
-                            amended_state = await task_port.operational_state(amended.id)
+                            amended_state = await work_port.operational_state(amended.id)
                             return {
                                 "created": False,
                                 "amended": True,
                                 "action": effective_disposition,
                                 "requested_action": requested_disposition,
-                                "task_id": f"galaris://task/{amended.id}",
-                                "task_uri": f"galaris://task/{amended.id}",
+                                "work_id": f"galaris://work/{amended.id}",
+                                "work_uri": f"galaris://work/{amended.id}",
                                 "status": amended.status.value,
                                 "revision": int(
                                     getattr(amended, "revision", expected_revision + 1)
@@ -304,14 +304,14 @@ async def submit_realtime_task(
             "action": "CONFLICT",
             "requested_action": requested_disposition,
             "conflict": conflict_reason or "amendment_unavailable",
-            "next_action": "Re-read the Tasks in this conversation and reassess the requested action.",
+            "next_action": "Re-read the work items in this conversation and reassess the requested action.",
         }
 
-    task = await task_port.create(
-        AgentTaskDraft(
+    work = await work_port.create(
+        AgentWorkDraft(
             label=normalized_label[:255],
             objective=normalized_objective,
-            status=TaskPhase.CREATE,
+            status=WorkPhase.CREATE,
             ai=True,
             effort="standard",
             agent_id=agent_id,
@@ -327,82 +327,82 @@ async def submit_realtime_task(
             },
         )
     )
-    task_port.schedule(task.id, fast=True)
+    work_port.schedule(work.id, fast=True)
     return {
         "created": True,
         "amended": False,
         "action": "CREATE_NEW",
         "requested_action": requested_disposition,
-        "task_id": f"galaris://task/{task.id}",
-        "task_uri": f"galaris://task/{task.id}",
-        "status": task.status.value,
-        "revision": int(getattr(task, "revision", 1)),
-        **(await task_port.operational_state(task.id)),
+        "work_id": f"galaris://work/{work.id}",
+        "work_uri": f"galaris://work/{work.id}",
+        "status": work.status.value,
+        "revision": int(getattr(work, "revision", 1)),
+        **(await work_port.operational_state(work.id)),
     }
 
 
-async def list_realtime_tasks(
+async def list_realtime_work_items(
     *, agent_id: int, conversation_id: str, limit: int = 10
 ) -> list[dict[str, Any]]:
     """Return bounded amendment candidates visible to one realtime conversation."""
 
-    tasks = await task_port.list_for_agent(agent_id, limit=max(1, min(limit, 20)))
+    work_items = await work_port.list_for_agent(agent_id, limit=max(1, min(limit, 20)))
     items: list[dict[str, Any]] = []
-    for task in tasks:
-        data = task.data if isinstance(task.data, dict) else {}
+    for work in work_items:
+        data = work.data if isinstance(work.data, dict) else {}
         if not (
-            str(task.message_group_id or "") == conversation_id
+            str(work.message_group_id or "") == conversation_id
             or str(data.get("conversation_id") or "") == conversation_id
         ):
             continue
         items.append(
             {
-                "task_id": f"galaris://task/{task.id}",
-                "task_uri": f"galaris://task/{task.id}",
-                "label": task.label,
-                "objective": str(task.objective or "")[:1_000],
-                "status": task.status.value,
-                "revision": int(getattr(task, "revision", 1)),
-                **(await task_port.operational_state(task.id)),
+                "work_id": f"galaris://work/{work.id}",
+                "work_uri": f"galaris://work/{work.id}",
+                "label": work.label,
+                "objective": str(work.objective or "")[:1_000],
+                "status": work.status.value,
+                "revision": int(getattr(work, "revision", 1)),
+                **(await work_port.operational_state(work.id)),
             }
         )
     return items
 
 
-async def realtime_task_status(
-    task_id: UUID,
+async def realtime_work_status(
+    work_id: UUID,
     *,
     agent_id: int,
 ) -> dict[str, Any]:
-    """Return a compact provider-safe view of one durable task."""
+    """Return a compact provider-safe view of one durable work."""
 
-    task = await task_port.get_by_id(task_id)
-    if task is None or getattr(task, "agent_id", None) != agent_id:
+    work = await work_port.get_by_id(work_id)
+    if work is None or getattr(work, "agent_id", None) != agent_id:
         return {
             "found": False,
-            "task_id": f"galaris://task/{task_id}",
-            "task_uri": f"galaris://task/{task_id}",
+            "work_id": f"galaris://work/{work_id}",
+            "work_uri": f"galaris://work/{work_id}",
         }
-    status = getattr(task, "status", "")
+    status = getattr(work, "status", "")
     status_value = getattr(status, "value", status)
-    result = task.get_execution_result()
+    result = work.get_execution_result()
     result_text = str(result.result or "").strip() if result is not None else ""
     return {
         "found": True,
-        "task_id": f"galaris://task/{task.id}",
-        "task_uri": f"galaris://task/{task.id}",
-        "label": str(getattr(task, "label", "") or ""),
+        "work_id": f"galaris://work/{work.id}",
+        "work_uri": f"galaris://work/{work.id}",
+        "label": str(getattr(work, "label", "") or ""),
         "status": str(status_value),
-        "paused": bool(getattr(task, "paused", False)),
+        "paused": bool(getattr(work, "paused", False)),
         "result": result_text[:2_000],
-        "revision": int(getattr(task, "revision", 1)),
-        **(await task_port.operational_state(task.id)),
+        "revision": int(getattr(work, "revision", 1)),
+        **(await work_port.operational_state(work.id)),
     }
 
 
 __all__ = [
     "build_realtime_agent_context",
-    "list_realtime_tasks",
-    "realtime_task_status",
-    "submit_realtime_task",
+    "list_realtime_work_items",
+    "realtime_work_status",
+    "submit_realtime_work",
 ]

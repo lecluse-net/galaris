@@ -5,7 +5,7 @@ export type AnalysisVerdict = 'success' | 'partial' | 'failure' | 'inconclusive'
 export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info'
 export type RecommendationPriority = 'high' | 'medium' | 'low'
 export type RecommendationScope =
-  | 'task'
+  | 'work'
   | 'agent'
   | 'model'
   | 'tools'
@@ -14,8 +14,8 @@ export type RecommendationScope =
   | 'runtime'
   | 'external'
 
-export interface LabTaskSummary {
-  task_id: string
+export interface LabWorkSummary {
+  work_id: string
   revision: number
   label: string
   objective?: string | null
@@ -36,9 +36,9 @@ export interface LabTaskSummary {
   updated_at?: string | null
 }
 
-export interface LabTaskReference {
-  task_id: string
-  task?: LabTaskSummary | null
+export interface LabWorkReference {
+  work_id: string
+  work?: LabWorkSummary | null
 }
 
 export interface LabConfig {
@@ -49,7 +49,7 @@ export interface LabConfig {
 }
 
 export interface EvidenceCoverage {
-  task_count: number
+  work_count: number
   attempt_count: number
   llm_call_count: number
   tool_call_count: number
@@ -83,10 +83,10 @@ export interface AnalysisRecommendation {
   evidence: string[]
 }
 
-export interface TaskAnalysis {
+export interface WorkAnalysis {
   id: string
-  task_id: string
-  task_revision: number
+  work_id: string
+  work_revision: number
   language: 'fr' | 'en' | 'zh'
   prompt_version: string
   verdict: AnalysisVerdict
@@ -112,27 +112,27 @@ export const evaluationService = {
   config(): Promise<AxiosResponse<LabConfig>> {
     return api.get('/evaluation/config')
   },
-  candidates(search = ''): Promise<AxiosResponse<LabTaskSummary[]>> {
+  candidates(search = ''): Promise<AxiosResponse<LabWorkSummary[]>> {
     return api.get('/evaluation/candidates', { params: { search: search || undefined, limit: 50 } })
   },
-  tasks(): Promise<AxiosResponse<LabTaskReference[]>> {
-    return api.get('/evaluation/tasks')
+  work_items(): Promise<AxiosResponse<LabWorkReference[]>> {
+    return api.get('/evaluation/work')
   },
-  addTask(taskId: string): Promise<AxiosResponse<LabTaskReference>> {
-    return api.post('/evaluation/tasks', { task_id: taskId })
+  addWork(workId: string): Promise<AxiosResponse<LabWorkReference>> {
+    return api.post('/evaluation/work', { work_id: workId })
   },
-  removeTask(taskId: string): Promise<AxiosResponse<void>> {
-    return api.delete(`/evaluation/tasks/${taskId}`)
+  removeWork(workId: string): Promise<AxiosResponse<void>> {
+    return api.delete(`/evaluation/work/${workId}`)
   },
-  diagnoses(taskId: string): Promise<AxiosResponse<TaskAnalysis[]>> {
-    return api.get(`/evaluation/tasks/${taskId}/diagnoses`, { params: { limit: 50 } })
+  diagnoses(workId: string): Promise<AxiosResponse<WorkAnalysis[]>> {
+    return api.get(`/evaluation/work/${workId}/diagnoses`, { params: { limit: 50 } })
   },
-  analyzeTask(
-    taskId: string,
+  analyzeWork(
+    workId: string,
     language: 'fr' | 'en' | 'zh',
     userContext: string,
-  ): Promise<AxiosResponse<TaskAnalysis>> {
-    return api.post(`/evaluation/tasks/${taskId}/analyze`, {
+  ): Promise<AxiosResponse<WorkAnalysis>> {
+    return api.post(`/evaluation/work/${workId}/analyze`, {
       language,
       user_context: userContext,
     })

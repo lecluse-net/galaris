@@ -603,7 +603,7 @@ async def _resolve_files(
     files: Sequence[ProcessFileInput],
     *,
     run_id: UUID,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     references_only: bool = False,
 ) -> list[ProcessFileRef]:
     from app.file_share import (
@@ -630,7 +630,7 @@ async def _resolve_files(
         resource_ctx = ResourceContext(
             agent_id=agent_id,
             runtime=cast(Any, runtime),
-            task_id=task_id,
+            work_id=work_id,
         )
         console_resource = None
         try:
@@ -641,7 +641,7 @@ async def _resolve_files(
                 resource_ctx = ResourceContext(
                     agent_id=agent_id,
                     runtime=cast(Any, runtime),
-                    task_id=task_id,
+                    work_id=work_id,
                     console_resource=console_resource,
                 )
             descriptor = await resource_info(resource_ctx, resource_uri)
@@ -684,7 +684,7 @@ async def _resolve_files(
             slot=request_file.slot,
             uri=resource_uri,
             runtime=cast(Any, runtime),
-            task_id=task_id,
+            work_id=work_id,
             filename=filename,
             content_type=content_type,
             size=size,
@@ -715,14 +715,14 @@ async def _start_response(
 
 async def _ensure_process_wait(run: ProcessRun, process: ProcessDefinition) -> None:
     current = await get_run(run.id)
-    if current is None or current.await_task_id is not None or current.task_id is None:
+    if current is None or current.await_work_id is not None or current.work_id is None:
         return
-    from app.task import collab, task_service
+    from app.work import collab, work_service
 
-    parent = await task_service.get_by_id(current.task_id)
+    parent = await work_service.get_by_id(current.work_id)
     if parent is None:
         return
-    wait_task = await collab.dispatch_process_wait(
+    wait_work = await collab.dispatch_process_wait(
         parent=parent,
         run_id=current.id,
         process_label=process.label,
@@ -731,13 +731,13 @@ async def _ensure_process_wait(run: ProcessRun, process: ProcessDefinition) -> N
     locked = await _locked_run(current.id)
     if locked is None:
         return
-    locked.await_task_id = wait_task.id
+    locked.await_work_id = wait_work.id
     await get_db().commit()
     # A very fast run may finish before its wait link is persisted. Resolving it
     # here keeps the outcome monotonic and idempotent.
     if locked.status in TERMINAL_STATUSES:
         await collab.resolve_process_await(
-            await_task_id=wait_task.id,
+            await_work_id=wait_work.id,
             process_label=process.label,
             run_id=locked.id,
             status=locked.status,
@@ -754,7 +754,7 @@ async def admit_process(
     files: Sequence[ProcessFileInput] = (),
     wait_for_completion: bool = False,
     idempotency_key: str | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     runtime: str = "internal",
     requester_user_id: int | None = None,
     conversation_user_id: int | None = None,
@@ -864,16 +864,16 @@ async def admit_process(
             await tr("process.errors.workflow_not_allowed"),
             workflow_id=workflow_id,
         ))
-    if task_id is not None and parent_run_id is None:
+    if work_id is not None and parent_run_id is None:
         # Causality is resolved from engine-owned attempts, never agent input.
-        from app.task import task_service
+        from app.work import work_service
         from .models import ProcessNodeAttempt, ProcessNodeRun
-        task = await task_service.get_by_id(task_id)
+        work = await work_service.get_by_id(work_id)
         origin_query = (select(ProcessRun, ProcessNodeAttempt.id)
             .join(ProcessNodeRun, ProcessNodeRun.run_id == ProcessRun.id)
             .join(ProcessNodeAttempt, ProcessNodeAttempt.node_run_id == ProcessNodeRun.id)
-            .where(ProcessNodeAttempt.task_id == task_id))
-        if task is None or task.agent_id != agent_id:
+            .where(ProcessNodeAttempt.work_id == work_id))
+        if work is None or work.agent_id != agent_id:
             origin_query = origin_query.where(ProcessRun.launcher_agent_id == agent_id)
         origin = (await get_db().execute(origin_query.limit(1))).first()
         if origin is not None:
@@ -971,10 +971,10 @@ async def admit_process(
         if (_call_interface is not None and (callable_interface is None or not _call_interface.matches(callable_interface))
                 or inherited_call and _call_interface is None and callable_interface is not None):
             raise ValueError("The BPMN Call Activity I/O specification does not match its callable Process")
-        if conversation_user_id is None and task_id is not None:
-            from app.task.facade import goal_task_requester_user, task_origin_requester_user
-            conversation_user_id = (await goal_task_requester_user(task_id, agent_id=agent_id)
-                or await task_origin_requester_user(task_id, agent_id=agent_id))
+        if conversation_user_id is None and work_id is not None:
+            from app.work.facade import goal_work_requester_user, work_origin_requester_user
+            conversation_user_id = (await goal_work_requester_user(work_id, agent_id=agent_id)
+                or await work_origin_requester_user(work_id, agent_id=agent_id))
         await resolve_assignments(native_graph, agent_id, human_scope or agent_id, actor_assignments,
             conversation_user_id=conversation_user_id)
         native_definition["graph"] = native_graph.model_dump(mode="json")
@@ -1097,7 +1097,7 @@ async def admit_process(
     run_id = uuid4()
     callback_token = secrets.token_urlsafe(42)[:64]
     resolved_files = await _resolve_files(
-        agent_id, runtime, files, run_id=run_id, task_id=task_id, references_only=typed_native
+        agent_id, runtime, files, run_id=run_id, work_id=work_id, references_only=typed_native
     )
     serialized_files = [item.model_dump(mode="json") for item in resolved_files]
     fingerprint = _json_fingerprint(process.id, input_data, serialized_files, start_event_id,
@@ -1204,7 +1204,7 @@ async def admit_process(
         parent_run_id=parent_run_id,
         root_run_id=root_run_id,
         caller_node_attempt_id=caller_node_attempt_id,
-        task_id=task_id,
+        work_id=work_id,
         launch_snapshot=launch_snapshot,
         engine_code=tool.code,
         correlation_id=f"proc-{uuid4().hex}",
@@ -1601,10 +1601,10 @@ async def get_run_detail(run_id: UUID, *, refresh_if_stale: bool = False) -> Opt
             .order_by(LLMCall.started_at)
         )
     ).scalars().all()
-    task_ids = {
-        task_id
-        for task_id in [run.task_id, run.await_task_id, *(call.task_id for call in llm_rows)]
-        if task_id is not None
+    work_ids = {
+        work_id
+        for work_id in [run.work_id, run.await_work_id, *(call.work_id for call in llm_rows)]
+        if work_id is not None
     }
     base = await _run_read(run)
     if base.status not in TERMINAL_STATUSES:
@@ -1615,20 +1615,20 @@ async def get_run_detail(run_id: UUID, *, refresh_if_stale: bool = False) -> Opt
         base = base.model_copy(update={"fresh": fresh})
     return ProcessRunDetail(**base.model_dump(), events=[
         ProcessRunEventRead.model_validate(event) for event in event_rows
-    ], task_ids=sorted(task_ids, key=str), llm_calls=[
+    ], work_ids=sorted(work_ids, key=str), llm_calls=[
         ProcessLLMCallRead.model_validate(call) for call in llm_rows
     ])
 
 
-async def list_for_task_ids(
-    task_ids: Sequence[UUID],
+async def list_for_work_ids(
+    work_ids: Sequence[UUID],
     *,
     limit: int = 100,
 ) -> list[ProcessRunDetail]:
-    """Return process evidence linked to any task in an analysis graph."""
+    """Return process evidence linked to any work in an analysis graph."""
 
-    normalized_task_ids = tuple(dict.fromkeys(task_ids))
-    if not normalized_task_ids:
+    normalized_work_ids = tuple(dict.fromkeys(work_ids))
+    if not normalized_work_ids:
         return []
     rows = list(
         (
@@ -1637,8 +1637,8 @@ async def list_for_task_ids(
                     select(ProcessRun)
                     .where(
                         or_(
-                            ProcessRun.task_id.in_(normalized_task_ids),
-                            ProcessRun.await_task_id.in_(normalized_task_ids),
+                            ProcessRun.work_id.in_(normalized_work_ids),
+                            ProcessRun.await_work_id.in_(normalized_work_ids),
                         )
                     )
                     .order_by(ProcessRun.created_at.asc(), ProcessRun.id.asc())
@@ -1657,26 +1657,26 @@ async def list_for_task_ids(
 
 async def list_run_summaries_for_scope(
     run_ids: Sequence[UUID],
-    task_ids: Sequence[UUID],
+    work_ids: Sequence[UUID],
     *,
     limit: int = 500,
 ) -> list[ProcessRunRead]:
-    """Return bounded run summaries linked directly or through scoped Tasks."""
+    """Return bounded run summaries linked directly or through scoped WorkItems."""
 
     normalized_run_ids = tuple(dict.fromkeys(run_ids))
-    normalized_task_ids = tuple(dict.fromkeys(task_ids))
-    if normalized_run_ids and normalized_task_ids:
+    normalized_work_ids = tuple(dict.fromkeys(work_ids))
+    if normalized_run_ids and normalized_work_ids:
         scope_condition = or_(
             ProcessRun.id.in_(normalized_run_ids),
-            ProcessRun.task_id.in_(normalized_task_ids),
-            ProcessRun.await_task_id.in_(normalized_task_ids),
+            ProcessRun.work_id.in_(normalized_work_ids),
+            ProcessRun.await_work_id.in_(normalized_work_ids),
         )
     elif normalized_run_ids:
         scope_condition = ProcessRun.id.in_(normalized_run_ids)
-    elif normalized_task_ids:
+    elif normalized_work_ids:
         scope_condition = or_(
-            ProcessRun.task_id.in_(normalized_task_ids),
-            ProcessRun.await_task_id.in_(normalized_task_ids),
+            ProcessRun.work_id.in_(normalized_work_ids),
+            ProcessRun.await_work_id.in_(normalized_work_ids),
         )
     else:
         return []
@@ -1697,27 +1697,27 @@ async def list_run_summaries_for_scope(
 
 async def list_run_summaries_page_for_scope(
     run_ids: Sequence[UUID],
-    task_ids: Sequence[UUID],
+    work_ids: Sequence[UUID],
     *,
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[ProcessRunRead], int]:
-    """Return one recent-first page of runs linked directly or through scoped Tasks."""
+    """Return one recent-first page of runs linked directly or through scoped WorkItems."""
 
     normalized_run_ids = tuple(dict.fromkeys(run_ids))
-    normalized_task_ids = tuple(dict.fromkeys(task_ids))
-    if normalized_run_ids and normalized_task_ids:
+    normalized_work_ids = tuple(dict.fromkeys(work_ids))
+    if normalized_run_ids and normalized_work_ids:
         scope_condition = or_(
             ProcessRun.id.in_(normalized_run_ids),
-            ProcessRun.task_id.in_(normalized_task_ids),
-            ProcessRun.await_task_id.in_(normalized_task_ids),
+            ProcessRun.work_id.in_(normalized_work_ids),
+            ProcessRun.await_work_id.in_(normalized_work_ids),
         )
     elif normalized_run_ids:
         scope_condition = ProcessRun.id.in_(normalized_run_ids)
-    elif normalized_task_ids:
+    elif normalized_work_ids:
         scope_condition = or_(
-            ProcessRun.task_id.in_(normalized_task_ids),
-            ProcessRun.await_task_id.in_(normalized_task_ids),
+            ProcessRun.work_id.in_(normalized_work_ids),
+            ProcessRun.await_work_id.in_(normalized_work_ids),
         )
     else:
         return [], 0
@@ -1876,12 +1876,12 @@ async def refresh_run(run_id: UUID, *, confirm_terminal_stop: bool = False) -> P
 
 async def refresh_active_runs(*, engine_code: str | None = None, parallel: bool = False, batch_size: int = 100) -> int:
     """Refresh active remote runs when no callback is available."""
-    # A terminal state is durable before task fan-in. Reconcile that boundary
+    # A terminal state is durable before work fan-in. Reconcile that boundary
     # after a crash, independently of callbacks and of the remote engine.
     pending_ids = list((await get_db().scalars(
         select(ProcessRun.id).where(
             ProcessRun.status.in_(TERMINAL_STATUSES),
-            ProcessRun.await_task_id.is_not(None),
+            ProcessRun.await_work_id.is_not(None),
             ProcessRun.await_resolved_at.is_(None),
         ).order_by(ProcessRun.finished_at, ProcessRun.id).limit(100)
     )).all())
@@ -1988,12 +1988,12 @@ async def _record_refresh_failure(run_id: UUID, exc: ProcessEngineError) -> None
 
 
 async def _resolve_await_if_terminal(run: ProcessRun) -> None:
-    if run.status not in TERMINAL_STATUSES or run.await_task_id is None or run.await_resolved_at is not None:
+    if run.status not in TERMINAL_STATUSES or run.await_work_id is None or run.await_resolved_at is not None:
         return
-    from app.task import collab
+    from app.work import collab
 
     await collab.resolve_process_await(
-        await_task_id=run.await_task_id,
+        await_work_id=run.await_work_id,
         process_label=str(
             run.launch_snapshot.get("process_label")
             or run.launch_snapshot.get("workflow_id")
@@ -2182,7 +2182,7 @@ async def admitted_retry_checkpoint(run: ProcessRun, idempotency_key: str) -> Re
 
 
 async def launch_retry(run: ProcessRun, *, agent_id: int, workflow_id: str, requester_user_id: int | None = None,
-                       task_id: UUID | None = None, idempotency_key: str | None = None, runtime: str = "internal",
+                       work_id: UUID | None = None, idempotency_key: str | None = None, runtime: str = "internal",
                        checkpoint: RetryCheckpoint | None = None) -> ProcessStartResponse:
     from .bpmn_calls import retry_called_process
     from .native_actors import frozen_conversation_user
@@ -2212,7 +2212,7 @@ async def launch_retry(run: ProcessRun, *, agent_id: int, workflow_id: str, requ
         start_signal=ProcessSignal.model_validate(raw_signal) if raw_signal is not None else None,
         message_retry_from=run if run.launch_snapshot.get("start_parallel_gateway") is not None
             or message_route is not None and message_route.start_conversation is not None else None,
-        requester_user_id=requester_user_id, task_id=task_id, idempotency_key=idempotency_key, runtime=runtime,
+        requester_user_id=requester_user_id, work_id=work_id, idempotency_key=idempotency_key, runtime=runtime,
         _called_process=called, _call_input_set=run.launch_snapshot.get("bpmn_input_set") if called is not None else None,
         _parallel_start_replay=parallel_replay,
         _retry_checkpoint=checkpoint,
@@ -2247,7 +2247,7 @@ async def retry_run(run_id: UUID) -> ProcessStartResponse:
         requester_user_id=run.requester_user_id if any(run.launch_snapshot.get(key) is not None
             for key in ("start_message", "start_signal", "called_process")) else None,
         idempotency_key=f"retry:{run.id}:{uuid4().hex}",
-        task_id=run.task_id,
+        work_id=run.work_id,
         runtime=runtime,
     )
     await _append_event(run, "run.retried", payload={"new_run_id": str(response.run_id)})

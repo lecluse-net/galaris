@@ -24,8 +24,8 @@
         <q-td :props="props">{{ statusLabel(props.row) }}</q-td>
       </template>
       <template #body-cell-actions="props"><q-td :props="props">
-        <q-btn v-if="props.row.task_uri && canReadTasks" outline color="primary" size="sm"
-          :label="t('mailJournal.openProcessingTask')" @click.stop="openTask(props.row.task_uri)" />
+        <q-btn v-if="props.row.work_uri && canReadWorkItems" outline color="primary" size="sm"
+          :label="t('mailJournal.openProcessingWork')" @click.stop="openWork(props.row.work_uri)" />
         <q-btn flat round icon="visibility" :aria-label="t('mailJournal.view')" @click.stop="open(props.row.id)" />
       </q-td></template>
       <template #item="props">
@@ -37,8 +37,8 @@
           </q-card-section>
           <q-card-actions>
             <q-btn color="primary" outline :label="t('mailJournal.view')" @click="open(props.row.id)" />
-            <q-btn v-if="props.row.task_uri && canReadTasks" outline color="primary"
-              :label="t('mailJournal.openProcessingTask')" @click="openTask(props.row.task_uri)" />
+            <q-btn v-if="props.row.work_uri && canReadWorkItems" outline color="primary"
+              :label="t('mailJournal.openProcessingWork')" @click="openWork(props.row.work_uri)" />
           </q-card-actions>
         </q-card></div>
       </template>
@@ -77,8 +77,8 @@
         <q-card-section v-if="detailError" role="alert">{{ t('mailJournal.loadError') }}</q-card-section>
         <q-card-actions align="right" class="galaris-dialog-actions">
           <q-btn color="primary" v-close-popup outline :label="t('common.close')" />
-          <q-btn v-if="detail?.task_uri && canReadTasks" outline color="primary"
-            :label="t('mailJournal.openProcessingTask')" @click="openTask(detail.task_uri)" />
+          <q-btn v-if="detail?.work_uri && canReadWorkItems" outline color="primary"
+            :label="t('mailJournal.openProcessingWork')" @click="openWork(detail.work_uri)" />
           <template v-if="authorization?.can_answer && canEdit">
             <q-btn color="negative" :label="t('permissions.denyAction')" :disable="answering" @click="answer(false)" />
             <q-btn color="primary" :label="t('mailJournal.allowProcessing')" :disable="answering" @click="answer(true)" />
@@ -88,8 +88,8 @@
         </q-card-actions>
       </q-card>
     </q-dialog>
-    <ResourceDetailDialog v-if="selectedTask && canReadTasks" :target="selectedTask"
-      @close="selectedTask = null" @changed="load" />
+    <ResourceDetailDialog v-if="selectedWork && canReadWorkItems" :target="selectedWork"
+      @close="selectedWork = null" @changed="load" />
   </div>
 </template>
 
@@ -107,7 +107,7 @@ const { t, locale } = useI18n()
 const $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.CONNECTION_EDIT))
-const canReadTasks = computed(() => privilegeStore.hasAnyPrivilege([privileges.TASK_ACCESS, privileges.TASK_EDIT]))
+const canReadWorkItems = computed(() => privilegeStore.hasAnyPrivilege([privileges.WORK_ACCESS, privileges.WORK_EDIT]))
 const search = ref('')
 const agentId = ref<number | null>(null)
 const rows = ref<MailInboundItem[]>([])
@@ -116,7 +116,7 @@ const error = ref(false)
 const pagination = ref({ page: 1, rowsPerPage: 50, rowsNumber: 0 })
 const detailOpen = ref(false)
 const detail = ref<MailInboundDetail | null>(null)
-const selectedTask = ref<ResourceDetailTarget | null>(null)
+const selectedWork = ref<ResourceDetailTarget | null>(null)
 const authorization = ref<ActionAuthorization | null>(null)
 const detailLoading = ref(false)
 const detailError = ref(false)
@@ -141,8 +141,8 @@ function statusLabel(row: MailInboundItem): string {
   if (row.status === 'pending_approval' && row.authorization_status === 'approved') return t('mailJournal.inboundStatuses.authorized')
   return t(`mailJournal.inboundStatuses.${row.status}`)
 }
-function openTask(uri: string): void {
-  selectedTask.value = { kind: 'task', id: uri.slice('galaris://task/'.length), title: '' }
+function openWork(uri: string): void {
+  selectedWork.value = { kind: 'work', id: uri.slice('galaris://work/'.length), title: '' }
 }
 async function load(): Promise<void> {
   listController?.abort()

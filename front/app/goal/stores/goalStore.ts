@@ -379,7 +379,7 @@ export function createGoalState() {
     scheduleRefresh()
   }
 
-  function onTaskUpdate(response: { data: { goal_id?: string | null } }): void {
+  function onWorkUpdate(response: { data: { goal_id?: string | null } }): void {
     const id = response.data.goal_id
     if (id) scheduleRefresh({ list: true, detail: currentGoal.value?.id === id })
   }
@@ -416,7 +416,7 @@ export function createGoalState() {
     websocket.onEvent('goal', 'create', onGoalCreate)
     websocket.onEvent('goal', 'update', onGoalUpdate)
     websocket.onEvent('goal', 'delete', onGoalDelete)
-    websocket.onEvent('task', 'update', onTaskUpdate)
+    websocket.onEvent('work', 'update', onWorkUpdate)
     websocket.onEvent('goal_settings', 'update', onSettingsUpdate)
     websocket.onEvent('goal_runtime', 'update', onRuntimeUpdate)
     websocket.onConnect(reconnect)
@@ -448,7 +448,7 @@ export function createGoalState() {
     websocket.offEvent('goal', 'create', onGoalCreate)
     websocket.offEvent('goal', 'update', onGoalUpdate)
     websocket.offEvent('goal', 'delete', onGoalDelete)
-    websocket.offEvent('task', 'update', onTaskUpdate)
+    websocket.offEvent('work', 'update', onWorkUpdate)
     websocket.offEvent('goal_settings', 'update', onSettingsUpdate)
     websocket.offEvent('goal_runtime', 'update', onRuntimeUpdate)
     websocket.offConnect(reconnect)

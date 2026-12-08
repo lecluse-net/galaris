@@ -199,8 +199,8 @@
             <div>
               <div class="text-caption text-grey-7">{{ t('goal.nextCycle') }}</div>
               <div>{{ formatDate(goal.next_cycle_at) }}</div>
-              <q-badge v-if="goal.current_task_id" color="primary" outline>
-                {{ t('goal.currentTask') }}
+              <q-badge v-if="goal.current_work_id" color="primary" outline>
+                {{ t('goal.currentWork') }}
               </q-badge>
               <q-badge v-else-if="goal.current_process_run_reference" color="primary" outline>
                 {{ t('goal.cycleProcess.running') }}
@@ -218,19 +218,19 @@
         <div class="goal-activity-grid">
           <div class="goal-activity-metric">
             <div class="text-h5 text-weight-medium">{{ goal.cycle_count }}</div>
-            <div class="text-caption text-grey-7">{{ t('goal.cycles') }}</div>
+            <div class="text-caption text-grey-8">{{ t('goal.cycles') }}</div>
           </div>
           <div class="goal-activity-metric">
             <div class="text-h6 text-weight-medium">{{ formatCost(goal.total_cost) }}</div>
-            <div class="text-caption text-grey-7">{{ t('goal.totalCost') }}</div>
+            <div class="text-caption text-grey-8">{{ t('goal.totalCost') }}</div>
           </div>
           <div class="goal-activity-metric goal-activity-metric--wide">
-            <div class="text-weight-medium">{{ formatDate(goal.last_cycle_finished_at ?? goal.last_task_finished_at) }}</div>
-            <div class="text-caption text-grey-7">{{ t('goal.lastCycle') }}</div>
+            <div class="text-weight-medium">{{ formatDate(goal.last_cycle_finished_at ?? goal.last_work_finished_at) }}</div>
+            <div class="text-caption text-grey-8">{{ t('goal.lastCycle') }}</div>
           </div>
         </div>
         <div class="goal-cost-breakdown text-caption text-grey-7">
-          {{ t('goal.taskCost') }} {{ formatCost(goal.task_cost) }}
+          {{ t('goal.workCost') }} {{ formatCost(goal.work_cost) }}
           · {{ t('goal.evaluationCost') }} {{ formatCost(goal.evaluation_cost) }}
         </div>
       </section>
@@ -338,11 +338,11 @@ function statusLabel(status: GoalStatus): string { return t(`goal.statuses.${sta
   border-radius: 12px;
 }
 
-:global(.body--dark) .goal-overview-toolbar {
+.body--dark .goal-overview-toolbar {
   border-bottom-color: rgb(255 255 255 / 14%);
 }
 
-:global(.body--dark) .goal-overview-section {
+.body--dark .goal-overview-section {
   border-color: rgb(255 255 255 / 16%);
 }
 
@@ -379,7 +379,7 @@ function statusLabel(status: GoalStatus): string { return t(`goal.statuses.${sta
   border-top: 1px solid rgb(0 0 0 / 8%);
 }
 
-:global(.body--dark) .goal-pilotage-item + .goal-pilotage-item {
+.body--dark .goal-pilotage-item + .goal-pilotage-item {
   border-top-color: rgb(255 255 255 / 12%);
 }
 
@@ -397,7 +397,7 @@ function statusLabel(status: GoalStatus): string { return t(`goal.statuses.${sta
   overflow-wrap: anywhere;
 }
 
-:global(.body--dark) .goal-activity-metric {
+.body--dark .goal-activity-metric {
   background: var(--solaire-blue-dark);
 }
 

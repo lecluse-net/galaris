@@ -69,7 +69,7 @@ MODULES = [
     "app.memory",
     "app.contact",
     "app.dream",
-    "app.task",
+    "app.work",
     "app.goal",
     "app.dashboard",
     "app.lab",

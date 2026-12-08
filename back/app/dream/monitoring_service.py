@@ -13,13 +13,13 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 from app.conversation import (
     ConversationRound,
     ConversationRoundMessage,
-    ConversationTaskLink,
+    ConversationWorkLink,
 )
 from app.connection import Connection
 from app.llm import LLMCall, llm_call_service
 from app.llm.schemas import LLMCallRead
 from app.messenger import Interaction, Message, Room
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.voice import VoiceConversationSession
 from app.agent import AgentManagementScope
 from app.document import document_topic_assignment
@@ -43,10 +43,10 @@ from .schemas import (
 )
 
 
-_TASK_MEMORY_KEY = "memory.extract_task"
+_WORK_MEMORY_KEY = "memory.extract_work"
 _SUBJECT_PREVIEW_MAX_CHARS = 240
 _MEMORY_EXTRACTION_KEYS = (
-    _TASK_MEMORY_KEY,
+    _WORK_MEMORY_KEY,
     "memory.extract_conversation_round",
     "memory.extract_voice_turn",
 )
@@ -148,26 +148,26 @@ async def _topic_subject_refs(
             seen.add(key)
             refs.append(key)
 
-    if subject_kind == "task":
-        task_queue = [subject_id]
-        visited_tasks: set[UUID] = set()
-        while task_queue and len(refs) < _TOPIC_SUBJECT_LIMIT:
-            task_id = task_queue.pop(0)
-            if task_id in visited_tasks:
+    if subject_kind == "work":
+        work_queue = [subject_id]
+        visited_work_items: set[UUID] = set()
+        while work_queue and len(refs) < _TOPIC_SUBJECT_LIMIT:
+            work_id = work_queue.pop(0)
+            if work_id in visited_work_items:
                 continue
-            visited_tasks.add(task_id)
-            append("task", task_id)
-            task = await get_db().get(Task, task_id)
-            if task is not None:
-                for related_id in (task.parent_id, task.source_task_id):
+            visited_work_items.add(work_id)
+            append("work", work_id)
+            work = await get_db().get(Work, work_id)
+            if work is not None:
+                for related_id in (work.parent_id, work.source_work_id):
                     if related_id is not None:
-                        task_queue.append(related_id)
+                        work_queue.append(related_id)
             round_queue.extend(
                 list(
                     (
                         await get_db().scalars(
-                            select(ConversationTaskLink.round_id).where(
-                                ConversationTaskLink.task_id == task_id
+                            select(ConversationWorkLink.round_id).where(
+                                ConversationWorkLink.work_id == work_id
                             )
                         )
                     ).all()
@@ -414,9 +414,9 @@ async def get_topic_assignment_agent_id(
     if subject_kind in ("document", "dataset"):
         return None  # Resource ACLs, including human ownership, are checked separately.
 
-    if subject_kind == "task":
+    if subject_kind == "work":
         return await get_db().scalar(
-            select(Task.agent_id).where(Task.id == subject_id)
+            select(Work.agent_id).where(Work.id == subject_id)
         )
     if subject_kind == "message":
         return await get_db().scalar(
@@ -502,10 +502,10 @@ async def get_overview() -> DreamOverview:
             .order_by(DreamReceipt.mechanism_key)
         )
     ).all()
-    terminal_tasks = int(
+    terminal_work_items = int(
         await get_db().scalar(
-            select(func.count(Task.id)).where(
-                Task.status.in_((TaskStatus.SUCCESS, TaskStatus.ERROR))
+            select(func.count(Work.id)).where(
+                Work.status.in_((WorkStatus.SUCCESS, WorkStatus.ERROR))
             )
         )
         or 0
@@ -588,17 +588,17 @@ async def get_overview() -> DreamOverview:
     pending_operations = sum(
         item.pending + item.running + item.retry for item in mechanisms
     )
-    task_memory_values = grouped[_TASK_MEMORY_KEY]
-    unscanned_tasks = sum(
-        int(task_memory_values[state]) for state in ("pending", "running", "retry")
+    work_memory_values = grouped[_WORK_MEMORY_KEY]
+    unscanned_work_items = sum(
+        int(work_memory_values[state]) for state in ("pending", "running", "retry")
     )
     return DreamOverview(
         runtime=runtime,
         total_operations=completed_operations + pending_operations,
         completed_operations=completed_operations,
         pending_operations=pending_operations,
-        terminal_tasks=terminal_tasks,
-        unscanned_tasks=unscanned_tasks,
+        terminal_work_items=terminal_work_items,
+        unscanned_work_items=unscanned_work_items,
         running_receipts=sum(item.running for item in mechanisms),
         retry_receipts=sum(item.retry for item in mechanisms),
         successful_receipts=sum(item.success for item in mechanisms),
@@ -645,12 +645,12 @@ def _receipt_filters(
     normalized = (search or "").strip()
     if normalized:
         pattern = f"%{normalized}%"
-        task_matches = exists(
-            select(Task.id).where(
-                DreamReceipt.subject_kind.in_(("task", "task_outcome")),
-                cast(Task.id, String)
+        work_matches = exists(
+            select(Work.id).where(
+                DreamReceipt.subject_kind.in_(("work", "work_outcome")),
+                cast(Work.id, String)
                 == func.split_part(DreamReceipt.subject_id, ":", 1),
-                or_(Task.label.ilike(pattern), Task.objective.ilike(pattern)),
+                or_(Work.label.ilike(pattern), Work.objective.ilike(pattern)),
             )
         )
         conversation_round_matches = exists(
@@ -676,8 +676,8 @@ def _receipt_filters(
                 DreamReceipt.mechanism_key.ilike(pattern),
                 DreamReceipt.subject_id.ilike(pattern),
                 and_(
-                    DreamReceipt.subject_kind.in_(("task", "task_outcome")),
-                    task_matches,
+                    DreamReceipt.subject_kind.in_(("work", "work_outcome")),
+                    work_matches,
                 ),
                 conversation_round_matches,
                 message_matches,
@@ -725,12 +725,12 @@ async def list_receipts(
             )
         ).all()
     )
-    task_details = await _load_task_details(receipts)
+    work_details = await _load_work_details(receipts)
     subject_previews = await _load_subject_previews(receipts)
     items = [
         _receipt_summary(
             receipt,
-            task_details.get(receipt.subject_id.split(":", 1)[0]),
+            work_details.get(receipt.subject_id.split(":", 1)[0]),
             subject_previews.get((receipt.subject_kind, receipt.subject_id)),
         )
         for receipt in receipts
@@ -747,11 +747,11 @@ async def get_receipt(receipt_id: UUID) -> DreamReceiptDetail | None:
     receipt = await get_db().get(DreamReceipt, receipt_id)
     if receipt is None:
         return None
-    task_details = await _load_task_details([receipt])
+    work_details = await _load_work_details([receipt])
     subject_previews = await _load_subject_previews([receipt])
     summary = _receipt_summary(
         receipt,
-        task_details.get(receipt.subject_id.split(":", 1)[0]),
+        work_details.get(receipt.subject_id.split(":", 1)[0]),
         subject_previews.get((receipt.subject_kind, receipt.subject_id)),
     )
     llm_calls = await _load_llm_calls(receipt)
@@ -770,7 +770,7 @@ async def _load_llm_calls(receipt: DreamReceipt) -> list[LLMCallRead]:
 
     Older receipts predate explicit correlation. Their closed execution window remains a
     read-only compatibility path. Calls with an agent-run, conversation-round, process-run or
-    incompatible Task lineage are excluded so foreground inference cannot leak into the detail.
+    incompatible Work lineage are excluded so foreground inference cannot leak into the detail.
     """
 
     calls = list(
@@ -797,14 +797,14 @@ async def _load_llm_calls(receipt: DreamReceipt) -> list[LLMCallRead]:
         LLMCall.conversation_round_id.is_(None),
         LLMCall.process_run_id.is_(None),
     ]
-    if receipt.subject_kind in ("task", "task_outcome"):
+    if receipt.subject_kind in ("work", "work_outcome"):
         try:
-            task_id = UUID(receipt.subject_id.split(":", 1)[0])
+            work_id = UUID(receipt.subject_id.split(":", 1)[0])
         except ValueError:
             return []
-        legacy_filters.append(LLMCall.task_id == task_id)
+        legacy_filters.append(LLMCall.work_id == work_id)
     else:
-        legacy_filters.append(LLMCall.task_id.is_(None))
+        legacy_filters.append(LLMCall.work_id.is_(None))
     legacy_calls = list(
         (
             await get_db().scalars(
@@ -818,38 +818,38 @@ async def _load_llm_calls(receipt: DreamReceipt) -> list[LLMCallRead]:
     return await llm_call_service.serialize_calls(legacy_calls)
 
 
-async def _load_task_details(
+async def _load_work_details(
     receipts: list[DreamReceipt],
 ) -> dict[str, tuple[str, str | None, str, int | None]]:
-    task_ids: list[UUID] = []
+    work_ids: list[UUID] = []
     for receipt in receipts:
-        if receipt.subject_kind not in ("task", "task_outcome"):
+        if receipt.subject_kind not in ("work", "work_outcome"):
             continue
         try:
-            task_ids.append(UUID(receipt.subject_id.split(":", 1)[0]))
+            work_ids.append(UUID(receipt.subject_id.split(":", 1)[0]))
         except ValueError:
             continue
-    if not task_ids:
+    if not work_ids:
         return {}
     rows = (
         await get_db().execute(
             select(
-                Task.id,
-                Task.label,
-                func.left(Task.objective, _SUBJECT_PREVIEW_MAX_CHARS),
-                Task.status,
-                Task.agent_id,
-            ).where(Task.id.in_(task_ids))
+                Work.id,
+                Work.label,
+                func.left(Work.objective, _SUBJECT_PREVIEW_MAX_CHARS),
+                Work.status,
+                Work.agent_id,
+            ).where(Work.id.in_(work_ids))
         )
     ).all()
     return {
-        str(task_id): (
+        str(work_id): (
             str(label),
             str(objective) if objective is not None else None,
             status.value,
             agent_id,
         )
-        for task_id, label, objective, status, agent_id in rows
+        for work_id, label, objective, status, agent_id in rows
     }
 
 
@@ -920,12 +920,12 @@ async def _load_subject_previews(
 
 def _receipt_summary(
     receipt: DreamReceipt,
-    task_detail: tuple[str, str | None, str, int | None] | None,
+    work_detail: tuple[str, str | None, str, int | None] | None,
     subject_preview: str | None,
 ) -> DreamReceiptSummary:
     effective_preview = subject_preview
-    if task_detail is not None:
-        effective_preview = task_detail[1] or task_detail[0]
+    if work_detail is not None:
+        effective_preview = work_detail[1] or work_detail[0]
     elif receipt.subject_kind in {"file_directory", "file_fingerprint", "file_thumbnail", "attachment_thumbnail"}:
         uri = (receipt.prepared_payload or {}).get("uri")
         effective_preview = uri[:_SUBJECT_PREVIEW_MAX_CHARS] if isinstance(uri, str) else None
@@ -947,9 +947,9 @@ def _receipt_summary(
         updated_at=receipt.updated_at,
         available_at=receipt.available_at,
         subject_preview=effective_preview,
-        task_label=task_detail[0] if task_detail is not None else None,
-        task_status=task_detail[2] if task_detail is not None else None,
-        agent_id=task_detail[3] if task_detail is not None else None,
+        work_label=work_detail[0] if work_detail is not None else None,
+        work_status=work_detail[2] if work_detail is not None else None,
+        agent_id=work_detail[3] if work_detail is not None else None,
     )
 
 

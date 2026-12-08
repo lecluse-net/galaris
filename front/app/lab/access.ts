@@ -5,7 +5,7 @@ export type LabPrivilegePair = readonly [read: string, edit: string]
 
 export const labSectionPrivileges = {
   processes: [privileges.PROCESS_EVALUATION_ACCESS, privileges.PROCESS_EVALUATION_EDIT],
-  tasks: [privileges.EVALUATION_ACCESS, privileges.EVALUATION_EDIT],
+  work_items: [privileges.EVALUATION_ACCESS, privileges.EVALUATION_EDIT],
   dispatcher: [
     privileges.DISPATCHER_EVALUATION_ACCESS,
     privileges.DISPATCHER_EVALUATION_EDIT,
@@ -27,9 +27,9 @@ export const labSectionPrivileges = {
     privileges.GOAL_TRACKING_EVALUATION_ACCESS,
     privileges.GOAL_TRACKING_EVALUATION_EDIT,
   ],
-  task_executor: [
-    privileges.TASK_EXECUTOR_EVALUATION_ACCESS,
-    privileges.TASK_EXECUTOR_EVALUATION_EDIT,
+  work_executor: [
+    privileges.WORK_EXECUTOR_EVALUATION_ACCESS,
+    privileges.WORK_EXECUTOR_EVALUATION_EDIT,
   ],
   conversation_executor: [
     privileges.CONVERSATION_EXECUTOR_EVALUATION_ACCESS,

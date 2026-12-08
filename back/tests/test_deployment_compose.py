@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +96,19 @@ def test_backend_test_stack_uses_and_removes_only_its_default_network() -> None:
     assert "-f compose.dev.yaml" not in script
     assert "down --remove-orphans" in script
     assert "rm --stop --force db-test" not in script
+
+
+def test_backend_startup_grace_covers_compose_readiness_wait() -> None:
+    production = _compose("compose.yaml")["services"]["backend"]["healthcheck"]
+    development = _compose("compose.dev.yaml")["services"]["backend"].get("healthcheck", {})
+    for path in ("bin/start.sh", "bin/update-runtime.sh", "bin/update-release.sh"):
+        script = (REPOSITORY_ROOT / path).read_text(encoding="utf-8")
+        wait = re.search(r"--wait-timeout (\d+)\b", script)
+        assert wait is not None, path
+        for healthcheck in (production, production | development):
+            grace = re.fullmatch(r"(\d+)s", healthcheck["start_period"])
+            assert grace is not None
+            assert int(grace[1]) >= int(wait[1]), path
 
 
 def test_optional_infrastructure_and_persistent_volume_wiring() -> None:

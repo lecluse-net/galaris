@@ -32,9 +32,9 @@ from app.messenger.models import (
     MessengerUser,
 )
 from app.messenger._observations import ObservedMessengerFile
-from app.task import task_service
-from app.task.models import Task
-from app.task.schemas import TaskCreate
+from app.work import work_service
+from app.work.models import Work
+from app.work.schemas import WorkCreate
 from app.topic import Topic, TopicClassification
 from app.services.models import Service
 from core.dbadmin import DbAdminRegistry
@@ -472,11 +472,11 @@ def test_dream_registers_topic_assignment_reconciler() -> None:
 
 
 @pytest.mark.asyncio
-async def test_task_admission_is_idempotent_after_effect_commit(
+async def test_work_admission_is_idempotent_after_effect_commit(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A crash before the journal receipt cannot create a second Task on redelivery."""
+    """A crash before the journal receipt cannot create a second Work on redelivery."""
 
     connection = await _connection(db)
     observed = Message(
@@ -486,7 +486,7 @@ async def test_task_admission_is_idempotent_after_effect_commit(
         sender=User(id="human", connection_id=connection.id),
         recipient=User(id="bot", connection_id=connection.id),
         room=Room(id="mailbox"),
-        text="Create exactly one Task.",
+        text="Create exactly one work item.",
         time=100,
     )
     assert await journal.persist_inbound(
@@ -500,19 +500,19 @@ async def test_task_admission_is_idempotent_after_effect_commit(
         direction="inbound",
     )
     assert stored is not None
-    monkeypatch.setattr(task_service.websocket, "emit", AsyncMock())
+    monkeypatch.setattr(work_service.websocket, "emit", AsyncMock())
 
-    first, first_created = await task_service.create_from_messenger(
-        TaskCreate(label="Mail admission", objective=observed.text),
+    first, first_created = await work_service.create_from_messenger(
+        WorkCreate(label="Mail admission", objective=observed.text),
         stored.id,
     )
     first_id = first.id
     original_objective = first.objective
     db.expunge(first)
     # Simulate a process crash here: Message.status is deliberately still ``received``.
-    # Re-delivery must return the durable Task, not overwrite it with a new draft.
-    second, second_created = await task_service.create_from_messenger(
-        TaskCreate(label="Replayed draft", objective="Must not replace the admitted work."),
+    # Re-delivery must return the durable Work, not overwrite it with a new draft.
+    second, second_created = await work_service.create_from_messenger(
+        WorkCreate(label="Replayed draft", objective="Must not replace the admitted work."),
         stored.id,
     )
 
@@ -524,7 +524,7 @@ async def test_task_admission_is_idempotent_after_effect_commit(
     rows = list(
         (
             await db.scalars(
-                select(Task).where(Task.messenger_message_id == stored.id)
+                select(Work).where(Work.messenger_message_id == stored.id)
             )
         ).all()
     )
@@ -532,7 +532,7 @@ async def test_task_admission_is_idempotent_after_effect_commit(
 
 
 @pytest.mark.asyncio
-async def test_inbound_requester_is_frozen_and_propagated_to_the_task(
+async def test_inbound_requester_is_frozen_and_propagated_to_the_work(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -605,13 +605,13 @@ async def test_inbound_requester_is_frozen_and_propagated_to_the_task(
     assert stored is not None
     assert stored.requester_user_id == owner.id
 
-    monkeypatch.setattr(task_service.websocket, "emit", AsyncMock())
-    task, created = await task_service.create_from_messenger(
-        TaskCreate(label="Frozen requester"),
+    monkeypatch.setattr(work_service.websocket, "emit", AsyncMock())
+    work, created = await work_service.create_from_messenger(
+        WorkCreate(label="Frozen requester"),
         stored.id,
     )
     assert created is True
-    assert task.requester_user_id == owner.id
+    assert work.requester_user_id == owner.id
 
 
 @pytest.mark.asyncio
@@ -671,7 +671,7 @@ async def test_stale_instant_message_is_journalled_for_dream_without_run(
         )
     ) is None
     assert await db.scalar(
-        select(Task).where(Task.messenger_message_id == refreshed.id)
+        select(Work).where(Work.messenger_message_id == refreshed.id)
     ) is None
 
     # Dream consumes canonical messages directly; it does not require a ConversationRound.

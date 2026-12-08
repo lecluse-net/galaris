@@ -18,8 +18,8 @@ from app.conversation.service import (
 from app.conversation.contracts import ConversationLeaseLostError, ConversationOutcome
 from app.messenger.models import Message, Room
 from app.services.models import Service
-from app.task import scheduler as task_scheduler
-from app.task.models import Task, TaskAttempt, TaskStatus
+from app.work import scheduler as work_scheduler
+from app.work.models import Work, WorkAttempt, WorkStatus
 from core.database import get_db_session
 from core.user.models import User
 
@@ -197,7 +197,7 @@ asyncio.run(crash())
 
 
 @pytest.mark.asyncio
-async def test_task_schedulers_create_one_attempt_for_a_concurrent_claim(committed_database):
+async def test_work_schedulers_create_one_attempt_for_a_concurrent_claim(committed_database):
     round_id = await seed_round()
     async with get_db_session() as db:
         agent_id = await db.scalar(
@@ -205,22 +205,22 @@ async def test_task_schedulers_create_one_attempt_for_a_concurrent_claim(committ
             .join(ConversationRound, ConversationRound.room_id == Room.id)
             .where(ConversationRound.id == round_id)
         )
-        task = Task(label="Concurrent task", objective="Execute once", agent_id=agent_id, status=TaskStatus.CREATE)
-        db.add(task)
+        work = Work(label="Concurrent work", objective="Execute once", agent_id=agent_id, status=WorkStatus.CREATE)
+        db.add(work)
         await db.flush()
-        task_id = task.id
+        work_id = work.id
     barrier = asyncio.Barrier(2)
 
     async def claim():
         await barrier.wait()
-        return await task_scheduler._next_task(set(), set())
+        return await work_scheduler._next_work(set(), set())
 
     async with asyncio.timeout(10):
         claims = await asyncio.gather(claim(), claim())
-    assert [claim[0] for claim in claims if claim is not None] == [task_id]
+    assert [claim[0] for claim in claims if claim is not None] == [work_id]
     async with get_db_session() as db:
-        attempts = list(await db.scalars(select(TaskAttempt).where(TaskAttempt.task_id == task_id)))
+        attempts = list(await db.scalars(select(WorkAttempt).where(WorkAttempt.work_id == work_id)))
         assert len(attempts) == 1
-        stored = await db.get(Task, task_id)
+        stored = await db.get(Work, work_id)
         assert stored.attempt_count == 1
         assert stored.lease_token == attempts[0].lease_token

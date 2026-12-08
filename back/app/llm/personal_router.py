@@ -8,9 +8,11 @@ from core.authorize import Privileges, authorize
 from core.i18n import tr
 from core.user import get_current_user_id, get_user_record, register_admin_user_settings, require_web_session
 
-from . import personal_service, transcription_service
+from . import llm_provider_service, personal_service, transcription_service
 from .budget import BudgetUnavailable, check_inference_budget
 from .personal_service import NativeVoiceOptions, PersonalOptions, PersonalPreferences, PersonalSpeechError
+from .provider_schemas import LLMProviderResponse, ProviderCatalogConfigure
+from .subscription_policy import CHATGPT_CATALOG_CODE
 
 router = APIRouter(prefix="/llm/me", tags=["personal-llm"])
 user_router = APIRouter(prefix="/llm/users", tags=["user-llm"])
@@ -24,6 +26,10 @@ class SpeechRequest(BaseModel):
 
 class TranscriptionResponse(BaseModel):
     text: str
+
+
+class ChatGPTConnectionConsent(BaseModel):
+    subscription_acknowledged: bool
 
 
 def _user_id() -> int:
@@ -41,6 +47,30 @@ async def _error(code: str, status_code: int = 400) -> HTTPException:
 @authorize()
 async def get_preferences() -> PersonalPreferences:
     return await personal_service.preferences(_user_id())
+
+
+@router.get("/chatgpt", dependencies=[Depends(require_web_session)])
+@authorize()
+async def get_chatgpt_connection() -> LLMProviderResponse | None:
+    provider = await llm_provider_service.get_provider_by_catalog_code(
+        CHATGPT_CATALOG_CODE, user_id=_user_id(),
+    )
+    return LLMProviderResponse.model_validate(provider) if provider is not None and provider.chatgpt_connection_present else None
+
+
+@router.put("/chatgpt", dependencies=[Depends(require_web_session)])
+@authorize()
+async def configure_chatgpt_connection(data: ChatGPTConnectionConsent) -> LLMProviderResponse:
+    try:
+        provider = await llm_provider_service.configure_catalog_provider(
+            CHATGPT_CATALOG_CODE, ProviderCatalogConfigure(
+                user_id=_user_id(), is_active=data.subscription_acknowledged,
+                subscription_acknowledged=data.subscription_acknowledged,
+            ),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return LLMProviderResponse.model_validate(provider)
 
 
 @router.put("/preferences", dependencies=[Depends(require_web_session)])

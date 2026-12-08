@@ -21,9 +21,9 @@ from core.user import HumanActor, UserModel
 async def test_types_share_library_content_history_and_current_metadata(db, agents, memory_storage, revision_clock):
     owner, reader = agents
     prose = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic prose",
-        content="<p>Notes</p>", task_id=None)
+        content="<p>Notes</p>", work_id=None)
     values = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic values",
-        content=' {"value": 1}\n', task_id=None, document_format="data")
+        content=' {"value": 1}\n', work_id=None, document_format="data")
     assert prose.document_format == "text" and values.document_format == "data"
     assert Dataset.__table__ is Document.__table__
     for kind, identity in (("text", prose.id), ("data", values.id)):
@@ -115,7 +115,7 @@ async def test_migration_preserves_exact_sources_rights_history_and_replay(db, a
 async def test_migration_rejects_identity_collision_and_rolls_back(db, agents, memory_storage):
     owner, _ = agents
     prose = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic independent identity",
-        content="<p>Keep me</p>", task_id=None)
+        content="<p>Keep me</p>", work_id=None)
     identity = prose.id
     db.add(LegacyDataset(id=identity, owner_agent_id=owner.id, title="Synthetic conflicting source", content="{}"))
     await db.commit()

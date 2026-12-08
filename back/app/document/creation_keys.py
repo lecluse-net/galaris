@@ -8,8 +8,8 @@ from sqlalchemy import func, select
 from core.database import get_db
 
 
-def task_file_creation_key(agent_id: int, task_id: UUID, operation_id: UUID) -> str:
-    return f"task-file-create:v1:{agent_id}:{task_id}:{operation_id}"
+def work_file_creation_key(agent_id: int, work_id: UUID, operation_id: UUID) -> str:
+    return f"work-file-create:v1:{agent_id}:{work_id}:{operation_id}"
 
 
 async def lock_creation_key(key: str) -> None:

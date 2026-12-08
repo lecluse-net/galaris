@@ -31,7 +31,7 @@
 | `data://` | `data://uuid`, `data://uuid/attachments/attachment-uuid` | document Données JSON, droits et historique de `app.document` |
 | `file://` | `file://uuid` | fichier interne indépendant enregistré par `core.storage` |
 | `https://` | URL publique sans credentials ni fragment | source Web en lecture seule |
-| `galaris://` | `galaris://task/<uuid>`, `galaris://text/<uuid>`, `galaris://voice/<uuid>`, `galaris://goal/<uuid>`, `galaris://goal_cycle/<uuid>`, `galaris://topic/<uuid>`, `galaris://processes/<code>`, `galaris://processes/runs/<uuid>`, `galaris://skill/<skill-code>/<path>` | projections métier JSON en lecture seule ; fichiers de skills administrables sous autorisation |
+| `galaris://` | `galaris://work/<uuid>`, `galaris://text/<uuid>`, `galaris://voice/<uuid>`, `galaris://goal/<uuid>`, `galaris://goal_cycle/<uuid>`, `galaris://topic/<uuid>`, `galaris://processes/<code>`, `galaris://processes/runs/<uuid>`, `galaris://skill/<skill-code>/<path>` | projections métier JSON en lecture seule ; fichiers de skills administrables sous autorisation |
 
 Une collection finit par `/` ou n'a pas de locator, par exemple `document://` ou
 `nextcloud://Shared/`. `http://` est parsé afin de produire une erreur explicite, mais son accès
@@ -103,7 +103,7 @@ et les exécutions sous `galaris://processes/runs/`. `file_read` utilise l’URI
 `file_list` borne une page à 500 entrées. Les collections `galaris://` renvoient un
 `next_cursor` lorsqu'une page suivante existe ; le client le repasse sans l'interpréter dans le
 paramètre `cursor`. Les requêtes domaine utilisent cet offset avant leur `LIMIT`, afin de ne jamais
-charger toute une collection de Tasks ou de rounds en mémoire.
+charger toute une collection de travaux ou de rounds en mémoire.
 
 `file_copy` est l'unique primitive de copie persistante inter-provider. Une destination collection
 conserve le nom fourni par `file_info` sur la source, même lorsque le locator source est un UUID ou
@@ -115,14 +115,14 @@ inter-provider est une copie suivie d'une suppression autorisée ; si la
 suppression échoue, l'erreur indique explicitement que seule la copie a réussi.
 
 Les consommateurs spécialisés de fichiers utilisent la même façade. `image_read`, les attachments
-de `image_generate`, `audio_transcribe` et les envois de fichiers Messenger acceptent directement
+de `image_generate`, `audio_listen`, `audio_transcribe` et les envois de fichiers Messenger acceptent directement
 toute URI lisible annoncée par `file_schemes`. Ils matérialisent les octets dans un temporaire borné,
 valident le type utile, puis suppriment toujours ce temporaire. Une copie locale préalable est
 donc une erreur de protocole sauf si une seconde ressource persistante est explicitement demandée.
 Leurs destinations acceptent pareillement une URI writable et leurs résultats exposent l'URI
 canonique effectivement créée ou livrée.
 
-`galaris://` expose notamment `task/`, `text/`, `voice/`, `goal/`, `process/`,
+`galaris://` expose notamment `work/`, `text/`, `voice/`, `goal/`, `process/`,
 `calendar/`, `contact/` et `agent/`. Les URI existantes de `goal_cycle/` restent lisibles.
 La lecture de `skill/` suit les droits d'usage des packages et les modifications suivent
 la portée du Service Compétences (`skills`). `galaris://skill/<skill-code>/` liste le package et

@@ -29,7 +29,7 @@ _REVIEW_STATUSES = frozenset(
 
 async def read_taskless_run_failures(run_ids: Collection[UUID]) -> dict[UUID, RunFailureSummary]:
     rows = await get_db().execute(select(FailureIncident.run_uuid, FailureIncident.error_type, FailureIncident.error_message)
-        .where(FailureIncident.run_uuid.in_(run_ids), FailureIncident.phase == "agent_run", FailureIncident.task_id.is_(None))
+        .where(FailureIncident.run_uuid.in_(run_ids), FailureIncident.phase == "agent_run", FailureIncident.work_id.is_(None))
         .order_by(FailureIncident.occurred_at.desc(), FailureIncident.id.desc()))
     summaries: dict[UUID, RunFailureSummary] = {}
     for run_id, error_type, message in rows:
@@ -52,8 +52,8 @@ def _enrich_existing_incident(
 
     fields = (
         "causal_incident_id",
-        "task_id",
-        "task_attempt_id",
+        "work_id",
+        "work_attempt_id",
         "llm_call_id",
         "conversation_round_id",
         "process_run_id",
@@ -96,12 +96,12 @@ async def record_failure(db: AsyncSession, event: FailureEvent) -> FailureIncide
             FailureIncident.idempotency_key == event.idempotency_key
         )
     )
-    if existing is None and legacy_terminal_key and event.task_attempt_id is not None:
+    if existing is None and legacy_terminal_key and event.work_attempt_id is not None:
         # An installation upgraded between two observations of the same attempt
         # can already have the old run-scoped key. Never reuse it for a new attempt.
         existing = await db.scalar(select(FailureIncident).where(
             FailureIncident.idempotency_key == legacy_terminal_key,
-            FailureIncident.task_attempt_id == event.task_attempt_id,
+            FailureIncident.work_attempt_id == event.work_attempt_id,
         ))
     if (
         existing is None and event.idempotency_key.startswith("native-tool:")
@@ -182,8 +182,8 @@ async def record_failure(db: AsyncSession, event: FailureEvent) -> FailureIncide
         attempt_number=event.attempt_number,
         retry_limit=event.retry_limit,
         will_retry=event.will_retry,
-        task_id=event.task_id,
-        task_attempt_id=event.task_attempt_id,
+        work_id=event.work_id,
+        work_attempt_id=event.work_attempt_id,
         llm_call_id=event.llm_call_id,
         conversation_round_id=event.conversation_round_id,
         process_run_id=event.process_run_id,

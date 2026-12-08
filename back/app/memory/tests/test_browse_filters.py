@@ -93,8 +93,8 @@ async def test_list_and_graph_filter_by_topic_and_interlocutor(
             topic_item_id=topic_item_id,
             contact_item_id=contact_item_id,
             memory_item_id=item.id,
-            source_kind="task",
-            source_ref=f"task:{item.id}",
+            source_kind="work",
+            source_ref=f"work:{item.id}",
         )
         return item
 

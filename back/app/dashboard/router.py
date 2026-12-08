@@ -17,7 +17,7 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 async def read_dashboard(
     month: str | None = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
 ) -> DashboardResponse:
-    """Return consolidated task, agent, and LLM indicators for one month."""
+    """Return consolidated work, agent, and LLM indicators for one month."""
 
     try:
         scope = await current_management_scope()

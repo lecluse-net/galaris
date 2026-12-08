@@ -45,15 +45,15 @@ async def persist_events(call_id: UUID, payloads: list[dict[str, Any]]) -> list[
         async with get_db_session():
             return await append_events(call_id, payloads)
 
-    task = asyncio.create_task(writer())
+    work = asyncio.create_task(writer())
     try:
-        return await asyncio.shield(task)
+        return await asyncio.shield(work)
     except asyncio.CancelledError:
         # Pydantic AI's AnyIO scope can cancel every subsequent await. Waiting
         # unshielded here would propagate that second cancellation to the writer.
         with anyio.CancelScope(shield=True):
-            await asyncio.shield(task)
-        raise _CommittedCancellation(task.result()) from None
+            await asyncio.shield(work)
+        raise _CommittedCancellation(work.result()) from None
 
 
 def message_for_part(call_id: UUID, index: int, part: object) -> AIMessage | None:
@@ -241,12 +241,12 @@ class RecordedTextModel(WrapperModel):
                 await capture.publish(events[0])
 
             # As with gateway cleanup, preserve partial messages when the caller is cancelled.
-            finish_task = asyncio.create_task(finish())
+            finish_work = asyncio.create_task(finish())
             try:
-                await asyncio.shield(finish_task)
+                await asyncio.shield(finish_work)
             except asyncio.CancelledError:
                 with anyio.CancelScope(shield=True):
-                    await asyncio.shield(finish_task)
+                    await asyncio.shield(finish_work)
                 raise
         if failure is not None:
             raise failure

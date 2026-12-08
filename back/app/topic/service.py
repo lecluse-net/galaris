@@ -67,7 +67,7 @@ from .schemas import (
     TopicSplitRequest,
     TopicSelectionSplitRequest,
     TopicUpdate,
-    TopicTaskRead,
+    TopicWorkRead,
     TopicVoiceTurnRead,
 )
 
@@ -332,15 +332,15 @@ async def merge(source_topic_id: UUID, target_topic_id: UUID) -> TopicMutationRe
 
     from app.conversation import ConversationRound
     from app.messenger import Message, Room
-    from app.task import Task
+    from app.work import Work
 
-    task_ids = list(
+    work_ids = list(
         (
             await get_db().scalars(
-                update(Task)
-                .where(Task.topic_id == source.id)
+                update(Work)
+                .where(Work.topic_id == source.id)
                 .values(topic_id=target.id)
-                .returning(Task.id)
+                .returning(Work.id)
             )
         ).all()
     )
@@ -385,7 +385,7 @@ async def merge(source_topic_id: UUID, target_topic_id: UUID) -> TopicMutationRe
     return TopicMutationResult(
         topic=_read(target),
         moved_memory_links=moved,
-        reassigned_tasks=len(task_ids),
+        reassigned_work_items=len(work_ids),
         reassigned_voice_sessions=0,
         reassigned_voice_turns=0,
         reassigned_messages=len(message_ids),
@@ -451,10 +451,10 @@ async def delete_topic(topic_id: UUID) -> bool:
 
     from app.conversation import ConversationRound
     from app.messenger import Message, Room
-    from app.task import Task
+    from app.work import Work
 
     await get_db().execute(
-        update(Task).where(Task.topic_id == topic.id).values(topic_id=None)
+        update(Work).where(Work.topic_id == topic.id).values(topic_id=None)
     )
     await get_db().execute(
         update(Message)
@@ -558,11 +558,11 @@ async def list_candidates(
     """Fuse lexical, vector and popular ranks into a bounded Topic shortlist."""
 
     from app.messenger import Message, Room
-    from app.task import Task
+    from app.work import Work
     from app.conversation import ConversationRound
 
     activity_rows = union_all(
-        select(Task.topic_id.label("topic_id")).where(Task.topic_id.is_not(None)),
+        select(Work.topic_id.label("topic_id")).where(Work.topic_id.is_not(None)),
         select(Message.topic_id.label("topic_id")).where(
             Message.topic_id.is_not(None)
         ),
@@ -760,9 +760,9 @@ async def get_content(
     from app.connection import Connection
     from app.conversation import ConversationRound, ConversationRoundMessage
     from app.messenger import Message, Room
-    from app.task import Task
+    from app.work import Work
 
-    allowed = allowed_sections if allowed_sections is not None else frozenset({"tasks", "text", "voice", "memories", "documents", "datasets"})
+    allowed = allowed_sections if allowed_sections is not None else frozenset({"work_items", "text", "voice", "memories", "documents", "datasets"})
     topic = await _record(topic_id)
     if topic is None:
         raise TopicNotFoundError("Topic not found.")
@@ -799,37 +799,37 @@ async def get_content(
         .scalar_subquery()
     )
 
-    task_query = Task.histo_filter(
+    work_query = Work.histo_filter(
         select(
-            Task,
+            Work,
             Agent.first_name,
             Agent.last_name,
             Agent.code,
         )
-        .outerjoin(Agent, Agent.id == Task.agent_id)
-        .where(Task.topic_id == topic_id)
+        .outerjoin(Agent, Agent.id == Work.agent_id)
+        .where(Work.topic_id == topic_id)
         .options(load_only(
-            Task.id, Task.label, Task.objective, Task.status, Task.agent_id,
-            Task.created_at, raiseload=True,
+            Work.id, Work.label, Work.objective, Work.status, Work.agent_id,
+            Work.created_at, raiseload=True,
         ))
     )
-    if "tasks" not in allowed:
-        task_query = task_query.where(false())
+    if "work_items" not in allowed:
+        work_query = work_query.where(false())
     if agent_ids is not None:
-        task_query = task_query.where(Task.agent_id.in_(agent_ids))
-    task_rows = (
+        work_query = work_query.where(Work.agent_id.in_(agent_ids))
+    work_rows = (
         await get_db().execute(
-            task_query.order_by(Task.created_at.desc(), Task.id.desc()).limit(limit)
+            work_query.order_by(Work.created_at.desc(), Work.id.desc()).limit(limit)
         )
     ).all()
-    task_count_query = Task.histo_filter(
-        select(func.count(Task.id)).where(Task.topic_id == topic_id)
+    work_count_query = Work.histo_filter(
+        select(func.count(Work.id)).where(Work.topic_id == topic_id)
     )
-    if "tasks" not in allowed:
-        task_count_query = task_count_query.where(false())
+    if "work_items" not in allowed:
+        work_count_query = work_count_query.where(false())
     if agent_ids is not None:
-        task_count_query = task_count_query.where(Task.agent_id.in_(agent_ids))
-    task_count = int(await get_db().scalar(task_count_query) or 0)
+        work_count_query = work_count_query.where(Work.agent_id.in_(agent_ids))
+    work_count = int(await get_db().scalar(work_count_query) or 0)
 
     round_room_ids = (
         select(ConversationRound.room_id.label("room_id"))
@@ -848,19 +848,19 @@ async def get_content(
     default_room_ids = select(Room.id.label("room_id")).where(
         Room.topic_id == topic_id
     )
-    task_room_ids = (
+    work_room_ids = (
         select(Room.id.label("room_id"))
         .join(
-            Task,
-            (Task.messenger_connection_id == Room.connection_id)
-            & (Task.message_group_id == Room.external_id),
+            Work,
+            (Work.messenger_connection_id == Room.connection_id)
+            & (Work.message_group_id == Room.external_id),
         )
-        .where(Task.topic_id == topic_id, Task.deleted_at.is_(None))
+        .where(Work.topic_id == topic_id, Work.deleted_at.is_(None))
     )
     if agent_ids is not None:
         round_room_ids = round_room_ids.where(Connection.agent_id.in_(agent_ids))
         message_room_ids = message_room_ids.where(Connection.agent_id.in_(agent_ids))
-        task_room_ids = task_room_ids.where(Task.agent_id.in_(agent_ids))
+        work_room_ids = work_room_ids.where(Work.agent_id.in_(agent_ids))
         default_room_ids = default_room_ids.join(
             Connection, Connection.id == Room.connection_id
         ).where(Connection.agent_id.in_(agent_ids))
@@ -869,12 +869,12 @@ async def get_content(
     readable_rooms = select(Room.id).where(Room.conversation_type.in_(history_kinds))
     round_room_ids = round_room_ids.where(Room.id.in_(readable_rooms))
     message_room_ids = message_room_ids.where(Message.messenger_room_id.in_(readable_rooms))
-    task_room_ids = task_room_ids.where(Room.id.in_(readable_rooms))
+    work_room_ids = work_room_ids.where(Room.id.in_(readable_rooms))
     default_room_ids = default_room_ids.where(Room.id.in_(readable_rooms))
     room_ids = union_all(
         round_room_ids,
         message_room_ids,
-        task_room_ids,
+        work_room_ids,
         default_room_ids,
     ).subquery()
     room_query = Room.histo_filter(
@@ -1000,7 +1000,7 @@ async def get_content(
         topic=_read(topic),
         summary=TopicContentSummary(
             rooms=room_count,
-            tasks=task_count,
+            work_items=work_count,
             conversation_rounds=int(text_round_count),
             voice_turns=int(voice_turn_count),
             memories=len(memories),
@@ -1018,19 +1018,19 @@ async def get_content(
             )
             for room in room_rows
         ],
-        tasks=[
-            TopicTaskRead(
-                id=task.id,
-                label=task.label,
-                objective=task.objective,
-                status=task.status.value,
-                agent_id=task.agent_id,
+        work_items=[
+            TopicWorkRead(
+                id=work.id,
+                label=work.label,
+                objective=work.objective,
+                status=work.status.value,
+                agent_id=work.agent_id,
                 agent_name=(
                     f"{first_name or ''} {last_name or ''}".strip() or str(code or "") or None
                 ),
-                created_at=task.created_at,
+                created_at=work.created_at,
             )
-            for task, first_name, last_name, code in task_rows
+            for work, first_name, last_name, code in work_rows
         ],
         conversation_rounds=[
             TopicRoundRead(
@@ -1081,7 +1081,7 @@ async def list_items(
 
     from app.conversation import ConversationRound
     from app.messenger import Message
-    from app.task import Task
+    from app.work import Work
 
     if await _record(topic_id) is None:
         raise TopicNotFoundError("Topic not found.")
@@ -1094,7 +1094,7 @@ async def list_items(
         (item_type,)
         if item_type is not None
         else (
-            "task",
+            "work",
             "message",
             "conversation_round",
             "voice_turn",
@@ -1106,44 +1106,44 @@ async def list_items(
     items: list[TopicItemRead] = []
     total = 0
 
-    if "task" in requested:
-        task_query = Task.histo_filter(
-            select(Task).where(Task.topic_id == topic_id)
+    if "work" in requested:
+        work_query = Work.histo_filter(
+            select(Work).where(Work.topic_id == topic_id)
             .options(load_only(
-                Task.id, Task.label, Task.objective, Task.status, Task.agent_id,
-                Task.revision, Task.created_at, raiseload=True,
+                Work.id, Work.label, Work.objective, Work.status, Work.agent_id,
+                Work.revision, Work.created_at, raiseload=True,
             ))
         )
         total += int(
             await get_db().scalar(
-                Task.histo_filter(
-                    select(func.count(Task.id)).where(Task.topic_id == topic_id)
+                Work.histo_filter(
+                    select(func.count(Work.id)).where(Work.topic_id == topic_id)
                 )
             )
             or 0
         )
-        tasks = list(
+        work_items = list(
             (
                 await get_db().scalars(
-                    task_query.order_by(Task.created_at.desc(), Task.id.desc()).limit(fetch_limit)
+                    work_query.order_by(Work.created_at.desc(), Work.id.desc()).limit(fetch_limit)
                 )
             ).all()
         )
         items.extend(
             TopicItemRead(
-                item_type="task",
-                item_id=task.id,
+                item_type="work",
+                item_id=work.id,
                 topic_id=topic_id,
-                title=task.label,
-                preview=_bounded_preview(task.objective),
-                created_at=task.created_at,
+                title=work.label,
+                preview=_bounded_preview(work.objective),
+                created_at=work.created_at,
                 metadata={
-                    "status": task.status.value,
-                    "agent_id": task.agent_id,
-                    "revision": task.revision,
+                    "status": work.status.value,
+                    "agent_id": work.agent_id,
+                    "revision": work.revision,
                 },
             )
-            for task in tasks
+            for work in work_items
         )
 
     if "message" in requested:
@@ -1306,7 +1306,7 @@ async def reassign_item(
 
     from app.conversation import ConversationRound
     from app.messenger import Message
-    from app.task import Task, TaskUpdate, task_service
+    from app.work import Work, WorkUpdate, work_service
 
     if source_topic_id == target_topic_id:
         raise TopicConflictError("Source and target Topics must differ.")
@@ -1316,21 +1316,21 @@ async def reassign_item(
         raise TopicNotFoundError("Source or target Topic not found.")
 
     kind = selector.item_type
-    if kind == "task":
-        task = await get_db().scalar(
-            Task.histo_filter(select(Task).where(Task.id == selector.item_id)).with_for_update()
+    if kind == "work":
+        work = await get_db().scalar(
+            Work.histo_filter(select(Work).where(Work.id == selector.item_id)).with_for_update()
         )
-        if task is None or task.topic_id != source_topic_id:
-            raise TopicConflictError("Task is not attached to the source Topic.")
-        updated_task = await task_service.update(
-            task.id,
-            TaskUpdate(
-                expected_revision=task.revision,
+        if work is None or work.topic_id != source_topic_id:
+            raise TopicConflictError("Work is not attached to the source Topic.")
+        updated_work = await work_service.update(
+            work.id,
+            WorkUpdate(
+                expected_revision=work.revision,
                 topic_id=target_topic_id,
             ),
         )
-        if updated_task is None:
-            raise TopicConflictError("Task disappeared during Topic reassignment.")
+        if updated_work is None:
+            raise TopicConflictError("Work disappeared during Topic reassignment.")
     elif kind == "message":
         message = await get_db().scalar(
             Message.histo_filter(select(Message).where(Message.id == selector.item_id)).with_for_update()
@@ -1396,16 +1396,16 @@ async def _item_is_attached(
 ) -> bool:
     from app.conversation import ConversationRound
     from app.messenger import Message
-    from app.task import Task
+    from app.work import Work
 
     kind = selector.item_type
-    if kind == "task":
+    if kind == "work":
         return (
             await get_db().scalar(
-                Task.histo_filter(
-                    select(Task.id).where(
-                        Task.id == selector.item_id,
-                        Task.topic_id == topic.id,
+                Work.histo_filter(
+                    select(Work.id).where(
+                        Work.id == selector.item_id,
+                        Work.topic_id == topic.id,
                     )
                 )
             )
@@ -1448,31 +1448,31 @@ async def _read_attached_item(
 ) -> TopicItemRead | None:
     from app.conversation import ConversationRound
     from app.messenger import Message
-    from app.task import Task
+    from app.work import Work
 
     kind = selector.item_type
-    if kind == "task":
-        task = await get_db().scalar(
-            Task.histo_filter(
-                select(Task).where(
-                    Task.id == selector.item_id,
-                    Task.topic_id == topic.id,
+    if kind == "work":
+        work = await get_db().scalar(
+            Work.histo_filter(
+                select(Work).where(
+                    Work.id == selector.item_id,
+                    Work.topic_id == topic.id,
                 )
             )
         )
-        if task is None:
+        if work is None:
             return None
         return TopicItemRead(
-            item_type="task",
-            item_id=task.id,
+            item_type="work",
+            item_id=work.id,
             topic_id=topic.id,
-            title=task.label,
-            preview=_bounded_preview(task.objective),
-            created_at=task.created_at,
+            title=work.label,
+            preview=_bounded_preview(work.objective),
+            created_at=work.created_at,
             metadata={
-                "status": task.status.value,
-                "agent_id": task.agent_id,
-                "revision": task.revision,
+                "status": work.status.value,
+                "agent_id": work.agent_id,
+                "revision": work.revision,
             },
         )
     if kind == "message":
@@ -1606,7 +1606,7 @@ async def split_selection(
         created_by="tool_split",
     )
     counts: dict[TopicItemKind, int] = {
-        "task": 0,
+        "work": 0,
         "message": 0,
         "conversation_round": 0,
         "voice_turn": 0,
@@ -1651,7 +1651,7 @@ async def split_selection(
     return TopicMutationResult(
         topic=_read(target),
         moved_memory_links=counts["memory"] + counts["document"],
-        reassigned_tasks=counts["task"],
+        reassigned_work_items=counts["work"],
         reassigned_messages=counts["message"],
         reassigned_conversation_rounds=counts["conversation_round"],
         reassigned_voice_turns=counts["voice_turn"],
@@ -1667,18 +1667,18 @@ def _llm_call_attribution(
     from app.llm import LLMCall
     from app.messenger import Room
     from app.process import ProcessRun
-    from app.task import Task
+    from app.work import Work
 
     calls = LLMCall.__table__
-    process_task = aliased(Task)
+    process_work = aliased(Work)
     process_round = aliased(ConversationRound)
     query = (
         select(calls.c.id)
         .select_from(calls)
-        .outerjoin(Task, Task.id == calls.c.task_id)
+        .outerjoin(Work, Work.id == calls.c.work_id)
         .outerjoin(ConversationRound, ConversationRound.id == calls.c.conversation_round_id)
         .outerjoin(ProcessRun, ProcessRun.id == calls.c.process_run_id)
-        .outerjoin(process_task, process_task.id == ProcessRun.task_id)
+        .outerjoin(process_work, process_work.id == ProcessRun.work_id)
         .outerjoin(ConversationProcessLink, ConversationProcessLink.process_run_id == calls.c.process_run_id)
         .outerjoin(process_round, process_round.id == ConversationProcessLink.round_id)
     )
@@ -1686,9 +1686,9 @@ def _llm_call_attribution(
         query = query.outerjoin(Room, Room.id == ConversationRound.room_id).outerjoin(
             Connection, Connection.id == Room.connection_id)
     topic_id = type_cast(ColumnElement[UUID | None], func.coalesce(
-        Task.topic_id, process_task.topic_id, process_round.topic_id, ConversationRound.topic_id))
+        Work.topic_id, process_work.topic_id, process_round.topic_id, ConversationRound.topic_id))
     agent_id = type_cast(ColumnElement[int | None], func.coalesce(
-        calls.c.agent_id, Task.agent_id, Connection.agent_id, ProcessRun.launcher_agent_id))
+        calls.c.agent_id, Work.agent_id, Connection.agent_id, ProcessRun.launcher_agent_id))
     return query, topic_id, agent_id
 
 
@@ -1735,17 +1735,17 @@ async def _related_agents(
     from app.connection import Connection
     from app.conversation import ConversationRound
     from app.messenger import Message
-    from app.task import Task
+    from app.work import Work
     from app.messenger import Room
 
     references = union_all(
-        select(Task.topic_id.label("topic_id"), Task.agent_id.label("agent_id")).where(
-            Task.topic_id.in_(topic_ids), Task.agent_id.is_not(None)
+        select(Work.topic_id.label("topic_id"), Work.agent_id.label("agent_id")).where(
+            Work.topic_id.in_(topic_ids), Work.agent_id.is_not(None)
         ),
         select(
-            Task.topic_id.label("topic_id"),
-            Task.requester_agent_id.label("agent_id"),
-        ).where(Task.topic_id.in_(topic_ids), Task.requester_agent_id.is_not(None)),
+            Work.topic_id.label("topic_id"),
+            Work.requester_agent_id.label("agent_id"),
+        ).where(Work.topic_id.in_(topic_ids), Work.requester_agent_id.is_not(None)),
         select(
             ConversationRound.topic_id.label("topic_id"),
             Connection.agent_id.label("agent_id"),
@@ -1823,14 +1823,14 @@ async def _related_users(
     from app.connection import Connection
     from app.conversation import ConversationRound
     from app.messenger import Message, Room
-    from app.task import Task
+    from app.work import Work
 
-    task_references = select(
-            Task.topic_id.label("topic_id"),
-            Task.contact_memory_item_id.label("contact_item_id"),
+    work_references = select(
+            Work.topic_id.label("topic_id"),
+            Work.contact_memory_item_id.label("contact_item_id"),
         ).where(
-            Task.topic_id.in_(topic_ids),
-            Task.contact_memory_item_id.is_not(None),
+            Work.topic_id.in_(topic_ids),
+            Work.contact_memory_item_id.is_not(None),
         )
     round_references = (
         select(
@@ -1856,11 +1856,11 @@ async def _related_users(
         )
     )
     if agent_ids is not None:
-        task_references = task_references.where(Task.agent_id.in_(agent_ids))
+        work_references = work_references.where(Work.agent_id.in_(agent_ids))
         round_references = round_references.where(Connection.agent_id.in_(agent_ids))
         message_references = message_references.where(Connection.agent_id.in_(agent_ids))
     references = union_all(
-        task_references,
+        work_references,
         round_references,
         message_references,
     ).subquery()
@@ -2027,16 +2027,16 @@ async def list_page(
 async def list_for_conversation(
     *, connection_id: int, room_id: str
 ) -> list[TopicRead]:
-    """Derive one Messenger room's Topics from messages and inherited Tasks."""
+    """Derive one Messenger room's Topics from messages and inherited WorkItems."""
 
     from app.messenger import Message, Room
-    from app.task import Task
+    from app.work import Work
 
     topic_ids = union_all(
-        select(Task.topic_id.label("topic_id")).where(
-            Task.messenger_connection_id == connection_id,
-            Task.message_group_id == room_id,
-            Task.topic_id.is_not(None),
+        select(Work.topic_id.label("topic_id")).where(
+            Work.messenger_connection_id == connection_id,
+            Work.message_group_id == room_id,
+            Work.topic_id.is_not(None),
         ),
         select(Message.topic_id.label("topic_id")).where(
             Message.connection_id == connection_id,

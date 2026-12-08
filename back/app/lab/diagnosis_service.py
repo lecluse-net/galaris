@@ -1,4 +1,4 @@
-"""Durable history of structured task diagnoses."""
+"""Durable history of structured work diagnoses."""
 
 from __future__ import annotations
 
@@ -13,23 +13,23 @@ from .transactions import publish
 from core.i18n import tr
 
 from . import evaluation_service
-from .models import LabTaskDiagnosis
+from .models import LabWorkDiagnosis
 from .schemas import (
     AnalysisLanguage,
     EvidenceCoverage,
-    TaskAnalysis,
-    TaskAnalysisContent,
+    WorkAnalysis,
+    WorkAnalysisContent,
 )
 
 
-def to_schema(row: LabTaskDiagnosis) -> TaskAnalysis:
-    content = TaskAnalysisContent.model_validate(row.content)
+def to_schema(row: LabWorkDiagnosis) -> WorkAnalysis:
+    content = WorkAnalysisContent.model_validate(row.content)
     evidence = EvidenceCoverage.model_validate(row.evidence_coverage)
-    return TaskAnalysis(
+    return WorkAnalysis(
         **content.model_dump(),
         id=row.id,
-        task_id=row.task_id,
-        task_revision=row.task_revision,
+        work_id=row.work_id,
+        work_revision=row.work_revision,
         language=cast(AnalysisLanguage, row.language),
         prompt_version=row.prompt_version,
         evidence=evidence,
@@ -43,23 +43,23 @@ def to_schema(row: LabTaskDiagnosis) -> TaskAnalysis:
 
 async def create_diagnosis(
     *,
-    task_id: UUID,
-    task_revision: int,
+    work_id: UUID,
+    work_revision: int,
     language: AnalysisLanguage,
     prompt_version: str,
-    content: TaskAnalysisContent,
+    content: WorkAnalysisContent,
     evidence: EvidenceCoverage,
     model: str,
     duration: float,
     cost: float,
-) -> TaskAnalysis:
+) -> WorkAnalysis:
     """Append one diagnosis without retaining source evidence or context separately."""
 
-    if not await evaluation_service.is_registered(task_id):
-        raise LookupError(await tr("evaluation_api.errors.lab_task_not_found"))
-    row = LabTaskDiagnosis(
-        task_id=task_id,
-        task_revision=task_revision,
+    if not await evaluation_service.is_registered(work_id):
+        raise LookupError(await tr("evaluation_api.errors.lab_work_not_found"))
+    row = LabWorkDiagnosis(
+        work_id=work_id,
+        work_revision=work_revision,
         language=language,
         prompt_version=prompt_version,
         model=model,
@@ -78,25 +78,25 @@ async def create_diagnosis(
 
 
 async def list_diagnoses(
-    task_id: UUID,
+    work_id: UUID,
     *,
     limit: int = 50,
-) -> list[TaskAnalysis]:
-    """Return newest-first diagnoses for a task currently selected in the Lab."""
+) -> list[WorkAnalysis]:
+    """Return newest-first diagnoses for a work item currently selected in the Lab."""
 
-    if not await evaluation_service.is_registered(task_id):
-        raise LookupError(await tr("evaluation_api.errors.lab_task_not_found"))
+    if not await evaluation_service.is_registered(work_id):
+        raise LookupError(await tr("evaluation_api.errors.lab_work_not_found"))
     query = (
-        select(LabTaskDiagnosis)
-        .where(LabTaskDiagnosis.task_id == task_id)
+        select(LabWorkDiagnosis)
+        .where(LabWorkDiagnosis.work_id == work_id)
         .order_by(
-            LabTaskDiagnosis.created_at.desc(),
-            LabTaskDiagnosis.id.desc(),
+            LabWorkDiagnosis.created_at.desc(),
+            LabWorkDiagnosis.id.desc(),
         )
         .limit(limit)
     )
     rows = list(
-        (await get_db().scalars(LabTaskDiagnosis.histo_filter(query))).all()
+        (await get_db().scalars(LabWorkDiagnosis.histo_filter(query))).all()
     )
     return [to_schema(row) for row in rows]
 

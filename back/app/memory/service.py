@@ -631,7 +631,7 @@ async def _add_source(
         source.source_ref,
     )
     if existing is not None:
-        existing.task_id = existing.task_id or targets.task_id
+        existing.work_id = existing.work_id or targets.work_id
         existing.conversation_round_id = (
             existing.conversation_round_id or targets.conversation_round_id
         )
@@ -639,7 +639,7 @@ async def _add_source(
     db.add(
         MemorySource(
             item_id=item.id,
-            task_id=targets.task_id,
+            work_id=targets.work_id,
             conversation_round_id=targets.conversation_round_id,
             source_kind=source.source_kind,
             source_ref=source.source_ref,
@@ -659,17 +659,17 @@ async def _existing_source_targets(
     """Return only canonical targets that currently exist in PostgreSQL."""
 
     from app.conversation import ConversationRound
-    from app.task import Task
+    from app.work import Work
 
     parsed = source_targets(source_kind, source_ref)
     db = get_db()
-    task_id = (
+    work_id = (
         await db.scalar(
-            select(Task.id)
-            .where(Task.id == parsed.task_id)
+            select(Work.id)
+            .where(Work.id == parsed.work_id)
             .execution_options(include_historized=True)
         )
-        if parsed.task_id is not None
+        if parsed.work_id is not None
         else None
     )
     conversation_round_id = (
@@ -680,7 +680,7 @@ async def _existing_source_targets(
         else None
     )
     return MemorySourceTargets(
-        task_id=task_id,
+        work_id=work_id,
         conversation_round_id=conversation_round_id,
     )
 
@@ -689,7 +689,7 @@ def _revision_for(
     item: MemoryItem,
     *,
     author_agent_id: int | None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     document_content_version: bool | None = None,
     document_append: bool = False,
 ) -> MemoryRevision:
@@ -697,7 +697,7 @@ def _revision_for(
         id=uuid4(),
         item_id=item.id,
         revision=item.revision,
-        task_id=task_id,
+        work_id=work_id,
         provider_code=item.provider_code,
         resource_id=item.resource_id,
         content=item.content,
@@ -717,7 +717,7 @@ def _revision_for(
     return entry
 
 
-async def create_item(data: MemoryItemCreate, *, actor_task_id: UUID | None=None, deletion_protected: bool=False, deduplicate: bool=True, owner_user_id: int | None=None, initial_editor_agent_id: int | None=None, workflow_metadata: bool=False) -> tuple[MemoryItem, bool]:
+async def create_item(data: MemoryItemCreate, *, actor_work_id: UUID | None=None, deletion_protected: bool=False, deduplicate: bool=True, owner_user_id: int | None=None, initial_editor_agent_id: int | None=None, workflow_metadata: bool=False) -> tuple[MemoryItem, bool]:
     """Create a logical memory and immutable first resource revision."""
     if str(data.node_kind) != 'memory':
         raise MemoryPermissionError('Documents are created through app.document')
@@ -764,7 +764,7 @@ async def create_item(data: MemoryItemCreate, *, actor_task_id: UUID | None=None
     try:
         db.add(item)
         await db.flush()
-        db.add(_revision_for(item, author_agent_id=None if owner_user_id is not None else data.owner_agent_id, task_id=actor_task_id, document_content_version=None))
+        db.add(_revision_for(item, author_agent_id=None if owner_user_id is not None else data.owner_agent_id, work_id=actor_work_id, document_content_version=None))
         if data.source is not None:
             await _add_source(item, data.source, content_hash=digest)
         await db.commit()
@@ -1081,7 +1081,7 @@ async def get_item(
     administrative: bool = False,
     revision: int | None = None,
     record_llm_access: bool = False,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     include_revisions: bool = True,
     memory_content: bool = False,
 ) -> tuple[MemoryItem, bytes, MemoryAccess, str, str]:
@@ -1147,17 +1147,17 @@ async def get_item(
         usage_values = {
             "item_id": item.id,
             "agent_id": agent_id,
-            "task_id": task_id,
+            "work_id": work_id,
             "access_kind": "read",
             "query": "",
         }
-        if task_id is None:
+        if work_id is None:
             db.add(MemoryUsage(**usage_values))
         else:
             await db.execute(
                 pg_insert(MemoryUsage)
                 .values(**usage_values)
-                .on_conflict_do_nothing(constraint="uq_memory_usage_task_item")
+                .on_conflict_do_nothing(constraint="uq_memory_usage_work_item")
             )
         # The native MCP wrapper owns the transaction. Flushing here keeps concurrent
         # reads atomic without committing halfway through resource-effect recording.
@@ -1360,7 +1360,7 @@ async def update_memory_content(
     return await update_item(item_id, data, actor_agent_id=actor_agent_id, administrative=administrative)
 
 
-async def update_item(item_id: UUID, data: MemoryItemUpdate, *, actor_agent_id: int | HumanActor | None, administrative: bool=False, actor_task_id: UUID | None=None, notify_observers: bool=True, preserve_document_attachments: bool=True, document_revision_author_agent_id: int | None=None, document_append: bool=False, allow_goal_document_metadata_sync: bool=False, include_revisions: bool=True) -> MemoryItem:
+async def update_item(item_id: UUID, data: MemoryItemUpdate, *, actor_agent_id: int | HumanActor | None, administrative: bool=False, actor_work_id: UUID | None=None, notify_observers: bool=True, preserve_document_attachments: bool=True, document_revision_author_agent_id: int | None=None, document_append: bool=False, allow_goal_document_metadata_sync: bool=False, include_revisions: bool=True) -> MemoryItem:
     item = await _get_item_record(item_id, revisions=include_revisions)
     if item is None:
         raise MemoryNotFoundError('Memory not found.')
@@ -1492,7 +1492,7 @@ async def update_item(item_id: UUID, data: MemoryItemUpdate, *, actor_agent_id: 
         item.revision += 1
     db = get_db()
     if content_changed or changed:
-        db.add(_revision_for(item, author_agent_id=actor_agent_id if isinstance(actor_agent_id, int) else None, task_id=actor_task_id, document_content_version=None, document_append=False))
+        db.add(_revision_for(item, author_agent_id=actor_agent_id if isinstance(actor_agent_id, int) else None, work_id=actor_work_id, document_content_version=None, document_append=False))
     try:
         await db.commit()
     except StaleDataError as exc:
@@ -1997,7 +1997,7 @@ async def record_llm_retrieval(
     agent_id: int,
     item_scores: Sequence[tuple[UUID, float]],
     query: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     access_kind: Literal[
         "context",
         "search",
@@ -2024,19 +2024,19 @@ async def record_llm_retrieval(
         usage_values = {
             "item_id": item_id,
             "agent_id": agent_id,
-            "task_id": task_id,
+            "work_id": work_id,
             "access_kind": access_kind,
             "query": query,
             "rank": rank,
             "score": score,
         }
-        if task_id is None:
+        if work_id is None:
             db.add(MemoryUsage(**usage_values))
         else:
             await db.execute(
                 pg_insert(MemoryUsage)
                 .values(**usage_values)
-                .on_conflict_do_nothing(constraint="uq_memory_usage_task_item")
+                .on_conflict_do_nothing(constraint="uq_memory_usage_work_item")
             )
     await db.flush()
 
@@ -2413,7 +2413,7 @@ async def search_items(
             agent_id=request.agent_id,
             item_scores=[(hit.item.id, hit.score) for hit in hits],
             query=request.query,
-            task_id=request.task_id,
+            work_id=request.work_id,
         )
     return MemorySearchPage(
         temporal_window=temporal_window,

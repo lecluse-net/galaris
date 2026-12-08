@@ -9,7 +9,7 @@ from app.process import native_engine, process_service, registry
 from app.process.bpmn import BPMN, DC, DI, Flow, MultiInstanceCardinality, Node, Workflow, compile_bpmn, to_bpmn
 from app.process.models import ProcessNodeAttempt, ProcessNodeRun
 from app.process.native_runs import inspect_run
-from app.task import task_service
+from app.work import work_service
 
 from .test_native_bpmn import finish_run, native as native
 from .test_wait_events import armed, launch
@@ -39,7 +39,7 @@ PURE_TIMER_BOUNDARY = f"""<definitions xmlns="{BPMN}" targetNamespace="urn:synth
 </definitions>"""
 
 
-def boundary_workflow(*, task=False, parallel=False):
+def boundary_workflow(*, work=False, parallel=False):
     graph = compile_bpmn(PURE_TIMER_BOUNDARY.replace('cancelActivity="false"', 'cancelActivity="true"'))
     graph.schema_version = "galaris.bpmn/v2"
     activity = graph.node("activity")
@@ -47,7 +47,7 @@ def boundary_workflow(*, task=False, parallel=False):
     if parallel:
         activity.kind = "for"
         activity.multi_instance = MultiInstanceCardinality(cardinality=2, is_sequential=False)
-    elif task:
+    elif work:
         graph.nodes[1] = Node(id="activity", kind="task", config={"prompt": "Process a synthetic ticket"})
     return graph
 
@@ -365,21 +365,21 @@ async def test_interrupting_boundary_stops_every_instance_then_takes_its_own_flo
 
 
 @pytest.mark.asyncio
-async def test_interrupting_boundary_waits_for_attached_task_to_stop_across_restart(db, native, monkeypatch):
+async def test_interrupting_boundary_waits_for_attached_work_to_stop_across_restart(db, native, monkeypatch):
     owner, _ = native
     owner_id = owner.id
     begins = clock = datetime.now(timezone.utc)
     monkeypatch.setattr(native_engine, "now", lambda: clock)
-    run_id = await launch(owner, boundary_workflow(task=True))
+    run_id = await launch(owner, boundary_workflow(work=True))
     for _ in range(12):
         await process_service.refresh_run(run_id)
-        task_id = await db.scalar(select(ProcessNodeAttempt.task_id).join(ProcessNodeRun)
+        work_id = await db.scalar(select(ProcessNodeAttempt.work_id).join(ProcessNodeRun)
             .where(ProcessNodeRun.run_id == run_id, ProcessNodeRun.node_key == "activity"))
-        if task_id is not None:
+        if work_id is not None:
             break
-    assert task_id is not None
-    task = await task_service.get_by_id(task_id)
-    task.lease_token = uuid4()
+    assert work_id is not None
+    work = await work_service.get_by_id(work_id)
+    work.lease_token = uuid4()
     await db.commit()
     clock = begins + timedelta(seconds=4)
     for _ in range(8):
@@ -389,8 +389,8 @@ async def test_interrupting_boundary_waits_for_attached_task_to_stop_across_rest
     assert "expired" not in pending
     registry.register(native_engine.NativeProcessEngine())
     db.expire_all()
-    task = await task_service.get_by_id(task_id)
-    task.lease_token = None
+    work = await work_service.get_by_id(work_id)
+    work.lease_token = None
     await db.commit()
     result = await finish_run(db, run_id, complete_attempt=lambda _: False)
     assert result.status == "success"

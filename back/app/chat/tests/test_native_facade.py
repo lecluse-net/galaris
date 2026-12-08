@@ -17,8 +17,8 @@ from app.connection.models import ConnectionParam
 from app.messenger import (
     CONVERSATION_OUTPUT_PENDING_METADATA_KEY,
     CONVERSATION_ROUND_METADATA_KEY,
-    TASK_REQUESTED_METADATA_KEY,
-    TASK_REASONING_EFFORT_METADATA_KEY,
+    WORK_REQUESTED_METADATA_KEY,
+    WORK_REASONING_EFFORT_METADATA_KEY,
     Capability,
     create_internal_room,
     get_internal_room,
@@ -29,7 +29,8 @@ from app.messenger._observations import ObservedMessengerMessage
 from app.messenger.interface import HistoryPage
 from app.messenger.models import Message, MessengerUser, Room, RoomUser
 from app.chat.provider import InternalMessenger
-from app.conversation.models import ConversationRoundMessage
+from app.conversation import active_chat_agent_ids
+from app.conversation.models import ConversationRound, ConversationRoundMessage
 from app.topic import Topic
 from app.services import ServiceModel as Service
 from app.services.contracts import CHAT_CHANNEL_PARAM
@@ -294,9 +295,9 @@ async def test_creating_a_room_while_journaling_a_message_uses_the_same_identity
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("task_pinned", [False, True])
+@pytest.mark.parametrize("work_pinned", [False, True])
 async def test_file_tool_delivers_to_user_with_independent_journal_transactions(
-    committed_database, monkeypatch, tmp_path, task_pinned,
+    committed_database, monkeypatch, tmp_path, work_pinned,
 ):
     from app.chat import storage
     from app.file_share import MaterializedResource, resource_delivery
@@ -316,19 +317,19 @@ async def test_file_tool_delivers_to_user_with_independent_journal_transactions(
         room = await create_internal_room(actor_user_id=owner.id, agent_id=agent.id)
         agent_id, owner_id, room_id = agent.id, owner.id, room.id
         outsider_id = outsider.id
-        task_id = None
-        if task_pinned:
-            from app.task import Task
-            task = Task(label="Synthetic file delivery", agent_id=agent_id,
+        work_id = None
+        if work_pinned:
+            from app.work import Work
+            work = Work(label="Synthetic file delivery", agent_id=agent_id,
                         requester_user_id=owner_id, messenger_connection_id=room.connection_id,
                         data={"goal_referrer_user_id": f"user:{owner_id}"})
-            db.add(task)
+            db.add(work)
             await db.flush()
-            task_id = task.id
+            work_id = work.id
 
     async with get_db_session():
         result = await asyncio.wait_for(mcp.mcp_send_file_to_user(
-            McpToolContext(agent_id=agent_id, runtime="internal", task_id=task_id),
+            McpToolContext(agent_id=agent_id, runtime="internal", work_id=work_id),
             f"user:{owner_id}", "console://reports/report.txt", message="Here is the report.",
         ), timeout=4)
 
@@ -770,6 +771,8 @@ async def test_agent_pages_filter_before_counting_and_keep_stable_order(db: Asyn
         user_id=owner.id, title_id=base.title_id,
         first_name="Pagination", last_name=f"Agent {index:03d}",
         code=f"page-{index}-{uuid4().hex[:10]}", agent_driver="internal",
+        job_title="Directory analyst" if index == 50 else None,
+        personality="<p><strong>Curious</strong> &amp; methodical.</p><p>" + "Synthetic detail. " * 25 + "Final detail.</p>" if index == 50 else None,
     ) for index in range(52)]
     db.add_all(agents)
     await db.flush()
@@ -786,6 +789,13 @@ async def test_agent_pages_filter_before_counting_and_keep_stable_order(db: Asyn
     assert total == second_total == 51
     assert [agent.agent_id for agent in first + second] == scope[:51]
     assert len(first) == 50 and len(second) == 1
+    assert first[0].job_title is None
+    assert first[0].personality_preview == ""
+    assert second[0].job_title == "Directory analyst"
+    preview = second[0].personality_preview
+    assert preview.startswith("Curious & methodical. Synthetic detail.")
+    assert preview.endswith("…")
+    assert "Final detail." not in preview and "<" not in preview
     filtered, total = await native_facade.list_internal_agent_page(
         actor_user_id=owner.id, agent_ids=scope[:20], active_only=True,
         search="PAGINATION AGENT 01", page_size=500,
@@ -879,6 +889,24 @@ async def test_recent_chat_rooms_use_message_activity_before_counting_and_pagina
     await native_facade.set_chat_room_archived(owner.id, rooms[0].id, True)
     assert (await native_facade.list_chat_rooms(owner.id, recent_days=7)).total == 1
     assert (await native_facade.list_chat_rooms(owner.id, recent_days=7, include_archived=True)).total == 2
+
+
+@pytest.mark.asyncio
+async def test_chat_activity_requires_personal_membership_and_an_active_turn(db: AsyncSession) -> None:
+    agent, owner, other = await _scope(db)
+    room = await create_internal_room(actor_user_id=owner.id, agent_id=agent.id, label="A synthetic exchange")
+    assert room is not None
+    assert await active_chat_agent_ids(owner.id, None) == []
+    round_ = ConversationRound(room_id=room.id, status="RUNNING")
+    db.add(round_)
+    await db.flush()
+
+    assert await active_chat_agent_ids(owner.id, [agent.id]) == [agent.id]
+    assert await active_chat_agent_ids(owner.id, []) == []
+    assert await active_chat_agent_ids(other.id, [agent.id]) == []
+    round_.status = "WAITING_APPROVAL"
+    await db.flush()
+    assert await active_chat_agent_ids(owner.id, [agent.id]) == []
 
 
 @pytest.mark.asyncio
@@ -1489,6 +1517,19 @@ async def test_chat_filters_external_rooms_by_linked_identity_and_agent_view(
 
     agent_page = await native_facade.list_chat_rooms(owner.id, agent_id=agent.id)
     assert {room.id for room in agent_page.items} == {own_room.id, other_room.id}
+    personal = await native_facade.search_chat_participants(owner.id, agent_id=None, agent_ids=None, search="")
+    assert [option.value for option in personal] == [f"agent:{agent.id}"]
+    assert (await native_facade.list_chat_rooms(owner.id, participant=f"agent:{agent.id}")).total == 1
+    assert (await native_facade.list_chat_rooms(owner.id, participant=f"member:{other.id}")).total == 0
+    viewed = await native_facade.search_chat_participants(owner.id, agent_id=agent.id, agent_ids=[agent.id], search="some")
+    assert [(option.value, option.label) for option in viewed] == [(f"member:{other.id}", "Someone else")]
+    assert await native_facade.search_chat_participants(owner.id, agent_id=agent.id, agent_ids=[], search="") == []
+    with_other = await native_facade.list_chat_rooms(
+        owner.id, agent_id=agent.id, agent_ids=[agent.id], participant=f"member:{other.id}", page_size=1,
+    )
+    assert with_other.total == 1 and [room.id for room in with_other.items] == [other_room.id]
+    with_linked_user = await native_facade.list_chat_rooms(owner.id, agent_id=agent.id, participant=f"user:{owner.id}")
+    assert [room.id for room in with_linked_user.items] == [own_room.id]
     assert not await native_facade.has_chat_room_access(owner.id, audio_room.id)
     assert not await native_facade.has_agent_chat_room_access(agent.id, audio_room.id)
     assert not await native_facade.has_ai_chat_room_access(audio_room.id)
@@ -2301,14 +2342,14 @@ async def test_message_publish_preserves_an_explicit_topic(
     assert stored is not None
     assert stored.text == "@eff @effort Message classé manuellement"
     assert stored.resource_uris == ["file://synthetic-image"]
-    from app.agent.contracts import TaskMessage
-    assert TaskMessage.from_messenger(stored).resource_uris == stored.resource_uris
-    assert not TaskMessage.from_messenger(stored).file_ids
+    from app.agent.contracts import WorkMessage
+    assert WorkMessage.from_messenger(stored).resource_uris == stored.resource_uris
+    assert not WorkMessage.from_messenger(stored).file_ids
     assert stored.conversation_text == "@eff @effort Message classé manuellement\n\nfile://synthetic-image"
     assert stored.topic_id == topic.id
     assert stored.topic_overridden is True
-    assert stored.metadata_[TASK_REQUESTED_METADATA_KEY] is True
-    assert stored.metadata_[TASK_REASONING_EFFORT_METADATA_KEY] == "xhigh"
+    assert stored.metadata_[WORK_REQUESTED_METADATA_KEY] is True
+    assert stored.metadata_[WORK_REASONING_EFFORT_METADATA_KEY] == "xhigh"
     assert stored.metadata_["language"] == "fr"
     if displayed_document_id is None:
         assert "displayed_document_uri" not in stored.metadata_

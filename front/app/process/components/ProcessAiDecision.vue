@@ -18,7 +18,7 @@
         :readonly="readonly" :label="t('nativeProcesses.llmTextTier')" @update:model-value="changeProfile('model_field', $event)" />
       <q-btn v-if="error" outline color="primary" :label="t('nativeProcesses.retry')" @click="load" />
     </template>
-    <div class="text-caption">{{ t(decision ? 'nativeProcesses.simpleLlmHint' : 'nativeProcesses.taskLlmHint') }}</div>
+    <div class="text-caption">{{ t(decision ? 'nativeProcesses.simpleLlmHint' : 'nativeProcesses.workLlmHint') }}</div>
   </div>
 </template>
 

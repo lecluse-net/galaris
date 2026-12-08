@@ -62,7 +62,7 @@ async def test_topic_classifier_uses_the_dream_model(
     await classifier.classify(
         activity="Prepare the balcony garden.",
         candidates=[],
-        task_id=None,
+        work_id=None,
         agent_id=None,
         language="en",
     )
@@ -111,7 +111,7 @@ async def test_topic_classifier_reuses_before_considering_creation(
     decision, cost = await classifier.classify(
         activity="Prepare vegetables for a balcony garden.",
         candidates=[candidate],
-        task_id=None,
+        work_id=None,
         agent_id=None,
         language="en",
     )
@@ -161,7 +161,7 @@ async def test_topic_classifier_creation_prompt_requires_abstract_subjects(
     decision, cost = await classifier.classify(
         activity="Choose tomatoes for a north-facing balcony.",
         candidates=[candidate],
-        task_id=None,
+        work_id=None,
         agent_id=None,
         language="en",
     )
@@ -209,7 +209,7 @@ async def test_topic_classifier_appends_configured_system_instructions(
     await classifier.classify(
         activity="Read and review one historical novel.",
         candidates=[],
-        task_id=None,
+        work_id=None,
         agent_id=None,
         language="en",
     )

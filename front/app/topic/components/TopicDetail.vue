@@ -90,31 +90,31 @@
           mobile-arrows
         >
           <q-tab name="spaces" icon="hub" :label="t('topic.detail.participants')" />
-          <q-tab name="tasks" icon="task_alt" :label="t('topic.detail.tasks')" />
+          <q-tab name="work_items" icon="task_alt" :label="t('topic.detail.work_items')" />
           <q-tab name="memories" icon="memory" :label="t('topic.detail.memories')" />
         </q-tabs>
         <q-separator />
 
         <q-tab-panels v-model="activeTab" animated class="bg-transparent">
-          <q-tab-panel name="tasks" class="q-pa-none">
-            <TopicSectionLimit :shown="content.tasks.length" :total="content.summary.tasks" />
-            <q-list v-if="content.tasks.length" separator>
-              <q-item v-for="task in content.tasks" :key="task.id" clickable
-                @click="openTarget('task', task.id, task.label)">
+          <q-tab-panel name="work_items" class="q-pa-none">
+            <TopicSectionLimit :shown="content.work_items.length" :total="content.summary.work_items" />
+            <q-list v-if="content.work_items.length" separator>
+              <q-item v-for="work in content.work_items" :key="work.id" clickable
+                @click="openTarget('work', work.id, work.label)">
                 <q-item-section avatar><q-icon name="task_alt" color="primary" /></q-item-section>
                 <q-item-section>
-                  <q-item-label class="text-weight-medium">{{ task.label }}</q-item-label>
-                  <q-item-label v-if="task.objective" caption lines="2">{{ richTextExcerpt(task.objective) }}</q-item-label>
+                  <q-item-label class="text-weight-medium">{{ work.label }}</q-item-label>
+                  <q-item-label v-if="work.objective" caption lines="2">{{ richTextExcerpt(work.objective) }}</q-item-label>
                   <q-item-label caption>
-                    {{ task.agent_name || t('task.list.noAgent') }} · {{ formatDate(task.created_at) }}
+                    {{ work.agent_name || t('work.list.noAgent') }} · {{ formatDate(work.created_at) }}
                   </q-item-label>
                 </q-item-section>
                 <q-item-section side class="topic-item-side">
-                  <q-badge :color="statusColor(task.status)">{{ taskStatus(task.status) }}</q-badge>
+                  <q-badge :color="statusColor(work.status)">{{ workStatus(work.status) }}</q-badge>
                 </q-item-section>
               </q-item>
             </q-list>
-            <div v-else class="topic-empty">{{ t('topic.detail.noTasks') }}</div>
+            <div v-else class="topic-empty">{{ t('topic.detail.noWorkItems') }}</div>
           </q-tab-panel>
 
           <q-tab-panel name="memories" class="q-pa-none">
@@ -203,7 +203,7 @@ import { CopyResourceReference, ResourceReferenceMenu, PageHeader, ResourceDetai
 import { topicService } from '../services/topicService'
 import type { TopicContent, TopicTarget } from '../types'
 
-type DetailTab = 'tasks' | 'memories' | 'spaces'
+type DetailTab = 'work_items' | 'memories' | 'spaces'
 
 const { topicId, embedded = false } = defineProps<{ topicId: string; embedded?: boolean }>()
 const emit = defineEmits<{ loaded: [title: string] }>()
@@ -217,7 +217,7 @@ const selectedTarget = ref<TopicTarget | null>(null)
 
 const metrics = computed(() => content.value ? [
   { key: 'rooms', label: t('topic.detail.rooms'), value: content.value.summary.rooms, icon: 'meeting_room', color: 'solaire-gray' },
-  { key: 'tasks', label: t('topic.detail.tasks'), value: content.value.summary.tasks, icon: 'task_alt', color: 'primary' },
+  { key: 'work_items', label: t('topic.detail.work_items'), value: content.value.summary.work_items, icon: 'task_alt', color: 'primary' },
   { key: 'memories', label: t('topic.detail.memories'), value: content.value.summary.memories, icon: 'memory', color: 'solaire-iris' },
   { key: 'documents', label: t('topic.detail.documents'), value: content.value.summary.documents, icon: 'description', color: 'secondary' },
   { key: 'datasets', label: t('topic.detail.datasets'), value: content.value.summary.datasets || 0, icon: 'data_object', color: undefined },
@@ -260,13 +260,13 @@ function statusColor(status: string): string {
 }
 
 function statusLabel(status: string): string {
-  for (const key of [`task.status.${status}`, `conversation.history.detail.roundStatuses.${status}`, `voice.history.turnStatuses.${status}`]) {
+  for (const key of [`work.status.${status}`, `conversation.history.detail.roundStatuses.${status}`, `voice.history.turnStatuses.${status}`]) {
     if (te(key)) return t(key)
   }
   return status
 }
 
-function taskStatus(status: string): string {
+function workStatus(status: string): string {
   return statusLabel(status)
 }
 

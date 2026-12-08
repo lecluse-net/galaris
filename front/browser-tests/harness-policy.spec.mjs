@@ -9,7 +9,7 @@ function configuration(code, revision = 0) {
       configured: ['execute', 'streaming', 'checkpoints'], verified: ['execute', 'streaming', 'checkpoints'],
       effective: ['execute', 'streaming', 'checkpoints'], unavailable: {},
       policy: {
-        disabled_capabilities: [], max_parallel_tasks: null, execution_timeout_seconds: null,
+        disabled_capabilities: [], max_parallel_work_items: null, execution_timeout_seconds: null,
         idle_timeout_seconds: null, stream_close_timeout_seconds: 5,
         max_message_bytes: 1000000, max_result_bytes: 16000000, max_stream_bytes: 64000000,
       },
@@ -31,7 +31,7 @@ test('shared harness settings load directly and save a revisioned configuration'
     await route.fulfill({ json: response })
   })
   await mount(page, 'app/harnesses/components/HarnessExecutionSettings.vue', { privileges: ['HARNESS_CONFIG_EDIT', 'AGENT_MANAGE_ALL'] })
-  const concurrency = page.getByLabel('Maximum concurrent tasks', { exact: true })
+  const concurrency = page.getByLabel('Maximum concurrent work_items', { exact: true })
   await concurrency.fill('3')
   await expect(concurrency).toHaveValue('3')
   const messageSize = page.getByLabel('Maximum message size (MB)', { exact: true })
@@ -45,7 +45,7 @@ test('shared harness settings load directly and save a revisioned configuration'
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.getByRole('status')).toHaveText('Settings saved.')
   expect(saved.expected_revision).toBe(0)
-  expect(saved.policy.max_parallel_tasks).toBe(3)
+  expect(saved.policy.max_parallel_work_items).toBe(3)
   expect(saved.policy.disabled_capabilities).toEqual(['streaming'])
   expect(saved.policy.max_message_bytes).toBe(2500000)
   expect(saved.policy.max_result_bytes).toBe(16000000)

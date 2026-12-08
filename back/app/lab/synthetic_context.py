@@ -5,17 +5,17 @@ from .schemas import EvaluationMechanism
 
 USAGE_CONTEXT: dict[EvaluationMechanism, str] = {
     "dispatcher": (
-        "The caller is an active Task awaiting a route, not a chatbot choosing whether to answer. "
+        "The caller is an active Work awaiting a route, not a chatbot choosing whether to answer. "
         "Ground requests in the shared agent mission, channel and harness policy. Include concrete "
         "deliverables and constraints, short follow-ups whose meaning comes from item messages, "
         "and multi-stage work only when the policy permits planning. Forced route/effort are "
         "authoritative even if a different choice might otherwise be natural."
     ),
     "planner": (
-        "The caller decomposes a Task before execution. Use the shared tool catalog, result contract, "
+        "The caller decomposes a work item before execution. Use the shared tool catalog, result contract, "
         "delivery owner, context and limits. Vary objectives with real dependencies (collect, verify, "
         "produce, deliver), missing requirements and previous clarifications. When creating a fresh "
-        "environment, define a plausible catalog and deliverable contract. Do not turn every task "
+        "environment, define a plausible catalog and deliverable contract. Do not turn every work "
         "into the same three-step plan. Clarification depends on can_clarify; unavailable capabilities "
         "must stay unavailable."
     ),
@@ -27,15 +27,15 @@ USAGE_CONTEXT: dict[EvaluationMechanism, str] = {
         "with every message; do not leak the expected classification into message text."
     ),
     "memory_extraction": (
-        "The caller processes a completed round or Task, not an isolated fact list. Match source_kind: "
-        "natural speaker turns for conversation_round, a coherent trace and its messages for task. "
+        "The caller processes a completed round or Work, not an isolated fact list. Match source_kind: "
+        "natural speaker turns for conversation_round, a coherent trace and its messages for work. "
         "Include the topic, speaker context, earlier statements and evidence supporting durable facts. "
         "Use the existing corpus for duplicates, corrections and relevant-memory decisions. For fresh "
         "environments, create a small fictional corpus using the native input schema. Transient "
         "requests, assistant guesses and unverified claims must not become established memories."
     ),
     "outcome_reflection": (
-        "The caller learns after a Task terminates. Ground each outcome in the same shared objective, "
+        "The caller learns after a work item terminates. Ground each outcome in the same shared objective, "
         "driver, effort and route. Fresh environments need a concrete objective. Include bounded "
         "observations of actions, retries, errors and verified deliverables; let terminal status and "
         "claimed final result disagree in robustness cases. Lessons need evidence, and no reusable "
@@ -43,14 +43,14 @@ USAGE_CONTEXT: dict[EvaluationMechanism, str] = {
     ),
     "goal_tracking": (
         "The caller judges a cycle against a durable goal. Use the shared title, description, latest "
-        "Task objective and reminder policy. Fresh environments need a concrete goal and measurable "
+        "Work objective and reminder policy. Fresh environments need a concrete goal and measurable "
         "completion conditions. Each item provides earlier HTML tracking and the latest cycle result. "
         "Cover evidence of progress, apparent success missing a criterion, repeated stalls and actual "
         "completion when allowed by the requested categories. These are alternative cycles in one "
         "goal context, not unrelated missions with identical tracking."
     ),
-    "task_executor": (
-        "The caller executes an assigned Task. Use the shared agent role, tool catalog, "
+    "work_executor": (
+        "The caller executes an assigned Work. Use the shared agent role, tool catalog, "
         "plan, resources, working set and simulated tool responses. Fresh environments need a concrete "
         "role, relevant tool names and coherent response fixtures. Cases must be executable with "
         "those tools and fixtures; inability or clarification is valid when a capability is absent. "
@@ -68,12 +68,12 @@ USAGE_CONTEXT: dict[EvaluationMechanism, str] = {
         "The caller receives a voice transcript in an ongoing spoken exchange. Use the agent role, "
         "channel, linked work and interrupted objective. Write natural short transcripts with "
         "self-corrections, ambiguous names, interruptions and context-dependent follow-ups, not "
-        "formatted written task briefs. Include preceding turns when needed to resolve pronouns. "
+        "formatted written work briefs. Include preceding turns when needed to resolve pronouns. "
         "References should sound speakable and concise, clarify uncertain intent and avoid repeating "
         "a pending action. Do not claim to test speech recognition or synthesize audio."
     ),
-    "task_analysis": (
-        "The caller diagnoses a bounded execution dossier. Create mutually consistent fictional Task "
+    "work_analysis": (
+        "The caller diagnoses a bounded execution dossier. Create mutually consistent fictional Work "
         "objectives, statuses, attempts, model/tool calls, process results and delivery evidence under "
         "the supplied agent configuration, active skills and runtime settings. Evidence can be missing "
         "deliberately, but never silently invent it in the diagnosis. A failed attempt followed by "

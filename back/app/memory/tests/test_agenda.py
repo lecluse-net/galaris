@@ -410,7 +410,7 @@ async def test_calendar_context_contains_memory_once_with_live_preferences(agent
     await sync_integrated_service_connections(owner.id)
     now = datetime.now(timezone.utc)
     item = await remember(owner, 'Synthetic period for agent awareness', year=now.year)
-    request = AgentContextRequest(task_id=None,
+    request = AgentContextRequest(work_id=None,
         agent=AgentSnapshot(owner.id, owner.code, 'Synthetic', 'Agenda', 'internal'), objective='')
     monkeypatch.setattr(runtime_settings, 'AGENDA_CONTEXT_DAYS', 4)
     monkeypatch.setattr(runtime_settings, 'AGENDA_CONTEXT_MAX_EVENTS', 3)

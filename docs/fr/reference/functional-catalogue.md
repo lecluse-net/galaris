@@ -3,7 +3,7 @@
 # Galaris — catalogue détaillé des fonctionnalités et des concepts
 
 Galaris est une plateforme auto-hébergée pour constituer une équipe d’agents IA, lui donner des
-moyens d’action et suivre son travail dans la durée. Elle réunit les conversations, les tâches,
+moyens d’action et suivre son travail dans la durée. Elle réunit les conversations, les travaux,
 les objectifs, les documents, la mémoire, les modèles IA et les intégrations dans un système commun.
 Un même agent peut discuter avec une personne, consulter ses informations autorisées, produire un
 livrable, solliciter un collègue, déclencher un workflow externe et conserver les connaissances utiles.
@@ -30,7 +30,7 @@ Les contrôles de livraison figurent dans le chapitre [Exploitation](#exploitati
 7. [Conversations et chat natif](#chat)
 8. [Messageries externes et contacts](#messageries)
 9. [Voix et appels en direct](#voix)
-10. [Tâches, planification et collaboration](#taches)
+10. [Travaux, planification et collaboration](#taches)
 11. [Objectifs durables](#objectifs)
 12. [Mémoire et recherche de connaissances](#memoire)
 13. [Documents, cartes mentales, Datasets et applications](#documents)
@@ -73,10 +73,10 @@ Les contrôles de livraison figurent dans le chapitre [Exploitation](#exploitati
 | **Compétence** | Un paquet de consignes et de ressources | Explique une méthode réutilisable ; ses fichiers peuvent accompagner les instructions. Une compétence ne confère pas de droit sur un Service. |
 | **Conversation / salon** | Un échange sur un canal déterminé | Conserve les messages, leurs auteurs, les fichiers, les sujets et les travaux qui en découlent. |
 | **Round** | Le traitement d’un ou plusieurs messages reçus | Agrège l’entrée, exécute une réponse courte et enregistre ses actions, tentatives et livraisons. |
-| **Task / tâche** | Un travail avec un résultat identifiable | Conserve une consigne autonome, un agent, des étapes éventuelles, des tentatives et un résultat durable. |
-| **Plan / sous-tâche** | Une décomposition réelle du travail | Chaque étape devient un travail suivi avec ses dépendances, ses critères et ses livrables. |
+| **Work / travail** | Un travail avec un résultat identifiable | Conserve une consigne autonome, un agent, des étapes éventuelles, des tentatives et un résultat durable. |
+| **Plan / travail délégué** | Une décomposition réelle du travail | Chaque étape devient un travail suivi avec ses dépendances, ses critères et ses livrables. |
 | **Goal / objectif** | Une finalité poursuivie sur plusieurs cycles | Relance du travail selon une fréquence ou un objectif parent ; juge l’avancement et conserve un suivi. |
-| **Cycle d’objectif** | Un passage de travail et d’évaluation | Relie une tâche à un verdict et prépare la suite du Goal. |
+| **Cycle d’objectif** | Un passage de travail et d’évaluation | Relie un travail à un verdict et prépare la suite du Goal. |
 | **Process / processus** | Un workflow métier interne BPMN ou externe | Possède une définition et des exécutions suivies ; le moteur natif orchestre activités IA, humaines, outils, code, branches et sous-processus. |
 | **Acteur de processus** | Un rôle nommé humain ou agent | Affecte les activités à leur exécutant ; les variables d’entrée/sortie déterminent le contrat de chaque activité. |
 | **Dépôt de code** | Un checkout Git de la Console SSH | S’ouvre dans VS Code OSS depuis le chat, avec droits propres et référence `galaris://code/<uuid>`. |
@@ -88,7 +88,7 @@ Les contrôles de livraison figurent dans le chapitre [Exploitation](#exploitati
 | **Application dans un document** | Du HTML, du CSS et du JavaScript exécutés dans la page | Permet formulaires, simulateurs et visualisations ; son accès aux Datasets exige les droits du lecteur et son accord personnel pour la version du document. |
 | **Dossier documentaire personnel** | Un classement propre à un utilisateur, avec une référence stable | Organise les documents accessibles ; son partage automatique peut accorder des droits supplémentaires sur les documents de son propriétaire, sans modifier le classement des autres utilisateurs. |
 | **Mémoire de pièce jointe** | Le compagnon textuel et documentaire d’un fichier joint | Conserve l’identité de la pièce jointe, ses métadonnées, les descriptions acquises et les liens avec les documents qui l’utilisent. |
-| **Topic / dossier thématique** | Un sujet commun à plusieurs activités | Relie conversations, tâches, documents, souvenirs et participants au-delà d’un seul canal. |
+| **Topic / dossier thématique** | Un sujet commun à plusieurs activités | Relie conversations, travaux, documents, souvenirs et participants au-delà d’un seul canal. |
 | **Contact** | Une personne observée par un agent | Relie ses identités de messagerie et les connaissances associées dans le périmètre de cet agent. |
 | **URI de ressource** | L’adresse canonique d’un objet ou fichier | Permet aux outils de lire et transmettre la même ressource sans inventer de chemin local. |
 | **Dream** | Le travail de fond de la plateforme | Classe les sujets, extrait des connaissances et entretient la mémoire. |
@@ -102,11 +102,11 @@ Les contrôles de livraison figurent dans le chapitre [Exploitation](#exploitati
 flowchart TD
     H[Humain ou événement externe] --> C[Conversation]
     C --> R[Réponse courte]
-    C --> T[Tâche durable]
+    C --> T[Travail durable]
     H --> G[Goal]
     G --> Y[Cycle]
     Y --> T
-    T --> P[Plan et sous-tâches]
+    T --> P[Plan et travaux délégués]
     T --> O[Outils et collègues]
     C --> X[Processus BPMN ou externe]
     O --> X
@@ -146,9 +146,9 @@ son résultat et, lorsqu’il existe, le reçu de livraison.
   Ils tiennent compte des droits et de la configuration déjà présente.
 - **Première mission accompagnée.** Après la configuration indispensable, Welcome propose une
   synthèse de notes, une présentation de projet ou un plan de travail, avec exemples fictifs
-  modifiables. Le parcours crée une conversation et soumet une tâche durable à l’agent choisi,
+  modifiables. Le parcours crée une conversation et soumet un travail durable à l’agent choisi,
   puis conserve son suivi dans l’onglet navigateur. Un réessai d’envoi garde la même identité.
-  Il distingue tâche terminée et document disponible à vérifier, sans accorder de droits ni
+  Il distingue travail terminé et document disponible à vérifier, sans accorder de droits ni
   activer d’outil ; les inférences utilisent les modèles et coûts habituels.
 - **Aides contextuelles.** Les écrans métier expliquent les notions et parcours propres à Galaris.
   La croix et « J’ai compris » masquent durablement l’aide pour le compte courant, y compris
@@ -167,7 +167,7 @@ son résultat et, lorsqu’il existe, le reçu de livraison.
 - **Application installable.** La PWA peut être ajoutée à l’écran d’accueil sur Android et iPhone,
   avec une session persistante. Les nouvelles versions renouvellent le cache de l’interface et
   rechargent automatiquement les onglets après installation, en conservant les sessions.
-- **Actualisation en direct.** Messages, activité, états de tâche, appels LLM et Dream utilisent
+- **Actualisation en direct.** Messages, activité, états de travail, appels LLM et Dream utilisent
   les événements temps réel. Les abonnements ciblent les consommateurs actifs, sous contrôle
   des droits ; une reconnexion restaure les abonnements et resynchronise les vues concernées.
   L'ouverture des pages regroupe les demandes d'abonnement pour préserver le suivi du Chat
@@ -184,7 +184,7 @@ son résultat et, lorsqu’il existe, le reçu de livraison.
   général, notamment pour les analyses du Lab, transferts documentaires et opérations de harnais.
   L’annulation explicite reste possible et les réponses d’une ancienne session sont rejetées.
   Les limites propres au serveur, au fournisseur et aux proxys continuent de s’appliquer.
-- **Ouverture des ressources.** Les liens internes, références de tâches et pièces jointes ouvrent
+- **Ouverture des ressources.** Les liens internes, références de travaux et pièces jointes ouvrent
   le bon détail ou la visionneuse sous contrôle des droits ; les références et données JSON peuvent
   être copiées dans les vues d’inspection concernées.
 - **Historique du navigateur.** Précédent/Suivant retrouve les conversations, documents, Datasets
@@ -198,7 +198,7 @@ son résultat et, lorsqu’il existe, le reçu de livraison.
 - **Guidage documenté.** Le guide de navigation décrit les parcours par section, écran et onglet ;
   une carte générée depuis le frontend conserve routes, libellés FR/EN et conditions de visibilité.
   Les agents disposant de la connaissance du produit peuvent s’y référer pour guider l’utilisateur.
-- **Menus contextuels communs.** Conversations, messages, documents, fichiers, tâches, objectifs
+- **Menus contextuels communs.** Conversations, messages, documents, fichiers, travaux, objectifs
   et sujets proposent leurs actions applicables au clic droit et au clavier ; sélection de texte,
   droits et saisies sont respectés. Un clic extérieur ferme la chaîne de menus sans bloquer la cible.
 - **Référence graphique en développement.** Développeurs présente palette, composants, icônes,
@@ -337,7 +337,7 @@ aucun droit. Le [guide des privilèges](../admin/privileges.md) détaille les co
 périmètres et la reprise ponctuelle des rôles existants.
 
 Les vues composites conservent les droits de chaque domaine source : un Sujet, un aperçu ou une
-tâche liée n’ouvre pas un historique, Document ou Dataset autrement interdit. Lecture et édition
+travail lié n’ouvre pas un historique, Document ou Dataset autrement interdit. Lecture et édition
 se délèguent séparément, y compris pour les réglages par fonction. Une approbation exige aussi le
 privilège de décision actuel du répondant désigné ; rétablir un droit révoqué ne rejoue pas une
 ancienne réponse.
@@ -355,7 +355,7 @@ ancienne réponse.
 - Les autorisations ne se transmettent pas par un troisième membre et ne donnent pas accès aux
   conversations personnelles d’autres humains.
 - Retirer un droit bloque les nouveaux échanges et les nouveaux fragments de réponse concernés.
-  Une tâche déjà admise conserve son propre cycle de vie.
+  Un travail déjà admise conserve son propre cycle de vie.
 - Le partage d’un document avec une équipe suit les membres actuels de cette équipe. Il reste
   distinct de l’autorisation de chat.
 
@@ -374,7 +374,7 @@ Sources : [comptes](../../../back/core/user/router.py), [autorisations](../../..
 <a id="agents"></a>
 ## 4. Identité et gestion des agents
 
-Un agent garde son identité à travers les conversations, les tâches et les changements de modèle.
+Un agent garde son identité à travers les conversations, les travaux et les changements de modèle.
 Sa fiche permet de renseigner :
 
 - son code système stable, son prénom obligatoire, son nom facultatif, sa civilité et son avatar ;
@@ -407,7 +407,7 @@ Les résultats de l’annuaire exposent aussi une URI `galaris://agent/<id>` per
 le profil courant, notamment sa fiche de poste et sa personnalité, sous les droits applicables.
 
 La fiche donne également accès au statut du harnais, aux opérations de cycle de vie disponibles,
-aux logs et aux tâches qui empêchent un changement d’environnement. Elle fournit l’URL MCP et les
+aux logs et aux travaux qui empêchent un changement d’environnement. Elle fournit l’URL MCP et les
 tokens à utiliser pour connecter un client externe au périmètre de cet agent.
 
 ### Administration déléguée et portraits
@@ -526,7 +526,7 @@ du modèle, dans la place estimée restante du contexte. Le catalogue models.dev
 métadonnées ; la découverte est conservée cinq minutes. Les modèles déjà configurés en bénéficient.
 Un budget explicite reste prioritaire ; sans capacité connue, le défaut fournisseur s’applique.
 La compaction et les historiques Responses distants n’utilisent pas ce calcul local. Une sortie
-tronquée par la limite physique ne valide pas la tâche.
+tronquée par la limite physique ne valide pas le travail.
 
 Le proxy Responses complète les arguments d’une fonction lorsque le fournisseur n’envoie leur
 fin que dans un événement terminal d’arguments ou de fonction. Il conserve le préfixe déjà reçu
@@ -594,7 +594,7 @@ Les modèles texte sont répartis en quatre niveaux communs :
 | **High** | Exécution high, Planner et Lab |
 
 Chaque niveau peut aussi porter un **effort de raisonnement**. Ce réglage du fournisseur est distinct
-de la complexité `standard` ou `high` de la tâche. Les usages spécialisés disposent de leurs propres
+de la complexité `standard` ou `high` du travail. Les usages spécialisés disposent de leurs propres
 sélections : vision, documents, audio, vidéo, génération sonore, musicale et vidéo, images,
 transcription et embeddings. La voix se choisit sur l’agent ou l’utilisateur.
 
@@ -631,9 +631,9 @@ sans secondaire héritent du profil de secours de l’instance. Après une défa
 du fournisseur, une inférence texte ou structurée peut essayer une fois le modèle du même usage
 dans le profil de secours retenu. Un usage vide ou un modèle identique laisse l’appel sans
 secours. En cas de refus d’accès à l’abonnement ChatGPT, la bascule exige un modèle hors
-abonnement chez un fournisseur API actif. Les tâches Mail automatiques et leurs sous-tâches
+abonnement chez un fournisseur API actif. Les travaux Mail automatiques et leurs travaux délégués
 suivent cette règle lorsqu’elles devraient utiliser un abonnement personnel ChatGPT.
-Le détail de la tâche indique si un modèle de secours admissible était disponible.
+Le détail du travail indique si un modèle de secours admissible était disponible.
 
 Le harnais interne peut basculer pendant un flux et conserve ce choix jusqu’à la fin du run,
 avec les résultats d’outils déjà acquis. Les journaux enregistrent
@@ -650,7 +650,7 @@ Réduire une limite laisse finir les appels engagés ; zéro signifie sans limit
 Cette admission locale ne remplace ni les quotas ni les limites du service distant.
 
 La transcription en direct reçoit la priorité voix dès l’arrivée du son ; la transcription de
-fichiers et les tâches lancées depuis une conversation restent du travail de fond. Chaque tâche
+fichiers et les travaux lancées depuis une conversation restent du travail de fond. Chaque travail
 possède son propre contexte de rotation. Les autres demandes conservent leur tour, run, Process,
 source, agent ou demandeur selon le cas : des utilisateurs partageant un profil ne deviennent pas
 un propriétaire unique. Cette attribution ne change ni la priorité ni les droits.
@@ -671,11 +671,11 @@ restent utilisables, y compris avec un unique modèle local.
 
 | Parcours | Rôle de Décision | Rôle conservé pour le texte ou les règles |
 |---|---|---|
-| Dispatcher tâche et admission des pairs IA | Choisir parmi les routes, efforts et autres choix autorisés | Droits, politique du harnais et choix déterministe sans appel si une seule route/effort reste possible |
+| Dispatcher travail et admission des pairs IA | Choisir parmi les routes, efforts et autres choix autorisés | Droits, politique du harnais et choix déterministe sans appel si une seule route/effort reste possible |
 | Sujets des activités et messages | Réutiliser un sujet, détecter une continuité ou demander un nouveau dossier | Rédiger le titre, la description et les mots-clés d’un nouveau sujet ; appliquer la politique de création |
 | Extraction Memory par Dream | Ignorer une source sans fait durable, rattacher des faits déjà couverts ou demander l’extraction | Rédiger et valider les connaissances nouvelles ou incomplètement couvertes |
 | Acquisition Memory | Confirmer l’équivalence complète avec un candidat proche | Recherche, droits, conservation des faits et rattachement idempotent de provenance |
-| Monitoring Goal | Choisir `CONTINUE` ou `STOP` sur les preuves du cycle | Conserver le résultat de la Task ; aucune génération de suivi, revue ou substitution par un modèle texte |
+| Monitoring Goal | Choisir `CONTINUE` ou `STOP` sur les preuves du cycle | Conserver le résultat de la Work ; aucune génération de suivi, revue ou substitution par un modèle texte |
 
 Planner et apprentissage restent génératifs. Sans modèle Décision, les Goals poursuivent
 leur planning sans clôture automatique. Les règles déterministes de
@@ -831,7 +831,7 @@ transmis en Bearer dans les deux protocoles.
 
 Un usage absent, indisponible ou incompatible avec le protocole produit une erreur, sans emprunt
 à un autre profil. Les messages et résultats d’outils fournis par un client utilisateur restent
-du contenu : une URI de tâche ou un nom de modèle dans ce contenu ne modifie ni le routage ni
+du contenu : une URI de travail ou un nom de modèle dans ce contenu ne modifie ni le routage ni
 la corrélation de l’appel. Les routes historiques `/api/llm/openai` et `/api/llm/anthropic` restent
 disponibles pour les codes des modèles concrets.
 
@@ -910,7 +910,7 @@ Sources : [contrats d’inférence](../../../back/app/llm/contracts.py),
 ### Appeler un agent depuis un client compatible et utiliser Janus
 
 Une seconde façade compatible expose les **agents eux-mêmes comme modèles**, avec leur code,
-leurs droits et leur exécution adossée à une tâche. Le client peut transmettre un historique et
+leurs droits et leur exécution adossée à un travail. Le client peut transmettre un historique et
 recevoir une réponse JSON ou un flux SSE. Les appels issus d’un Process peuvent être corrélés au
 workflow. Cette façade est distincte du proxy qui appelle seulement un modèle LLM.
 
@@ -930,13 +930,13 @@ Sources : [API des agents et Janus](../../../back/app/agent/openai_router.py),
 ## 6. Harnais et environnements d’exécution
 
 Le harnais est remplaçable sans déplacer les responsabilités de Galaris : identité, admission,
-droits, tâches, mémoire et résultat durable restent sous le contrôle de la plateforme.
+droits, travaux, mémoire et résultat durable restent sous le contrôle de la plateforme.
 
 | Harnais | Fonctionnement et possibilités |
 |---|---|
 | **Interne Pydantic AI** | Boucle d’exécution native, outils chargés à la demande, modèles résolus par Galaris, streaming, annulation, historique et checkpoints d’effets. Aucun conteneur de harnais à provisionner. |
 | **Hermès** | Runtime autonome isolé par agent, modèles servis par la passerelle Galaris dans le mode géré actuel, configuration et fichiers dédiés, compétences projetées, mémoire commune et console. |
-| **Claude Agent** | SDK embarqué dans le backend. Le choix dans la fiche Agent s’applique aux tâches et aux échanges directs `@deep`. |
+| **Claude Agent** | SDK embarqué dans le backend. Le choix dans la fiche Agent s’applique aux travaux et aux échanges directs `@deep`. |
 | **Codex** | Runtime Codex géré par son bridge, relié aux contrats de modèles et d’outils Galaris ; exécution et télémétrie normalisées. |
 | **DeepSeek Harness** | Instance DSH par agent avec adaptation de son protocole vers l’exécution commune ; streaming des messages/outils et résultat terminal. |
 | **Serveur distant compatible Chat Completions** | Entrée configurable du catalogue : URL, modèle, authentification et test de découverte. Les capacités restent celles exposées par ce serveur. |
@@ -950,7 +950,7 @@ droits, tâches, mémoire et résultat durable restent sous le contrôle de la p
 - Consulter disponibilité, état, erreurs, actions autorisées et logs.
 - Créer/recréer, démarrer, arrêter, mettre à jour ou rafraîchir un runtime selon les capacités du
   provider et son état. Les opérations longues se poursuivent en arrière-plan.
-- Voir les tâches qui bloquent un changement de harnais ; les tâches suspendues peuvent faire
+- Voir les travaux qui bloquent un changement de harnais ; les travaux suspendues peuvent faire
   l’objet d’une terminaison explicite avant changement.
 - Projeter les paramètres, les compétences, l’endpoint MCP et les tokens système nécessaires ; la
   configuration distingue les défauts du provider et les personnalisations d’agent.
@@ -958,7 +958,7 @@ droits, tâches, mémoire et résultat durable restent sous le contrôle de la p
 
 La sélection d’un harnais conteneurisé n’installe pas automatiquement son environnement. Une
 recréation ou un remplacement peut supprimer l’ancien conteneur et ses données. Le parcours
-l’indique et les tâches non terminées empêchent une transition concurrente.
+l’indique et les travaux non terminées empêchent une transition concurrente.
 
 Les conteneurs gérés passent par le **Harness Manager**, qui applique les définitions Compose,
 contrôle les actions autorisées et fournit diagnostics et fichiers. Les tokens système tournants
@@ -988,20 +988,20 @@ acquitté attend réconciliation avant une nouvelle décision du modèle.
 <a id="harness-multitasking"></a>
 ### Multitâche avec un harnais managé
 
-Un même agent peut exécuter plusieurs tâches simultanément avec une instance qualifiée de
+Un même agent peut exécuter plusieurs travaux simultanément avec une instance qualifiée de
 **Codex** ou **DeepSeek Harness**. Le scheduler attribue ses créneaux disponibles.
-Dans **Administrer → Préférences → Harnais**, le réglage **Nombre maximal de tâches simultanées**
+Dans **Administrer → Préférences → Harnais**, le réglage **Nombre maximal de travaux simultanées**
 permet de plafonner le nombre par agent pour ce harnais. Un champ vide utilise la capacité
 disponible du scheduler. Hermès, les serveurs distants génériques et les anciennes instances
-sans corrélation vérifiée admettent une tâche à la fois.
+sans corrélation vérifiée admettent un travail à la fois.
 
-Dans **Superviser → Activité → Activité LLM**, chaque appel de ces instances est rattaché à sa tâche
+Dans **Superviser → Activité → Activité LLM**, chaque appel de ces instances est rattaché à son travail
 et à sa tentative. Galaris vérifie le justificatif présenté par le harnais avant d’admettre l’inférence.
 Il refuse un contexte manquant, expiré ou contradictoire. Une relance ultérieure laisse les
-appels déjà admis rattachés à leur tentative initiale. L’arrêt d’une tâche révoque son propre
-contexte. Les fichiers d’un checkout partagé restent communs aux tâches qui y travaillent.
+appels déjà admis rattachés à leur tentative initiale. L’arrêt d’un travail révoque son propre
+contexte. Les fichiers d’un checkout partagé restent communs aux travaux qui y travaillent.
 
-Pour activer le multitâche sur une ancienne instance, attendez la fin des tâches de l’agent,
+Pour activer le multitâche sur une ancienne instance, attendez la fin des travaux de l’agent,
 préservez les fichiers locaux à conserver et choisissez **Mettre à jour** dans sa supervision.
 Cette action recrée l’instance et efface ses données locales. Galaris vérifie la capacité du
 runtime au provisionnement. [Guide de maintenance](../components/harness-manager.md#enable-multitasking)
@@ -1105,7 +1105,7 @@ Sources : [formats, budgets et qualification](../dev/document-qualification.md),
 
 Le harnais interne peut transmettre directement au modèle les **images, audios, vidéos et PDF**
 des messages courants et de l’historique retenu. Un agent peut ainsi examiner un média reçu sans
-appeler systématiquement un outil d’analyse séparé. Le chat et les tâches qui utilisent ce harnais
+appeler systématiquement un outil d’analyse séparé. Le chat et les travaux qui utilisent ce harnais
 partagent ce comportement ; les médias conservent leur message d’origine et leur URI canonique.
 
 La prise en charge dépend à la fois du modèle sélectionné, du fournisseur et des formats que son
@@ -1210,18 +1210,18 @@ Recherche, archives, conversations externes et vue d’un agent restent accessib
 Créer une conversation présélectionne l’agent ; un nom déjà utilisé, archives comprises, reçoit
 un suffixe **(2)**, **(3)**, etc., revérifié à l’enregistrement.
 
-Les rubriques Conversations, Documents, Tâches et Processus s’ouvrent lorsque des éléments
+Les rubriques Conversations, Documents, Travaux et Processus s’ouvrent lorsque des éléments
 apparaissent et respectent ensuite le repli manuel. Les filtres de conversation peuvent être
-masqués sans être réinitialisés. Les tâches liées aux messages et leurs enfants sont complétés
+masqués sans être réinitialisés. Les travaux liées aux messages et leurs enfants sont complétés
 par les travaux en cours ou en attente de l’agent, même dans une conversation vide ; les travaux
 extérieurs terminés ou en pause humaine ne sont pas ajoutés. Un document peut être créé depuis
 l’en-tête de sa rubrique repliée. La sélection des conversations et documents reste lisible en
 thème sombre.
 
 La lecture de l’annuaire par `agent_list` et `agent_get` est disponible en conversation selon
-les autorisations : identifier un collègue ne le contacte pas et ne crée pas de tâche.
+les autorisations : identifier un collègue ne le contacte pas et ne crée pas de travail.
 
-Les cartes de tâches, contacts, objectifs, sujets et conversations ouvrent leur modale métier
+Les cartes de travaux, contacts, objectifs, sujets et conversations ouvrent leur modale métier
 habituelle, y compris lorsqu’elles proviennent d’une PJ interne, avec les droits de lecture et d’édition courants.
 
 Le chargement initial du Chat diffère les inspecteurs d’exécution jusqu’à leur ouverture et lit
@@ -1242,7 +1242,7 @@ Le chat natif sert aux conversations **entre un humain et un agent**. L’utilis
 - écrire un message, répondre à un message précis et utiliser le sélecteur d’émojis,
   qui conserve les émojis fréquents ;
 - joindre des fichiers, envoyer une note vocale ou utiliser la dictée pour composer du texte ;
-- choisir un effort de raisonnement pour le message et demander explicitement une tâche ;
+- choisir un effort de raisonnement pour le message et demander explicitement un travail ;
 - lire la réponse au fil de sa production et consulter les étapes d’activité autorisées ;
 - répondre aux demandes de choix ou d’approbation par des boutons localisés ; la réponse retenue
   reste dans l’historique avec son auteur et l’option choisie, et une interaction résolue ne peut
@@ -1251,7 +1251,7 @@ Le chat natif sert aux conversations **entre un humain et un agent**. L’utilis
 - consulter les aperçus de liens et les pièces jointes dans leurs lecteurs ;
 - affecter un sujet à une conversation ou corriger celui d’un message, avec l’option
   d’étendre la correction aux messages suivants du même sujet ;
-- retrouver les tâches, documents et processus liés à cette conversation dans des panneaux dédiés,
+- retrouver les travaux, documents et processus liés à cette conversation dans des panneaux dédiés,
   et créer un document de travail depuis la conversation.
 
 L’écran Discussion peut aussi afficher les conversations externes liées aux identités de
@@ -1260,18 +1260,18 @@ de » permet de consulter le périmètre d’un agent autorisé avec le privilè
 restent soumises aux droits et au caractère éventuellement non modifiable de la conversation.
 La disposition permet de redimensionner les colonnes et de retrouver le dernier message.
 
-Le panneau latéral organise **Conversations, Documents, Code source, Tâches et Processus**. Une rubrique
+Le panneau latéral organise **Conversations, Documents, Code source, Travaux et Processus**. Une rubrique
 s’ouvre lorsqu’elle reçoit des éléments et se replie lorsqu’elle devient vide ; un repli manuel
 est conservé lors des actualisations ordinaires. Les actions de création de conversation et
 de document restent accessibles dans les en-têtes, même repliés, selon les droits. Les filtres
 de conversations — Moi/agents, recherche, externes et archives — sont masqués au départ et
 peuvent être affichés ou masqués sans perdre leurs valeurs.
 
-Le panneau Tâches réunit les travaux liés aux messages affichés et leurs sous-tâches, ainsi que
-les tâches en cours, en file ou en attente automatique de l’agent, même créées ailleurs ou avant
+Le panneau Travaux réunit les travaux liés aux messages affichés et leurs travaux délégués, ainsi que
+les travaux en cours, en file ou en attente automatique de l’agent, même créées ailleurs ou avant
 les messages visibles. Il fonctionne aussi dans une conversation vide. Les travaux extérieurs
 terminés, supprimés ou en pause manuelle ne sont pas ajoutés. La liste s’actualise en direct,
-ouvre les détails autorisés et conserve un indicateur d’état sur une tâche repliée.
+ouvre les détails autorisés et conserve un indicateur d’état sur un travail repliée.
 Le document affiché est repéré dans la liste ; les aperçus restent visibles et les icônes de
 cette liste sont consultables sans modification depuis le Chat.
 
@@ -1304,7 +1304,7 @@ Les sélecteurs de conversations et d’agents ne proposent que les agents qui p
 le document, par droits personnels, d’équipe ou globaux. Le choix ne partage rien ; une ancienne
 conversation n’est rouverte que si ces droits restent valides.
 
-Après création autorisée d’un document, une tâche peut poursuivre le travail sur cette même
+Après création autorisée d’un document, un travail peut poursuivre le travail sur cette même
 ressource grâce au reçu de création conservé, y compris après reprise. Une écriture Sur demande
 exige son propre accord : refuser la création ne crée rien, refuser une modification conserve
 le contenu déjà créé. Fermer et rouvrir Chat ne perd pas l’attente.
@@ -1355,7 +1355,7 @@ Le Service Documents expose `document_show` pour demander l’ouverture d’un d
 texte interne de l’agent. Il accepte une URI `document://`, un UUID ou une URL Galaris documentaire.
 L’exécution revérifie accès, contexte et fraîcheur du round. Le client ignore les demandes d’un
 autre salon et sauvegarde le brouillon courant avant de changer de document. Cette fonction ne
-partage rien, ne constitue pas un reçu de lecture et n’est pas exposée aux tâches, à la voix ou aux
+partage rien, ne constitue pas un reçu de lecture et n’est pas exposée aux travaux, à la voix ou aux
 canaux externes. Changement de disposition, réouverture et reconnexion préservent les données
 autorisées ; une réponse tardive ne remplace pas le nouveau document sélectionné.
 
@@ -1368,7 +1368,7 @@ en conservant le message humain. Relancer crée un nouveau round lié à celui a
 Répondre maintenant poursuit avec les informations disponibles, sans nouveaux outils ni
 chargement de compétences. Un outil engagé termine avant l’arrêt ; ses effets restent acquis.
 Les commandes vérifient la tentative observée, les droits du salon et `CHAT_SEND`.
-Elles restent distinctes des commandes des tâches, Process et appels vocaux.
+Elles restent distinctes des commandes des travaux, Process et appels vocaux.
 
 Pause et arrêt persistent après fermeture ou reconnexion. Un nouveau message pendant une pause
 remplace le round en attente en réagrégeant les entrées non consommées. Une reprise automatique
@@ -1376,17 +1376,17 @@ de worker ne lève pas une pause humaine. Les rounds texte reprennent après red
 leurs checkpoints et reçus, sans consommer les essais réservés aux erreurs. Une action non
 idempotente ou une livraison sans reçu certain exige réconciliation avant répétition.
 
-Le contexte rassemble les **travaux actifs de l’agent**, y compris d’autres discussions : tâches,
+Le contexte rassemble les **travaux actifs de l’agent**, y compris d’autres discussions : travaux,
 processus internes et externes, questions, autorisations et dépendances connues. Le dispatcher
 de conversation peut rattacher un message à une attente ou proposer un Process adapté avec le
 modèle Décision ; l’exécuteur réalise l’action sous les contrôles habituels. Sans décision
 concluante, il recherche lui-même la bonne attente. Une demande de suivi ne répond pas à une
 question ; une réponse ambiguë appelle une précision. Les échanges internes entre collègues
-passent par des tâches, avec les droits de contact, sans boucle de réponses conversationnelles.
+passent par des travaux, avec les droits de contact, sans boucle de réponses conversationnelles.
 
 Sources : [parcours de conversation](../user/README.md),
 [transitions et reprise](../architecture/state-machines.md),
-[travaux actifs](../user/tasks.md).
+[travaux actifs](../user/work.md).
 
 ### Admission et exécution du tour
 
@@ -1399,38 +1399,38 @@ inférence de dispatcher préalable, quel que soit le canal texte. Pour un messa
 autre IA, le dispatcher garde son choix `EXEC`/`END` et ses limites de boucle.
 
 Il peut répondre directement, utiliser les outils autorisés en conversation ou confier un travail
-substantiel à une tâche/à un Process. La politique administrable `ai.conversation-action-policy`
+substantiel à un travail/à un Process. La politique administrable `ai.conversation-action-policy`
 porte ce choix pour le texte, la voix par tours et la voix temps réel. Une fonction absente
-du dialogue ou un inventaire incomplet ne prouvent pas une impossibilité en Task : celle-ci
+du dialogue ou un inventaire incomplet ne prouvent pas une impossibilité en Work : celle-ci
 peut explorer les moyens disponibles. Les refus vérifiés, ACL et accords en attente restent
 applicables ; les choix humains indécidés exigent une clarification. La projection des Services
 exclus du dialogue reste locale, sans découverte distante ni ajout d’outils au round.
 
-À l’admission d’une tâche, le serveur conserve **la demande
+À l’admission d’un travail, le serveur conserve **la demande
 source et ses pièces jointes**, puis leur associe un complément de contexte produit par le modèle.
 Ce complément résout les références, reprend les contraintes antérieures utiles et précise le
 périmètre ; il ne remplace pas la demande originale par une synthèse potentiellement incomplète.
 L’agent retrouve ainsi aussi bien l’instruction exacte que les éléments nécessaires pour comprendre
 un « fais-le » hors de la conversation.
 
-Une nouvelle instruction peut **amender la tâche actuelle ou une tâche en attente** lorsque le
+Une nouvelle instruction peut **amender le travail actuelle ou un travail en attente** lorsque le
 livrable principal et les critères de réussite restent les mêmes. Le serveur contrôle la définition
 observée et sa révision. Une simple progression technique peut être tolérée si cette définition
 est inchangée ; une modification de fond ou une incompatibilité renvoie un conflit sans créer de
-tâche supplémentaire. La création d’un travail indépendant reste une décision explicite.
+travail supplémentaire. La création d’un travail indépendant reste une décision explicite.
 
 Une demande indépendante laisse les travaux précédents en cours ou en attente. Un amendement
-refusé ne provoque pas leur remplacement silencieux. La possibilité de modifier une tâche tient
+refusé ne provoque pas leur remplacement silencieux. La possibilité de modifier un travail tient
 compte de son état et de la reprise réellement prise en charge par son harnais ; un changement
 concurrent ne doit pas créer un second travail ou arrêter un travail sans rapport.
 
 Une consigne reçue pendant l’attente de collègues peut rester dans une file durable liée à
-la tâche. Elle est appliquée avant la reprise de la synthèse, avec son audit et les contributions
+le travail. Elle est appliquée avant la reprise de la synthèse, avec son audit et les contributions
 déjà acquises. Plusieurs consignes conservent leur ordre et leur identité ; une reprise ou
 deux retours concurrents ne doivent pas les appliquer deux fois. Les pauses humaines et les
 limites de reprise du harnais restent prioritaires.
 
-Un **remplacement explicite** relie une nouvelle tâche à celle qu’elle remplace et demande l’arrêt
+Un **remplacement explicite** relie une nouveau travail à celle qu’elle remplace et demande l’arrêt
 de cette dernière. Le successeur reste suspendu jusqu’à la libération de l’exécution précédente
 et à une preuve d’arrêt ; une demande d’annulation acceptée ou une expiration de lease ne suffit
 pas. Le remplacement coordonne désormais l’arbre des descendants et ses runs Process : chaque
@@ -1439,21 +1439,21 @@ l’exécution distante peut continuer bloque encore le successeur. Une modifica
 un nouveau run ou un propriétaire externe inconnu provoque un conflit ; les Goals et attentes
 non prises en charge sont refusés. Les pauses humaines et les travaux indépendants sont conservés.
 
-La conversation permet aussi de demander l’état réel d’une tâche, de la mettre en pause, reprendre,
+La conversation permet aussi de demander l’état réel d’un travail, de la mettre en pause, reprendre,
 réessayer ou arrêter, et d’interpréter une réponse humaine à une interaction en attente. Un
 changement de sujet ou de livrable peut devenir un travail distinct.
 
-Une demande similaire ne doit pas relancer systématiquement une tâche échouée. Les consignes
+Une demande similaire ne doit pas relancer systématiquement un travail échouée. Les consignes
 demandent d'examiner l'erreur et les effets précédents : une relance explicite ou une cause
-corrigée peut justifier le retry ; sinon, privilégier une nouvelle tâche avec le contexte de
+corrigée peut justifier le retry ; sinon, privilégier une nouveau travail avec le contexte de
 l'échec et les corrections utiles.
 
-Les directives déterministes du chat permettent de demander les modes pris en charge : tâche,
+Les directives déterministes du chat permettent de demander les modes pris en charge : travail,
 exécution directe, planification, standard, high, effort et approbation. Le catalogue servi à la
 conversation indique les modes accessibles.
 
-Les directives `@task`, `@plan` ou `@effort` déclenchent l’admission durable avant l’exécution
-conversationnelle ; la confirmation suit la création de la tâche. Dans le chat natif, les contrôles
+Les directives `@work`, `@plan` ou `@effort` déclenchent l’admission durable avant l’exécution
+conversationnelle ; la confirmation suit la création du travail. Dans le chat natif, les contrôles
 sont conservés dans les métadonnées plutôt que dans le message visible. Les autres demandes
 laissent l’exécuteur choisir les outils et l’admission d’un travail de fond.
 
@@ -1477,7 +1477,7 @@ retarde pas son démarrage jusqu’au prochain rattrapage. Le Chat affiche déj�
 avant les premiers événements d’exécution ; un successeur reste en file pendant le traitement
 de son prédécesseur.
 
-L’arrivée d’un nouveau message peut interrompre la génération ou la préparation d’une tâche
+L’arrivée d’un nouveau message peut interrompre la génération ou la préparation d’un travail
 devenue obsolète. Un outil déjà commencé termine son opération ; le brouillon interrompu reste
 traçable sans devenir une réponse durable. Les rattrapages du chat conservent la conversation et
 le point de vue courants, même si une requête d’un ancien salon répond tardivement.
@@ -1487,15 +1487,15 @@ après reprise détermine l’état du round ; les erreurs antérieures restent 
 Après persistance de `SUCCEEDED`, les incidents LLM et outils corrélés à ce round sont marqués
 comme récupérés. Une attente d’accord, une interruption ou une livraison incertaine ne suffit pas.
 
-Quand la tâche ou le Process se termine, une notification peut revenir dans la conversation. Si la
-Tâche a déjà livré son résultat avec une preuve de transport, le système évite un second envoi du
+Quand le travail ou le Process se termine, une notification peut revenir dans la conversation. Si la
+Travail a déjà livré son résultat avec une preuve de transport, le système évite un second envoi du
 même résultat. Une livraison à l’issue inconnue est distinguée d’un échec certain ; un opérateur
 peut résoudre explicitement les cas prévus sans relancer aveuglément les effets.
 
 Sources complémentaires : [contexte documentaire](../../../back/app/messenger/document_focus.py),
 [contexte et sauvegardes testés](../../../front/browser-tests/chat-document-workspace.spec.mjs),
 [panneaux et reprises](../../../front/browser-tests/chat-recovery.spec.mjs),
-[projection des tâches](../../../back/app/conversation/tests/test_service.py).
+[projection des travaux](../../../back/app/conversation/tests/test_service.py).
 
 Sources : [contrats Chat](../../../back/app/chat/schemas.py), [API Chat](../../../back/app/chat/router.py),
 [contrats Conversation](../../../back/app/conversation/contracts.py),
@@ -1518,7 +1518,7 @@ Les bridges adaptent les protocoles externes ; plusieurs canaux peuvent cohabite
 | **OneBot v11** | Messages, historique et recherche d’utilisateurs via un adaptateur et son WebSocket inverse. Les capacités de fichiers et de voix ne sont pas annoncées comme équivalentes aux autres bridges. |
 | **Telegram** | Bot, réception par polling, messages, fichiers, notes vocales et historique journalisé ; gestion des albums et reprises de réception. |
 | **WhatsApp Business** | API Cloud, webhooks authentifiés, messages, fichiers, notes vocales et historique journalisé ; modèles de messages pour les cas imposés par la fenêtre de service. |
-| **Mail** | Réception IMAP et actions SMTP/IMAP, avec admission directe en tâche et validation humaine optionnelle ; décrit dans la section Courrier. |
+| **Mail** | Réception IMAP et actions SMTP/IMAP, avec admission directe en travail et validation humaine optionnelle ; décrit dans la section Courrier. |
 
 Les capacités d’un bridge ne sont pas toutes des boutons ou fonctions MCP universels. Le contrat
 commun et le catalogue effectif déterminent les opérations utilisables sur chaque connexion.
@@ -1553,7 +1553,7 @@ déconnexion ; un envoi au résultat incertain n’est pas automatiquement rép�
 - Lire l’historique par pages ; les pièces jointes restent attachées au message qui les a reçues.
 - Rechercher des interlocuteurs sur les canaux actifs et utiliser une cible résolue.
 - Envoyer un message à un salon ou à un utilisateur, un fichier canonique ou une note audio générée.
-- Conserver le canal explicitement choisi, sinon celui de la tâche ou de la conversation.
+- Conserver le canal explicitement choisi, sinon celui du travail ou de la conversation.
   Sans route fixée, utiliser le dernier message entrant du destinataire exactement identifié,
   puis le Chat interne ou la plus ancienne connexion disponible. Un canal explicitement choisi
   ou fixé devenu indisponible échoue sans repli. La route est figée par appel avant autorisation ;
@@ -1713,11 +1713,11 @@ Sources : [voix](../../../back/app/voice/), [appels natifs](../../../back/app/ch
 [flux voix](../architecture/flows/messaging.md).
 
 <a id="taches"></a>
-## 10. Tâches, planification et collaboration
+## 10. Travaux, planification et collaboration
 
 ### Créer et cadrer un travail
 
-Une tâche peut provenir de l’interface, d’une conversation, d’un courrier entrant, d’un agent,
+Un travail peut provenir de l’interface, d’une conversation, d’un courrier entrant, d’un agent,
 d’un Goal ou d’un calendrier.
 Elle porte un libellé, une consigne autonome en HTML, un agent, une origine et des
 références de contexte. On peut demander le choix automatique du mode ou forcer les options admises :
@@ -1734,17 +1734,17 @@ dispatcher ; plusieurs choix autorisent une inférence limitée à cette liste. 
 ou un modèle absent revient au premier choix permis, avec motif conservé. Aucune combinaison
 compatible produit une erreur explicite ; `PLAN standard` n’est pas un repli implicite.
 
-La **capsule de contexte** fige les informations antérieures utiles : conversation, tâches récentes,
+La **capsule de contexte** fige les informations antérieures utiles : conversation, travaux récentes,
 ressources et mémoire, avec leur provenance et les éventuelles troncatures. L’agent reçoit aussi son
 rôle, ses compétences autorisées et le catalogue d’outils effectif.
 
-Pour une tâche admise depuis une conversation, la demande source reste distincte du complément
+Pour un travail admise depuis une conversation, la demande source reste distincte du complément
 de contexte. Les messages et fichiers déclencheurs sont conservés même si ce complément omet une
 contrainte ou une ressource. Le cadrage ne réécrit pas la demande initiale et ne s’appuie pas sur
 des événements survenus après l’entrée qu’il doit traiter.
 
-Les objectifs de tâche rédigés par un modèle sont validés comme HTML éditorial pendant les essais
-de sortie structurée. Une sortie invalide peut ainsi être corrigée avant l’admission de la tâche,
+Les objectifs de travail rédigés par un modèle sont validés comme HTML éditorial pendant les essais
+de sortie structurée. Une sortie invalide peut ainsi être corrigée avant l’admission du travail,
 sans attendre un échec lors de son enregistrement.
 
 ### Adapter la méthode à la mission
@@ -1753,13 +1753,13 @@ Le Dispatcher choisit aussi l’organisation du travail, dans sa même décision
 **directe**, **suivie par jalons** ou **à clarifier**. Une action simple reste directe. Une mission
 longue ou complexe peut conserver une méthode, jusqu’à vingt jalons avec critères d’acceptation,
 observations et URI de ressources, ainsi qu’une prochaine action. Ce suivi ne fragmente pas un
-livrable cohérent en tâches artificielles ; les sorties indépendantes restent coordonnées par le
+livrable cohérent en travaux artificielles ; les sorties indépendantes restent coordonnées par le
 Planner, qui transmet l’organisation aux feuilles.
 
-`task_get` restitue le suivi et sa révision ; `task_update` enregistre les jalons de la tâche
-courante, uniquement pour son exécuteur et pendant une phase active non suspendue. Une mise à jour ordinaire identifie le jalon et les champs à changer. La réponse confirme le plan enregistré et signale les changements omis. Pour une correction ou un remplacement avec contrôle de version, `expected_revision` correspond à `work_plan_revision` dans `task_get` (0 initialement). Modifier un jalon déjà terminé exige une
+`work_get` restitue le suivi et sa révision ; `work_update` enregistre les jalons du travail
+courante, uniquement pour son exécuteur et pendant une phase active non suspendue. Une mise à jour ordinaire identifie le jalon et les champs à changer. La réponse confirme le plan enregistré et signale les changements omis. Pour une correction ou un remplacement avec contrôle de version, `expected_revision` correspond à `work_plan_revision` dans `work_get` (0 initialement). Modifier un jalon déjà terminé exige une
 raison explicite. Le progrès déclaré ne remplace ni la vérification des ressources ni le résultat
-terminal de la tâche.
+terminal du travail.
 
 Si l’intention, le périmètre ou la profondeur attendue est ambigu, une question durable suspend
 le travail. La réponse relance le routage avec cette précision. Une question impossible à livrer
@@ -1768,7 +1768,7 @@ que l’agent peut inspecter ne nécessite pas à elle seule une question humain
 
 Sources : [organisation adaptative](../../../project/decisions/0171-adaptive-task-organization.md),
 [contrat des jalons](../../../back/app/agent/work_contracts.py),
-[persistance et concurrence](../../../back/app/task/tests/test_work_tracking.py).
+[persistance et concurrence](../../../back/app/work/tests/test_work_tracking.py).
 
 ### Conserver le périmètre demandé
 
@@ -1776,29 +1776,29 @@ Une autorisation de travail sur un dossier suit ses membres actuellement accessi
 les documents créés dans ce dossier. Elle ne couvre ni les documents étrangers ni d’autres effets ;
 les ACL et les autorisations d’outils restent contrôlées à chaque mutation.
 
-Les nouvelles tâches conservent un périmètre sourcé : demande originale, exigences, références
+Les nouveaux travaux conservent un périmètre sourcé : demande originale, exigences, références
 exactes autorisées, amendements et réponses de clarification. Les enfants héritent du périmètre
 parent ; le texte d’une étape, un profil ou un souvenir ne crée pas une autorisation supplémentaire.
 Le plan doit déclarer les exigences couvertes et ses cibles : une exigence omise ou une cible
-sans source est refusée. Une clarification peut rester sur la même tâche.
+sans source est refusée. Une clarification peut rester sur le même travail.
 
 Les fonctions qui déclarent leurs effets enregistrent une décision avant l’action et revérifient
 le périmètre après l’autorisation native. Lire une ressource n’autorise pas sa modification ;
 une ressource créée et vérifiée pour ce travail peut être actualisée. Une révision périmée,
-une tâche arrêtée ou une cible divergente empêche l’effet. Les fonctions sans description d’effet
+un travail arrêté ou une cible divergente empêche l’effet. Les fonctions sans description d’effet
 conservent leurs contrôles existants et signalent cette limite. Les ACL métier restent applicables.
-L’activité restitue un résumé du périmètre et les décisions ; les anciennes tâches sans périmètre
+L’activité restitue un résumé du périmètre et les décisions ; les anciennes travaux sans périmètre
 conservent leur parcours. Le suivi d’un Goal ne crée pas de nouvelles autorisations.
 
 Sources : [portée et provenance](../../../project/decisions/0170-execution-scope-and-durable-controls.md),
-[garanties des effets](../../../back/app/task/tests/test_execution_scope.py).
+[garanties des effets](../../../back/app/work/tests/test_execution_scope.py).
 
 ### Planifier et déléguer
 
 Le Planner peut produire un plan ou demander un cadrage. Un plan comporte des étapes, des
 livrables, des critères de succès et des dépendances ; sa profondeur et ses feuilles sont bornées
 par les réglages, sans plafond distinct du nombre total de nœuds. Le plafond par défaut est de
-**200 feuilles** et trois niveaux. Les étapes deviennent de **vraies tâches**, consultables dans
+**200 feuilles** et trois niveaux. Les étapes deviennent de **vraies travaux**, consultables dans
 l’arborescence, et leurs résultats alimentent la synthèse du parent.
 
 Le Dispatcher privilégie PLAN pour des livrables indépendamment vérifiables et reprenables,
@@ -1809,7 +1809,7 @@ la procédure complète se répète par cible plutôt que de créer une feuille 
 Les politiques d’effets et de concurrence sont fixées par le serveur, sans être choisies par le modèle.
 
 Les **collections progressives** découvrent un inventaire dans un Dataset JSON, vérifient sa
-complétude et les droits, puis figent sa révision. Une tâche par élément substantiel est créée
+complétude et les droits, puis figent sa révision. Un travail par élément substantiel est créée
 par vagues bornées par le plafond de feuilles. Une collection accepte jusqu’à **1 000 éléments**
 et un inventaire de **2 000 000 caractères** ; la profondeur inclut les éléments. Un petit lot
 mécanique connu d’au plus cinq éléments peut rester une feuille. Un inventaire incomplet ou un
@@ -1843,7 +1843,7 @@ Sources : [clôture après échec](../../../project/decisions/0172-requested-clo
 
 ### Clarification et approbation
 
-Une tâche peut demander une précision ou une autorisation et attendre la réponse de l’humain
+Un travail peut demander une précision ou une autorisation et attendre la réponse de l’humain
 concerné. Une réponse libre peut résoudre une interaction en attente dans la conversation. Une
 approbation ne se déduit pas d’une réponse ambiguë.
 
@@ -1856,45 +1856,45 @@ Une demande d’autorisation d’action reste ouverte jusqu’à sa résolution.
 
 ### Suivre et commander l’exécution
 
-Si l’exécution se termine normalement avec un jalon obligatoire bloqué, la tâche affiche **Terminée · objectif non atteint**. Consultez le bilan partiel puis choisissez **Réessayer** pour reprendre le travail bloqué en conservant les étapes réussies. Un ajout facultatif indisponible peut être omis. Une attente ouverte garde la tâche en attente. Une tâche terminée ne
+Si l’exécution se termine normalement avec un jalon obligatoire bloqué, le travail affiche **Terminée · objectif non atteint**. Consultez le bilan partiel puis choisissez **Réessayer** pour reprendre le travail bloqué en conservant les étapes réussies. Un ajout facultatif indisponible peut être omis. Une attente ouverte garde le travail en attente. Un travail terminé ne
 peut plus être amendée : une extension du périmètre exige une nouvelle demande explicite.
 Les exports de snapshots conservent l’ensemble des preuves, y compris les longues sorties d’outils.
 
 L’écran **Activité** permet de :
 
-- rechercher les tâches, filtrer par agent, état et période, et consulter les totaux correspondants ;
-- distinguer les tâches créées, en routage, en exécution, planifiées, réussies ou en erreur ;
+- rechercher les travaux, filtrer par agent, état et période, et consulter les totaux correspondants ;
+- distinguer les travaux créées, en routage, en exécution, planifiées, réussies ou en erreur ;
 - voir les états opérationnels en attente, en cours, en pause, en attente d’un collègue ou terminés ;
 - ouvrir l’objectif, les résultats du Dispatcher et du Planner, le résultat d’exécution et
-  l’arborescence des sous-tâches ;
+  l’arborescence des travaux délégués ;
 - inspecter les messages publics de progression, les appels d’outils, leurs arguments/résultats,
   les ressources, les tentatives, les erreurs et les coûts ;
-- mettre en pause ou reprendre une tâche et ses descendants non terminés ;
+- mettre en pause ou reprendre un travail et ses descendants non terminés ;
 - annuler, terminer de force une exécution bloquée, relancer ou réessayer depuis la reprise admise ;
 - modifier les champs autorisés avec contrôle de révision ; le statut ne se modifie pas comme du texte ;
-- supprimer logiquement une tâche, la restaurer via le contrat prévu ou nettoyer définitivement les
-  tâches terminées avec le droit correspondant ;
-- copier la référence canonique `galaris://task/<uuid>`, consulter/exporter ses données et l’envoyer au Lab.
+- supprimer logiquement un travail, la restaurer via le contrat prévu ou nettoyer définitivement les
+  travaux terminées avec le droit correspondant ;
+- copier la référence canonique `galaris://work/<uuid>`, consulter/exporter ses données et l’envoyer au Lab.
 
-La fiche et le panneau des tâches du chat retrouvent l’activité à l’ouverture et à la reconnexion :
+La fiche et le panneau des travaux du chat retrouvent l’activité à l’ouverture et à la reconnexion :
 pause demandée ou effective, attente, dernière tentative et prochaine reprise. La demande initiale
-des nouvelles tâches, leur provenance, les ressources et les reçus conservés sont consultables.
-`task_get` fournit également cette activité pour les tâches actives et terminées.
+des nouveaux travaux, leur provenance, les ressources et les reçus conservés sont consultables.
+`work_get` fournit également cette activité pour les travaux actives et terminées.
 
 Un aperçu borné des derniers messages de progression survit à la fermeture de la vue. Les harnais
 intégrés utilisent leurs messages natifs ; un harnais personnalisé peut utiliser les appels LLM
 corrélés, avec une limite de chargement signalée. Les deux sources ne sont pas additionnées et un
-événement tardif ne remplace pas le résultat terminal. Les anciennes tâches conservent les preuves
+événement tardif ne remplace pas le résultat terminal. Les anciennes travaux conservent les preuves
 qu’elles possèdent ; leur demande initiale n’est pas reconstruite rétroactivement.
 
-Les vues de tâches affichent les blocs de texte et de réflexion une fois terminés, tout en
+Les vues de travaux affichent les blocs de texte et de réflexion une fois terminés, tout en
 actualisant les états et résultats d’outils pendant l’exécution. Les réponses conversationnelles
 restent diffusées au fil de leur génération.
 
 Après deux minutes sans réflexion, texte, arguments ou résultat d’outil reçus, le suivi signale
 le silence sans interrompre le travail. Les pauses, attentes déclarées et pertes de connexion
 sont distinguées. Pour le harnais interne, **Interrompre l’appel et reprendre** ferme la génération
-et reprend la même tâche avec ses résultats et son budget ; un outil engagé ou un effet incertain
+et reprend le même travail avec ses résultats et son budget ; un outil engagé ou un effet incertain
 empêche cette interruption. Une boucle de raisonnement répétitif peut recevoir deux récupérations
 guidées au maximum, sans répéter les écritures réussies ; une boucle persistante laisse un diagnostic.
 Réessayer un plan reprend la première étape inachevée, y compris dans ses groupes imbriqués.
@@ -1903,7 +1903,7 @@ La terminaison forcée libère les leases et les dépendances prévues, notammen
 bloqué. La suppression d’un travail actif invalide son exécution afin qu’un worker tardif ne puisse
 pas le faire réapparaître.
 
-**Terminer de force** rend la tâche terminale et révoque son lease même si sa révision a changé.
+**Terminer de force** rend le travail terminale et révoque son lease même si sa révision a changé.
 L’arrêt est committé avant la clôture du cycle Goal et les notifications, dont les échecs bornés
 ne remettent pas l’arrêt en cause. Répéter la commande peut reprendre la clôture d’un cycle ouvert.
 Un réessai ordinaire conserve le checkpoint opaque du driver et réconcilie son exécution existante ;
@@ -1955,9 +1955,9 @@ pas alimenté le Working Set. Un nouvel envoi explicitement demandé reste possi
 porte la ressource, le message, la connexion et le salon observés ; il ne rend pas atomiques
 le réseau et la base. Un texte de commande Git ou shell ne constitue pas une preuve de livraison.
 
-La validation finale d’un plan rapproche l’artefact actif, sa tâche productrice, l’URI source et
+La validation finale d’un plan rapproche l’artefact actif, son travail productrice, l’URI source et
 la destination enregistrée de son reçu natif. Le reçu d’un autre fichier, d’une autre destination
-ou d’une autre tâche ne suffit pas ; un artefact périmé ou en échec ne prouve pas un résultat disponible.
+ou d’une autre travail ne suffit pas ; un artefact périmé ou en échec ne prouve pas un résultat disponible.
 Une mise à jour sur place doit viser l’URI complète demandée. La récupération d’une exécution
 échouée par une réponse modèle vide exige elle aussi cette correspondance ; une réussite directe
 déjà déclarée par le driver conserve son contrat de résultat terminal.
@@ -1966,7 +1966,7 @@ Source : [correspondance des preuves](../../../back/app/agent/delivery_evidence.
 
 ### Temps observés et coûts conservés
 
-Les détails de tâche et de conversation distinguent l’attente, la préparation et la première
+Les détails de travail et de conversation distinguent l’attente, la préparation et la première
 sortie observable, avec le temps dans les appels et entre les appels avant cette sortie.
 Ils utilisent les mesures effectivement disponibles : une donnée absente reste absente. Le début d’un appel
 d’outil peut constituer la première sortie ; il ne prouve pas la réussite du travail.
@@ -1974,7 +1974,7 @@ d’outil peut constituer la première sortie ; il ne prouve pas la réussite du
 Les mesures distinguent préparation, admission, première prise en charge, traitement sous lease,
 attente, pause et backoff. Les intervalles suivent les transitions persistées ; ils ne se fondent
 pas seulement sur une date d’audit correspondant au début d’une transaction longue. À l’ouverture
-d’une ancienne tâche, les appels LLM conservés peuvent restituer ses périodes de traitement sans
+d’une ancienne travail, les appels LLM conservés peuvent restituer ses périodes de traitement sans
 inventer un instant historique manquant.
 
 Les coûts utilisent les appels réellement persistés par la passerelle, y compris préparation,
@@ -1982,21 +1982,21 @@ planification et dispatcher lorsque sa sortie est invalide. Les finalisations r�
 recomptent pas un appel. Les usages sous abonnement conservent un coût facturé nul selon leur
 contrat ; une estimation de repli reste distinguée d’une facture connue.
 
-Le détail d’une tâche charge **Bilan des coûts** à la demande pour la tâche et ses
+Le détail d’un travail charge **Bilan des coûts** à la demande pour le travail et ses
 descendantes autorisées, par usage. Chaque appel physique compte une seule fois, y compris les
 échecs et nouvelles tentatives ; les totaux parents et enfants ne s’additionnent pas. Montants
 déclarés, estimés, partiels et inconnus restent distincts : **—** signifie preuve absente, pas
 gratuité. Facturation d’abonnement et valeur d’inférence restent séparées. Les nouvelles preuves
 de facturation survivent à la suppression des traces détaillées ; l’historique déjà supprimé et
 les opérations non tracées ne se reconstruisent pas. Actualiser relit les preuves ; changer de
-tâche efface le rapport précédent. Un statut de tâche réussi ne suffit pas à calculer un coût
+travail efface le rapport précédent. Un statut de travail réussi ne suffit pas à calculer un coût
 par réussite métier.
 
-Source : [inspection des coûts d’une tâche](../user/tasks.md).
+Source : [inspection des coûts d’un travail](../user/work.md).
 
 ### Budgets et capacité
 
-Des limites optionnelles portent sur les tokens, le coût et le temps d’un arbre de tâches, avec
+Des limites optionnelles portent sur les tokens, le coût et le temps d’un arbre de travaux, avec
 possibilité de partager la consommation entre les cycles d’un Goal. La vue budget indique la
 consommation enregistrée, les réservations de phases et le restant estimé. Des réglages bornent
 également les requêtes au modèle, les appels d’outils, la concurrence globale/par utilisateur et
@@ -2005,9 +2005,9 @@ l’équité du scheduler.
 Ces limites contrôlent l’admission de nouvelles phases. Elles ne sont pas un plafond contractuel
 sur la facture fournisseur : une phase en cours peut dépasser sa réservation.
 
-Sources : [contrat tâche](../../../back/app/task/schemas.py), [commandes](../../../back/app/task/router.py),
+Sources : [contrat travail](../../../back/app/work/schemas.py), [commandes](../../../back/app/work/router.py),
 [contrats agentiques](../../../back/app/agent/contracts.py), [flux](../architecture/flows/agent-execution.md),
-[machines d’état](../architecture/state-machines.md), [tests métier](../../../back/app/task/tests/).
+[machines d’état](../architecture/state-machines.md), [tests métier](../../../back/app/work/tests/).
 
 <a id="objectifs"></a>
 ## 11. Objectifs durables
@@ -2038,19 +2038,19 @@ Les fréquences acceptent aussi semaines, mois et années. Les catégories sont 
 créateur et ne modifient aucun droit. Les sous-objectifs héritent du classement de leur racine
 pour le filtre et le tri, tout en conservant leur catégorie propre en cas de détachement.
 La couche Objectifs de l'[Agenda](../user/calendar.md) relie chaque passage échu à son cycle
-et à sa Task ; les modifications de planning conservent le passé.
+et à sa Work ; les modifications de planning conservent le passé.
 
 ### Travail, jugement et suivi
 
 Les critères de fin portent sur le résultat attendu : un rapport créé, un message envoyé ou
-une tâche réussie ne prouvent pas à eux seuls que l'objectif est atteint. Un cycle peut
+un travail réussie ne prouvent pas à eux seuls que l'objectif est atteint. Un cycle peut
 utilement attendre une décision précise du référent ; il ne doit pas produire du contenu
 uniquement pour poursuivre l'activité. Une décision déjà enregistrée se relit à sa source.
 Un refus d'accès reste une limite, sans devenir une demande d'élargissement des droits.
-Le résultat de la Task conserve les preuves et devient le contexte du cycle suivant ;
+Le résultat de la Work conserve les preuves et devient le contexte du cycle suivant ;
 les livraisons réellement demandées restent des actions distinctes à effectuer.
 
-Un cycle crée une tâche ordinaire, qui passe par l’orchestration commune. À sa fin, le mécanisme de
+Un cycle crée un travail ordinaire, qui passe par l’orchestration commune. À sa fin, le mécanisme de
 monitoring transmet le résultat, les observations et le suivi existant au LLM décisionnel
 du profil pour un seul choix `CONTINUE`/`STOP`, sans modèle texte, synthèse ni revue.
 Sans ce modèle ou en cas de panne, les cycles continuent selon leur planning. Un blocage
@@ -2059,7 +2059,7 @@ Les décisions, les erreurs et les coûts restent consultables.
 
 Les anciens payloads de suivi génératif restent lisibles dans les historiques et jeux du Lab.
 
-La nouvelle Task reçoit la description d’origine, le résultat du cycle précédent et la
+La nouvelle Work reçoit la description d’origine, le résultat du cycle précédent et la
 référence `document://` du suivi, à lire par pages selon les besoins ; son objectif n’incorpore
 pas une copie complète de ce document. La référence ne confère aucun droit supplémentaire.
 Une modification du Goal, du suivi ou du travail invalide une décision devenue périmée ;
@@ -2074,14 +2074,14 @@ Dans **Préférences → Instructions**, les personnes habilitées peuvent perso
 de décision, puis revenir au défaut. Les prochains jugements utilisent ces consignes pour
 choisir `CONTINUE` ou `STOP` ; aucune synthèse du document de suivi n'est générée.
 
-La fiche affiche les cycles récents et paginés, leur tâche, leur état, leur verdict, les appels et
+La fiche affiche les cycles récents et paginés, leur travail, leur état, leur verdict, les appels et
 les coûts. Reprendre un Goal terminé peut ouvrir de nouveaux cycles tout en conservant son histoire.
 Le runner attend lorsque l’agent est déjà occupé et respecte les pauses et horaires applicables.
 
-La demande « Exécuter un cycle maintenant » reste persistée jusqu’à la création de sa tâche.
+La demande « Exécuter un cycle maintenant » reste persistée jusqu’à la création de son travail.
 Elle contourne les fenêtres horaires et attend si son groupe est en pause. Une panne du modèle
 de monitoring conserve le diagnostic et les coûts, enregistre `CONTINUE` et laisse le travail
-suivant admissible. La Task et le résultat du cycle précédent restent conservés.
+suivant admissible. La Work et le résultat du cycle précédent restent conservés.
 
 La page Objectifs peut lire la disponibilité de l’ordonnancement sans droit d’édition des réglages,
 en distinguant la pause du groupe et la période hors horaires, avec la prochaine activation lorsqu’elle
@@ -2149,7 +2149,7 @@ peut acquérir séparément un souvenir personnel concernant un document autoris
 ne devient ni son résumé partagé ni la source de ses droits.
 Les souvenirs proposent des extraits et les cartes documentaires peuvent afficher une miniature
 de la révision enregistrée. Les modifications ne demandent pas de motif libre ;
-la traçabilité conserve le contenu des versions, les dates, les auteurs, les tâches et les sources.
+la traçabilité conserve le contenu des versions, les dates, les auteurs, les travaux et les sources.
 
 La nature distingue **souvenir**, **document**, **pièce jointe**, **dossier**, **fichier**
 et **répertoire**.
@@ -2196,7 +2196,7 @@ existants de la salle ne sont pas remplacés en bloc. Un historique vide ou une 
 ne stocke pas un faux résumé ni une copie brute de secours. L’ancien argument inopérant
 de remplacement global n’est plus proposé : le contrat d’acquisition conserve les souvenirs existants.
 
-`memory_remember`, l’extraction Dream et la capture après tâche utilisent ces mêmes faits.
+`memory_remember`, l’extraction Dream et la capture après travail utilisent ces mêmes faits.
 Un atome identique dans la même portée réutilise le souvenir sans appel modèle ; une propriété
 complémentaire produit un autre atome. Les paragraphes libres ne sont plus acceptés par les outils
 de mémorisation agentique. Auteur, date et citation restent dans la provenance. Les coordonnées
@@ -2242,7 +2242,7 @@ budget commun. L’anticipation vaut **24 heures par défaut**, réglable de 0 �
 daté hors fenêtre est exclu du rappel automatique ordinaire. `memory_upcoming` consulte les pages
 supplémentaires, jusqu’à 500 résultats par page. Cet ancrage concerne les rappels voulus à une date,
 pas toute date historique citée dans un texte. Il reste distinct de la validité et ne déclenche
-ni notification, ni tâche, ni expiration.
+ni notification, ni travail, ni expiration.
 
 Sources : [contrat temporel](../../../back/app/memory/temporal.py),
 [cas temporels et droits](../../../back/app/memory/tests/test_temporal.py),
@@ -2306,7 +2306,7 @@ L’indexation conserve les sections, listes, tableaux et blocs de code autant q
 permet. Les contenus préexistants, modifiés ou en attente sont réconciliés en arrière-plan.
 Un changement de modèle d’embeddings exige une reconstruction ; un index incomplet ou d’un
 autre modèle n’est pas utilisé comme s’il était à jour. Les droits et la révision sont revérifiés
-avant restitution, y compris lors d’une reprise de tâche.
+avant restitution, y compris lors d’une reprise de travail.
 
 Si le modèle d’embeddings ou l’index est indisponible, le repli lexical est annoncé avec sa raison.
 La recherche bornée ne promet pas une pagination exhaustive. Dans la liste d’administration,
@@ -2592,7 +2592,7 @@ Pour conserver les résultats tabulaires d’un service MCP, ouvrez le document 
 
 L’agent peut choisir ce format pour un résultat durable qui se prête à une arborescence, ou
 réutiliser une carte pertinente. Le service Partage de fichiers peut exposer ces outils dans le Chat ou
-dans une tâche, selon les droits et les fonctions autorisées.
+dans un travail, selon les droits et les fonctions autorisées.
 
 - `file_create` crée une carte privée au format `mindmap` à partir de sa source JSON.
 - `file_read` lit la carte ou une sélection. Utiliser `/nodes` pour les identifiants,
@@ -2621,7 +2621,7 @@ restent dans ce contenu commun ; les messages servent à discuter et transmettre
 Pour une correction, l’agent relit les passages concernés et y intègre les changements avec
 `file_edit`, en préservant faits utiles, sources, réserves et contributions. Il ajoute du contenu
 distinct avec `file_append` et conserve la chronologie lorsqu’elle sert un journal ou un compte rendu.
-Les versions antérieures restent dans l’historique ; l’état opérationnel appartient aux tâches ou Goals.
+Les versions antérieures restent dans l’historique ; l’état opérationnel appartient aux travaux ou Goals.
 
 La création agentique utilise par exemple
 `file_create(path="document://", name="Rapport", content="<p>Contenu HTML.</p>")`.
@@ -2630,7 +2630,7 @@ accorde lecture ou édition avec `document_share` avant le passage de relais. En
 demander l’ouverture avec `document_show` n’accorde aucun droit.
 
 Une réponse courte reste dans le chat ; un fait durable concis peut devenir une mémoire.
-Une tâche ne nécessite pas à elle seule un document : exécuter une action, répondre à une question
+Un travail ne nécessite pas à elle seule un document : exécuter une action, répondre à une question
 ou mettre à jour une ressource métier n’impose pas de créer un compte rendu documentaire.
 Les fichiers Markdown/HTML restent adaptés à un format explicitement demandé ou à du code à
 livrer séparément. Une page interactive peut être créée directement comme document HTML Galaris.
@@ -2832,7 +2832,7 @@ Les SVG sont validés sans scripts, contenu externe ou feuilles de style et affi
 
 Les documents Texte et Données possèdent leur propre icône par utilisateur, avec émojis, icônes de police et images,
 mais sans les pictogrammes réservés aux dossiers. Le choix se répercute dans bibliothèque,
-éditeur, chat et aperçus, tâches, sujets et détails mémoire. Un lecteur peut personnaliser son
+éditeur, chat et aperçus, travaux, sujets et détails mémoire. Un lecteur peut personnaliser son
 affichage sans modifier contenu, révision, dates ou droits. Le choix survit aux déplacements
 et suppressions de dossiers ; le rétablissement de l’icône par défaut reste possible.
 
@@ -2854,7 +2854,7 @@ L’éditeur et les polices sont hébergés localement. Les champs `rich-text` u
 simplifiée ; plein écran, pièces jointes et insertion d’équations restent dans l’éditeur complet.
 
 Les documents HTML utilisent **Tiptap**, sans badge d’éditeur, et stockent un HTML sémantique encadré par un profil. Les
-champs plus courts — mémoire, personnalité, fiche de poste, objectif de tâche, description de
+champs plus courts — mémoire, personnalité, fiche de poste, objectif de travail, description de
 Goal et résumé — emploient un profil riche plus restreint. Le suivi documentaire d'un Goal
 conserve l'éditeur complet des documents Texte.
 
@@ -2902,12 +2902,12 @@ existante valide le contenu reçu. Le choix `document_format="data"` sur
 `document://` renvoie aussi `data://`. Seuls les anciens alias documentaires
 vérifiés restent valides : remplacer le schéma d’une URI ne crée pas un alias.
 
-Pour des données structurées réutilisées entre documents, calculs ou tâches, les agents peuvent
+Pour des données structurées réutilisées entre documents, calculs ou travaux, les agents peuvent
 rechercher un Dataset pertinent avant d’en créer un et réutiliser son URI. Ils relisent les données
 courantes et conservent unités, dates, sources et incertitudes. Cette politique reste un choix
 adapté au besoin : une réponse autonome ou un fait isolé n’impose pas un Dataset. Une référence
 ne rafraîchit pas automatiquement les textes existants ; les registres métier restent leur source
-d’autorité et les droits de la conversation ou de la tâche continuent de s’appliquer.
+d’autorité et les droits de la conversation ou du travail continuent de s’appliquer.
 
 `dataset_query` interroge une URI `data://` autorisée avec des pointeurs JSON : filtres combinés,
 projection, tri, pagination et agrégats sur les lignes correspondantes, sans recopier le JSON complet.
@@ -3051,7 +3051,7 @@ code malveillant.
   directement dans le corps du document HTML lorsque ce format convient au résultat.
 
 Les images intégrées sont réservées aux documents ordinaires. Les mémoires, profils et contenus
-Tâche/Goal ne les acceptent pas ; le document de suivi garde cette restriction même dans la
+Travail/Goal ne les acceptent pas ; le document de suivi garde cette restriction même dans la
 bibliothèque. Une image distante n’est pas conservée comme dépendance éditoriale : le collage peut importer une
 image HTTPS publique admissible dans les pièces jointes. Les SVG restent exclus des images
 éditoriales intégrées. Les aperçus automatiques de liens exigent les URL publiques prises en charge.
@@ -3065,7 +3065,7 @@ une réponse tardive d’un autre fichier est écartée.
 ### Liens métier, cartes et navigation documentaire
 
 Le sélecteur **Objets Galaris** et **Copier la référence** fournissent une URI stable et un titre.
-Les références couvrent notamment agents, documents, dossiers, contacts, tâches, Goals, sujets,
+Les références couvrent notamment agents, documents, dossiers, contacts, travaux, Goals, sujets,
 discussions, échanges texte, appels et tours vocaux, agenda, processus et exécutions.
 Dans les documents Texte et les nœuds enrichis des cartes mentales, la barre contextuelle propose
 les modes que la ressource sélectionnée prend en charge. Chaque occurrence conserve son propre mode.
@@ -3073,7 +3073,7 @@ les modes que la ressource sélectionnée prend en charge. Chaque occurrence con
 - **Lien** affiche le titre et l’icône disponible. Les pages Web ordinaires s’insèrent par défaut
   en lien. Pour une page Web, le mode Carte dépend du service d’aperçu.
 - **Carte** affiche un aperçu compact. Les cartes d’agent montrent l’avatar, le nom et le poste.
-  Les agents, tâches, objectifs, discussions et documents Données proposent Lien et Carte.
+  Les agents, travaux, objectifs, discussions et documents Données proposent Lien et Carte.
   Pour les agents, les documents Texte et les processus, le sélecteur privilégie le lien dans un
   document Texte et la carte dans une carte mentale.
 - **Intégré** affiche le lecteur dans le document hôte. Il est proposé pour les documents Texte et
@@ -3118,7 +3118,7 @@ actifs et chargements externes ne sont pas repris. Le collage n’importe donc p
 interactive comme une application exécutable ; un fichier HTML joint conserve son parcours distinct.
 
 Le Markdown reconnu est converti en HTML éditable dans les documents et les champs riches :
-titres, emphase, citations, listes, tableaux, liens et blocs de code. Les cases de tâches deviennent
+titres, emphase, citations, listes, tableaux, liens et blocs de code. Les cases de travaux deviennent
 des symboles cochés ou non cochés. Un HTML déjà mis en forme garde la priorité ; le texte ordinaire
 n’est pas réinterprété. Dans le code en ligne, les blocs de code et le mode Source, le collage
 reste littéral.
@@ -3254,7 +3254,7 @@ Il ne remplace ni un salon de discussion, ni les dossiers documentaires personne
 périmètre de sécurité.
 
 - Créer un sujet avec titre, résumé/mots-clés selon le contrat ; rechercher et modifier les sujets.
-- Consulter les activités associées : messages, salons, tâches, rounds texte, tours vocaux, mémoires
+- Consulter les activités associées : messages, salons, travaux, rounds texte, tours vocaux, mémoires
   et documents accessibles.
 - Voir les participants associés — agents, personnes, équipes — et les indicateurs mensuels
   d’activité/coût calculés à partir des activités rattachées.
@@ -3289,10 +3289,10 @@ ne déclenche pas artificiellement ce classement immédiat.
 
 Le résultat respecte le sujet du salon, les affectations manuelles et la politique de création
 (interdite, proposée ou automatique). Un résultat ancien ne remplace pas le sujet d’une entrée
-plus récente. Le dernier message d’entrée peut transmettre son sujet au round ; les tâches issues
+plus récente. Le dernier message d’entrée peut transmettre son sujet au round ; les travaux issues
 directement du message peuvent le recevoir si elles n’en possèdent pas déjà un.
 
-Le harnais, les outils mémoire et la création de tâches peuvent relire un classement arrivé après
+Le harnais, les outils mémoire et la création de travaux peuvent relire un classement arrivé après
 l’ouverture du tour. Une recherche déjà effectuée n’est pas relancée ; les opérations suivantes
 peuvent utiliser le sujet disponible. Celui-ci n’accorde aucun droit et ne remplace pas la portée
 contact du rappel humain par un filtre thématique excluant les autres connaissances autorisées.
@@ -3314,7 +3314,7 @@ relie restent soumis à leurs droits ; « même sujet » ne signifie pas « mêm
 
 Le sélecteur commun propose une recherche paginée et conserve une sélection existante même hors
 de la première page. Dans les formulaires de saisie — nouvelle conversation, préférences,
-`@topic`, réaffectation, tâches, rounds texte/voix et cible de fusion — la création est proposée
+`@topic`, réaffectation, travaux, rounds texte/voix et cible de fusion — la création est proposée
 aux utilisateurs possédant `TOPIC_EDIT` et `AGENT_MANAGE_ALL`. Le sujet créé devient la sélection
 sans perdre le brouillon. Champs désactivés, lecture seule et filtres d’historique ne proposent
 pas cette création. La fusion exclut le sujet source de ses cibles.
@@ -3345,8 +3345,8 @@ Données ne déclare aucun nouveau travail éligible.
 
 Les mécanismes enregistrés couvrent :
 
-- le classement thématique des messages, tâches, documents Texte/Données et tours concernés ;
-- l’extraction de connaissances depuis les tâches, rounds conversationnels et tours vocaux ;
+- le classement thématique des messages, travaux, documents Texte/Données et tours concernés ;
+- l’extraction de connaissances depuis les travaux, rounds conversationnels et tours vocaux ;
 - la projection de définitions et résultats de processus dans la mémoire ;
 - l’entretien des constats de doublon, contradiction et vieillissement ;
 - le rapprochement des contacts en doublon après confirmation d’identité ;
@@ -3375,7 +3375,7 @@ réutilise ces mêmes reçus ; Dream assure le rattrapage des messages restant �
 ### Réutiliser les preuves déjà acquises
 
 L’extraction des rounds réutilise les transcriptions persistées et les analyses documentaires
-réussies des tâches directement liées à la conversation, pour le même agent et l’URI exacte de la
+réussies des travaux directement liées à la conversation, pour le même agent et l’URI exacte de la
 pièce jointe. Un message audio sans texte peut donc fournir un fait durable sans nouvelle acquisition.
 Messages écrits, verbatim, texte extrait et interprétations restent distingués, avec leur couverture,
 leurs repères de source et une version attestée ou inconnue. Une pièce jointe non analysée ne suffit
@@ -3444,7 +3444,7 @@ et ne garantit pas une échéance de réparation.
 
 Dans **Objectifs → Auto-apprentissage**, chaque agent dispose d’un objectif de rétrospective. Sa cadence est hebdomadaire par défaut et se règle en jours, semaines, mois ou années. **Tout mettre en pause** suspend les nouveaux cycles de l’onglet sélectionné. Les cycles en cours peuvent se terminer.
 
-La rétrospective examine les résultats des tâches de la période, relève les accès manquants et peut créer ou réviser une procédure personnelle. Consultez ses preuves et son score dans **Compétences personnelles**. Par défaut, trois tâches distinctes et un score de 0,75 rendent une candidate utilisable, dans la limite des compétences apprises actives. Une révision respecte les modifications manuelles et la désactivation explicite. [Gérer les compétences personnelles](../user/skills.md)
+La rétrospective examine les résultats des travaux de la période, relève les accès manquants et peut créer ou réviser une procédure personnelle. Consultez ses preuves et son score dans **Compétences personnelles**. Par défaut, trois travaux distinctes et un score de 0,75 rendent une candidate utilisable, dans la limite des compétences apprises actives. Une révision respecte les modifications manuelles et la désactivation explicite. [Gérer les compétences personnelles](../user/skills.md)
 
 Sources : [flux Dream](../architecture/flows/dream.md), [registre actif](../../../back/app/dream/registry.py),
 [mécanismes](../../../back/app/dream/),
@@ -3514,14 +3514,14 @@ possibles sous leurs droits, avec `administration=true` et la portée `all` pour
 
 ### Application des changements à la prochaine exécution
 
-Avant chaque nouvelle tâche, Galaris compare les compétences autorisées et leurs fichiers à la
+Avant chaque nouveau travail, Galaris compare les compétences autorisées et leurs fichiers à la
 dernière projection réussie dans le harnais managé sélectionné. Éditions, imports, changements
 de catégories ou d’autorisations, fichiers annexes et compétences apprises sont pris en compte
 sans action de rafraîchissement depuis le navigateur. Les modifications successives sont
 regroupées jusqu’à l’exécution suivante.
 
 Les commandes de rafraîchissement enregistrent une demande durable. Elles ne redémarrent pas
-immédiatement un harnais sous une tâche en cours et ne provisionnent pas un runtime absent.
+immédiatement un harnais sous un travail en cours et ne provisionnent pas un runtime absent.
 Le statut technique distingue **en attente**, **à jour**, **erreur** et **non applicable**.
 Une copie interrompue ou échouée ne vaut pas synchronisation réussie : elle empêche le démarrage
 du driver avec une projection périmée et reste à réessayer. Un changement pendant la copie
@@ -3562,7 +3562,7 @@ Un Service peut exposer un ensemble de fonctions MCP, un service de fichiers, un
 listener, ainsi qu’une API REST, Mail ou Calendrier. Un même fournisseur cumule plusieurs
 capacités, avec un protocole par capacité. **Ajouter un protocole** sélectionne le transport
 dans le catalogue et ouvre sa configuration standard ; une chaîne inconnue n’ajoute pas
-d’adapter exécutable. Il contient un schéma de paramètres et peut définir un modèle de tâche alimenté par les
+d’adapter exécutable. Il contient un schéma de paramètres et peut définir un modèle de travail alimenté par les
 variables d’un événement entrant.
 
 - Consulter les services intégrés et les services ajoutés ; rechercher leurs fonctions et descriptions.
@@ -3616,7 +3616,7 @@ Sources : [format, cache et compatibilité du catalogue](../dev/service-catalog.
 ### Huit services système obligatoires
 
 **Galaris (`galaris`), Chat (`chat`), Documents (`document`), Memory (`memory`), Partage de fichiers
-(`file_sharing`), Agenda (`calendar`), Contact (`contact`) et Tâches (`task`)** sont des services obligatoires de chaque agent. Leur propriété logicielle
+(`file_sharing`), Agenda (`calendar`), Contact (`contact`) et Travaux (`work`)** sont des services obligatoires de chaque agent. Leur propriété logicielle
 `can_disable=false` n’est pas un réglage utilisateur. DbAdmin crée ou réactive leurs connexions
 selon les règles du logiciel. Les permissions des fonctions restent distinctes de cette
 activation obligatoire.
@@ -3626,8 +3626,8 @@ modes **Actif**, **Bloqué**, **Sur demande** et héritages que les autres Servi
 un humain. Les anciennes restrictions système ignorées sont archivées pendant la migration ;
 l’activation obligatoire ne lève ni les ACL métier ni les restrictions de harnais ou de contexte.
 
-Les commandes `task_*` appartiennent à **Tâches**, `process_*`
-à **Processus** et `document_show` à **Documents**. Les outils disponibles dépendent du contexte. Par exemple, `task_run` sert aussi à déléguer une sous-tâche pendant l’exécution. **Chat** porte `chat_round_get` et `voice_turn_get`.
+Les commandes `work_*` appartiennent à **Travaux**, `process_*`
+à **Processus** et `document_show` à **Documents**. Les outils disponibles dépendent du contexte. Par exemple, `work_run` sert aussi à déléguer une travail délégué pendant l’exécution. **Chat** porte `chat_round_get` et `voice_turn_get`.
 Galaris porte `llm_call` et `llm_calls`. Chaque inspection revérifie sa permission et la portée
 de Services au moment de l’appel,
 même si le catalogue a été construit avant sa révocation.
@@ -3684,7 +3684,7 @@ et taille maximale de réponse. Les secrets sont référencés par noms de param
 avec héritage global, surcharges, chiffrement et masquage, sans catalogue OpenAPI obligatoire.
 L’agent appelle `rest_request` avec le `service_code` exact et un chemin relatif à la racine configurée. Si plusieurs boîtes partagent le Service, `account_email` sélectionne le compte. La fonction est **Sur demande** par défaut et son usage en Chat exige aussi son activation en conversation. Les droits du compte distant s’appliquent à chaque requête. Une erreur HTTP conserve son statut. Après une coupure pendant une écriture, vérifiez le résultat auprès du tiers avant de réessayer.
 
-Dans l’onglet **REST** d’un Service enregistré, **Générer une compétence** confie à l’agent Galaris une tâche de recherche et de rédaction d’exemples. Suivez cette tâche, relisez la compétence générique dans la bibliothèque et affectez-la aux agents concernés. [Utiliser un Service REST](../user/services.md)
+Dans l’onglet **REST** d’un Service enregistré, **Générer une compétence** confie à l’agent Galaris un travail de recherche et de rédaction d’exemples. Suivez ce travail, relisez la compétence générique dans la bibliothèque et affectez-la aux agents concernés. [Utiliser un Service REST](../user/services.md)
 
 Après sélection de **OAuth 2.0** comme méthode d’authentification du Service, les connexions MCP **HTTP/SSE** proposent **Connecter le compte** avec découverte OAuth : retour
 direct vers Galaris, client connu, métadonnées publiques CIMD ou enregistrement dynamique DCR.
@@ -3886,7 +3886,7 @@ contrôle l’accès** ; le nom affiché ne remplace pas son identité.
 | `document://` | Bibliothèque commune, dont les documents Texte, Données et Carte mentale. Dossiers `document://folders/` et pièces jointes `document://<uuid>/attachments/` avec les droits propres à chaque document. |
 | `data://` | URI canonique des documents Données JSON ; même identité documentaire, avec compatibilité des anciens liens vérifiés. |
 | `memory://` | Recherche et lecture des connaissances autorisées. |
-| `galaris://` | Projections d’objets métier : tâches, rounds texte, tours vocaux, Goals, cycles et processus selon les collections exposées. |
+| `galaris://` | Projections d’objets métier : travaux, rounds texte, tours vocaux, Goals, cycles et processus selon les collections exposées. |
 | `galaris://skill/` | Fichiers des compétences administrées, uniquement avec la connexion spécialisée active. |
 | `galaris://agent/<id>` | Profil courant d’un agent accessible, dont les champs éditoriaux d’identité et de mission ; l’identifiant entier est fourni par l’annuaire. |
 | `galaris://contact/<uuid>` | Fiche courante du carnet privé de l’agent ; lecture/export et édition contrôlée du nom et des coordonnées. |
@@ -3909,7 +3909,7 @@ dans plusieurs classements avec une URI stable. L’accès à un descendant rend
 Dans **Galaris**, Goals ouvre la fiche de l’objectif ; les cycles se consultent depuis celle-ci,
 sans liste ni recherche séparée dans Fichiers. Skills ouvre une modale avec `SKILL.md` en premier ;
 les génériques sont groupés par catégorie et les personnels par agent. Contacts ouvre la fiche
-consultable ou éditable selon les droits. Les tâches, rounds, tours vocaux et runs affichent leur
+consultable ou éditable selon les droits. Les travaux, rounds, tours vocaux et runs affichent leur
 date de création quand elle existe. Le sélecteur commun de ressources permet sélection multiple,
 retrait des choix et aperçu en plein écran sans modifier la sélection.
 
@@ -3919,7 +3919,7 @@ La liste se complète au défilement ; après erreur, Réessayer conserve les é
 Actualiser relit le répertoire. Changer d’agent retire les fichiers précédents et ferme leurs
 aperçus. Sur mobile, **Afficher les emplacements** ouvre l’arborescence. Les éléments cachés
 sont masqués ; les schémas sans listing de racine ou sans continuation signalent cette limite.
-Documents, tâches, Datasets et échanges ouvrent leur vue métier ; les autres fichiers proposent
+Documents, travaux, Datasets et échanges ouvrent leur vue métier ; les autres fichiers proposent
 leur lecteur ou téléchargement, sans copie persistante ni droit supplémentaire.
 
 La racine **`file://`** regroupe fichiers internes indépendants et pièces jointes accessibles,
@@ -3981,7 +3981,7 @@ pas la sémantique de recherche des collections ni les droits du provider.
 
 ### Convertir une ressource en PDF ou une page en image
 
-Une demande de conversion dans le Chat passe par une tâche disposant de l’outil approprié.
+Une demande de conversion dans le Chat passe par un travail disposant de l’outil approprié.
 
 `file_to_pdf` produit un vrai PDF à partir d’images matricielles, de documents Office ou
 OpenDocument, de RTF, HTML, SVG, Markdown et de textes ou données textuelles pris en charge.
@@ -4172,7 +4172,7 @@ d’infrastructure avant la reconstruction et le redémarrage, dans les deux env
 
 ### Navigation interactive
 
-Le navigateur agentique s’appuie sur un sidecar Chromium. Chaque couple agent/tâche reçoit un
+Le navigateur agentique s’appuie sur un sidecar Chromium. Chaque couple agent/travail reçoit un
 contexte isolé et temporaire.
 
 - Ouvrir une URL HTTP(S) et créer une session ; choisir un viewport pour examiner une présentation
@@ -4345,7 +4345,7 @@ sans copie préparatoire par l’agent.
 
 `image_read` conserve la description avant de rendre un succès. Pour une pièce jointe
 documentaire active, elle enrichit le texte HTML de son compagnon Memory avec une révision et
-la provenance agent/tâche. Une description identique est idempotente ; les droits du document
+la provenance agent/travail. Une description identique est idempotente ; les droits du document
 sont revérifiés avant écriture. Une pièce jointe retirée mais conservée pour l’historique ne
 peut plus être enrichie. Pour une autre URI, la description devient une mémoire privée stable
 du couple agent/URI, sans partager la ressource source. Un échec de stockage fait échouer
@@ -4379,7 +4379,7 @@ de préparer un compte rendu et de livrer les fichiers.
 
 Le Service **Multimedia** complète la transcription :
 
-- `audio_read` analyse sons, musique, instruments, ambiance ou événements audibles à partir d’une
+- `audio_listen` analyse sons, musique, instruments, ambiance ou événements audibles à partir d’une
   URI et d’une question ;
 - `video_read` analyse une vidéo à partir de son URI et d’une consigne.
 
@@ -4416,7 +4416,7 @@ non supportées sont refusées.
 Le lancement renvoie une **génération média durable** suivie avec `multimedia_get_run`, indépendamment
 des processus métier : on peut continuer la conversation pendant son exécution. Le résultat
 n’est réussi qu’après écriture des fichiers dans la destination. Les fichiers
-finaux et leurs URI sont reliés à la tâche. Les callbacks sont authentifiés ; pour les providers
+finaux et leurs URI sont reliés au travail. Les callbacks sont authentifiés ; pour les providers
 concernés, l’état est revérifié auprès de leur API.
 
 Une clé d’invocation distingue la répétition de la même demande d’une nouvelle variation. Une
@@ -4466,32 +4466,32 @@ La consultation humaine est accessible dans **Fichiers → Mail** avec les droit
 Corbeille, avec objet, expéditeur, date et état lu/non lu, par lots de 50. Le lecteur pagine les
 messages longs, ouvre les pièces jointes et télécharge l’original `.eml`. Le HTML devient du texte,
 sans images distantes ni exécution. Cette lecture ne marque pas le mail comme lu, ne crée pas
-de tâche et n’autorise aucun traitement par l’agent ; recherche et mutations IMAP ne sont pas proposées.
+de travail et n’autorise aucun traitement par l’agent ; recherche et mutations IMAP ne sont pas proposées.
 
 Une connexion active relève l’INBOX selon son intervalle, 10 minutes par défaut. La première
-activation établit une référence de départ sans transformer tout l’historique en tâches. Les
+activation établit une référence de départ sans transformer tout l’historique en travaux. Les
 nouveaux messages sont journalisés puis, après autorisation de traitement, admis comme
-**tâches dédiées**, avec déduplication et curseur
+**travaux dédiées**, avec déduplication et curseur
 durable. Un changement de génération IMAP établit une nouvelle référence de départ.
 
 Le journal entrant conserve d'abord les en-têtes. `mail_process` contrôle le traitement avant
-lecture du corps, des pièces jointes et admission de la Task : par défaut, les adresses exactes
+lecture du corps, des pièces jointes et admission de la Work : par défaut, les adresses exactes
 des Contacts de cet agent sont reconnues, les expéditeurs inconnus demandent l'accord humain.
 Une règle explicite **Sur demande** s'applique à tous ; **Actif** accepte tous les expéditeurs,
 **Bloqué** refuse le traitement. Un refus ne lit rien et n'ajoute pas de contact. Seule l'INBOX
 exacte est admissible, sans ses sous-dossiers ; chercher ailleurs ne crée pas de réception.
-Le [Journal des mails](../user/tasks.md) sépare **Réception** et **Envoi**, avec décisions,
+Le [Journal des mails](../user/work.md) sépare **Réception** et **Envoi**, avec décisions,
 erreurs et reprises. L'accord de traitement n'autorise jamais l'envoi d'une réponse.
 
 **Toujours interdire le traitement des mails** bloque `mail_process` sur cette connexion, pour
-tous les expéditeurs, sans lire les prochains corps ni créer de tâche. La décision se modifie
+tous les expéditeurs, sans lire les prochains corps ni créer de travail. La décision se modifie
 ou se retire dans Permissions, indépendamment des autorisations d’envoi.
 
-L’agent lit le mail par son outil. La fin de la tâche **n’envoie pas automatiquement sa réponse** à
+L’agent lit le mail par son outil. La fin du travail **n’envoie pas automatiquement sa réponse** à
 l’expéditeur : un envoi SMTP est une action explicite. Les expéditeurs et destinataires observés
 alimentent le répertoire de contacts selon les preuves de réception/envoi.
 
-Dans le **Journal des mails → Réception**, ouvrez le message puis **Suivre la tâche** pour consulter son résultat, ses attentes ou son erreur avec le droit de lecture des tâches. Si la tâche automatique de réception devait utiliser un abonnement ChatGPT personnel, Galaris cherche un modèle admissible pour le même usage dans le profil de secours. La fiche de tâche indique la bascule ou le réglage manquant. Pour modifier la fréquence de relève d’une boîte, réglez son intervalle en minutes dans la connexion. [Suivi du courrier entrant](../user/tasks.md)
+Dans le **Journal des mails → Réception**, ouvrez le message puis **Suivre le travail** pour consulter son résultat, ses attentes ou son erreur avec le droit de lecture des travaux. Si le travail automatique de réception devait utiliser un abonnement ChatGPT personnel, Galaris cherche un modèle admissible pour le même usage dans le profil de secours. La fiche de travail indique la bascule ou le réglage manquant. Pour modifier la fréquence de relève d’une boîte, réglez son intervalle en minutes dans la connexion. [Suivi du courrier entrant](../user/work.md)
 
 ### Préparer, approuver et envoyer
 
@@ -4537,19 +4537,19 @@ le défaut personnel. Les paramètres et accords OAuth appartiennent aux connexi
 `reminder_minutes_before=0` programme une notification à l’heure de l’événement ; une valeur
 positive demande une avance. Déplacer l’événement conserve son alarme relative ;
 `clear_reminder=true` retire le rappel. Sans action particulière, un événement lance une
-Task à son début. Les alarmes ou actions configurées remplacent ce lancement par défaut.
+Work à son début. Les alarmes ou actions configurées remplacent ce lancement par défaut.
 Les nouveaux agendas internes et synchronisés activent les lancements ; une désactivation
 enregistrée reste conservée. Chaque occurrence possède son suivi, sans double admission.
-La tâche peut ensuite lancer un Process. Seul son succès marque l'action comme traitée.
+Le travail peut ensuite lancer un Process. Seul son succès marque l'action comme traitée.
 
 **Connaissances → Agenda** (`/calendar`, ancien lien `/connection/calendars` conservé) propose
-les vues mois/semaine/jour/Planning, les récurrences et les lancements de Tasks par événement
-du périmètre géré, avec `CALENDAR_ACCESS` ou `CALENDAR_EDIT`. Le détail de tâche
+les vues mois/semaine/jour/Planning, les récurrences et les lancements de WorkItems par événement
+du périmètre géré, avec `CALENDAR_ACCESS` ou `CALENDAR_EDIT`. Le détail de travail
 conserve ses droits propres. Les agendas sont privés à leur agent ; les fonctions MCP et les
 identités de source sont recontrôlées à l’appel.
 
 La couche **Mémoire** affiche les souvenirs datés, avec ouverture de leur fiche complète
-et droits Memory. Elle ne programme aucune Task ni réservation. Les couches **Objectifs**
+et droits Memory. Elle ne programme aucune Work ni réservation. Les couches **Objectifs**
 et **Mémoire** conservent leurs ressources d'origine. Les événements peuvent référencer un
 contact privé de l'agent ; ce lien local n'envoie aucune invitation au fournisseur.
 
@@ -4561,11 +4561,11 @@ sans écraser les conflits. `pending` ne signifie pas confirmation distante. Le 
 synchronisation passe chaque minute et applique l'intervalle de la connexion : deux heures
 par défaut, configurable de 1 à 8760 heures pour tous les agendas du même compte. Le journal
 des tentatives et la synchronisation manuelle restent dans la fiche Agenda.
-Les empreintes durables évitent les doubles tâches lors d’une reprise.
+Les empreintes durables évitent les doubles travaux lors d’une reprise.
 
 L’agenda gère les engagements datés et les rappels ponctuels. Goal conserve un résultat durable,
 ses cycles de travail ; les consignes interdisent de dupliquer un cycle Goal
-dans un rappel. Les tâches de calendrier ne modifient pas l’ordonnancement des objectifs.
+dans un rappel. Les travaux de calendrier ne modifient pas l’ordonnancement des objectifs.
 
 Sources : [calendrier](../architecture/flows/calendar.md), [API](../../../back/app/calendar/router.py),
 [fonctions](../../../back/app/calendar/mcp.py).
@@ -4602,19 +4602,19 @@ fichiers sont accessibles au moteur via des références temporaires autorisées
 
 L’agent ou l’utilisateur peut :
 
-- lancer un processus depuis une tâche, une conversation, l’administration ou un calendrier ;
+- lancer un processus depuis un travail, une conversation, l’administration ou un calendrier ;
 - obtenir immédiatement la référence du run, ou utiliser l’attente bornée admise par le parcours ;
 - consulter statut, progression, événements, sortie, ressources et erreur ;
 - actualiser l’état depuis le moteur ou rattacher une exécution externe identifiée ;
 - demander une analyse du run, en conservant le diagnostic ;
 - demander une annulation, réessayer selon les règles ou supprimer un run autorisé ;
 - exporter le dossier de run et consulter les métriques d’exploitation ;
-- retrouver la tâche à l’origine et les appels LLM/agents provenant du workflow.
+- retrouver le travail à l’origine et les appels LLM/agents provenant du workflow.
 
 La page distingue l’attente de départ, le traitement, l’annulation en cours et les états terminaux.
 L’annulation peut être pleinement supportée, au mieux ou indisponible selon le moteur.
 
-Lors d’un remplacement de tâche, l’arrêt des runs associés est coordonné. Un état terminal logique
+Lors d’un remplacement de travail, l’arrêt des runs associés est coordonné. Un état terminal logique
 avec possibilité de poursuite distante bloque le successeur ; une observation ultérieure peut
 confirmer l’arrêt du run exact sans modifier sa sortie ni rejouer l’effet. Une erreur réseau ou
 une référence distante absente conserve cette incertitude.
@@ -4639,7 +4639,7 @@ bloque la sauvegarde. **Valider** contrôle le profil exécutable avant **Enregi
 
 Les **acteurs nommés** organisent les couloirs humains et agents. Chaque acteur porte son type
 et son affectation ; déplacer une activité ou réordonner un couloir conserve instructions et liens.
-Les tâches sans agent imposé utilisent l’agent lanceur, sauf défaut de définition ou acteur affecté.
+Les travaux sans agent imposé utilisent l’agent lanceur, sauf défaut de définition ou acteur affecté.
 Un acteur humain utilisé exige un utilisateur actif ; un acteur inutilisé ne bloque pas le départ.
 Le propriétaire peut partager lecture/écriture aux humains, agents et groupes, ou publiquement
 dans l’application ; un transfert conserve l’ancien propriétaire en écriture. Un éditeur ne peut
@@ -4649,11 +4649,11 @@ antérieur sont disponibles, sans modifier les runs existants ni proposer de lan
 ### Activités, variables et exécution native
 
 Chaque activité possède un type explicite ; son placement dans un couloir ne le change pas.
-L’affectation d’acteur et la méthode de traitement restent deux choix distincts. Une tâche
+L’affectation d’acteur et la méthode de traitement restent deux choix distincts. Un travail
 peut utiliser l’exécution agentique, un appel LLM unique, du code isolé ou une réponse humaine.
-Le mode LLM sélectionne un modèle texte et une inférence durable, sans Task, outil, retry de
+Le mode LLM sélectionne un modèle texte et une inférence durable, sans Work, outil, retry de
 sortie ni repli de modèle. La sortie structurée `{"output": {...}}` est validée puis intégrée
-uniquement dans les variables de sortie déclarées. Les tâches agentiques et humaines gardent
+uniquement dans les variables de sortie déclarées. Les travaux agentiques et humaines gardent
 leurs restrictions d’acteur ; code et inférence peuvent utiliser un autre acteur ou aucun.
 
 Diagrammes, miniatures et aperçus de déplacement partagent la référence graphique : en-têtes
@@ -4662,17 +4662,17 @@ sombre. Les badges d’état de run restent distincts ; les libellés Vrai/Faux 
 et les nœuds IF conservent leur titre personnalisé. Voir le
 [parcours des processus internes](../user/internal-processes.md).
 
-Un **IF IA** choisit entre **Tâche agentique** et **Inférence LLM**. Le premier garde agent,
+Un **IF IA** choisit entre **Travail agentique** et **Inférence LLM**. Le premier garde agent,
 outils et questions humaines. Le second utilise explicitement un modèle texte ou décisionnel,
-avec uniquement les instructions et les données figées, sans Task ni outil. Sa sortie doit
+avec uniquement les instructions et les données figées, sans Work ni outil. Sa sortie doit
 respecter le contrat booléen ; une erreur n'est jamais interprétée comme Faux. Une inférence
 déjà acquise est réutilisée après reprise ; un échec ne déclenche ni relecture payante ni
 substitution automatique de modèle. Les coûts et l'annulation restent suivis dans le run.
 
 | Capacité | Fonctionnement |
 |---|---|
-| Tâche IA | Instructions, acteur agent, outils autorisés et résultat structuré validé ; les sorties sont remises avec `process_activity_complete`. |
-| Tâche humaine | Question transmise par Messenger à l’utilisateur affecté, dans le Chat ou son canal joignable ; pas de tâche IA pour attendre sa réponse. |
+| Travail IA | Instructions, acteur agent, outils autorisés et résultat structuré validé ; les sorties sont remises avec `process_activity_complete`. |
+| Travail humaine | Question transmise par Messenger à l’utilisateur affecté, dans le Chat ou son canal joignable ; pas de travail IA pour attendre sa réponse. |
 | IF | Deux sorties True/False ; décision IA, Python isolé ou choix humain suivant le couloir, avec une seule branche retenue. |
 | Branches parallèles | Plusieurs sorties activent les branches ; la convergence attend les prédécesseurs activés et ne démarre qu’une fois. Une branche IF écartée ne bloque pas la suite. |
 | FOR / WHILE | Corps imbriqués, itérations suivies et reprise durable ; pas de cycle libre dans le graphe. |
@@ -4697,7 +4697,7 @@ propre au participant, recherche les informations déjà accessibles et demande 
 démarrée ; sa complétude libère ce même run. Annulation et message sans rapport ne lancent rien.
 Un retry technique retrouve le même run ; répondre à une activité ne déclenche pas un autre lancement.
 Les pages servent à concevoir et suivre, sans formulaire de lancement manuel natif. Les activités
-IA peuvent poser une question avec `process_activity_question` : leur tâche existante attend puis
+IA peuvent poser une question avec `process_activity_question` : leur travail existant attend puis
 reprend avec la réponse corrélée, sans enfant d’attente. Une réponse déjà reçue reste acquise ;
 une nouvelle question explicite possède une autre identité. Les messages ambigus demandent précision.
 Seul l’utilisateur affecté peut remettre le résultat d’une tâche humaine ; réponse identique et
@@ -4715,7 +4715,7 @@ révocations du processus s’appliquent aussi à ses runs et fichiers existants
 Chat, catalogue, Activité et liens internes ouvrent la **même modale de suivi**, avec le diagramme
 figé et les activités actives mises en évidence. Le détail d’un nœud montre ses occurrences,
 entrées/sorties, instructions et prompts réels, tentatives, retours d’outils, erreurs et liens
-vers les tâches ou enfants. Les boucles et sous-processus s’ouvrent à la demande. Les données,
+vers les travaux ou enfants. Les boucles et sous-processus s’ouvrent à la demande. Les données,
 PJ téléchargeables/renommables, dernière activité, attentes, durée, tokens et coûts directs ou
 inclusifs restent consultables ; les totaux partiels sont signalés quand des enfants sont invisibles.
 Le coût facturé est distinct de la valeur d’inférence d’un abonnement. L’URI copiable est
@@ -4726,7 +4726,7 @@ perdre la sélection ; fermer arrête ce suivi. **Pause**, **Reprendre**, **Pas 
 d’arrêt sont durables. Le pas admet une occurrence et laisse progresser ses descendants composites.
 Les commandes réutilisent leur clé en cas de réponse perdue et contrôlent la révision ; elles
 ne répètent pas un pas déjà acquis. Arrêter ferme les demandes humaines et attend confirmation
-des tâches, enfants et opérations engagés ; un run arrêté ne se reprend pas.
+des travaux, enfants et opérations engagés ; un run arrêté ne se reprend pas.
 
 Le moteur enregistre intentions, claims, retours et reçus d’intégration. Les branches lentes
 ne bloquent pas les autres ; un résultat acquis se réintègre après interruption sans réémettre
@@ -4762,7 +4762,7 @@ en retard. Deux découvertes concurrentes d’une même exécution retrouvent un
 avec un autre workflow est refusée.
 
 Les appels de modèles ou d’agents effectués par n8n peuvent être corrélés au run, pour relier coût et
-activité au workflow. Une fin de processus peut réveiller une tâche en attente ou notifier la
+activité au workflow. Une fin de processus peut réveiller un travail en attente ou notifier la
 conversation d’origine. Des définitions/résultats admissibles sont projetés dans Memory.
 
 L’exploitation expose les départs en attente, les runs anciens encore actifs, les échecs récents et
@@ -4770,7 +4770,7 @@ la rétention séparée des snapshots bruts, événements, sorties et runs.
 
 ### Webhooks génériques
 
-Le module Webhook ne publie aucun endpoint générique de création de tâche. Les entrées externes
+Le module Webhook ne publie aucun endpoint générique de création de travail. Les entrées externes
 disponibles passent par les intégrations dédiées : callbacks Process, canaux de messagerie et
 API authentifiées. Les callbacks des bridges conservent leurs propres contrôles ; les messages
 conversationnels sont normalisés et admis par Messenger.
@@ -4792,13 +4792,13 @@ le contexte propre à l’item, les paramètres communs au jeu, la sortie du can
 | Dispatcher | Demande et politique effective du harnais | Route/effort parmi les couples disponibles et langue ; décisions déterministes et motifs locaux inspectables |
 | Planner | Objectif | Plan ou besoin de clarification |
 | Détection des sujets | Séquence de messages | Sujet affecté à chaque message |
-| Extraction mémoire | Échange ou compte rendu de tâche | Décision CREATE/LINK/IGNORE et connaissances retenues |
+| Extraction mémoire | Échange ou compte rendu de travail | Décision CREATE/LINK/IGNORE et connaissances retenues |
 | Apprentissage | Issue d’exécution et preuves | Leçons/procédures étayées |
 | Suivi de Goal | Résultat et preuves d’un cycle | Choix natif `CONTINUE`/`STOP`, sans génération de suivi ni repli texte |
-| Exécuteur de tâches | Demande | Réponse et appels d’outils |
+| Exécuteur de travaux | Demande | Réponse et appels d’outils |
 | Exécuteur conversationnel | Sollicitation courante | Réponse et actions |
 | Exécuteur vocal | Sollicitation transcrite | Réponse orale et actions |
-| Analyse de tâches | Dossier d’exécution | Diagnostic structuré |
+| Analyse de travaux | Dossier d’exécution | Diagnostic structuré |
 
 Les bancs d’exécuteurs peuvent limiter le catalogue aux capacités déclarées du cas, avec
 schémas natifs et réponses d’outils simulées propres à chaque observation. Les écritures
@@ -4842,7 +4842,7 @@ Sources : [campagnes Process du Lab](../../../back/app/lab/process_evaluation.py
 - Utiliser les éditeurs adaptés, recherche de paramètres, rubriques dépliables et édition JSON
   pour les valeurs structurées.
 - Créer un item, le nommer, fournir sa variable, son contexte et son attendu.
-- Capturer une tâche, un round, un tour vocal ou une séquence de messages avec leur provenance.
+- Capturer un travail, un round, un tour vocal ou une séquence de messages avec leur provenance.
 - Voir les écarts entre paramètres de la source et ceux du jeu avant import ; les confirmer crée
   le cas à revoir selon le contrat, sans cacher la configuration source.
 - Conserver l’historique propre à chaque item, y compris clarifications et médias quand ils font
@@ -4882,7 +4882,7 @@ Les situations sont adaptées au mécanisme : continuité et reprises de sujets,
 mémoire, dépendances d’un plan, preuves d’apprentissage ou de diagnostic, cycles d’objectif,
 historique conversationnel, délégation ou interruptions vocales transcrites. Les références
 doivent respecter les outils et leurs réponses simulées, sans transformer un échec configuré
-en succès attendu. La génération n’importe pas de conversations ou de tâches réelles.
+en succès attendu. La génération n’importe pas de conversations ou de travaux réelles.
 
 Le jeu complet est validé avant enregistrement : un cas invalide ou une erreur fournisseur ne
 laisse pas de jeu partiel et préserve les jeux existants. Tous les nouveaux cas restent **brouillons**,
@@ -4939,7 +4939,7 @@ coût sont incomplètes, ou sans réussite vérifiée. Médianes et écarts de c
 sans provenance exploitable. Les coûts historiques ne sont pas recalculés ; réussir le benchmark
 ne prouve pas des effets métier réels.
 
-Les cas d’exécution de tâche et de conversation peuvent aussi porter des contrôles déterministes
+Les cas d’exécution de travail et de conversation peuvent aussi porter des contrôles déterministes
 de résultat, cachés au candidat : appels distincts et arguments requis, ordre, effets interdits,
 limites d’appels et faits/références exacts. Des corpus synthétiques FR/EN exercent les décisions
 humaines, le choix des capacités et le transfert à d’autres missions. Ces contrôles examinent
@@ -5001,8 +5001,8 @@ note les dimensions et justifie ses choix, puis enregistre avant révélation du
 et désaccords deviennent visibles. Chaque personne conserve sa revue indépendante ; une revue
 révélée est figée et un rejugement ouvre une autre campagne.
 
-Le diagnostic interactif d’une tâche reste disponible séparément : sélectionner un dossier,
-ajouter du contexte humain et lancer l’analyse des preuves canoniques. Il ne rejoue pas la tâche.
+Le diagnostic interactif d’un travail reste disponible séparément : sélectionner un dossier,
+ajouter du contexte humain et lancer l’analyse des preuves canoniques. Il ne rejoue pas le travail.
 Le diagnostic lui-même peut être capturé et évalué dans un jeu.
 
 Les simulations de réponses d’outils au Lab ne prouvent pas un effet externe réel. Le Lab vocal
@@ -5028,7 +5028,7 @@ les modèles de production.
 | Capture | Découvrir et importer des preuves réelles, prévisualiser puis capturer une plage complète de messages Topics |
 | Exécution | Lancer, suivre, annuler, reprendre les items restants, rejuger les sorties conservées et consulter les campagnes |
 | Comparaison | Comparer deux runs selon un axe explicite : modèle, prompt ou paramètres, en signalant les différences qui limitent la comparaison |
-| Diagnostic | Inscrire une tâche existante dans le Lab, analyser ses preuves et relire les diagnostics sans rejouer la tâche |
+| Diagnostic | Inscrire un travail existant dans le Lab, analyser ses preuves et relire les diagnostics sans rejouer le travail |
 | Évaluation | Déposer une appréciation attribuée à l’agent, distincte de la revue humaine et du score du juge |
 
 Les sources réelles et diagnostics demandent **en plus** les quatre fonctions
@@ -5069,7 +5069,7 @@ La revue ne remplace aucun de ces deux autres types d’évaluation.
 
 La route de revue masque le jugement automatique jusqu’au dépôt de l’avis de cet agent. Ce
 masquage ne prouve pas que l’agent n’a jamais consulté les scores par une autre route. Le run
-conserve également l’agent et la tâche à l’origine de son lancement pour suivre la campagne.
+conserve également l’agent et le travail à l’origine de son lancement pour suivre la campagne.
 
 Sources : [guide du Lab](../user/lab-ai.md), [contrats](../../../back/app/lab/contracts.py),
 [API](../../../back/app/lab/router.py), [architecture](../architecture/ai-lab-evaluation.md),
@@ -5092,10 +5092,10 @@ La consommation compte chaque appel physique une fois, y compris les appels arch
 
 Le tableau de bord mensuel expose, dans le périmètre autorisé :
 
-- nombre de tâches, réussites et erreurs ;
+- nombre de travaux, réussites et erreurs ;
 - appels LLM, erreurs d’inférence, incidents et tokens ;
 - coûts, coût d’inférence et durée moyenne des appels ;
-- taux de réussite des tâches et des appels ;
+- taux de réussite des travaux et des appels ;
 - comparaison avec le mois précédent et sélection d’un mois disponible ;
 - évolution quotidienne par modèle/provider et répartition de charge par agent.
 
@@ -5112,14 +5112,14 @@ La progression conversationnelle affiche **En attente d’autorisation** pendant
 d’accord. Cette suspension reste identifiable après réouverture sans apparaître comme un échec
 d’exécution ; les erreurs réelles restent visibles et la reprise efface l’attente.
 
-Les vues d’activité réunissent tâches, rounds conversationnels, appels vocaux, appels LLM,
+Les vues d’activité réunissent travaux, rounds conversationnels, appels vocaux, appels LLM,
 processus et Dream, avec recherche, filtres et détails adaptés.
 
 Un round réussi après une reprise est présenté comme réussi ; l’erreur précédente reste dans
 l’historique des tentatives. Le détail distingue le traitement terminé, le texte retourné et les
 actions réalisées, y compris lorsqu’aucun texte final n’a été produit.
 
-Pour un appel LLM, les données disponibles comprennent : demandeur, agent, tâche/tentative/run,
+Pour un appel LLM, les données disponibles comprennent : demandeur, agent, travail/tentative/run,
 conversation ou Process, but de l’appel, fournisseur, modèle demandé/effectif, effort, streaming,
 messages, prompt système, réponse, raisonnement public retourné, outils, réponse brute conservée,
 raison de fin, erreur, durée et instant du premier token.
@@ -5134,12 +5134,12 @@ Le suivi des tokens distingue entrées, sorties, cache et raisonnement lorsqu’
 Les coûts portent leur qualification : estimation, montant connu, abonnement ou usage partiel.
 Les messages publics de progression d’un harnais sont distingués du résultat terminal autoritaire.
 
-Une inspection peut partir d’un identifiant d’appel, de sa période, d’une tâche, d’un round, d’un tour
+Une inspection peut partir d’un identifiant d’appel, de sa période, d’un travail, d’un round, d’un tour
 vocal ou d’un Process. Les interfaces ordinaires affichent des traces expurgées adaptées à leurs
 droits ; les outils administratifs exposent les dossiers plus complets. « Raisonnement » désigne les
 blocs effectivement transmis par le modèle/runtime, pas l’accès à une pensée interne non publiée.
 
-Tâches et rounds de conversation utilisent une présentation commune des détails d’exécution :
+Travaux et rounds de conversation utilisent une présentation commune des détails d’exécution :
 progression, outils, résultat, tokens et coûts facturés. La trace d’exécution reste la vue initiale ;
 les opérations Memory se consultent séparément et ouvrent les documents dans l’éditeur complet,
 avec leurs droits actuels. Les appels exposent leur but, leur effort et leurs données normalisées.
@@ -5153,16 +5153,16 @@ statuts lisibles ; le contenu complet reste accessible dans l’étape dépliée
 
 ### Arrêter un appel et borner sa durée
 
-Dans l’activité LLM et le détail de tâche, **Arrêter cet appel LLM** demande l’arrêt d’une inférence
+Dans l’activité LLM et le détail de travail, **Arrêter cet appel LLM** demande l’arrêt d’une inférence
 en cours, après confirmation, avec `LLM_CALL_CONTROL` et dans le périmètre des agents gérés. L’accusé de
 réception ne prouve pas encore l’arrêt fournisseur. Traces et coûts restent conservés ; ces
-inférences ne proposent pas de suppression par corbeille. La tâche ou conversation peut ensuite
-signaler l’interruption ; la pause de tâche reste l’action adaptée à un travail à reprendre.
+inférences ne proposent pas de suppression par corbeille. Le travail ou conversation peut ensuite
+signaler l’interruption ; la pause de travail reste l’action adaptée à un travail à reprendre.
 
 **Durée maximale d’un appel LLM** vaut **30 minutes par défaut**, réglable entre 1 et 1 440 minutes.
 Un appel sans résultat terminal échoue à cette échéance même s’il produit encore du texte ou du
 raisonnement. Le plafond porte sur chaque appel, indépendamment des retries et du contrôle
-d’inactivité de la tâche ; un travail composé de plusieurs appels peut donc durer plus longtemps.
+d’inactivité du travail ; un travail composé de plusieurs appels peut donc durer plus longtemps.
 Les nouveaux appels prennent les nouveaux réglages. La détection de raisonnement répétitif tient
 compte des mots et snapshots cumulés, sans compter comme répétitions les fragments d’un même mot.
 
@@ -5172,7 +5172,7 @@ Sources : [échéance par appel](../../../back/app/llm/call_deadline.py),
 
 ### Journal durable des incidents
 
-Les erreurs IA, outils, tâches, conversations et processus peuvent créer des **incidents persistés**.
+Les erreurs IA, outils, travaux, conversations et processus peuvent créer des **incidents persistés**.
 Une empreinte regroupe les occurrences similaires en familles, avec première/dernière occurrence,
 compteur et statut de revue.
 
@@ -5213,7 +5213,7 @@ Sources : [dashboard](../../../back/app/dashboard/schemas.py), [appels LLM](../.
 | Architecture modulaire | Activation explicite backend/frontend ; `core` fournit l’infrastructure, `app` les domaines métier et `bridge` les systèmes externes. Façades/contrats publics et ports de composition encadrent les dépendances ; contrôles statiques de frontières, cycles et dette. |
 | API | FastAPI, validation Pydantic, contrats HTTP/WebSocket, documentation OpenAPI et API compatibles de modèles/agents ; authentification, RBAC et ACL appliqués côté serveur. |
 | Persistance | PostgreSQL/pgvector, SQLAlchemy async, transactions, historique et verrouillage optimiste ; leases et claims pour répartir les exécutions durables. DbAdmin dérive le schéma et applique les contributions idempotentes. |
-| Orchestration | Agent fournit façade, registre, résolution, dispatcher, planner et résultat ; Harness exécute Pydantic AI ou Claude Agent embarqué ; tâche possède états, tentatives et scheduler. Les drivers rendent un unique résultat terminal après leurs événements. |
+| Orchestration | Agent fournit façade, registre, résolution, dispatcher, planner et résultat ; Harness exécute Pydantic AI ou Claude Agent embarqué ; travail possède états, tentatives et scheduler. Les drivers rendent un unique résultat terminal après leurs événements. |
 | Messages | Messenger possède conversations, capacités, journal entrant et déduplication ; les bridges traduisent les protocoles. Les fichiers conservent leur URI et provenance dans la chronologie. |
 | Ressources | Document possède les documents typés, Memory les souvenirs personnels, Process le BPMN et ses runs, Storage les octets. File Sharing unifie leurs URI sans déplacer leur autorité ni leurs droits. |
 | Interface | Vue/Quasar, Pinia, routes dérivées des fichiers, navigation déclarée, catalogue i18n par domaine et composants partagés chargés à la demande ; contrôles de parité FR/EN, thème et frontière mobile communs. |
@@ -5253,12 +5253,12 @@ sur mobile. Les rubriques couvrent :
 | Mémoire | Fenêtre de session, activation et taille du contexte mémoire, anticipation temporelle, candidats et pondérations du rappel, acquisition, doublons, contradictions et vieillissement. |
 | Dream | Activation, création des sujets, consignes des mécanismes, quatre analyses indépendantes de pièces jointes, délais et réconciliation des liens. |
 | Voix | Activation, auto-réponse, paramètres audio et découverte des appels. |
-| Tâches et exécution | Ordonnancement, concurrence, leases, reprises, budgets, création des objectifs, collaboration, durée maximale par appel LLM, limites d’appels modèle/outils, profondeur et feuilles du Planner selon les capacités des harnais. |
+| Travaux et exécution | Ordonnancement, concurrence, leases, reprises, budgets, création des objectifs, collaboration, durée maximale par appel LLM, limites d’appels modèle/outils, profondeur et feuilles du Planner selon les capacités des harnais. |
 | Processus | Moteur, références de fichiers, soumission, actualisation, attente, idempotence, reprises et rétention. |
 | Harnais | Politiques propres aux fournisseurs interne, managés ou externes, limites techniques, fichiers binaires du harnais interne, Compose, raccordement et distribution du manager. |
 | Navigateur | Sessions, durée d’inactivité, capacité, délai des actions, viewport, volumes de contenu et de captures. |
 | Recherche | Langue et délai du service de recherche. |
-| Instructions | Prompts système des exécuteurs tâche, conversation et voix, politique des actions conversationnelles, décision Goal, rédaction autour des documents canoniques et consignes de synthèse audio/vidéo (segments, réduction, résultat final). |
+| Instructions | Prompts système des exécuteurs travail, conversation et voix, politique des actions conversationnelles, décision Goal, rédaction autour des documents canoniques et consignes de synthèse audio/vidéo (segments, réduction, résultat final). |
 | Janus | Guide de connexion à la porte d’entrée des agents et alias de modèles. |
 | Journaux | Conservation automatique des traces d’incidents et d’appels LLM, prévisualisation et nettoyage manuel des objets admissibles. |
 
@@ -5267,7 +5267,7 @@ nouveau défaut puis remplacée explicitement. Une mise à jour ne doit pas écr
 les choix de l’installation. Les secrets restent des valeurs à écriture protégée, et leur contenu
 n’est pas affiché en clair dans les API ordinaires.
 
-La langue du profil utilisateur est prioritaire pour ses conversations, tâches et diagnostics.
+La langue du profil utilisateur est prioritaire pour ses conversations, travaux et diagnostics.
 Sans utilisateur associé, Galaris utilise la langue du contexte, puis la langue de repli configurée,
 puis l’anglais. La langue et la localisation de repli peuvent rester vides ; aucun lieu n’est
 inventé en l’absence de configuration.
@@ -5511,13 +5511,13 @@ Masquer puis rouvrir l’éditeur conserve la session, sans garantir la sauvegar
 
 ### Produire et partager un livrable
 
-Un humain demande une analyse dans le chat et joint un fichier. Le contrôleur crée une tâche avec
+Un humain demande une analyse dans le chat et joint un fichier. Le contrôleur crée un travail avec
 une consigne autonome et les URI de ressources. L’agent recherche les informations utiles, lit les
 fichiers, utilise au besoin le navigateur et rédige un document canonique. Il conserve la même URI
 pour la revue et partage ce document avec l’humain ou l’équipe avant d’en transmettre le lien.
-Dans un round interne, `document_show` peut ouvrir le document autorisé ; une tâche ne dispose
+Dans un round interne, `document_show` peut ouvrir le document autorisé ; un travail ne dispose
 pas de cet outil d’affichage. L’humain peut ensuite l’exporter ou l’agent livrer un fichier.
-La conversation retrouve la tâche, le document et sa livraison ;
+La conversation retrouve le travail, le document et sa livraison ;
 les coûts et erreurs éventuelles restent inspectables.
 
 Pour reprendre ce travail après avoir fermé le Chat, [retrouvez le livrable dans Documents](../user/documents.md#find-deliverable). Si un collègue reçoit le lien mais ne peut pas l’ouvrir, [vérifiez le partage du document](../user/rich-content.md#share-document).
@@ -5566,14 +5566,14 @@ calculateurs ou pages de suivi ; les calculs produits par l’IA restent à vér
 
 ### Traitement de courrier avec validation humaine
 
-Un nouveau mail crée une tâche. L’agent lit le message et ses pièces jointes, prépare une réponse
+Un nouveau mail crée un travail. L’agent lit le message et ses pièces jointes, prépare une réponse
 et la soumet au Service Mail. Si la validation est activée, l’humain voit le contenu exact dans Mails,
 l’approuve ou le rejette. Le run conserve l’issue de l’envoi et évite les doublons de soumission.
 
 ### Suivi périodique ou déclenché par calendrier
 
 Un Goal planifie des cycles dans les horaires autorisés, ou un événement calendrier déclenche une
-Tâche/un Process. Les résultats et documents s’accumulent sans perdre leurs sources. Le jugement
+Travail/un Process. Les résultats et documents s’accumulent sans perdre leurs sources. Le jugement
 met à jour le suivi ; une décision manquante peut être demandée au référent. Pause, reprise et
 lancement immédiat restent disponibles.
 
@@ -5585,12 +5585,12 @@ gardent leur nom enregistré et se modifient comme les autres dossiers.
 
 Un agent doté d’une console travaille sur des fichiers ou un dépôt, utilise des commandes durables
 et contrôle un aperçu via le navigateur. Il délègue une contribution à un collègue autorisé, partage
-le document nécessaire et attend son résultat. L’arbre de tâches montre responsabilités, attentes,
+le document nécessaire et attend son résultat. L’arbre de travaux montre responsabilités, attentes,
 ressources et résultats de chaque étape.
 
 ### Amélioration mesurée d’un mécanisme IA
 
-Une tâche ou un round problématique est capturé dans le Lab. Plusieurs modèles sont comparés avec
+Un travail ou un round problématique est capturé dans le Lab. Plusieurs modèles sont comparés avec
 le même contexte et les mêmes paramètres, puis les sorties sont jugées et répétées. Une revue
 humaine confronte le jugement aux critères métier. Le diagnostic de l’incident conserve les preuves
 du correctif et son test ; les changements de configuration sont décidés à partir de ces résultats.
@@ -5633,7 +5633,7 @@ nom du jeton utilisé et conserve le fournisseur et le modèle réellement solli
 | Sujet | État à retenir pour présenter l’application fidèlement |
 |---|---|
 | Fonction intégrée | Peut nécessiter un privilège, une connexion active, des credentials et une ressource compatible. |
-| Services système | Galaris, Chat, Documents, Memory, Partage de fichiers, Agenda, Contact et Tâches sont obligatoires ; cette activation n’accorde pas de nouveaux droits sur les ressources. |
+| Services système | Galaris, Chat, Documents, Memory, Partage de fichiers, Agenda, Contact et Travaux sont obligatoires ; cette activation n’accorde pas de nouveaux droits sur les ressources. |
 | Assistant initial | Galaris est proposé une seule fois, avec le harnais interne et Agent et Services actifs à sa création ; modifications, révocations et suppression sont conservées. Un modèle utilisable reste requis. |
 | Administration déléguée | La portée locale de chaque connexion borne la délégation ; Agent vérifie aussi les droits du responsable. Services exige `all` pour le catalogue global. L’agent ne peut s’attribuer de capacité administrative. |
 | Autorisation permanente | Active une seule fonction sur une connexion, sans lever les ACL, blocages ou préconditions de la ressource. |
@@ -5647,11 +5647,11 @@ nom du jeton utilisé et conserve le fournisseur et le modèle réellement solli
 | Décisions spécialisées | Facultatives, via l’adaptateur OpenRouter disponible ; repli gouverné dans le même profil, sans probabilités inventées ni gain systématique promis. |
 | Quotas ChatGPT | Fenêtres fournies pour l’ensemble du compte, consultées à un instant donné ; ni quota par agent ni budget de facture API. |
 | Harnais gérés | Standard/high via la passerelle Galaris. Multitâche pour Codex et DeepSeek Harness qualifiés, selon la capacité du scheduler et le plafond du harnais. Hermès a un créneau par agent. Le transport générique dispose d’un créneau et de l’exécution standard. |
-| Synchronisation des compétences | Appliquée avant une nouvelle exécution, sans interrompre une tâche ; une continuation distante conserve son contexte antérieur et un échec de projection bloque le démarrage. |
+| Synchronisation des compétences | Appliquée avant une nouvelle exécution, sans interrompre un travail ; une continuation distante conserve son contexte antérieur et un échec de projection bloque le démarrage. |
 | Routage | Seuls les couples EXEC/PLAN et effort déclarés par le harnais sont disponibles. |
 | Inférence durable | Préparation sans appel fournisseur, démarrage, commandes avec révision et échéance globale optionnelle ; reconnexion au flux sans génération, reprise explicite potentiellement facturée. |
 | Chat natif | Humain–agent ; les salons de groupe de transports externes ne constituent pas une messagerie native universelle entre humains. |
-| Apprentissage de compétences | Objectif périodique par agent, preuves issues de tâches distinctes et seuil de fiabilité. |
+| Apprentissage de compétences | Objectif périodique par agent, preuves issues de travaux distinctes et seuil de fiabilité. |
 | Collaboration documentaire | Sauvegarde, révisions, conflits et partage ; pas une promesse de coédition simultanée caractère par caractère. |
 | Formats documentaires | `app.document` réunit Texte (HTML, `document://`), Données (JSON, `data://`) et Carte mentale (arborescence JSON, `document://`). Chaque document conserve ses droits et ses versions. |
 | Applications documentaires | Affichage automatique de HTML/CSS/JavaScript isolés et texte éditable, sans vue Source ; les ressources externes ordinaires sont bloquées. Le CPU et la mémoire du navigateur ne sont pas plafonnés par ce mécanisme. |
@@ -5662,15 +5662,15 @@ nom du jeton utilisé et conserve le fournisseur et le modèle réellement solli
 | Dossier documentaire | Classement personnel avec référence stable et partage automatique sur les documents repartageables ; la visibilité des ancêtres dans Memory suit les documents lisibles sans ouvrir leurs voisins. |
 | Pièces jointes | Identité et structure en Memory ; quatre analyses Dream optionnelles, désactivées par défaut, complètent les descriptions vides. Dans Dream, la vidéo est traitée par son audio uniquement. Les descriptions produites par `image_read` sont aussi persistées. |
 | Entrées multimodales natives | Images, audios, vidéos et PDF joints peuvent atteindre directement le modèle du harnais interne, selon ses capacités et celles du transport. Droits, formats et budget d’octets restent contrôlés ; les outils spécialisés et replis sont conservés. |
-| Affichage documentaire agentique | `document_show` ouvre un document autorisé dans le salon texte interne de l’agent ; absent des tâches, de la voix et des canaux externes, sans effet sur les ACL. |
+| Affichage documentaire agentique | `document_show` ouvre un document autorisé dans le salon texte interne de l’agent ; absent des travaux, de la voix et des canaux externes, sans effet sur les ACL. |
 | Classement des Goals | Description HTML dans le Goal ; seul le suivi est un document, créé non classé et librement classable par chaque utilisateur. Aucun dossier ni rangement automatique de livrables. |
 | Partage PDF natif | Dépend du navigateur ; téléchargement proposé à défaut, sans publier automatiquement le document. |
 | YouTube | Sous-titres publics disponibles ; ni téléchargement universel ni accès aux vidéos privées. |
 | Providers IA et messagerie | Capacités variables ; un bridge ne donne pas automatiquement toute l’API de son fournisseur. |
 | Budget | Limite d’admission basée sur consommation/réservations ; pas un plafond garanti de facture. |
 | Reprise | Dépend de l’état et des preuves d’effets ; une action externe ambiguë peut exiger une résolution explicite. |
-| Remplacement de tâche | Décision explicite ; coordination des descendants et runs Process, avec preuve d’arrêt de chacun. Goals et attentes non prises en charge sont refusés ; l’arrêt distant incertain bloque le successeur. |
-| Demande et travaux indépendants | La demande source d’une tâche reste distincte de son complément de contexte ; un travail indépendant ou un amendement refusé ne remplace pas silencieusement les tâches existantes. |
+| Remplacement de travail | Décision explicite ; coordination des descendants et runs Process, avec preuve d’arrêt de chacun. Goals et attentes non prises en charge sont refusés ; l’arrêt distant incertain bloque le successeur. |
+| Demande et travaux indépendants | La demande source d’un travail reste distincte de son complément de contexte ; un travail indépendant ou un amendement refusé ne remplace pas silencieusement les travaux existantes. |
 | Erreur d’outil | Une erreur observée revient à l’agent pour décision ; une interruption sans réponse demeure soumise à réconciliation. Les budgets globaux restent applicables. |
 | Stockage local | Disponible pour l’agent seulement si une console est configurée et active. |
 | PWA | Installation et session persistante ; les traitements requièrent le serveur. |
@@ -5686,7 +5686,7 @@ nom du jeton utilisé et conserve le fournisseur et le modèle réellement solli
 | Webhook générique | Aucun endpoint actif ; les callbacks et entrées des intégrations dédiées gardent leurs contrats propres. |
 | Traces | Restitution de ce que le provider/runtime expose, avec limites et expurgation. |
 | Organisation du travail | Actions directes, suivi durable par jalons ou clarification avant exécution ; progrès déclaré distinct des preuves de réussite. |
-| Portée d’exécution | Exigences et cibles sourcées pour les nouvelles tâches ; contrôles d’effets pour les fonctions qui les déclarent, sans remplacer ACL et autorisations natives. |
+| Portée d’exécution | Exigences et cibles sourcées pour les nouveaux travaux ; contrôles d’effets pour les fonctions qui les déclarent, sans remplacer ACL et autorisations natives. |
 | Bilan après échec | Clôture indépendante explicitement demandée ; conserve l’échec du parent et s’actualise après retry manuel. |
 | Preuve de livraison | Artefact actif et reçu concordants pour la validation du plan ; un autre fichier livré ne valide pas le résultat demandé. |
 | Samba | SMB 2–3 signé, chiffrement SMB 3 optionnel, compte distant et TCP 445 joignable ; aucun montage ni lien public. |
@@ -5718,11 +5718,11 @@ fonctions natives dans cette table.
 Les appels vocaux, l’inspection des tours et les choix en attente appartiennent au Service **Chat**.
 **Galaris** porte la documentation, l’inspection des appels LLM et les incidents.
 Le pilotage des expériences appartient au Service optionnel **Lab**. Les commandes système restent soumises à
-leur contexte : un service obligatoire n’expose pas ses fonctions de conversation aux tâches.
+leur contexte : un service obligatoire n’expose pas ses fonctions de conversation aux travaux.
 Les colonnes « Famille » indiquent le namespace déclaré ou le Service Topics qui sélectionne ses
 fonctions explicitement. Pour Messenger, la connexion de transport détermine le Service concret.
 
-### Agents, tâches et conversations
+### Agents, travaux et conversations
 
 | Fonction | Famille | Action et résultat |
 |---|---|---|
@@ -5730,19 +5730,19 @@ fonctions explicitement. Pour Messenger, la connexion de transport détermine le
 | `agent_get` | `agent` | Lire l’identité, la personnalité et la fiche de poste complètes d’un agent, avec son URI relisible via `file_read`. |
 | `team_list` | `agent` | Découvrir les équipes, y compris vides, avec recherche, pagination et effectifs humains/agents, sans accorder de droits. |
 | `team_members` | `agent` | Lire les membres actifs d’une équipe, filtrés par nom et nature humaine/agent, sans exposer les détails des comptes humains. |
-| `task_run` | `task` | Depuis le chat, créer, amender ou remplacer un travail sans `agent_id`, avec contrôle de portée et de révision. En exécution, indiquer `agent_id` pour déléguer à un collègue autorisé et recevoir l’URI de la sous-tâche. |
-| `task_get` | `task` | Lire l’état opérationnel compact, la révision, la progression, les jalons, la prochaine action, les attentes et le résultat disponible. |
-| `task_update` | `task` | Enregistrer le suivi par jalons de la tâche courante avec contrôle de propriétaire, phase et révision ; préserver les checkpoints et justifier la révision d’un jalon terminé. |
-| `task_cancel` | `task` | Annuler un travail en conversation. En exécution, arrêter une autre tâche racine active et ses descendants inachevés. Préserver les résultats terminaux. |
-| `task_list` | `task` | Lister les tâches récentes du périmètre de conversation. |
-| `task_pause` | `task` | Suspendre une tâche et ses descendants inachevés. |
-| `task_resume` | `task` | Reprendre une pause utilisateur ou relancer une tâche en échec ou bloquée et relançable, selon son état enregistré. |
+| `work_run` | `work` | Depuis le chat, créer, amender ou remplacer un travail sans `agent_id`, avec contrôle de portée et de révision. En exécution, indiquer `agent_id` pour déléguer à un collègue autorisé et recevoir l’URI de la travail délégué. |
+| `work_get` | `work` | Lire l’état opérationnel compact, la révision, la progression, les jalons, la prochaine action, les attentes et le résultat disponible. |
+| `work_update` | `work` | Enregistrer le suivi par jalons du travail courant avec contrôle de propriétaire, phase et révision ; préserver les checkpoints et justifier la révision d’un jalon terminé. |
+| `work_cancel` | `work` | Annuler un travail en conversation. En exécution, arrêter une autre travail racine active et ses descendants inachevés. Préserver les résultats terminaux. |
+| `work_list` | `work` | Lister les travaux récentes du périmètre de conversation. |
+| `work_pause` | `work` | Suspendre un travail et ses descendants inachevés. |
+| `work_resume` | `work` | Reprendre une pause utilisateur ou relancer un travail en échec ou bloquée et relançable, selon son état enregistré. |
 | `chat_choice_resolve` | `chat` | Résoudre une interaction en attente à partir d’une réponse humaine comprise sans ambiguïté. |
 | `process_start_conversation` | `process` | Lancer un processus affecté et le rattacher à la conversation sans attendre sa fin. |
 | `process_prepare` | `process` | Préparer les entrées vérifiées d’un Process affecté dans un dossier durable propre au participant ; recueillir les informations manquantes sans démarrer ses activités. |
-| `document_show` | `document` | Demander l’ouverture d’un document lisible dans le salon texte interne courant de l’agent, après contrôle des droits et de la fraîcheur ; ne partage rien et ne s’exécute pas dans une tâche. |
+| `document_show` | `document` | Demander l’ouverture d’un document lisible dans le salon texte interne courant de l’agent, après contrôle des droits et de la fraîcheur ; ne partage rien et ne s’exécute pas dans un travail. |
 | `chat_screenshot` | `chat` | Demander une capture au client desktop à l’origine du tour texte et recevoir son URI privée après confirmation. |
-| `chat_round_get` | `chat` | Inspection administrative complète d’un round : messages, tentatives, tâches créées/amendées, processus, résultat et appels. |
+| `chat_round_get` | `chat` | Inspection administrative complète d’un round : messages, tentatives, travaux créées/amendées, processus, résultat et appels. |
 
 ### Conversation : code et activités humaines
 
@@ -5783,7 +5783,7 @@ Les 34 fonctions exigent la connexion Agent, les permissions courantes et les dr
 | `agent_harness_status` | `agent` | Consulter l’état courant du harnais de la cible. |
 | `agent_harness_action` | `agent` | Exécuter une action de cycle de vie proposée par le harnais. |
 | `agent_harness_logs` | `agent` | Lire des logs bornés et expurgés. |
-| `agent_harness_blockers` | `agent` | Lister les tâches qui empêchent une opération de harnais. |
+| `agent_harness_blockers` | `agent` | Lister les travaux qui empêchent une opération de harnais. |
 | `agent_title_list` | `agent` | Lister les civilités avec pagination. |
 | `agent_title_create` | `agent` | Créer une civilité avec droits globaux. |
 | `agent_title_update` | `agent` | Modifier une civilité avec droits globaux. |
@@ -5842,7 +5842,7 @@ Les 22 fonctions exigent Services. Les définitions intégrées et les délégat
 | `goal_complete` | `goal` | Marquer l’objectif terminé et arrêter les cycles futurs. |
 | `goal_run_now` | `goal` | Demander un cycle immédiat selon les conditions d’activation et de disponibilité. |
 | `goal_ask_referrer` | `goal` | Poser une question corrélée au référent humain, attendre sa réponse et appliquer rappels/pause. |
-| `goal_retrospective_evidence` | `goal` | Pendant l’auto-apprentissage, échantillonner ses propres tâches terminées sur une période de la cadence et lire les observations expurgées et références de preuve. |
+| `goal_retrospective_evidence` | `goal` | Pendant l’auto-apprentissage, échantillonner ses propres travaux terminées sur une période de la cadence et lire les observations expurgées et références de preuve. |
 | `goal_retrospective_learn` | `goal` | Appliquer une amélioration étayée à une compétence personnelle pendant la rétrospective. |
 | `goal_retrospective_record` | `goal` | Enregistrer le suivi HTML de la rétrospective active avec la révision attendue. |
 | `goal_delete` | `goal` | Supprimer logiquement un Goal lorsque aucun cycle inachevé ne l’empêche. |
@@ -5968,7 +5968,7 @@ l’interface humaine et ne sont pas exposés comme fonctions MCP.
 | `image_read` | `multimedia` | Analyser une image par URI et persister sa description : compagnon Memory d’une pièce jointe documentaire active ou mémoire privée du couple agent/URI ; un échec de stockage interdit le succès. |
 | `audio_transcribe` | `multimedia` | Transcrire audio/vidéo ou récupérer les sous-titres YouTube, conserver le verbatim et synthétiser les contenus longs. |
 | `image_from_pdf` | `multimedia` | Rendre une page physique de PDF en PNG fidèle dans une destination autorisée, sans inférence ni OCR, en conservant l’original. |
-| `audio_read` | `multimedia` | Analyser sons, musique et événements audibles selon une question. |
+| `audio_listen` | `multimedia` | Analyser sons, musique et événements audibles selon une question. |
 | `video_read` | `multimedia` | Analyser une vidéo et compléter les images par des sous-titres fournis/intégrés ou une transcription, avec provenance et couverture explicites. |
 | `sound_generate` | `multimedia` | Lancer une génération de bruitages. |
 | `music_generate` | `multimedia` | Lancer une génération musicale. |
@@ -6030,12 +6030,12 @@ l’interface humaine et ne sont pas exposés comme fonctions MCP.
 | `process_restore` | `process` | Restaurer une sauvegarde comme nouvelle version courante sous contrôle de révision. |
 | `process_archive` | `process` | Archiver ou réactiver une définition sans effacer ses runs. |
 | `process_share` | `process` | Accorder/retirer à un agent lecture ou édition en tant que propriétaire. |
-| `process_activity_complete` | `process` | Remettre les sorties validées de l’activité Process courante et un message facultatif ; réservé à sa tâche. |
+| `process_activity_complete` | `process` | Remettre les sorties validées de l’activité Process courante et un message facultatif ; réservé à son travail. |
 | `process_activity_question` | `process` | Poser une question corrélée au lanceur humain et suspendre l’activité courante jusqu’à réponse. |
 | `file_read` | `file_sharing` | Lire le graphe figé, les données et les événements récents d’un run. |
 | `process_run_children` | `process` | Lister les enfants immédiats autorisés, sans plafond de profondeur métier. |
-| `process_run_occurrence` | `process` | Inspecter une occurrence exacte : prompts, entrées/sorties, tentatives, tâches et enfants. |
-| `process_run_metrics` | `process` | Lire coûts/tokens directs et inclusifs, comptabilité par tâche et couverture partielle. |
+| `process_run_occurrence` | `process` | Inspecter une occurrence exacte : prompts, entrées/sorties, tentatives, travaux et enfants. |
+| `process_run_metrics` | `process` | Lire coûts/tokens directs et inclusifs, comptabilité par travail et couverture partielle. |
 | `process_run_control` | `process` | Persister pause, reprise, pas ou points d’arrêt avec clé de commande idempotente et révision. |
 | `process_run_cancel` | `process` | Demander l’annulation et confirmer la terminaison réelle des activités admises. |
 | `process_run_retry` | `process` | Relancer explicitement un run terminal avec ses entrées et la dernière définition ; clé idempotente requise. |
@@ -6140,14 +6140,14 @@ Ces fonctions exigent également les autorisations d’inspection de Galaris et 
 | `lab_dataset_generate` | `lab` | Lancer une génération synthétique de jeu brouillon ; rendre une référence d’opération durable. |
 | `lab_expected_generate` | `lab` | Proposer de façon asynchrone une référence pour un cas, sans la valider automatiquement. |
 | `lab_run_analyze` | `lab` | Analyser un benchmark terminal dans une opération distincte, facturée hors budget du run. |
-| `lab_task_analyze` | `lab` | Diagnostiquer de façon asynchrone une tâche inscrite à partir de ses preuves ; accès Admin requis. |
+| `lab_work_analyze` | `lab` | Diagnostiquer de façon asynchrone un travail inscrite à partir de ses preuves ; accès Admin requis. |
 | `lab_operation_get` | `lab` | Consulter l’état d’une opération et relire son résultat complet par pages de caractères. |
 | `lab_operation_cancel` | `lab` | Annuler une opération en attente ou demander l’arrêt du travail engagé, sans présumer de l’arrêt du fournisseur. |
-| `lab_task_candidates` | `lab` | Découvrir les tâches disponibles pour diagnostic, avec recherche et pagination ; accès Admin requis. |
-| `lab_task_list` | `lab` | Lister les tâches déjà inscrites au Lab ; accès Admin requis. |
-| `lab_task_add` | `lab` | Inscrire une tâche existante sans l’exécuter, avec restitution de son URI canonique ; accès Admin requis. |
-| `lab_task_remove` | `lab` | Retirer la référence Lab tout en conservant la tâche canonique et ses diagnostics ; accès Admin requis. |
-| `lab_task_diagnoses` | `lab` | Lister les diagnostics immuables d’une tâche ; accès Admin requis. |
+| `lab_work_candidates` | `lab` | Découvrir les travaux disponibles pour diagnostic, avec recherche et pagination ; accès Admin requis. |
+| `lab_work_list` | `lab` | Lister les travaux déjà inscrites au Lab ; accès Admin requis. |
+| `lab_work_add` | `lab` | Inscrire un travail existant sans l’exécuter, avec restitution de son URI canonique ; accès Admin requis. |
+| `lab_work_remove` | `lab` | Retirer la référence Lab tout en conservant le travail canonique et ses diagnostics ; accès Admin requis. |
+| `lab_work_diagnoses` | `lab` | Lister les diagnostics immuables d’un travail ; accès Admin requis. |
 
 ### Lab : appréciations et contenus volumineux
 
@@ -6219,7 +6219,7 @@ d’activation et de configuration restent celles du runtime.
 | `app.dataset` | [Compatibilité vers `app.document.data` : URI et API JSON historiques](#documents) |
 | `app.contact` | [Contacts et identités multicanaux](#messageries) |
 | `app.dream` | [Extraction, réutilisation des preuves acquises, classement et entretien de fond](#dream) |
-| `app.task` | [Travail durable, jalons, portée, remplacement coordonné, scheduler, tentatives, commandes et budgets](#taches) |
+| `app.work` | [Travail durable, jalons, portée, remplacement coordonné, scheduler, tentatives, commandes et budgets](#taches) |
 | `app.goal` | [Objectifs, cycles, référents et suivi](#objectifs) |
 | `app.dashboard` | [Indicateurs mensuels et répartition de charge](#supervision) |
 | `app.lab` | [Jeux synthétiques contextualisés, benchmarks texte/décision, jugements, revues humaines et agents, pilotage MCP](#lab) |
@@ -6295,12 +6295,12 @@ des formulaires/guides aux écrans communs, plutôt qu’une application indépe
 | `app/connection` | Configuration des connexions et page Mails |
 | `app/skill` | Bibliothèque, catégories, autorisations, fichiers et procédures apprises |
 | `app/llm` | Fournisseurs, ressources et filtres, quotas d’abonnement, profils texte/décision, configurations de clients externes, préférences et appels |
-| `app/task` | Activité, tâches, détails, arborescences, commandes et budgets |
+| `app/work` | Activité, travaux, détails, arborescences, commandes et budgets |
 | `app/conversation` | Historique des rounds, détails d’exécution communs et résolution de livraison |
 | `app/share` | Formulaire de partage commun et sélection des propriétaires/destinataires |
 | `app/file_share` | Explorateur par agent, URI, aperçus, téléchargements, renommage, suppression et indexation |
 | `app/dataset` | Composants JSON et redirection des anciens liens vers la bibliothèque Documents commune |
-| `app/chat` | Discussion, salons, éditeur de messages, aperçus, espace documentaire adaptatif, tâches/documents/processus liés |
+| `app/chat` | Discussion, salons, éditeur de messages, aperçus, espace documentaire adaptatif, travaux/documents/processus liés |
 | `app/voice` | Historique des appels et détail des tours vocaux |
 | `app/dream` | Suivi, historique et actions immédiates sur les nœuds Memory ; indexation administrée dans Préférences → Fichiers |
 | `app/topic` | Liste, détail et réorganisation des sujets |
@@ -6308,7 +6308,7 @@ des formulaires/guides aux écrans communs, plutôt qu’une application indépe
 | `app/document` | Bibliothèque et éditeurs Texte, Données et Carte mentale, résumés courants, rédaction avec conversation, applications, droits, dossiers personnels, miniatures et partage |
 | `app/plugin` | Administration des plugins, import de bundles, activation et retrait |
 | `app/memory` | Souvenirs privés, liste/recherche, temporalité et simulation, graphe à branches repliables, fichiers, emplacements et contacts |
-| `app/lab` | Analyse de tâches, jeux synthétiques contextualisés, évaluation par mécanisme, cohérence et revues attribuées |
+| `app/lab` | Analyse de travaux, jeux synthétiques contextualisés, évaluation par mécanisme, cohérence et revues attribuées |
 | `app/incident` | Incidents, familles et revue |
 | `app/process` | Définitions, exécutions, diagnostic et administration |
 | `app/console` | Terminal et gestion de l’exécuteur |

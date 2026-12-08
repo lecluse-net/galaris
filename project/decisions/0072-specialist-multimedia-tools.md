@@ -4,7 +4,7 @@ Statut : accepté — 2026-09-06
 
 ## Décision
 
-`app.multimedia` possède un Service intégré et cinq opérations : `audio_read`, `video_read`,
+`app.multimedia` possède un Service intégré et cinq opérations : `audio_listen`, `video_read`,
 `sound_generate`, `music_generate`, `video_generate`. La voix, la transcription, les images
 et le texte conservent leurs usages et Services existants. Les connexions Multimedia sont
 créées par les datasets Services et laissées inactives, y compris pour les nouveaux agents.
@@ -46,6 +46,11 @@ Les analyses matérialisent temporairement les URI, avec une limite de 32 Mo et 
 FFprobe vérifie le type de piste et la durée ; les données binaires et URL temporaires ne sont
 pas ajoutées aux traces LLM. Les coûts absents des réponses sont indiqués comme inconnus dans
 les résultats, sans tarif inventé.
+
+`audio_listen` remplace `audio_read` sans alias MCP. DbAdmin transfère les politiques globales
+et par connexion vers le nouveau nom, sans reconduire les accords individuels en attente ou émis
+pour l’ancien nom. L’écoute convertit la première piste en MP3 à 96 kbit/s et préserve la stéréo.
+`audio_transcribe` reste la fonction dédiée aux paroles et conserve sa normalisation mono.
 
 ## Validation et limites
 

@@ -31,7 +31,7 @@ to the native session queue or another Hermes conversation owner, which does not
 that context. Their stop and approval commands follow the same owner; stop evidence remains
 bound to the worker's actual exit.
 
-To replace a task, Galaris waits for the local worker to release its lease and for confirmation
+To replace a work item, Galaris waits for the local worker to release its lease and for confirmation
 from the original Hermes run. A stop request alone is insufficient: the API must confirm that
 the execution thread has exited. A refusal, lost response or missing run leaves the replacement
 waiting. The checkpoint retains the endpoint and encrypted credential so this verification can

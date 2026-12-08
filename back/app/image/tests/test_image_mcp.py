@@ -97,7 +97,7 @@ async def test_generate_image_schema_accepts_flexible_optional_args() -> None:
 
 
 @pytest.mark.asyncio
-async def test_describe_image_propagates_agent_and_task_context(
+async def test_describe_image_propagates_agent_and_work_context(
     monkeypatch: pytest.MonkeyPatch,
     db,
 ) -> None:
@@ -106,8 +106,8 @@ async def test_describe_image_propagates_agent_and_task_context(
     from app.file_share import ResourceDescriptor
 
     agent, _, _ = await _scope(db)
-    task_id = uuid4()
-    context = McpToolContext(agent_id=agent.id, runtime="internal", task_id=task_id)
+    work_id = uuid4()
+    context = McpToolContext(agent_id=agent.id, runtime="internal", work_id=work_id)
     received: dict[str, object] = {}
     temporary_paths: list[Path] = []
     analyzed_bytes: list[bytes] = []
@@ -117,7 +117,7 @@ async def test_describe_image_propagates_agent_and_task_context(
     async def fake_language(ctx: McpToolContext) -> str:  # noqa: ARG001
         return "fr"
 
-    resource_context = ResourceContext(agent_id=agent.id, runtime="internal", task_id=task_id)
+    resource_context = ResourceContext(agent_id=agent.id, runtime="internal", work_id=work_id)
 
     async def info(_ctx, uri):
         if not readable:
@@ -156,7 +156,7 @@ async def test_describe_image_propagates_agent_and_task_context(
         instruction: str,
         *,
         language: str,
-        task_id: object,
+        work_id: object,
         agent_id: int,
     ) -> str:
         analyzed_bytes.append(data)
@@ -164,7 +164,7 @@ async def test_describe_image_propagates_agent_and_task_context(
             "mime": mime,
             "instruction": instruction,
             "language": language,
-            "task_id": task_id,
+            "work_id": work_id,
             "agent_id": agent_id,
         })
         return "Image correcte"
@@ -193,7 +193,7 @@ async def test_describe_image_propagates_agent_and_task_context(
         "mime": "image/png",
         "instruction": "Contrôler",
         "language": "fr",
-        "task_id": task_id,
+        "work_id": work_id,
         "agent_id": agent.id,
     }
 
@@ -212,19 +212,19 @@ async def test_describe_image_propagates_agent_and_task_context(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dimensions", [{}, {"width": 1920, "height": 1080}, {"width": 100000, "height": 100000}])
 @pytest.mark.parametrize("attachments", [None, "console://reference.png", ["console://reference.png"], '["console://reference.png"]'])
-async def test_generate_image_propagates_agent_and_task_context(
+async def test_generate_image_propagates_agent_and_work_context(
     monkeypatch: pytest.MonkeyPatch,
     dimensions: dict[str, int],
     attachments: object,
 ) -> None:
-    task_id = uuid4()
-    context = McpToolContext(agent_id=17, runtime="internal", task_id=task_id)
+    work_id = uuid4()
+    context = McpToolContext(agent_id=17, runtime="internal", work_id=work_id)
     received: dict[str, object] = {}
 
     async def fake_language(ctx: McpToolContext) -> str:  # noqa: ARG001
         return "fr"
 
-    resource_context = ResourceContext(agent_id=17, runtime="internal", task_id=task_id)
+    resource_context = ResourceContext(agent_id=17, runtime="internal", work_id=work_id)
     output = BytesIO()
     Image.new("RGB", (1200, 896)).save(output, format="PNG")
     image_content = output.getvalue()
@@ -250,7 +250,7 @@ async def test_generate_image_propagates_agent_and_task_context(
         width: int | None,
         height: int | None,
         language: str,
-        task_id: object,
+        work_id: object,
         agent_id: int,
     ) -> tuple[bytes, str]:
         received.update({
@@ -259,7 +259,7 @@ async def test_generate_image_propagates_agent_and_task_context(
             "width": width,
             "height": height,
             "language": language,
-            "task_id": task_id,
+            "work_id": work_id,
             "agent_id": agent_id,
         })
         return image_content, "image/png"
@@ -298,7 +298,7 @@ async def test_generate_image_propagates_agent_and_task_context(
         "width": dimensions.get("width"),
         "height": dimensions.get("height"),
         "language": "fr",
-        "task_id": task_id,
+        "work_id": work_id,
         "agent_id": 17,
     }
     assert all(not path.exists() for path in materialized_paths)

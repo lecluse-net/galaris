@@ -1,4 +1,4 @@
-"""Source pickers preserve their projections without per-task reads or trace payloads."""
+"""Source pickers preserve their projections without per-work reads or trace payloads."""
 
 from datetime import datetime, timedelta, timezone
 import json
@@ -12,7 +12,7 @@ from app.agent import Agent
 from app.agent.models import Title
 from app.lab import mechanism_evaluation_service as mechanisms
 from app.llm import LLMCall
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from core.authorize.models import Assignment, Privilege, Role
 from core.database import get_db_session
 from core.user import UserModel
@@ -24,7 +24,7 @@ def planner_call(**values):
         provider_name="synthetic",
         requested_model="synthetic-reference",
         system_prompt="You are the Planner. You receive an objective",
-        prompt="Task: prepare and deliver a synthetic report",
+        prompt="Work: prepare and deliver a synthetic report",
         status="completed",
         tool_calls=[{"name": "final_result", "arguments": {
             "brief": {"objective": "Prepare and verify a synthetic report."}, "steps": [],
@@ -36,28 +36,28 @@ def planner_call(**values):
 @pytest.mark.asyncio
 async def test_source_picker_bounds_queries_and_avoids_unused_traces(db):
     now = datetime.now(timezone.utc)
-    tasks = [Task(label=f"Synthetic source {index}", status=TaskStatus.SUCCESS) for index in range(41)]
-    db.add_all(tasks)
+    work_items = [Work(label=f"Synthetic source {index}", status=WorkStatus.SUCCESS) for index in range(41)]
+    db.add_all(work_items)
     await db.flush()
-    calls = [planner_call(task_id=task.id, created_at=now - timedelta(seconds=index),
+    calls = [planner_call(work_id=work.id, created_at=now - timedelta(seconds=index),
                           reasoning="r" * 100_000,
                           request_messages=[{"role": "user", "content": "m" * 100_000}])
-             for index, task in enumerate(tasks)]
+             for index, work in enumerate(work_items)]
     db.add_all(calls)
     await db.commit()
-    expected = [(call.id, task.id, task.label) for call, task in zip(calls, tasks)]
+    expected = [(call.id, work.id, work.label) for call, work in zip(calls, work_items)]
     db.expunge_all()
     connection = await db.connection()
     statements = []
-    loaded = {"tasks": 0, "unused_trace_bytes": 0}
+    loaded = {"work_items": 0, "unused_trace_bytes": 0}
 
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
         if statement.lstrip().upper().startswith(("SELECT", "WITH")):
             statements.append(statement)
 
     def materialized(_session, instance):
-        if isinstance(instance, Task):
-            loaded["tasks"] += 1
+        if isinstance(instance, Work):
+            loaded["work_items"] += 1
         if isinstance(instance, LLMCall):
             if "reasoning" not in inspect(instance).unloaded:
                 loaded["unused_trace_bytes"] += len(instance.reasoning.encode())
@@ -71,28 +71,28 @@ async def test_source_picker_bounds_queries_and_avoids_unused_traces(db):
     finally:
         event.remove(connection.sync_connection, "before_cursor_execute", capture)
         event.remove(Session, "loaded_as_persistent", materialized)
-    assert [(item.call_id, item.task_id, item.label) for item in items] == expected
+    assert [(item.call_id, item.work_id, item.label) for item in items] == expected
     assert all(item.source_kind == "llm_call" and item.source_id == item.call_id for item in items)
     report = {"sources": len(items), "queries": len(statements), **loaded}
     destination = Path(__file__).resolve().parents[4] / "artifacts/lab-source-reads.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(report, indent=2) + "\n")
     assert report["queries"] == 1, report
-    assert report["tasks"] == report["unused_trace_bytes"] == 0, report
+    assert report["work_items"] == report["unused_trace_bytes"] == 0, report
 
 
 @pytest.mark.asyncio
 async def test_source_picker_keeps_fallbacks_validation_search_and_limits(db):
     now = datetime.now(timezone.utc)
-    task = Task(label="Synthetic visible source", status=TaskStatus.SUCCESS)
-    deleted = Task(label="Synthetic removed source", status=TaskStatus.SUCCESS)
-    db.add_all([task, deleted])
+    work = Work(label="Synthetic visible source", status=WorkStatus.SUCCESS)
+    deleted = Work(label="Synthetic removed source", status=WorkStatus.SUCCESS)
+    db.add_all([work, deleted])
     await db.flush()
     deleted.soft_delete()
-    valid = [planner_call(task_id=task.id, created_at=now - timedelta(seconds=3),
+    valid = [planner_call(work_id=work.id, created_at=now - timedelta(seconds=3),
                           effective_model="synthetic-effective"),
              planner_call(created_at=now - timedelta(seconds=2)),
-             planner_call(task_id=deleted.id, created_at=now - timedelta(seconds=1))]
+             planner_call(work_id=deleted.id, created_at=now - timedelta(seconds=1))]
     invalid = planner_call(created_at=now)
     invalid.response_text = "not valid JSON"
     failed = planner_call(created_at=now)
@@ -103,11 +103,11 @@ async def test_source_picker_keeps_fallbacks_validation_search_and_limits(db):
     await db.commit()
     expected_ids = [item.id for item in reversed(valid)]
     first_id = valid[0].id
-    task_label = task.label
+    work_label = work.label
     db.expunge_all()
     items = await mechanisms.list_source_candidates("planner", limit=50)
     assert [item.call_id for item in items] == expected_ids
-    assert items[-1].label == task_label
+    assert items[-1].label == work_label
     assert items[-1].model == "synthetic-effective"
     assert all(item.label.startswith("planner · ") for item in items[:2])
     assert (await mechanisms.list_source_candidates("planner", limit=1)) == items[:1]
@@ -143,11 +143,11 @@ async def test_source_http_preserves_permissions_and_manager_scope(client):
                   for index, user in enumerate(users[:2])]
         db.add_all(agents)
         await db.flush()
-        tasks = [Task(label=f"Synthetic managed source {index}", agent_id=agent.id)
+        work_items = [Work(label=f"Synthetic managed source {index}", agent_id=agent.id)
                  for index, agent in enumerate(agents)]
-        db.add_all(tasks)
+        db.add_all(work_items)
         await db.flush()
-        calls = [planner_call(task_id=task.id) for task in tasks]
+        calls = [planner_call(work_id=work.id) for work in work_items]
         direct_call = planner_call(agent_id=agents[0].id)
         db.add_all([*calls, direct_call])
         await db.flush()

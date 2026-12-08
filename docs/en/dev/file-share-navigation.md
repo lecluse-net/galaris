@@ -4,7 +4,7 @@
 
 This experiment compares the current MCP tools with a local copy of the same corpus,
 using the upstream Hermes SDK pinned by the bridge Dockerfile. It installs no FUSE
-mount and creates no Task or business resource in the application instance.
+mount and creates no Work or business resource in the application instance.
 
 ## Prepare and measure
 
@@ -62,7 +62,7 @@ is sought after inspecting results.
 
 ## Limits and verification
 
-Task snapshots and Mail/Messenger trees are invented files in the campaign provider;
+Work snapshots and Mail/Messenger trees are invented files in the campaign provider;
 they do not qualify domain ACLs or adapters. Local directory latency is optimistic.
 Provider caches are observed, not reset. Large binaries, video reads, FUSE and real
 remote transports are outside this experiment's qualification scope.

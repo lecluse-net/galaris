@@ -4,18 +4,18 @@ from uuid import uuid4
 from app.harness.executor import (
     _conversation_history_prompt_block,
     _previous_conversation_messages,
-    _task_is_real_time,
+    _work_is_real_time,
 )
-from app.agent.contracts import TaskMessageAttachment
-from app.harness.task_tool_scope import task_tool_scope
-from app.task import TaskMessage
-from app.task.models import Task, TaskStatus
+from app.agent.contracts import WorkMessageAttachment
+from app.harness.work_tool_scope import work_tool_scope
+from app.work import WorkMessage
+from app.work.models import Work, WorkStatus
 
 
 def _message(
     message_id: str, text: str, sender_id: str, display_name: str = ""
-) -> TaskMessage:
-    return TaskMessage(
+) -> WorkMessage:
+    return WorkMessage(
         external_message_id=message_id,
         text=text,
         timestamp=1_700_000_000,
@@ -25,7 +25,7 @@ def _message(
 
 
 def test_local_openai_history_excludes_current_message_from_prompt() -> None:
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         message_platform="openai",
         data={"conversation_id": "conv-1"},
         objective="Respond to this message : What did I ask?",
@@ -36,8 +36,8 @@ def test_local_openai_history_excludes_current_message_from_prompt() -> None:
         ],
     )
 
-    previous = _previous_conversation_messages(task)
-    block = _conversation_history_prompt_block(task, "galaris-bot")
+    previous = _previous_conversation_messages(work)
+    block = _conversation_history_prompt_block(work, "galaris-bot")
 
     assert [message.text for message in previous] == [
         "Remember alpha",
@@ -53,7 +53,7 @@ def test_local_openai_history_excludes_current_message_from_prompt() -> None:
 
 
 def test_local_messenger_history_excludes_current_message_by_id() -> None:
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         message_platform="matrix",
         data={"id": "current"},
         objective="Current text",
@@ -63,8 +63,8 @@ def test_local_messenger_history_excludes_current_message_by_id() -> None:
         ],
     )
 
-    previous = _previous_conversation_messages(task)
-    block = _conversation_history_prompt_block(task, "bot")
+    previous = _previous_conversation_messages(work)
+    block = _conversation_history_prompt_block(work, "bot")
 
     assert [message.external_message_id for message in previous] == ["previous"]
     assert "Earlier text" in block
@@ -74,18 +74,18 @@ def test_local_messenger_history_excludes_current_message_by_id() -> None:
 def test_local_history_keeps_file_only_message_with_canonical_uri() -> None:
     room_id = uuid4()
     file_id = uuid4()
-    attachment = TaskMessageAttachment(
+    attachment = WorkMessageAttachment(
         id=file_id,
         uri=f"matrix-primary://!room:test/{file_id}",
         name="rapport.pdf",
         mime="application/pdf",
     )
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         message_platform="matrix",
         data={"id": "current"},
         objective="Current text",
         messages=[
-            TaskMessage(
+            WorkMessage(
                 external_message_id="file-only",
                 room_id=room_id,
                 attachments=[attachment],
@@ -94,8 +94,8 @@ def test_local_history_keeps_file_only_message_with_canonical_uri() -> None:
         ],
     )
 
-    previous = _previous_conversation_messages(task)
-    block = _conversation_history_prompt_block(task, "bot")
+    previous = _previous_conversation_messages(work)
+    block = _conversation_history_prompt_block(work, "bot")
 
     assert [message.external_message_id for message in previous] == ["file-only"]
     assert "[file: rapport.pdf]" in block
@@ -107,14 +107,14 @@ def test_local_history_is_strictly_bounded_for_multi_tool_runs() -> None:
         _message(f"m{index}", f"message-{index} " + "x" * 1200, "alice", "Alice")
         for index in range(35)
     ]
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         message_platform="matrix",
         data={"id": "current"},
         objective="Current text",
         messages=[*messages, _message("current", "Current text", "alice", "Alice")],
     )
 
-    block = _conversation_history_prompt_block(task, "bot")
+    block = _conversation_history_prompt_block(work, "bot")
 
     assert "5 older message(s) omitted" in block
     assert "message-4" not in block
@@ -123,26 +123,26 @@ def test_local_history_is_strictly_bounded_for_multi_tool_runs() -> None:
 
 
 def test_executor_tool_scope_uses_plan() -> None:
-    task = Task(
-        label="Scoped", status=TaskStatus.DISPATCH,
-        data={"plan_tools": ["search_web", "task_stop", "task_work_update"]},
+    work = Work(
+        label="Scoped", status=WorkStatus.DISPATCH,
+        data={"plan_tools": ["search_web", "work_stop", "work_progress_update"]},
     )
-    names = task_tool_scope(task).eager_names
+    names = work_tool_scope(work).eager_names
     assert names is not None
     assert "search_web" in names
-    assert "task_cancel" in names
-    assert "task_stop" not in names
-    assert "task_update" in names
-    assert "task_work_update" not in names
+    assert "work_cancel" in names
+    assert "work_stop" not in names
+    assert "work_update" in names
+    assert "work_progress_update" not in names
     assert "file_write" not in names
     assert "messenger_room_send_message" not in names
     assert "process_start" in names
 
 
 def test_intermediate_plan_leaf_cannot_access_delivery_tools() -> None:
-    task = Task(
+    work = Work(
         label="Intermediate",
-        status=TaskStatus.DISPATCH,
+        status=WorkStatus.DISPATCH,
         parent_id=uuid4(),
         data={
             "plan_tools": ["file_write", "messenger_room_send_file"],
@@ -150,7 +150,7 @@ def test_intermediate_plan_leaf_cannot_access_delivery_tools() -> None:
         },
     )
 
-    names = task_tool_scope(task).eager_names
+    names = work_tool_scope(work).eager_names
 
     assert names is not None
     assert "file_write" in names
@@ -158,9 +158,9 @@ def test_intermediate_plan_leaf_cannot_access_delivery_tools() -> None:
 
 
 def test_final_plan_leaf_gets_only_explicit_delivery_tool() -> None:
-    task = Task(
+    work = Work(
         label="Final delivery",
-        status=TaskStatus.DISPATCH,
+        status=WorkStatus.DISPATCH,
         parent_id=uuid4(),
         data={
             "plan_tools": ["messenger_room_send_file"],
@@ -168,7 +168,7 @@ def test_final_plan_leaf_gets_only_explicit_delivery_tool() -> None:
         },
     )
 
-    names = task_tool_scope(task).eager_names
+    names = work_tool_scope(work).eager_names
 
     assert names is not None
     assert "messenger_room_send_file" in names
@@ -176,9 +176,9 @@ def test_final_plan_leaf_gets_only_explicit_delivery_tool() -> None:
 
 
 def test_delivery_recovery_exposes_exact_recorded_tool_only() -> None:
-    task = Task(
+    work = Work(
         label="Retry final delivery",
-        status=TaskStatus.DISPATCH,
+        status=WorkStatus.DISPATCH,
         parent_id=uuid4(),
         data={
             "plan_tools": ["messenger_room_send_file"],
@@ -187,44 +187,44 @@ def test_delivery_recovery_exposes_exact_recorded_tool_only() -> None:
         },
     )
 
-    names = task_tool_scope(task).eager_names
+    names = work_tool_scope(work).eager_names
 
     assert names == {"messenger_room_send_file"}
 
 
 def test_scoped_document_mutation_keeps_read_companion() -> None:
-    task = Task(
+    work = Work(
         label="Scoped document",
-        status=TaskStatus.DISPATCH,
+        status=WorkStatus.DISPATCH,
         parent_id=uuid4(),
         data={"plan_tools": ["file_edit"]},
     )
 
-    names = task_tool_scope(task).eager_names
+    names = work_tool_scope(work).eager_names
 
     assert names is not None
     assert {"file_edit", "file_info", "file_read"} <= names
 
 
 def test_scoped_mail_send_keeps_memory_contact_lookup_companions() -> None:
-    task = Task(
+    work = Work(
         label="Send Mail",
-        status=TaskStatus.DISPATCH,
+        status=WorkStatus.DISPATCH,
         parent_id=uuid4(),
         data={"plan_tools": ["mail_send"]},
     )
 
-    names = task_tool_scope(task).eager_names
+    names = work_tool_scope(work).eager_names
 
     assert names is not None
     assert {"mail_send", "file_search", "file_read"} <= names
 
 
-def test_goal_agent_referrer_keeps_task_run_in_a_scoped_plan() -> None:
-    task = Task(
+def test_goal_agent_referrer_keeps_work_run_in_a_scoped_plan() -> None:
+    work = Work(
         label="Goal leaf",
         objective="Advance one planned step.",
-        status=TaskStatus.DISPATCH,
+        status=WorkStatus.DISPATCH,
         parent_id=uuid4(),
         data={
             "plan_tools": ["search_web"],
@@ -233,14 +233,14 @@ def test_goal_agent_referrer_keeps_task_run_in_a_scoped_plan() -> None:
         },
     )
 
-    names = task_tool_scope(task).eager_names
+    names = work_tool_scope(work).eager_names
 
     assert names is not None
-    assert "task_run" in names
+    assert "work_run" in names
 
 
-def test_only_voice_tasks_enable_real_time_model_settings() -> None:
-    assert _task_is_real_time(SimpleNamespace(data={"voice_call": True})) is True
-    assert _task_is_real_time(SimpleNamespace(data={"voice_call": False})) is False
-    assert _task_is_real_time(SimpleNamespace(data={})) is False
-    assert _task_is_real_time(None) is False
+def test_only_voice_work_items_enable_real_time_model_settings() -> None:
+    assert _work_is_real_time(SimpleNamespace(data={"voice_call": True})) is True
+    assert _work_is_real_time(SimpleNamespace(data={"voice_call": False})) is False
+    assert _work_is_real_time(SimpleNamespace(data={})) is False
+    assert _work_is_real_time(None) is False

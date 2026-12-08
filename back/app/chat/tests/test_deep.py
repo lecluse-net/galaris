@@ -16,7 +16,7 @@ from app.conversation import deep
 from app.conversation.models import ConversationRoundMessage, DeepSession, DeepSubmission
 from app.messenger import Message, create_internal_room
 from app.llm import LLM, deep_inference_scope, llm_call_service
-from app.task import Task
+from app.work import Work
 from core.database import get_db_session
 
 pytestmark = pytest.mark.asyncio
@@ -382,7 +382,7 @@ async def test_deep_recovers_a_reply_already_recorded_in_messenger(attachment_co
 async def test_deep_toggle_bypasses_rounds_and_replays_from_event_cursor(attachment_context, monkeypatch, inline_command):
     context = attachment_context
     room = context["room_id"]
-    literal = "  Build the sample @task\n    keep this indentation  "
+    literal = "  Build the sample @work\n    keep this indentation  "
     pending = asyncio.Event()
     finish = asyncio.Event()
 
@@ -415,7 +415,7 @@ async def test_deep_toggle_bypasses_rounds_and_replays_from_event_cursor(attachm
     assert not submission["has_activity"]
     async with get_db_session() as db:
         assert await db.scalar(select(func.count(ConversationRoundMessage.message_id))) == 0
-        assert await db.scalar(select(func.count(Task.id)).where(Task.agent_id == context["agent_id"])) == 0
+        assert await db.scalar(select(func.count(Work.id)).where(Work.agent_id == context["agent_id"])) == 0
 
     claim = await deep._claim()
     assert str(claim[0]) == submission["id"]
@@ -537,7 +537,7 @@ async def test_standard_composer_retry_keeps_its_route_after_deep_is_enabled(att
 async def test_stale_mode_keeps_the_request_out_of_both_routes(attachment_context, enabled, multipart):
     context = attachment_context
     room = context["room_id"]
-    text = "  @task Explicit synthetic input.\n    Keep indentation.  "
+    text = "  @work Explicit synthetic input.\n    Keep indentation.  "
     request_id = str(uuid4())
     if enabled:
         await send(context, room, "@deep")
@@ -559,7 +559,7 @@ async def test_stale_mode_keeps_the_request_out_of_both_routes(attachment_contex
     async with get_db_session() as db:
         assert await db.scalar(select(Message.id).where(Message.remote_message_id == request_id)) is None
         assert await db.scalar(select(func.count(ConversationRoundMessage.message_id))) == 0
-        assert await db.scalar(select(func.count(Task.id)).where(Task.agent_id == context["agent_id"])) == 0
+        assert await db.scalar(select(func.count(Work.id)).where(Work.agent_id == context["agent_id"])) == 0
     assert (await room_info(context, room))["submissions"] == []
 
     accepted = await post(text, enabled)
@@ -725,7 +725,7 @@ async def test_five_conversations_claim_independent_sessions_and_deny_cross_room
 
 @pytest.mark.parametrize(("origin", "code", "status"), [
     ("exception", "http", 422), ("result", "quota", None),
-    ("historic", "skills_task_required", None), ("unrecorded", "unrecorded", None),
+    ("historic", "skills_work_required", None), ("unrecorded", "unrecorded", None),
 ])
 async def test_deep_projects_safe_failure_details(attachment_context, monkeypatch, origin, code, status):
     from app.agent.contracts import HarnessFailure
@@ -754,7 +754,7 @@ async def test_deep_projects_safe_failure_details(attachment_context, monkeypatc
                 await incidents.record_failure(db, failure_journal.FailureEvent(
                     idempotency_key=f"agent-run:{submission_id}:terminal", kind="llm", phase="agent_run",
                     run_uuid=submission_id, agent_id=context["agent_id"], error_type="HarnessConflictError",
-                    error_message=f"HarnessConflictError: Skill synchronization requires an admitted Task. {private_detail}",
+                    error_message=f"HarnessConflictError: Skill synchronization requires an admitted Work. {private_detail}",
                 ))
     else:
         monkeypatch.setattr(deep, "stream_deep_submission", rejected_harness)
@@ -796,7 +796,7 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
 
     operations = []
     native_ref = str(uuid4())
-    first_text = "  Start the sample @task\n    indented  "
+    first_text = "  Start the sample @work\n    indented  "
     next_text = "  Continue the sample @topic  "
 
     async def project(_agent, action):
@@ -810,7 +810,7 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
                 "resumable_runs": True, "deep_sessions": True})
         assert request.url.path.endswith("/chat/completions")
         assert "X-Galaris-Deep-Control" in request.headers and "X-Galaris-Deep-Context" in request.headers
-        assert "X-Galaris-Task-Id" not in request.headers
+        assert "X-Galaris-Work-Id" not in request.headers
         expected_text = next_text if request.headers.get("X-Galaris-Deep-Native-Session") else first_text
         assert json.loads(request.content)["messages"] == [
             {"role": "system", "content": "<p>Synthetic personality</p>\n\n<p>Synthetic role</p>"},
@@ -855,7 +855,7 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
     assert operations == ["refresh", None, native_ref]
 
 
-async def test_deep_call_filters_exact_origin_without_round_or_task(attachment_context):
+async def test_deep_call_filters_exact_origin_without_round_or_work(attachment_context):
     context = attachment_context
     room = context["room_id"]
     await send(context, room, "@deep")
@@ -868,12 +868,12 @@ async def test_deep_call_filters_exact_origin_without_round_or_task(attachment_c
         assert llm_id is not None
         with deep_inference_scope(session_id):
             call = await llm_call_service.create_running_call(
-                purpose=None, task_id=None, agent_run_id=None, agent_id=context["agent_id"], llm_id=llm_id,
+                purpose=None, work_id=None, agent_run_id=None, agent_id=context["agent_id"], llm_id=llm_id,
                 provider_name="Synthetic", provider_code="synthetic", requested_model="sample",
                 effective_model="sample", stream=True, request_body={},
             )
         assert call.deep_session_id == session_id
-        assert call.task_id is None and call.conversation_round_id is None
+        assert call.work_id is None and call.conversation_round_id is None
         [projected] = await llm_call_service.serialize_calls(await llm_call_service.list_calls(deep_room_id=room))
         assert projected.deep_room_id == room
         assert await llm_call_service.list_calls(deep_room_id=uuid4()) == []
@@ -898,7 +898,7 @@ async def test_gateway_validates_deep_scope_and_ignores_other_lineage(attachment
 
     async def observed(_body, **options):
         assert current_deep_session() == session_id
-        assert options["task_id"] is None
+        assert options["work_id"] is None
         assert "conversation_round_id" not in options
         return JSONResponse({"status": "observed"})
 
@@ -906,7 +906,7 @@ async def test_gateway_validates_deep_scope_and_ignores_other_lineage(attachment
     monkeypatch.setattr(call_router, "proxy_responses", observed)
     endpoint = "/api/llm/openai/responses"
     headers = {"X-Synthetic-Agent": str(context["agent_id"]), "X-Galaris-Deep-Context": credential}
-    response = await context["client"].post(endpoint, headers=headers, json={"galaris_task_id": str(uuid4())})
+    response = await context["client"].post(endpoint, headers=headers, json={"galaris_work_id": str(uuid4())})
     assert response.status_code == 200
     assert current_deep_session() is None
     response = await context["client"].post(endpoint, headers={**headers, "X-Synthetic-Agent": "999999"}, json={})

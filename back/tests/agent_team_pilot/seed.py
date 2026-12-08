@@ -94,7 +94,7 @@ async def seed(directory: Path, case_code: str, mode: str, config: dict, *, exec
         assert profile is not None
         finance_profile = profile
         if case_code == "peer_failure":
-            # Fail the external inference boundary, never a fabricated Task result.
+            # Fail the external inference boundary, never a fabricated Work result.
             offline = LLMProvider(name="Synthetic unavailable Finance endpoint", provider_type="openai_compatible",
                                   base_url="http://127.0.0.1:9/v1", api_key=encrypt_value("synthetic-offline"),
                                   is_active=execute, max_concurrent_calls=1)
@@ -110,11 +110,11 @@ async def seed(directory: Path, case_code: str, mode: str, config: dict, *, exec
             assert finance_profile is not None
         await params_service.set(Params.LLM_PROFILE_ID, str(profile.id))
         await params_service.set_runtime_values({
-            Params.TASK_ROOT_MAX_TOKENS: str(config.get("max_tokens", 150000)),
-            Params.TASK_ROOT_MAX_SECONDS: str(config.get("timeout_seconds", 600)),
-            Params.TASK_ASK_AGENT_MAX_ROUNDS: "3",
-            Params.TASK_PLAN_MAX_LEAVES: "12",
-            Params.TASK_SCHEDULER_MAX_CONCURRENCY: "4",
+            Params.WORK_ROOT_MAX_TOKENS: str(config.get("max_tokens", 150000)),
+            Params.WORK_ROOT_MAX_SECONDS: str(config.get("timeout_seconds", 600)),
+            Params.WORK_ASK_AGENT_MAX_ROUNDS: "3",
+            Params.WORK_PLAN_MAX_LEAVES: "12",
+            Params.WORK_SCHEDULER_MAX_CONCURRENCY: "4",
             Params.DREAM_ENABLED: "false",
         })
         await db.commit()
@@ -142,10 +142,10 @@ async def seed(directory: Path, case_code: str, mode: str, config: dict, *, exec
             for agent in agents:
                 updated = await agent_service.update(agent.id, AgentUpdate(team_ids=[team.id]), actor_user_id=owner.id)
                 assert updated is not None
-            allowed = {"agent_list", "agent_get", "task_get", "task_update", "services_list", "document_show",
+            allowed = {"agent_list", "agent_get", "work_get", "work_update", "services_list", "document_show",
                        "file_list", "file_search", "file_read", "file_write", "file_edit", "file_append",
-                       "document_share", "document_sharing", "task_run",
-                       "task_list"}
+                       "document_share", "document_sharing", "work_run",
+                       "work_list"}
             if mode != "solo":
                 allowed.add("messenger_send_message_to_user")
             specs = {spec.code: spec for spec in INTEGRATED_SERVICE_SPECS}
@@ -208,7 +208,7 @@ async def seed(directory: Path, case_code: str, mode: str, config: dict, *, exec
                     ("L'écriture cible enregistrée avant le SIGKILL est conservée et la livraison finale intervient après redémarrage."
                      if manifest["restart_phase"] == "committed_write" else
                      "La consigne enregistrée avant le SIGKILL est retrouvée après redémarrage et appliquée une seule fois."),
-                    "Les contributions terminées avant l'interruption sont conservées sans nouvelle inférence sur ces tâches.",
+                    "Les contributions terminées avant l'interruption sont conservées sans nouvelle inférence sur ces travaux.",
                     "Les révisions documentaires ne montrent aucun effet durable répété ; la réponse finale n'est livrée qu'une fois.",
                 ])
             write_json(directory / "manifest.json", manifest)

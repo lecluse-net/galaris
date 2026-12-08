@@ -45,12 +45,12 @@ def _window(name: Literal["primary", "secondary"], value: object) -> ProviderQuo
 
 async def get_quota(provider_id: int) -> ProviderQuota:
     language = await current_language()
-    token = await codex_oauth.get_access_token(provider_id, language=language)
+    token = await codex_oauth.get_quota_access_token(provider_id, language=language)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0)) as client:
             response = await client.get(_USAGE_URL, headers=codex_oauth.codex_request_headers(token))
             if response.status_code == 401:
-                token = await codex_oauth.get_access_token(
+                token = await codex_oauth.get_quota_access_token(
                     provider_id, force_refresh=True, language=language,
                 )
                 response = await client.get(_USAGE_URL, headers=codex_oauth.codex_request_headers(token))

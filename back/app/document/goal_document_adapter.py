@@ -75,7 +75,7 @@ class DocumentGoalDocumentStore(GoalDocumentStore):
             owner_agent_id=owner_agent_id,
             title=_document_title(kind, goal_title),
             content=content,
-            task_id=None,
+            work_id=None,
             keywords=["goal", kind],
             metadata={
                 "goal_id": str(goal_id),

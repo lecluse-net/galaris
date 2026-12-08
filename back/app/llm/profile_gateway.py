@@ -14,6 +14,7 @@ from .provider_models import LLM
 from .provider_facade import ReasoningEffort
 from .reasoning import normalize_reasoning_effort
 from .schemas import ProxyModel
+from .subscription_policy import CHATGPT_CATALOG_CODE
 
 
 ProfileCapability = Literal["chat", "embedding", "decision"]
@@ -50,7 +51,10 @@ class ProfileSelection:
 
 
 def supports(llm: LLM, capability: ProfileCapability) -> bool:
-    return llm.provider.is_active and capability in {
+    available = llm.provider.is_active or (
+        capability == "chat" and llm.provider.catalog_code == CHATGPT_CATALOG_CODE
+    )
+    return available and capability in {
         llm.primary_capability, *(llm.service_capabilities or []),
     }
 

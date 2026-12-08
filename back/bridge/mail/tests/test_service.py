@@ -94,35 +94,35 @@ async def test_mail_attachment_read_is_responsive_and_drained_before_cleanup(mon
         return original_read(path)
 
     monkeypatch.setattr(Path, 'read_bytes', read_bytes)
-    task = asyncio.create_task(service._attachments_from_uris(
-        _config(1, agent_id=1), runtime='internal', task_id=None, uris=['https://example.test/synthetic.txt'],
+    work = asyncio.create_task(service._attachments_from_uris(
+        _config(1, agent_id=1), runtime='internal', work_id=None, uris=['https://example.test/synthetic.txt'],
     ))
     try:
         async with asyncio.timeout(10):
             while not entered.is_set():
-                if task.done():
-                    await task
+                if work.done():
+                    await work
                     pytest.fail('The attachment read was not exercised')
                 await asyncio.sleep(0.001)
         if cancelled:
-            task.cancel()
+            work.cancel()
             await asyncio.sleep(0)
-            task.cancel()
+            work.cancel()
             await asyncio.sleep(0)
-            assert not task.done() and all(path.exists() for path in paths)
+            assert not work.done() and all(path.exists() for path in paths)
             released.set()
             with pytest.raises(asyncio.CancelledError):
-                await task
+                await work
         else:
             released.set()
-            attachments = await task
+            attachments = await work
             assert len(attachments) == 1
             assert attachments[0].filename == 'synthetic.txt' and attachments[0].content == content
     finally:
         released.set()
-        if not task.done():
-            task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        if not work.done():
+            work.cancel()
+        await asyncio.gather(work, return_exceptions=True)
     assert paths and all(not path.exists() for path in paths)
 
 
@@ -135,14 +135,14 @@ async def test_delivery_claim_reuses_key_and_rejects_a_different_payload(
 
     first = await service._claim_delivery(  # pyright: ignore[reportPrivateUsage]
         config,
-        idempotency_key="task:42:mail:1",
+        idempotency_key="work:42:mail:1",
         fingerprint="a" * 64,
         outgoing=_outgoing(),
         delivery_kind="send",
     )
     replay = await service._claim_delivery(  # pyright: ignore[reportPrivateUsage]
         config,
-        idempotency_key="task:42:mail:1",
+        idempotency_key="work:42:mail:1",
         fingerprint="a" * 64,
         outgoing=_outgoing(),
         delivery_kind="send",
@@ -153,7 +153,7 @@ async def test_delivery_claim_reuses_key_and_rejects_a_different_payload(
     with pytest.raises(ValueError, match="different message"):
         await service._claim_delivery(  # pyright: ignore[reportPrivateUsage]
             config,
-            idempotency_key="task:42:mail:1",
+            idempotency_key="work:42:mail:1",
             fingerprint="b" * 64,
             outgoing=_outgoing("Different"),
             delivery_kind="send",
@@ -186,7 +186,7 @@ async def test_delivery_waits_for_the_responsible_user_before_smtp(
     receipt = await service.send_outgoing(
         config,
         _outgoing(),
-        idempotency_key="task:42:mail:approval",
+        idempotency_key="work:42:mail:approval",
     )
 
     assert receipt.status == "pending_approval"
@@ -258,7 +258,7 @@ async def test_rejected_delivery_is_terminal_and_never_reaches_smtp(
     receipt = await service.send_outgoing(
         config,
         _outgoing(),
-        idempotency_key="task:42:mail:rejected",
+        idempotency_key="work:42:mail:rejected",
     )
 
     detail = await service.reject_delivery(
@@ -305,7 +305,7 @@ async def test_sent_mail_projects_each_distinct_recipient_and_replay_heals_memor
     receipt = await service.send_outgoing(
         config,
         outgoing,
-        idempotency_key="task:42:mail:contacts",
+        idempotency_key="work:42:mail:contacts",
     )
 
     assert receipt.status == "sent"
@@ -331,7 +331,7 @@ async def test_sent_mail_projects_each_distinct_recipient_and_replay_heals_memor
     replay = await service.send_outgoing(
         config,
         outgoing,
-        idempotency_key="task:42:mail:contacts",
+        idempotency_key="work:42:mail:contacts",
     )
 
     assert replay.delivery_id == receipt.delivery_id

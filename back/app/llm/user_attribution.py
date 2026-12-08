@@ -20,7 +20,7 @@ _SOURCES = """
 , evidence AS (
     SELECT c.*,
            inference.requester_user_id AS inference_user,
-           media.task_id AS media_task,
+           media.work_id AS media_work,
            CASE WHEN pg_input_is_valid(media.authority->>'requester_user_id', 'integer')
                 THEN (media.authority->>'requester_user_id')::integer END AS media_user,
            COALESCE(c.source_kind, inference.authority->>'source_kind',
@@ -55,18 +55,18 @@ _SOURCES = """
     LEFT JOIN process_runs run ON run.id = COALESCE(
         c.process_run_id, CASE WHEN c.kind = 'process_projection' THEN c.subject END)
     LEFT JOIN process_runs root_run ON root_run.id = run.root_run_id
-    LEFT JOIN tasks task ON task.id = COALESCE(
-        lab.requester_task_id, c.task_id, run.task_id, root_run.task_id, c.media_task,
-        CASE WHEN c.kind IN ('task', 'task_outcome', 'task_skill_learning') THEN c.subject END)
+    LEFT JOIN work work ON work.id = COALESCE(
+        lab.requester_work_id, c.work_id, run.work_id, root_run.work_id, c.media_work,
+        CASE WHEN c.kind IN ('work', 'work_outcome', 'work_skill_learning') THEN c.subject END)
     LEFT JOIN LATERAL (
         WITH RECURSIVE lineage(id, parent, requester, depth, path) AS (
-            SELECT task.id, COALESCE(task.parent_id, task.source_task_id),
-                   task.requester_user_id, 0, ARRAY[task.id]
-            WHERE task.id IS NOT NULL
+            SELECT work.id, COALESCE(work.parent_id, work.source_work_id),
+                   work.requester_user_id, 0, ARRAY[work.id]
+            WHERE work.id IS NOT NULL
             UNION ALL
-            SELECT ancestor.id, COALESCE(ancestor.parent_id, ancestor.source_task_id),
+            SELECT ancestor.id, COALESCE(ancestor.parent_id, ancestor.source_work_id),
                    ancestor.requester_user_id, lineage.depth + 1, lineage.path || ancestor.id
-            FROM lineage JOIN tasks ancestor ON ancestor.id = lineage.parent
+            FROM lineage JOIN work ancestor ON ancestor.id = lineage.parent
             WHERE ancestor.id <> ALL(lineage.path)
         )
         SELECT requester FROM lineage
@@ -74,15 +74,15 @@ _SOURCES = """
         ORDER BY (parent IS NULL) DESC, depth ASC
         LIMIT 1
     ) mission ON true
-    LEFT JOIN goals goal ON goal.id = task.goal_id
+    LEFT JOIN goals goal ON goal.id = work.goal_id
     LEFT JOIN deep_sessions deep ON deep.id = c.deep_session_id
-    LEFT JOIN conversation_task_links task_link ON task_link.task_id = task.id
+    LEFT JOIN conversation_work_links work_link ON work_link.work_id = work.id
     LEFT JOIN conversation_rounds round ON round.id = COALESCE(
-        c.conversation_round_id, task_link.round_id,
+        c.conversation_round_id, work_link.round_id,
         CASE WHEN c.kind = 'conversation_round' THEN c.subject END)
     LEFT JOIN voice_sessions voice ON c.kind = 'voice_session' AND voice.id = c.subject
     LEFT JOIN messenger_messages message ON message.id = COALESCE(
-        CASE WHEN c.kind = 'message' THEN c.subject END, task.messenger_message_id)
+        CASE WHEN c.kind = 'message' THEN c.subject END, work.messenger_message_id)
     JOIN users account ON account.id = CASE
         WHEN lab.created_by IS NOT NULL THEN lab.created_by
         WHEN root_run.requester_user_id IS NOT NULL THEN root_run.requester_user_id
@@ -94,7 +94,7 @@ _SOURCES = """
         WHEN c.kind = 'voice_session' THEN voice.requester_user_id
         WHEN message.id IS NOT NULL OR c.kind = 'message' THEN
             CASE WHEN message.direction = 'inbound' THEN message.requester_user_id END
-        WHEN run.id IS NOT NULL OR c.kind IN ('task', 'task_outcome', 'task_skill_learning', 'process_projection')
+        WHEN run.id IS NOT NULL OR c.kind IN ('work', 'work_outcome', 'work_skill_learning', 'process_projection')
             THEN NULL
         WHEN split_part(c.correlation_ref, ':', 1) IN ('dream-receipt', 'contact-discovery')
             AND c.authenticated_user IS NULL
@@ -106,7 +106,7 @@ _SOURCES = """
 
 _LIVE_CALL = text("""
 WITH selected_calls AS (
-    SELECT CAST(NULL AS uuid) AS id, CAST(:task AS uuid) AS task_id,
+    SELECT CAST(NULL AS uuid) AS id, CAST(:work AS uuid) AS work_id,
            CAST(:round AS uuid) AS conversation_round_id, CAST(:process AS uuid) AS process_run_id,
            CAST(:deep AS uuid) AS deep_session_id, CAST(:media AS uuid) AS media_generation_id,
            CAST(:attempt AS uuid) AS inference_attempt_id, CAST(:requester AS integer) AS requester_user_id,
@@ -120,7 +120,7 @@ async def resolve_call_user(
     session: AsyncSession, call: LLMCall, authenticated_user: int | None, authority: LLMExecutionAuthority | None,
 ) -> int | None:
     return await session.scalar(_LIVE_CALL, {
-        "task": call.task_id, "round": call.conversation_round_id, "process": call.process_run_id,
+        "work": call.work_id, "round": call.conversation_round_id, "process": call.process_run_id,
         "deep": call.deep_session_id, "media": call.media_generation_id, "attempt": call.inference_attempt_id,
         "requester": call.requester_user_id, "authenticated": authenticated_user,
         "correlation": call.correlation_ref, "source_kind": authority.source_kind if authority else None,
@@ -129,7 +129,7 @@ async def resolve_call_user(
 
 
 _UNATTRIBUTED = """
-    SELECT id, task_id, conversation_round_id, process_run_id, deep_session_id,
+    SELECT id, work_id, conversation_round_id, process_run_id, deep_session_id,
            media_generation_id, inference_attempt_id, requester_user_id,
            created_by AS authenticated_user, correlation_ref,
            CAST(NULL AS text) AS source_kind, CAST(NULL AS text) AS source_ref

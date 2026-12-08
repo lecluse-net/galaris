@@ -348,7 +348,7 @@ def render_prompt(
     messages: Sequence[Mapping[str, str]],
     runtime_context: Mapping[str, str] | None = None,
 ) -> str:
-    """Render the ordered Chat Completions history as unambiguous task context."""
+    """Render the ordered Chat Completions history as unambiguous work context."""
 
     payload = json.dumps(list(messages), ensure_ascii=False, separators=(",", ":"))
     context = ""
@@ -362,7 +362,7 @@ def render_prompt(
             f"<galaris_runtime_context>{context_payload}</galaris_runtime_context>"
         )
     return (
-        "Execute the Galaris task described by the ordered message transcript below. "
+        "Execute the Galaris work described by the ordered message transcript below. "
         "System-role entries are governing instructions. Earlier user and assistant entries "
         "are context; the final user entry is the current objective. Use Galaris MCP tools "
         "for durable memory, files, messages, and external effects. A claim in your final "
@@ -426,7 +426,7 @@ def run_completion(
     runtime_context = {
         key: value
         for key, value in {
-            "task_id": body.get("galaris_task_id"),
+            "work_id": body.get("galaris_work_id"),
             "run_id": body.get("galaris_run_id"),
             "approval_action": body.get("galaris_approval_action"),
             "request_limit": body.get("galaris_request_limit"),
@@ -472,7 +472,7 @@ def run_completion(
             dsh_home=str(run_root),
             profile="sdk",
             patches=(str(config.cordis),),
-            # A managed turn may wait for a human outside the Task lease. Its
+            # A managed turn may wait for a human outside the work item lease. Its
             # lifetime is bounded by run cancellation and authorization expiry;
             # the SDK's wall-clock RPC timeout must not count that waiting time.
             request_timeout_seconds=None if actor_id else config.request_timeout_seconds,
@@ -482,7 +482,7 @@ def run_completion(
                 "GALARIS_DEEP_PROFILE_PATH": deep_profile_path,
             } if deep_session else {}), **({
                 "GALARIS_RUN_CONTEXT": run_context,
-                "GALARIS_TASK_ID": str(body.get("galaris_task_id") or ""),
+                "GALARIS_WORK_ID": str(body.get("galaris_work_id") or ""),
                 "GALARIS_AUTHORIZATION_PROXY": f"http://127.0.0.1:8080/local/{actor_id}",
                 "GALARIS_MCP_URL": f"http://127.0.0.1:8080/mcp/{actor_id}",
             } if actor_id else {}), **(
@@ -537,7 +537,7 @@ def run_completion(
                 raise RuntimeError("DeepSeek Harness has an unresolved action before automatic continuation")
             _LOG.warning("Resuming interrupted SDK session after provider failure (HTTP %s, code %s; attempt %s/%s)", status, code, attempt + 2, attempts)
             rendered_prompt = (
-                "Continue the current task from this session's recorded history after the temporary "
+                "Continue the current work item from this session's recorded history after the temporary "
                 "provider error. Preserve completed work. Do not repeat completed actions or actions "
                 "with an unknown outcome; reconcile them before proceeding."
             )
@@ -709,7 +709,7 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("request body must be an object.")
             parsed_body = dict(cast(Mapping[str, object], raw_body))
             header_context = {
-                "galaris_task_id": "X-Galaris-Task-Id",
+                "galaris_work_id": "X-Galaris-Work-Id",
                 "galaris_run_id": "X-Galaris-Agent-Run-Id",
                 "galaris_effort": "X-Galaris-Effort",
                 "galaris_reasoning_effort": "X-Galaris-Reasoning-Effort",
@@ -820,7 +820,7 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
                     notifications: queue.Queue[object] = queue.Queue()
                     adapter = DeepSeekStreamAdapter()
                     augmented = {**body, **{key: value for key, value in {
-                        "galaris_task_id": headers.get("X-Galaris-Task-Id"),
+                        "galaris_work_id": headers.get("X-Galaris-Work-Id"),
                         "galaris_run_id": headers.get("X-Galaris-Agent-Run-Id"),
                         "galaris_reasoning_effort": headers.get("X-Galaris-Reasoning-Effort")}.items() if value}}
                     active = ActiveRun()

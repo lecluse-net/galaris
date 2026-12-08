@@ -70,7 +70,7 @@ def inference(monkeypatch, tmp_path):
     monkeypatch.setattr(processing, "normalize_for_transcription_chunks", AsyncMock(return_value=[SimpleNamespace(path=tmp_path / "audio.mp3")]))
     monkeypatch.setattr(processing.transcription_service, "transcribe_audio_file", AsyncMock(return_value="The project launches on October 1."))
     monkeypatch.setattr(scheduler, "has_active_voice_calls", lambda: False)
-    monkeypatch.setattr(scheduler, "has_active_task_work", AsyncMock(return_value=False))
+    monkeypatch.setattr(scheduler, "has_active_work", AsyncMock(return_value=False))
     monkeypatch.setattr(runtime_settings, "DREAM_ENABLED", True)
     reset_registry()
     yield text, vision, document
@@ -99,9 +99,9 @@ async def test_rest_cycles_fill_one_empty_item_at_a_time(db, agents, memory_stor
     monkeypatch.setattr(runtime_settings, setting, False)
     assert await scheduler.run_cycle() == 0
     monkeypatch.setattr(runtime_settings, setting, True)
-    monkeypatch.setattr(scheduler, "has_active_task_work", AsyncMock(return_value=True))
+    monkeypatch.setattr(scheduler, "has_active_work", AsyncMock(return_value=True))
     assert await scheduler.run_cycle() == 0
-    monkeypatch.setattr(scheduler, "has_active_task_work", AsyncMock(return_value=False))
+    monkeypatch.setattr(scheduler, "has_active_work", AsyncMock(return_value=False))
     assert await mechanism.count_pending() == 2
     assert await scheduler.run_cycle() == 1
     assert await mechanism.count_pending() == 1

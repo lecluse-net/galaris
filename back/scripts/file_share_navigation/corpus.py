@@ -121,23 +121,23 @@ def generate(root: Path, *, phase: str, repetitions: int = 5) -> dict[str, Any]:
         "List EVERY entry directly inside pagination/. Return {count, last_uri}, where last_uri is the lexicographically last canonical file URI. Continue any listing pages.",
         dict(count=len(inventory), last_uri=inventory[-1]),
     )
-    tasks: list[tuple[str, str, str]] = []
+    work_items: list[tuple[str, str, str]] = []
     for number, (date, status) in enumerate(
         (("2026-01-01", "SUCCESS"), ("2026-02-01", "ERROR"), ("2026-03-01", "EXEC"))
     ):
-        task_uri = (
-            f"galaris://task/{uuid5(NAMESPACE_URL, 'synthetic-navigation-task-' + str(number))}"
+        work_uri = (
+            f"galaris://work/{uuid5(NAMESPACE_URL, 'synthetic-navigation-work-' + str(number))}"
         )
         resource = put(
-            f"tasks/{task_uri.rsplit('/', 1)[1]}.json",
-            json.dumps(dict(uri=task_uri, created_at=date, status=status)),
+            f"work_items/{work_uri.rsplit('/', 1)[1]}.json",
+            json.dumps(dict(uri=work_uri, created_at=date, status=status)),
         )
-        tasks.append((resource, task_uri, status))
+        work_items.append((resource, work_uri, status))
     case(
-        "task",
+        "work",
         "business",
-        "Read the synthetic Task snapshots under tasks/. Find the one with the latest created_at. Return {source_uri, task_uri, status}.",
-        dict(source_uri=tasks[-1][0], task_uri=tasks[-1][1], status=tasks[-1][2]),
+        "Read the synthetic Work snapshots under work_items/. Find the one with the latest created_at. Return {source_uri, work_uri, status}.",
+        dict(source_uri=work_items[-1][0], work_uri=work_items[-1][1], status=work_items[-1][2]),
     )
     for surface in ("mail", "messenger"):
         for parent, value in (("previous", "obsolete"), ("approved", f"{surface.upper()}-8293")):

@@ -3,7 +3,7 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.dbadmin import DbAdminAction, DbAdminFatalError, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
 
 
 def needs_reference_preparation(transitions: SchemaTransitionSet) -> bool:
@@ -18,15 +18,47 @@ async def _urls_exist(session: AsyncSession) -> bool:
     return bool(await session.scalar(text("SELECT to_regclass('public.memory_urls') IS NOT NULL")))
 
 
+async def _orphan_work_references(session: AsyncSession) -> tuple[str, str] | None:
+    # This preparation can run before the Work domain's in-place rename.
+    state = (await session.execute(text("""
+        SELECT to_regclass('public.tasks') IS NOT NULL,
+               to_regclass('public.work') IS NOT NULL,
+               EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.memory_usages')
+                       AND attname = 'task_id' AND NOT attisdropped),
+               EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.memory_usages')
+                       AND attname = 'work_id' AND NOT attisdropped)
+    """))).one()
+    legacy_table, work_table, legacy_column, work_column = state
+    if not (legacy_column or work_column):
+        return None
+    if legacy_table == work_table or (legacy_column and work_column):
+        raise DbAdminFatalError("Cannot identify a unique source for Memory Work references")
+    column = "task_id" if legacy_column else "work_id"
+    table = "tasks" if legacy_table else "work"
+    orphans = (
+        f"usage.{column} IS NOT NULL AND "
+        f"NOT EXISTS (SELECT 1 FROM public.{table} AS target WHERE target.id = usage.{column})"
+    )
+    if not await session.scalar(text(f"SELECT EXISTS (SELECT 1 FROM public.memory_usages AS usage WHERE {orphans})")):
+        return None
+    return column, orphans
+
+
 async def prepare_references(session: AsyncSession, _transitions: SchemaTransitionSet) -> None:
-    if await session.scalar(text("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='galaris_migration' AND table_name='memory_usage_orphan_tasks' AND column_name='usage_id')")):
-        await session.execute(text("ALTER TABLE galaris_migration.memory_usage_orphan_tasks RENAME COLUMN usage_id TO id"))
-    # Keep historical task references for audit before making the live FK nullable.
-    if await session.scalar(text("SELECT EXISTS (SELECT 1 FROM memory_usages usage WHERE usage.task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=usage.task_id))")):
+    if await session.scalar(text("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='galaris_migration' AND table_name='memory_usage_orphan_work_items' AND column_name='usage_id')")):
+        await session.execute(text("ALTER TABLE galaris_migration.memory_usage_orphan_work_items RENAME COLUMN usage_id TO id"))
+    # Keep historical work references for audit before making the live FK nullable.
+    orphan_references = await _orphan_work_references(session)
+    if orphan_references is not None:
+        column, orphans = orphan_references
         await session.execute(text("CREATE SCHEMA IF NOT EXISTS galaris_migration"))
-        await session.execute(text("CREATE TABLE IF NOT EXISTS galaris_migration.memory_usage_orphan_tasks (id uuid PRIMARY KEY, task_ref uuid NOT NULL)"))
-        await session.execute(text("INSERT INTO galaris_migration.memory_usage_orphan_tasks SELECT usage.id, usage.task_id FROM memory_usages usage WHERE usage.task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=usage.task_id) ON CONFLICT DO NOTHING"))
-        await session.execute(text("UPDATE memory_usages usage SET task_id=NULL WHERE task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=usage.task_id)"))
+        await session.execute(text("CREATE TABLE IF NOT EXISTS galaris_migration.memory_usage_orphan_work_items (id uuid PRIMARY KEY, work_ref uuid NOT NULL)"))
+        await session.execute(text(f"""
+            INSERT INTO galaris_migration.memory_usage_orphan_work_items
+            SELECT usage.id, usage.{column} FROM public.memory_usages AS usage
+            WHERE {orphans} ON CONFLICT DO NOTHING
+        """))
+        await session.execute(text(f"UPDATE public.memory_usages AS usage SET {column}=NULL WHERE {orphans}"))
     if not await _urls_exist(session):
         return
     await session.execute(text("UPDATE memory_items SET primary_url=NULL WHERE length(btrim(primary_url))=0"))
@@ -52,9 +84,9 @@ async def prepare_references(session: AsyncSession, _transitions: SchemaTransiti
 
 
 async def references_prepared(session: AsyncSession, _transitions: SchemaTransitionSet) -> bool:
-    if await session.scalar(text("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='galaris_migration' AND table_name='memory_usage_orphan_tasks' AND column_name='usage_id')")):
+    if await session.scalar(text("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='galaris_migration' AND table_name='memory_usage_orphan_work_items' AND column_name='usage_id')")):
         return False
-    if await session.scalar(text("SELECT EXISTS (SELECT 1 FROM memory_usages usage WHERE usage.task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=usage.task_id))")):
+    if await _orphan_work_references(session) is not None:
         return False
     if not await _urls_exist(session):
         return True
@@ -108,8 +140,13 @@ async def attributes_backfilled(session: AsyncSession, _transitions: SchemaTrans
 def register_file_attributes(registry: DbAdminRegistry) -> None:
     registry.register_action(DbAdminAction(
         key="app.memory.reference_integrity", phase=DbAdminPhase.BEFORE_EXPAND,
-        checksum="preserve-urls-and-orphan-task-audit-v2", predicate=needs_reference_preparation,
-        compatible_checksums=frozenset({"preserve-urls-and-orphan-task-audit-v1"}),
+        checksum="preserve-urls-and-orphan-work-audit-v3", predicate=needs_reference_preparation,
+        compatible_checksums=frozenset({
+            "preserve-urls-and-orphan-task-audit-v1",
+            "preserve-urls-and-orphan-task-audit-v2",
+            "preserve-urls-and-orphan-work-audit-v1",
+            "preserve-urls-and-orphan-work-audit-v2",
+        }),
         handler=prepare_references, postcondition=references_prepared,
     ))
     registry.register_action(DbAdminAction(

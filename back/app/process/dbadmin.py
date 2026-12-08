@@ -37,7 +37,7 @@ async def _purge_technical_processes(session: AsyncSession, service_code: str, e
                     await apply_engine_snapshot(run, EngineRunSnapshot(status="error", error=EngineError(
                         code=f"{operation}_process_removed", message=message,
                     )), f"{operation}.workflow.removed")
-                # Settle existing approval receipts and wake any waiting Task before purging.
+                # Settle existing approval receipts and wake any waiting Work before purging.
                 if permit := run.launch_snapshot.get("authorization_permit"):
                     from uuid import UUID
                     from app.services.facade import finish_action
@@ -107,14 +107,14 @@ async def _move_document_analyses(session: AsyncSession) -> None:
             ProcessRun.process_id == definition.id,
         ).with_for_update().execution_options(include_historized=True)))
         for run in runs:
-            await import_document_analysis(run.id, agent_id=run.launcher_agent_id, task_id=run.task_id,
+            await import_document_analysis(run.id, agent_id=run.launcher_agent_id, work_id=run.work_id,
                 input_data=run.input, checkpoint=run.engine_metadata,
                 status=run.status if run.status in TERMINAL_STATUSES | {"unknown", "cancelling"} else "running",
                 output=run.output, error={"code": run.error_code, "message": run.error_message or "Analysis failed"}
                     if run.error_code else None,
                 dispatch={**run.launch_snapshot, "claimed": run.engine_run_id is not None},
                 idempotency_key=run.idempotency_key if definition.deleted_at is None and run.deleted_at is None else None)
-            if run.await_task_id is not None and run.deleted_at is None:
+            if run.await_work_id is not None and run.deleted_at is None:
                 # Generic Process waiters cannot remain attached to deleted rows.
                 if run.status not in TERMINAL_STATUSES:
                     await apply_engine_snapshot(run, EngineRunSnapshot(status="error", error=EngineError(

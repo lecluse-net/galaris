@@ -1,4 +1,4 @@
-"""API and structured-analysis contracts for the task Lab."""
+"""API and structured-analysis contracts for the work item Lab."""
 
 from __future__ import annotations
 from .contracts import LabInput
@@ -22,7 +22,7 @@ AnalysisVerdict = Literal["success", "partial", "failure", "inconclusive"]
 FindingSeverity = Literal["critical", "high", "medium", "low", "info"]
 RecommendationPriority = Literal["high", "medium", "low"]
 RecommendationScope = Literal[
-    "task",
+    "work",
     "agent",
     "model",
     "tools",
@@ -33,12 +33,12 @@ RecommendationScope = Literal[
 ]
 
 
-class LabTaskAdd(BaseModel):
-    task_id: UUID
+class LabWorkAdd(BaseModel):
+    work_id: UUID
 
 
-class LabTaskSummary(BaseModel):
-    task_id: UUID
+class LabWorkSummary(BaseModel):
+    work_id: UUID
     revision: int = 1
     label: str
     objective: str | None = None
@@ -59,11 +59,11 @@ class LabTaskSummary(BaseModel):
     updated_at: datetime | None = None
 
 
-class LabTaskReference(BaseModel):
-    """One durable Lab reference enriched from the current canonical task."""
+class LabWorkReference(BaseModel):
+    """One durable Lab reference enriched from the current canonical work."""
 
-    task_id: UUID
-    task: LabTaskSummary | None = None
+    work_id: UUID
+    work: LabWorkSummary | None = None
 
 
 class LabLlmOption(BaseModel):
@@ -80,13 +80,13 @@ class LabConfig(BaseModel):
     decision_llms: list[LabLlmOption] = Field(default_factory=list[LabLlmOption])
 
 
-class TaskAnalysisRequest(BaseModel):
+class WorkAnalysisRequest(BaseModel):
     language: AnalysisLanguage = "fr"
     user_context: str = Field(default="", max_length=6_000)
 
 
 class EvidenceCoverage(BaseModel):
-    task_count: int = 0
+    work_count: int = 0
     attempt_count: int = 0
     llm_call_count: int = 0
     tool_call_count: int = 0
@@ -120,7 +120,7 @@ class AnalysisRecommendation(BaseModel):
     evidence: list[str] = Field(default_factory=list)
 
 
-class TaskAnalysisContent(BaseModel):
+class WorkAnalysisContent(BaseModel):
     """Validated diagnostic produced by the independent analysis LLM."""
 
     verdict: AnalysisVerdict
@@ -138,10 +138,10 @@ class TaskAnalysisContent(BaseModel):
     next_questions: list[str] = Field(default_factory=list)
 
 
-class TaskAnalysis(TaskAnalysisContent):
+class WorkAnalysis(WorkAnalysisContent):
     id: UUID
-    task_id: UUID
-    task_revision: int
+    work_id: UUID
+    work_revision: int
     language: AnalysisLanguage
     prompt_version: str
     evidence: EvidenceCoverage
@@ -158,18 +158,18 @@ EvaluationReadiness = Literal["draft", "ready"]
 EvaluationRunStatus = Literal["queued", "running", "completed", "partial", "failed", "cancelled"]
 EvaluationMechanism = Literal[
     "dispatcher",
-    "task_analysis",
+    "work_analysis",
     "planner",
     "topic_classification",
     "memory_extraction",
     "outcome_reflection",
     "goal_tracking",
-    "task_executor",
+    "work_executor",
     "conversation_executor",
     "voice_executor",
 ]
 EvaluationValueFormat = Literal["json", "text"]
-ExecutorPromptKind = Literal["task", "conversation", "voice"]
+ExecutorPromptKind = Literal["work", "conversation", "voice"]
 
 
 class DispatcherExpectedDecision(BaseModel):
@@ -232,8 +232,8 @@ class EvaluationDatasetRead(BaseModel):
     updated_at: datetime | None = None
 
 
-class DispatcherTaskCandidate(BaseModel):
-    task_id: UUID
+class DispatcherWorkCandidate(BaseModel):
+    work_id: UUID
     revision: int
     label: str
     objective: str | None = None
@@ -249,7 +249,7 @@ class CaptureRequest(BaseModel):
 
 
 class DispatcherCaseImport(CaptureRequest):
-    task_id: UUID
+    work_id: UUID
     name: str | None = Field(default=None, max_length=400)
 
 
@@ -295,8 +295,8 @@ class EvaluationCaseRead(BaseModel):
     revision: int
     dataset_id: UUID
     derived_from_case_id: UUID | None = None
-    source_task_id: UUID | None = None
-    source_task_revision: int | None = None
+    source_work_id: UUID | None = None
+    source_work_revision: int | None = None
     name: str
     enabled: bool
     readiness: Literal["draft", "ready"]
@@ -356,7 +356,7 @@ class EvaluationExpectedGenerated(BaseModel):
 
 class EvaluationRunRead(BaseModel):
     requester_agent_id: int | None = None
-    requester_task_id: UUID | None = None
+    requester_work_id: UUID | None = None
     requester_action: str | None = None
     repetitions: int = 1
     max_cost: float | None = None
@@ -440,7 +440,7 @@ class AgentReviewRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     agent_id: int
-    task_id: UUID | None
+    work_id: UUID | None
     result_id: UUID
     campaign_id: UUID
     assessment: dict[str, Any]
@@ -539,12 +539,12 @@ class MechanismSourceCandidate(BaseModel):
     source_kind: Literal[
         "llm_call",
         "messenger_message",
-        "task",
+        "work",
         "conversation_round",
         "voice_turn",
     ]
     call_id: UUID | None = None
-    task_id: UUID | None = None
+    work_id: UUID | None = None
     label: str
     model: str
     created_at: datetime

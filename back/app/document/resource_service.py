@@ -39,7 +39,7 @@ from .item_projection import item_to_public
 from .effective_sharing import project_document_access
 
 if TYPE_CHECKING:
-    from app.task.facade import TaskFileLink
+    from app.work.facade import WorkFileLink
 from .safety import assert_safe_text, assert_safe_value
 
 class DocumentError(RuntimeError):
@@ -375,7 +375,7 @@ async def set_item_grant(
     data: DocumentGrantUpdate,
     *,
     actor_agent_id: int | None = None,
-    actor_task_id: UUID | None = None,
+    actor_work_id: UUID | None = None,
     include_revisions: bool = True,
 ) -> Document:
     from .sharing_inheritance import lock_sharing, prepare_own_sharing, finish_own_sharing
@@ -425,7 +425,7 @@ async def set_item_grant(
             revision_for(
                 item,
                 author_agent_id=actor_agent_id,
-                task_id=actor_task_id,
+                work_id=actor_work_id,
             )
         )
     await finish_own_sharing(item)
@@ -448,7 +448,7 @@ async def set_document_global_access(
     data: DocumentGlobalAccessUpdate,
     *,
     actor_agent_id: int | None = None,
-    actor_task_id: UUID | None = None,
+    actor_work_id: UUID | None = None,
     include_revisions: bool = True,
 ) -> Document:
     """Set the durable public permission for authenticated humans and Agents."""
@@ -493,7 +493,7 @@ async def remove_item_grant(
     agent_id: int,
     *,
     actor_agent_id: int | None = None,
-    actor_task_id: UUID | None = None,
+    actor_work_id: UUID | None = None,
     expected_lock_version: int | None = None,
     include_revisions: bool = True,
 ) -> Document:
@@ -537,7 +537,7 @@ async def remove_item_grant(
                 revision_for(
                     item,
                     author_agent_id=actor_agent_id,
-                    task_id=actor_task_id,
+                    work_id=actor_work_id,
                 )
             )
         else:
@@ -781,7 +781,7 @@ async def update_item(
     *,
     actor_agent_id: int | HumanActor | None,
     administrative: bool = False,
-    actor_task_id: UUID | None = None,
+    actor_work_id: UUID | None = None,
     notify_observers: bool = True,
     preserve_document_attachments: bool = True,
     document_revision_author_agent_id: int | None = None,
@@ -1089,7 +1089,7 @@ async def update_item(
                 item,
                 author_agent_id=(document_revision_author_agent_id if document_node
                     else (actor_agent_id if isinstance(actor_agent_id, int) else None)),
-                task_id=actor_task_id,
+                work_id=actor_work_id,
                 author_user_id=actor_agent_id.user_id if isinstance(actor_agent_id, HumanActor) else None,
                 document_content_version=(True if document_node else None),
                 document_append=document_append if document_node else False,
@@ -1274,15 +1274,15 @@ async def add_item_source(item_id: UUID, data: DocumentSourceCreate, *, actor_ag
         DocumentSource.source_ref == data.source_ref,
     ))
     if existing is None:
-        task, round_ = await _source_targets(data.source_kind, data.source_ref)
+        work, round_ = await _source_targets(data.source_kind, data.source_ref)
         get_db().add(DocumentSource(document_id=item_id, source_kind=data.source_kind,
             source_ref=data.source_ref, excerpt=data.excerpt, content_hash=item.content_hash,
-            metadata_=dict(data.metadata), task_id=task, conversation_round_id=round_))
+            metadata_=dict(data.metadata), work_id=work, conversation_round_id=round_))
         await get_db().commit()
         await notify_document(item_id, "source")
 
 
-async def get_item(item_id: UUID, *, agent_id: int | HumanActor, revision: int | None = None, record_llm_access: bool = False, task_id: UUID | None = None, include_revisions: bool = True, administrative: bool = False) -> tuple[Document, bytes, DocumentAccess, str, str]:
+async def get_item(item_id: UUID, *, agent_id: int | HumanActor, revision: int | None = None, record_llm_access: bool = False, work_id: UUID | None = None, include_revisions: bool = True, administrative: bool = False) -> tuple[Document, bytes, DocumentAccess, str, str]:
     item = await _get_item_record(item_id, revisions=include_revisions)
     if item is None:
         raise DocumentNotFoundError("Document not found")
@@ -1315,14 +1315,14 @@ async def item_to_detail(item: Document, content: bytes, access: DocumentAccess,
     return DocumentDetail(**item_to_public(item, access).model_dump(), payload=encode_payload(content, content_type=content_type, media_type=media_type), source_refs=await source_refs(item.id))
 
 
-def revision_for(item: Document, *, author_agent_id: int | None, task_id: UUID | None = None, author_user_id: int | None = None, document_content_version: bool | None = True, document_append: bool = False) -> DocumentRevision:
+def revision_for(item: Document, *, author_agent_id: int | None, work_id: UUID | None = None, author_user_id: int | None = None, document_content_version: bool | None = True, document_append: bool = False) -> DocumentRevision:
     if author_agent_id is None and author_user_id is None:
         from core.user import get_current_user_id
         author_user_id = get_current_user_id() or item.owner_user_id
-    return DocumentRevision(document_id=item.id, revision=item.revision, provider_code=item.provider_code, resource_id=item.resource_id, content=item.content, file_id=item.file_id, storage_kind=item.storage_kind, content_hash=item.content_hash, content_type=item.content_type, media_type=item.media_type, content_profile_version=item.content_profile_version, format_version=item.format_version, filename=item.filename, title=item.title, metadata_=dict(item.metadata_), temporal=item.temporal, task_id=task_id, author_agent_id=author_agent_id, author_user_id=author_user_id, document_content_version=document_content_version, document_append=document_append)
+    return DocumentRevision(document_id=item.id, revision=item.revision, provider_code=item.provider_code, resource_id=item.resource_id, content=item.content, file_id=item.file_id, storage_kind=item.storage_kind, content_hash=item.content_hash, content_type=item.content_type, media_type=item.media_type, content_profile_version=item.content_profile_version, format_version=item.format_version, filename=item.filename, title=item.title, metadata_=dict(item.metadata_), temporal=item.temporal, work_id=work_id, author_agent_id=author_agent_id, author_user_id=author_user_id, document_content_version=document_content_version, document_append=document_append)
 
 
-async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = None, deletion_protected: bool = False, deduplicate: bool = False, owner_user_id: int | None = None, initial_editor_agent_id: int | None = None, workflow_metadata: bool = False, clone_source: DocumentCloneSource | None = None, prepared_clone: PreparedDocumentClone | None = None, defer_commit: bool = False, agent_authored: bool = False, creation_key: str | None = None, task_file_link: TaskFileLink | None = None) -> tuple[Document, bool]:
+async def create_item(data: DocumentItemCreate, *, actor_work_id: UUID | None = None, deletion_protected: bool = False, deduplicate: bool = False, owner_user_id: int | None = None, initial_editor_agent_id: int | None = None, workflow_metadata: bool = False, clone_source: DocumentCloneSource | None = None, prepared_clone: PreparedDocumentClone | None = None, defer_commit: bool = False, agent_authored: bool = False, creation_key: str | None = None, work_file_link: WorkFileLink | None = None) -> tuple[Document, bool]:
     if creation_key is not None and (data.provider_code != "native" or clone_source is not None or prepared_clone is not None):
         raise ValueError("A document creation key requires a new native document.")
     if defer_commit and (data.document_format != "text" or data.provider_code != "native"
@@ -1331,7 +1331,7 @@ async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = 
     if clone_source is not None:
         async with prepare_document_clone(clone_source, decode_payload(data.payload).decode("utf-8"), document_format=data.document_format) as prepared:
             copied = data.model_copy(update={"payload": DocumentPayload(text=prepared.content)})
-            return await create_item(copied, actor_task_id=actor_task_id, deletion_protected=deletion_protected,
+            return await create_item(copied, actor_work_id=actor_work_id, deletion_protected=deletion_protected,
                 deduplicate=deduplicate, owner_user_id=owner_user_id, initial_editor_agent_id=initial_editor_agent_id,
                 workflow_metadata=workflow_metadata, prepared_clone=prepared, agent_authored=agent_authored)
     if data.owner_agent_id is None and owner_user_id is None:
@@ -1421,7 +1421,7 @@ async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = 
                 await register_file(attachment.id, name=attachment.name, media_type=attachment.media_type,
                     alias=f"document://{item.id}/attachments/{attachment.id}")
             await sync_document_structure(item)
-        db.add(revision_for(item, author_agent_id=None if owner_user_id is not None else data.owner_agent_id, task_id=actor_task_id))
+        db.add(revision_for(item, author_agent_id=None if owner_user_id is not None else data.owner_agent_id, work_id=actor_work_id))
         from .resource_summaries import refresh_pending
         await refresh_pending(item, content)
         if initial_editor_agent_id is not None:
@@ -1429,11 +1429,11 @@ async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = 
                 raise ValueError("An initial editor grant requires a human-owned document")
             db.add(ShareGrant(share_id=item.share_id, agent_id=initial_editor_agent_id, can_write=True))
         if data.source is not None:
-            task_target, round_target = await _source_targets(data.source.source_kind, data.source.source_ref)
-            db.add(DocumentSource(document_id=item.id, source_kind=data.source.source_kind, source_ref=data.source.source_ref, excerpt=data.source.excerpt, content_hash=item.content_hash, metadata_=dict(data.source.metadata), task_id=task_target, conversation_round_id=round_target))
+            work_target, round_target = await _source_targets(data.source.source_kind, data.source.source_ref)
+            db.add(DocumentSource(document_id=item.id, source_kind=data.source.source_kind, source_ref=data.source.source_ref, excerpt=data.source.excerpt, content_hash=item.content_hash, metadata_=dict(data.source.metadata), work_id=work_target, conversation_round_id=round_target))
         await project_document_access(db, (item.share_id,))
-        if task_file_link is not None:
-            await task_file_link.stage()
+        if work_file_link is not None:
+            await work_file_link.stage()
         if defer_commit:
             return item, True
         await db.commit()
@@ -1458,17 +1458,17 @@ async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = 
 
 
 async def _source_targets(kind: str, reference: str) -> tuple[UUID | None, UUID | None]:
-    from app.task import Task
+    from app.work import Work
     from app.conversation import ConversationRound
-    prefix = "task:" if kind in {"task", "task_outcome"} else "conversation_round:" if kind == "conversation_round" else ""
+    prefix = "work:" if kind in {"work", "work_outcome"} else "conversation_round:" if kind == "conversation_round" else ""
     if not prefix or not reference.startswith(prefix):
         return None, None
     try:
         identity = UUID(reference.removeprefix(prefix).split(":", 1)[0])
     except ValueError:
         return None, None
-    if prefix == "task:":
-        return await get_db().scalar(select(Task.id).where(Task.id==identity).execution_options(include_historized=True)), None
+    if prefix == "work:":
+        return await get_db().scalar(select(Work.id).where(Work.id==identity).execution_options(include_historized=True)), None
     return None, await get_db().scalar(select(ConversationRound.id).where(ConversationRound.id==identity))
 
 

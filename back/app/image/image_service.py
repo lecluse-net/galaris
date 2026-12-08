@@ -47,7 +47,7 @@ async def _proxy_completion_json(
     kind: str,
     language: str,
     *,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     agent_id: int | None = None,
     retain_image_preview: bool = True,
 ) -> Dict[str, Any]:
@@ -58,9 +58,9 @@ async def _proxy_completion_json(
             if kind == "vision"
             else LLMCallPurpose.IMAGE_GENERATION
         ),
-        task_id=task_id,
+        work_id=work_id,
         agent_id=agent_id,
-        # Image generation and vision use explicitly configured specialist models. The task
+        # Image generation and vision use explicitly configured specialist models. The work item
         # remains correlated for supervision, but a high-effort executor must not replace them.
         route_executor_model=False,
         retain_image_preview=retain_image_preview,
@@ -148,7 +148,7 @@ async def generate_image_bytes(
     width: ImageDimension | None = None,
     height: ImageDimension | None = None,
     language: str | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     agent_id: int | None = None,
     model_id: int | None = None,
 ) -> Tuple[bytes, str]:
@@ -170,7 +170,7 @@ async def generate_image_bytes(
     if options.width is not None and options.height is not None:
         native = await generate_image_native(
             model_code, prompt, sources or [], width=options.width, height=options.height,
-            agent_id=agent_id, task_id=task_id,
+            agent_id=agent_id, work_id=work_id,
         )
         if native is not None:
             return native
@@ -194,7 +194,7 @@ async def generate_image_bytes(
         model,
         "image",
         lang,
-        task_id=task_id,
+        work_id=work_id,
         agent_id=agent_id,
     )
 
@@ -217,7 +217,7 @@ async def describe_image(
     instruction: str = "",
     *,
     language: str | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     agent_id: int | None = None,
     retain_image_preview: bool = True,
 ) -> str:
@@ -250,7 +250,7 @@ async def describe_image(
         model,
         "vision",
         lang,
-        task_id=task_id,
+        work_id=work_id,
         agent_id=agent_id,
         retain_image_preview=retain_image_preview,
     )

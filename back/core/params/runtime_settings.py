@@ -190,7 +190,7 @@ class RuntimeSettings(BaseModel):
 
         return self.MESSENGER_VOICE_MAX_DURATION_MINUTES * 60
 
-    # Governed long-term memory and post-task capture.
+    # Governed long-term memory and post-work capture.
     MEMORY_CONTEXT_ENABLED: bool = True
     MEMORY_CONTEXT_MAX_ITEMS: int = Field(default=8, ge=1, le=50)
     MEMORY_TEMPORAL_LOOKAHEAD_HOURS: int = Field(default=24, ge=0, le=744)
@@ -274,39 +274,39 @@ class RuntimeSettings(BaseModel):
     VOICE_AUTO_ANSWER_POLL_INTERVAL: float = Field(default=2.0, ge=0.5)
     VOICE_AUTO_ANSWER_DISCOVERY_INTERVAL: float = Field(default=30.0, ge=5.0)
 
-    # Task scheduler, retry, planning, budget, and collaboration limits.
-    TASK_SCHEDULER_MAX_CONCURRENCY: int = Field(default=8, ge=1, le=10)
-    TASK_SCHEDULER_LEASE_SECONDS: int = Field(default=120, ge=30, le=3_600)
-    # Opt-in admission limits shared by a root task and its causal descendants.
-    TASK_ROOT_MAX_TOKENS: int = Field(default=0, ge=0)
-    TASK_ROOT_MAX_COST: float = Field(default=0.0, ge=0, allow_inf_nan=False)
-    TASK_ROOT_MAX_SECONDS: int = Field(default=0, ge=0)
-    TASK_ROOT_RESERVE_TOKENS: int = Field(default=30_000, ge=1)
-    TASK_ROOT_RESERVE_COST: float = Field(default=1.0, gt=0, allow_inf_nan=False)
-    TASK_BUDGET_SHARE_GOAL: bool = False
-    TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER: int = Field(default=0, ge=0)
-    TASK_SCHEDULER_FAIRNESS_SECONDS: int = Field(default=0, ge=0)
+    # Work scheduler, retry, planning, budget, and collaboration limits.
+    WORK_SCHEDULER_MAX_CONCURRENCY: int = Field(default=8, ge=1, le=10)
+    WORK_SCHEDULER_LEASE_SECONDS: int = Field(default=120, ge=30, le=3_600)
+    # Opt-in admission limits shared by a root work item and its causal descendants.
+    WORK_ROOT_MAX_TOKENS: int = Field(default=0, ge=0)
+    WORK_ROOT_MAX_COST: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    WORK_ROOT_MAX_SECONDS: int = Field(default=0, ge=0)
+    WORK_ROOT_RESERVE_TOKENS: int = Field(default=30_000, ge=1)
+    WORK_ROOT_RESERVE_COST: float = Field(default=1.0, gt=0, allow_inf_nan=False)
+    WORK_BUDGET_SHARE_GOAL: bool = False
+    WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER: int = Field(default=0, ge=0)
+    WORK_SCHEDULER_FAIRNESS_SECONDS: int = Field(default=0, ge=0)
     INCIDENT_TRACE_RETENTION_DAYS: int = Field(default=0, ge=0)
     LLM_TRACE_RETENTION_DAYS: int = Field(default=0, ge=0)
-    TASK_ACTION_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=20)
-    TASK_ACTION_RETRY_BASE_SECONDS: float = Field(default=2.0, ge=0.1, le=300.0)
-    TASK_NETWORK_MAX_ATTEMPTS: int = Field(default=8, ge=2, le=30)
-    TASK_NETWORK_RETRY_BASE_SECONDS: float = Field(
+    WORK_ACTION_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=20)
+    WORK_ACTION_RETRY_BASE_SECONDS: float = Field(default=2.0, ge=0.1, le=300.0)
+    WORK_NETWORK_MAX_ATTEMPTS: int = Field(default=8, ge=2, le=30)
+    WORK_NETWORK_RETRY_BASE_SECONDS: float = Field(
         default=30.0, ge=1.0, le=600.0
     )
-    TASK_NETWORK_RETRY_MAX_SECONDS: float = Field(
+    WORK_NETWORK_RETRY_MAX_SECONDS: float = Field(
         default=300.0, ge=10.0, le=3_600.0
     )
-    # Stall deadline, rearmed by each durable Task checkpoint or semantic event.
-    TASK_ACTION_TIMEOUT_SECONDS: int = Field(default=1_800, ge=30, le=86_400)
+    # Stall deadline, rearmed by each durable Work checkpoint or semantic event.
+    WORK_ACTION_TIMEOUT_SECONDS: int = Field(default=1_800, ge=30, le=86_400)
     LLM_CALL_TIMEOUT_MINUTES: int = Field(default=30, ge=1, le=1_440)
-    TASK_TOOL_TIMEOUT_SECONDS: float = Field(default=300.0, ge=1.0, le=3_600.0)
-    TASK_PLAN_MAX_DEPTH: int = Field(default=3, ge=1, le=10)
-    TASK_PLAN_MAX_LEAVES: int = Field(default=200, ge=1, le=250)
-    TASK_AGENT_MAX_REQUESTS: int = Field(default=200, ge=1, le=500)
-    TASK_AGENT_MAX_TOOL_CALLS: int = Field(default=5_000, ge=1, le=5_000)
-    TASK_ASK_AGENT_TIMEOUT_SECONDS: int = Field(default=7_200, ge=60)
-    TASK_ASK_AGENT_MAX_ROUNDS: int = Field(default=5, ge=1, le=50)
+    WORK_TOOL_TIMEOUT_SECONDS: float = Field(default=300.0, ge=1.0, le=3_600.0)
+    WORK_PLAN_MAX_DEPTH: int = Field(default=3, ge=1, le=10)
+    WORK_PLAN_MAX_LEAVES: int = Field(default=200, ge=1, le=250)
+    WORK_AGENT_MAX_REQUESTS: int = Field(default=200, ge=1, le=500)
+    WORK_AGENT_MAX_TOOL_CALLS: int = Field(default=5_000, ge=1, le=5_000)
+    WORK_ASK_AGENT_TIMEOUT_SECONDS: int = Field(default=7_200, ge=60)
+    WORK_ASK_AGENT_MAX_ROUNDS: int = Field(default=5, ge=1, le=50)
 
     # Business-process settings and n8n bridge configuration.
     PROCESS_ENGINE_DEFAULT: Literal["n8n"] = "n8n"

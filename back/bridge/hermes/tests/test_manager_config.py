@@ -305,10 +305,10 @@ async def test_kanban_is_not_exposed_by_the_generic_manager(
     hermes_manager = HermesManager()
 
     with pytest.raises(RuntimeError, match="generic harness manager"):
-        await hermes_manager.create_kanban_task(
+        await hermes_manager.create_kanban_work(
             "alice",
             transport="legacy",
-            payload={"title": "Task", "body": "Work"},
+            payload={"title": "Work", "body": "Work"},
         )
 
 

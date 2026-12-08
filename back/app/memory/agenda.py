@@ -150,7 +150,7 @@ async def memory_agenda(
 
     # Rank only identities and anchors. One pending occurrence per memory is
     # enough for a lazy chronological merge, even for dense wildcard anchors.
-    # The contextual SQL session stays on this task; pure date/UUID work yields
+    # The contextual SQL session stays on this work item; pure date/UUID work yields
     # the event loop to other conversations instead of blocking their requests.
     candidates: list[_Candidate] = []
 

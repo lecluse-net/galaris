@@ -48,7 +48,7 @@ async def test_every_declared_provider_including_default_can_be_configured(db):
         assert item.revision == 0
         saved = await configuration.update_configuration(item.provider_code,
             configuration.HarnessConfigurationUpdate(expected_revision=0,
-                policy=HarnessExecutionPolicy(disabled_capabilities={"execute"}, max_parallel_tasks=1)))
+                policy=HarnessExecutionPolicy(disabled_capabilities={"execute"}, max_parallel_work_items=1)))
         assert saved.revision == 1
         assert "execute" not in saved.descriptor.effective
         assert (await configuration.describe_configuration(item.provider_code)) == saved
@@ -78,14 +78,14 @@ async def test_concurrent_configuration_updates_have_one_winner(committed_databa
         async with get_db_session():
             return await configuration.update_configuration("internal",
                 configuration.HarnessConfigurationUpdate(expected_revision=0,
-                    policy=HarnessExecutionPolicy(max_parallel_tasks=limit)))
+                    policy=HarnessExecutionPolicy(max_parallel_work_items=limit)))
 
     outcomes = await asyncio.gather(write(2), write(3), return_exceptions=True)
     assert sum(isinstance(item, configuration.HarnessConfigurationConflict) for item in outcomes) == 1
     async with get_db_session():
         saved = await configuration.describe_configuration("internal")
         assert saved.revision == 1
-        assert saved.descriptor.policy.max_parallel_tasks in {2, 3}
+        assert saved.descriptor.policy.max_parallel_work_items in {2, 3}
 
 
 @pytest.mark.asyncio

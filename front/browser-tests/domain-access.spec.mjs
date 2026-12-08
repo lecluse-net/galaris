@@ -156,7 +156,7 @@ for (const width of [1440, 390]) test(`indexing preferences can be delegated wit
 test('text history access mounts only its own activity and no Agent or Topic administration', async ({ page }) => {
   await jsonRoute(page, '**/api/conversations/messages?*', { items: [], total: 0, page: 1, page_size: 50,
     summary: { idle: 0, ready: 0, running: 0, waiting_approval: 0, paused: 0, errors: 0 } })
-  await mount(page, 'app/index/pages/task.vue', { route: '/task?tab=tasks', privileges: ['CONVERSATION_ACCESS'] })
+  await mount(page, 'app/index/pages/work.vue', { route: '/work?tab=work', privileges: ['CONVERSATION_ACCESS'] })
   await expect(page.getByRole('tab')).toHaveCount(1)
   await expect(page.getByRole('tab')).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('combobox').first()).toBeVisible()

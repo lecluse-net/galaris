@@ -15,7 +15,7 @@ une référence de graphe ne les ajoute pas au rappel général des souvenirs. L
 courants restent lisibles via le contrat Document commun, avec leur format réel.
 
 Les modifications et acquisitions ne portent aucun commentaire libre `reason`.
-L'historique conserve les contenus, versions, auteurs, tâches et dates. Les relances
+L'historique conserve les contenus, versions, auteurs, travaux et dates. Les relances
 d'ajout de document sont reconnues par un marqueur interne `document_append` ; DbAdmin
 convertit les anciennes révisions avant de supprimer les motifs. Le critère de
 conservation `retention_reason` de Dream reste appliqué.
@@ -42,7 +42,7 @@ fuseau stocké par souvenir. Les valeurs absentes sont libres et les contraintes
 combinent. La préparation du contexte réserve le rappel ordinaire aux souvenirs sans ancrage
 et présente les correspondances datées exclusivement dans le contexte commun d’Agenda,
 sans condition de similarité avec la requête. `/memory/agenda` projette les occurrences avec
-leur précision et leur URI source, sans créer d’événement, de déclencheur ou de tâche.
+leur précision et leur URI source, sans créer d’événement, de déclencheur ou de travail.
 Cette voie conserve les ACL, la validité actuelle, la portée contact et l’admission finale.
 `AGENDA_CONTEXT_DAYS` et `AGENDA_CONTEXT_MAX_EVENTS`, réglables dans les préférences Mémoire,
 bornent la chronologie commune (10 jours et 10 occurrences par défaut). Le brief Memory
@@ -74,7 +74,7 @@ PostgreSQL Memory ── ACL/validité ── hybride ──► brief ───�
 ```
 
 Le snapshot de session est indexé par connexion et salon. Le journal est autoritatif dès qu'il
-contient des lignes; `Task.messages` et l'historique d'un runtime servent uniquement de repli.
+contient des lignes; `Work.messages` et l'historique d'un runtime servent uniquement de repli.
 
 Le brief durable ne déclenche aucun modèle. La requête filtre d'abord le propriétaire, les accès
 directs, la visibilité publique, les dates de validité et la portée du contact.
@@ -102,8 +102,8 @@ mémoire accessible à l'agent, uniquement si sa similarité atteint `0,55` ; sa
 globale autorisée reste fusionnée afin qu'une erreur de classement thématique ne masque pas un
 souvenir réellement pertinent.
 
-La requête lexicale n'est jamais l'objectif complet de la tâche. Elle est dérivée de façon
-déterministe et bornée : titre structuré du Goal lorsqu'il existe, sinon libellé de la tâche, puis
+La requête lexicale n'est jamais l'objectif complet du travail. Elle est dérivée de façon
+déterministe et bornée : titre structuré du Goal lorsqu'il existe, sinon libellé du travail, puis
 court extrait de l'objectif en dernier recours. Pour un round conversationnel, les préfixes
 techniques d'expéditeur et le code Agent sont retirés ; la graine sémantique ajoute au plus les deux
 messages canoniques immédiatement précédents afin de résoudre « réessaye », « ça » et les autres
@@ -111,9 +111,9 @@ références au tour précédent. Pour une relance avec un pronom ou une continu
 la requête lexicale peut aussi reprendre le dernier message humain distinct parmi les six
 messages récents (600 caractères au plus), en conservant sa limite de 18 mots/240 caractères.
 Les réponses de l'agent ne fournissent pas ce sujet lexical. Un changement de sujet explicite
-écarte l'ancien historique des deux graines ; une tâche nommée et le titre structuré d'un Goal
+écarte l'ancien historique des deux graines ; un travail nommée et le titre structuré d'un Goal
 restent indépendants de cette continuité. L'historique aide à rechercher, il ne prouve aucun fait.
-Pour une tâche Messenger humaine, l'UUID canonique
+Pour un travail Messenger humaine, l'UUID canonique
 du contact borne la recherche ; son nom affiché, son identifiant natif et le code du bridge ne sont
 donc pas répétés dans la graine sémantique. Les suffixes de cycle sont retirés afin qu'un
 nouveau cycle puisse retrouver les précédents. Cette réduction évite qu'un long prompt devienne
@@ -174,7 +174,7 @@ Les liens `topic_contains`, `contact_contains` et `topic_involves_contact` sont 
 graphe utiles à la navigation. Le dernier rend directement visible le couple structurel, mais une
 jointure sur ces liens ne remplace jamais le scope exact.
 Une source conversationnelle sans contact prouvé reste inéligible. L'absence de Topic bloque les
-trois extracteurs automatiques tâche, round texte et tour Voice, sans modifier les écritures
+trois extracteurs automatiques travail, round texte et tour Voice, sans modifier les écritures
 explicites par tool ni le contrat distinct d’apprentissage.
 
 ## Documents indépendants et références du graphe
@@ -218,7 +218,7 @@ archives exige une opération distincte. Voir la
 [décision 0223](../../../../project/decisions/0223-memory-document-independence.md).
 
 Avant une délégation, le propriétaire partage explicitement le document puis place son UUID dans
-l'objectif de la tâche enfant. Les agents conservent les notes provisoires dans le document et
+l'objectif du travail enfant. Les agents conservent les notes provisoires dans le document et
 promeuvent séparément les conclusions réellement durables avec `memory_remember`.
 
 Le registre de contexte d'`app.agent` est fail-open. Il prépare une seule valeur commune. Hermès
@@ -233,7 +233,7 @@ agent est toujours prioritaire.
 
 Le même provider ajoute une politique système commune aux drivers. Le modèle doit examiner le
 brief, puis appeler `file_search(memory://)` seulement lorsqu'un contexte durable peut matériellement
-modifier le travail et que le brief ne suffit pas. Une tâche `high` ou récurrente impose cette
+modifier le travail et que le brief ne suffit pas. Un travail `high` ou récurrente impose cette
 évaluation, jamais l'appel lui-même. Les états transactionnels restent lus avec les tools de leur
 domaine. Une recherche explicite utilise une requête courte et l'unique stratégie hybride.
 
@@ -280,7 +280,7 @@ absents. Aucun score lexical ou vectoriel faible ne supprime à lui seul les can
 
 Les URI `memory://` et `document://` présentes dans une phrase restent des ancres exactes,
 prioritaires avant la limite des candidats. La requête concise conserve leurs tokens complets,
-même en fin d'objectif ou derrière un autre libellé de tâche. « Mon email » utilise l'UUID
+même en fin d'objectif ou derrière un autre libellé de travail. « Mon email » utilise l'UUID
 du correspondant courant ; les numéros de facture et carnets d'adresses ne déclenchent pas
 cette règle. Une demande simple de coordonnées et une identité autonome passent par une
 lecture exacte sans embeddings ni reranking de l'annuaire. Une question plus riche conserve
@@ -322,7 +322,7 @@ signaux d'anomalie, de fusion ou de séparation restent exclus du classement : l
 univoquement positif pour la pertinence d'un souvenir.
 
 Le brief commun et `file_search(memory://)` résolvent côté serveur le Topic et la fiche contact de
-la tâche ou du tour conversationnel. Pour le brief automatique, la fiche contact constitue à elle
+le travail ou du tour conversationnel. Pour le brief automatique, la fiche contact constitue à elle
 seule la frontière d'identité et son libellé ne pollue pas la requête thématique. Une recherche
 explicite peut toujours employer un nom comme terme lexical, sans en faire une frontière : celle-ci
 reste l'UUID exact du contact et son appartenance persistée.
@@ -353,7 +353,7 @@ provenance et autres métadonnées n'y participent pas. Les rappels internes uti
 pour éviter les doublons ne comptent jamais comme des accès utiles.
 
 `created_at` représente la date d'origine du souvenir lorsqu'un producteur fiable la fournit.
-Dream lui transmet la date de création de la tâche source, même lorsque cette tâche historique est
+Dream lui transmet la date de création du travail source, même lorsque ce travail historique est
 analysée plus tard. Les enregistrements d'acquisition, sources et révisions gardent leur propre
 date d'écriture pour préserver l'audit. Lors d'une fusion, l'item conserve la plus ancienne date
 d'origine connue.
@@ -375,7 +375,7 @@ Le serveur conserve `metadata.atomic_fact` versionné, construit la vue HTML et 
 `fact_subject`/`fact_value`. Auteur, date et citation restent dans la provenance. Un même
 atome dans la même portée est réutilisé sans LLM, sous verrou transactionnel ; les homonymes
 et propriétés différentes restent distincts. `memory_remember` et le transport Hermès refusent
-les paragraphes libres. Synthèse explicite, capture après tâche et Dream extraient aussi des
+les paragraphes libres. Synthèse explicite, capture après travail et Dream extraient aussi des
 atomes ; la capture checkpoint son extraction avant application. Notes humaines et anciens
 checkpoints restent lisibles. Une propriété complémentaire crée un autre atome, y compris
 pour un ancien `ENRICH` structuré. `CONTRADICT` conserve une affirmation distincte et son
@@ -393,10 +393,10 @@ dont les fiches restent recherchables. Un écrit mêlant coordonnées et préfé
 entièrement, avec invitation à soumettre le fait séparément. Les anciennes notes ne sont pas
 réécrites en masse. Voir [0257](../../../../project/decisions/0257-atomic-memory-facts-and-source-priority.md).
 
-L'extraction couvre les sous-tâches et cycles Goal réussis en conservant chaque producteur.
+L'extraction couvre les travaux délégués et cycles Goal réussis en conservant chaque producteur.
 Les instructions préparées, délégations et consignes Goal restent attribuées à l'IA ; les
 sources uniquement IA ne créent pas de faits personnels, préférences ou corrections humaines.
-Le refus de capture se propage dans la lignée des tâches. Les preuves d'outils sont distinctes
+Le refus de capture se propage dans la lignée des travaux. Les preuves d'outils sont distinctes
 des affirmations finales ; les analyses documentaires déjà acquises peuvent être réutilisées
 sans nouvelle analyse, sous contrôle de l'agent, de l'URI, de la version et des droits.
 Voir [0228](../../../../project/decisions/0228-work-discovery-and-memory-continuity.md)
@@ -404,12 +404,12 @@ et [0229](../../../../project/decisions/0229-memory-evidence-and-context-budgets
 
 `memory_sources` est l'association de provenance entre un souvenir et son activité canonique.
 Chaque ligne conserve l'identité extensible `source_kind + source_ref` et porte, selon le cas, une
-clé étrangère typée vers `tasks` ou `conversation_rounds`. Ces deux
+clé étrangère typée vers `work_items` ou `conversation_rounds`. Ces deux
 relations sont n↔n : une activité peut produire plusieurs souvenirs et un souvenir réutilisé ou
 fusionné peut être confirmé par plusieurs activités. Une création, une mise à jour ou une fusion
 ajoute toujours la nouvelle source sans réécrire le contenu lors d'une simple fusion. Les tools
 Memory appelés depuis un round texte ou vocal utilisent le round persistant injecté côté serveur ;
-ils ne retombent sur `agent:manual` qu'en l'absence de toute tâche ou de tout round canonique.
+ils ne retombent sur `agent:manual` qu'en l'absence de toute travail ou de tout round canonique.
 
 Les FKs utilisent `ON DELETE CASCADE` sur la seule ligne de provenance : supprimer physiquement
 une activité retire son association, jamais le `MemoryItem`. Les écritures courantes renseignent
@@ -450,8 +450,8 @@ La rétrospective périodique de l’agent peut tenir compte des usages observé
 propositions. Les procédures apprises et leurs preuves appartiennent aux packages personnels
 d'`app.skill`. Voir la [décision 0302](../../../../project/decisions/0302-weekly-agent-retrospective.md).
 
-La recherche de souvenirs dans les tâches est entièrement détachée de leur terminaison. Le
-mécanisme `memory.extract_task` d'`app.dream` prend une tâche racine réussie non scannée par
+La recherche de souvenirs dans les travaux est entièrement détachée de leur terminaison. Le
+mécanisme `memory.extract_work` d'`app.dream` prend un travail racine réussie non scannée par
 cycle, rattachée à un agent et à un topic, hors Goal, Voice et refus explicite de capture,
 présente au petit modèle un rappel hybride borné des souvenirs déjà connus, l'identité exacte de
 l'expéditeur humain lorsqu'elle est disponible et, lorsqu'il existe,
@@ -490,12 +490,12 @@ un témoin de scan réussi. Le
 mécanisme n'expose aucun outil au modèle local, s'interrompt dès qu'une conversation Voice démarre
 et n'est disponible que si `MEMORY_CAPTURE_ENABLED` est actif.
 
-`memory.extract_task` ne devient éligible qu'après la fin du reçu `topic.classify_task`. Le même
+`memory.extract_work` ne devient éligible qu'après la fin du reçu `topic.classify_work`. Le même
 sujet n'apparaît donc pas simultanément comme classification en cours et extraction restante ; le
-compteur des tâches non scannées reprend directement les états du mécanisme d'extraction au lieu de
-soustraire tous les reçus à toutes les tâches terminales.
+compteur des travaux non scannées reprend directement les états du mécanisme d'extraction au lieu de
+soustraire tous les reçus à toutes les travaux terminales.
 
-La langue des contenus générés suit la source durable : `Task.data.language`, détectée par le
+La langue des contenus générés suit la source durable : `Work.data.language`, détectée par le
 dispatcher à partir de la conversation, ou `VoiceConversationSession.language` pour la voix.
 Les prompts structurés imposent cette langue aux titres, descriptions, contenus et mots-clés des
 dossiers et souvenirs ordinaires. Les rubriques déterministes utilisent le
@@ -509,7 +509,7 @@ les mécanismes disponibles. Après la fin complète de chaque opération, il at
 `DREAM_POLL_SECONDS` avant d'en démarrer une autre. Un appel LLM long ne réduit donc pas cette
 respiration ; la même durée sert d'intervalle de vérification lorsqu'aucun sujet n'est disponible.
 
-`app.memory.link_reconciliation` ne fait aucune inférence. Il relit chaque provenance de tâche,
+`app.memory.link_reconciliation` ne fait aucune inférence. Il relit chaque provenance de travail,
 round ou tour Voice classé, puis rattache le souvenir au Topic canonique. Une source
 conversationnelle utilise en plus le contact exact et le scope Topic/contact autoritatif. Le même
 service en projette l'arête directe `topic_involves_contact` et reconstruit `cycle_of` et
@@ -521,7 +521,7 @@ Le mode ciblé accepte l'UUID d'un `MemoryItem` et traite ses arêtes entrantes 
 opération Dream réussie peut inscrire ces nœuds dans le worker durable Memory. Le paramètre
 `MEMORY_LINK_RECONCILIATION_TRIGGER_MODE` choisit entre manuel uniquement, après Dream, planifié ou
 les deux. Le mode global planifié respecte
-`MEMORY_LINK_RECONCILIATION_INTERVAL_HOURS` et n'est inscrit que lorsque ni tâche ni conversation
+`MEMORY_LINK_RECONCILIATION_INTERVAL_HOURS` et n'est inscrit que lorsque ni travail ni conversation
 Voice n'est active ; si la charge revient avant son exécution, le job est différé. Les routes
 `GET|POST /api/memory/link-reconciliation` exposent son calendrier et son dernier état ; le `POST`
 exécute immédiatement un sweep global dans la requête courante, sans job durable ni garde
@@ -529,7 +529,7 @@ d'inactivité. Le verrou transactionnel du réconciliateur sérialise ce lanceme
 sweep planifié concurrent. La commande
 `make rebuild-memory-links ARGS='--item-id <uuid>'` expose le même contrat aux opérateurs.
 
-Les conversations Messenger et les tâches de Goal peuvent ainsi être examinées sans promotion
+Les conversations Messenger et les travaux de Goal peuvent ainsi être examinées sans promotion
 automatique de leur résumé complet : seul un élément satisfaisant le contrat de durabilité devient
 un souvenir. Les projections déterministes de Goal restent l'autorité structurée de leurs cycles.
 Les appels explicites à `memory_remember` ou `memory_summarize` restent immédiats.
@@ -541,7 +541,7 @@ transcript sont ignorés, car leur promotion durable reste explicite via les too
 
 ## Dossiers thématiques et administration manuelle
 
-`app.topic` classe les tâches et sessions Voice dans des dossiers globaux, puis projette chaque
+`app.topic` classe les travaux et sessions Voice dans des dossiers globaux, puis projette chaque
 dossier sous la forme d'un `MemoryItem` public, ownerless et source-managed. Les souvenirs privés
 restent privés : l'arête `topic_contains` n'accorde aucun accès au voisin. La lecture des dossiers
 utilise `TOPIC_ACCESS`; leur création, modification, suppression, fusion et scission utilisent le
@@ -571,14 +571,14 @@ interaction Messenger persistante. L'utilisateur d'origine choisit de créer, de
 des UUID checkpointés ou de ne pas classer l'activité. Une proposition sans route humaine reste
 non classée ; sa clé liée au reçu Dream évite tout envoi en double lors d'une reprise.
 
-Une fusion déplace toutes les arêtes `topic_contains` vers la cible, réaffecte les tâches et sessions
+Une fusion déplace toutes les arêtes `topic_contains` vers la cible, réaffecte les travaux et sessions
 Voice, puis oublie la projection source. Une scission est une partition manuelle : l'administrateur
 crée le nouveau dossier et choisit explicitement les souvenirs dont l'arête doit être déplacée;
 les autres restent dans le dossier source. Le contenu, l'UUID, le propriétaire, la visibilité et
 les grants des souvenirs ne changent jamais. La projection publique est le seul `MemoryItem` qui
 porte le `topic_id` canonique, avec `ON DELETE CASCADE`; les deux extrémités de `memory_links`
 cascadent à leur tour vers les seules arêtes. Le nœud mémoire situé à l'autre extrémité ne dépend
-jamais du lien et survit. Tous les autres `topic_id` — tâches, sessions et tours Voice, journal
+jamais du lien et survit. Tous les autres `topic_id` — travaux, sessions et tours Voice, journal
 Messenger et rounds — utilisent `ON DELETE SET NULL`. Comme l'API historise le Topic au lieu de le
 supprimer physiquement, son service applique explicitement la même politique : il purge la
 projection dérivée et ses arêtes, conserve les souvenirs liés et remet toutes les références à
@@ -589,7 +589,7 @@ projection dérivée et ses arêtes, conserve les souvenirs liés et remet toute
 ```text
 Agent ───────────────► fiche de profil ─────────────┐
 Goal ────────────────► description et suivi ────────┼─► MemoryItem privé et source-managed
-GoalCycle + Task ────► compte rendu ────────────────┤          │
+GoalCycle + Work ────► compte rendu ────────────────┤          │
 expéditeur Messenger ► fiche contact ──────────────┤          ├─ UUID conservé sur Agent/Goal/Cycle
 Process assigné/réussi ► procédure/résultat ───────┘          │
                                                               └─ identité source hashée pour le contact
@@ -603,7 +603,7 @@ identifiants, agent propriétaire, statut, numéro de cycle et verdict. La fiche
 l'identité, la personnalité et la fiche de poste, mais jamais les clés, tokens, mots de passe,
 configuration Hermès ou autres secrets techniques. Le Goal contient sa description et son suivi
 canonique. Chaque cycle contient son compte rendu, les preuves, le verdict et le résultat de sa
-Tâche, y compris lorsque cette tâche a ensuite été historisée. Pour qu'un Goal possédant des milliers
+Travail, y compris lorsque ce travail a ensuite été historisée. Pour qu'un Goal possédant des milliers
 de cycles ne provoque jamais un chargement non borné, seules les 100 projections de cycles les plus
 récentes sont conservées. La fenêtre est calculée par `sequence`; lorsqu'elle avance, la projection
 sortante est oubliée et son `goal_cycles.memory_item_id` redevient nul.
@@ -652,11 +652,11 @@ make rebuild-memory-index ARGS='--all'              # recalcul complet en arriè
 make rebuild-memory-links                           # liens déterministes depuis leurs sources
 ```
 
-`rebuild-memory-links` refuse de créer une arête tant qu'une tâche ou session Voice portant déjà une
+`rebuild-memory-links` refuse de créer une arête tant qu'un travail ou session Voice portant déjà une
 provenance mémoire n'a pas de dossier thématique. Il remet en attente les classifications épuisées,
 puis doit être relancé lorsque Dream a terminé cette phase. Après cette barrière globale, il
 reconstruit les arêtes `cycle_of`, `result_of`, `topic_contains`, `contact_contains` et
-`topic_involves_contact` depuis les Goals, Process, tâches, sessions Voice, Topics et scopes
+`topic_involves_contact` depuis les Goals, Process, travaux, sessions Voice, Topics et scopes
 Topic/contact canoniques. Les liens saisis manuellement et les relations issues d'une décision de
 consolidation ne sont pas déductibles de ces sources et ne peuvent pas être recréés après une
 suppression SQL intégrale.
@@ -667,7 +667,7 @@ transactionnelle de remplacement.
 
 Les messages Messenger, connexions, rooms, identifiants d'authentification, configurations de
 LLM/outils et diagnostics Lab ne sont jamais projetés automatiquement. La fiche sociale minimale
-des expéditeurs humains ne contient aucun texte de conversation. Les tâches et tours Voice
+des expéditeurs humains ne contient aucun texte de conversation. Les travaux et tours Voice
 transcrits terminaux sont examinés progressivement par Dream. Process constitue l'autre exception
 bornée et déterministe décrite ci-dessus.
 
@@ -683,7 +683,7 @@ SHA-256 des octets complets, quel que soit le format, y compris pour les pièces
 la taille du fichier original, distinctes du format et de la taille de sa fiche.
 Une contrainte unique protège chaque paire nœud/URL ; une FK différée vérifie
 que l'URL principale appartient aux emplacements du nœud. Les usages référencent
-les tâches par une vraie FK nullable, sans supprimer l'audit si une tâche est effacée.
+les travaux par une vraie FK nullable, sans supprimer l'audit si un travail est effacée.
 Une nouvelle copie conserve l'URL principale ; un déplacement la suit et une suppression
 choisit un emplacement restant, sinon `NULL`. L'action DbAdmin transfère les liens
 existants avant contraction. Voir la [décision 0159](../../../../project/decisions/0159-memory-url-associations.md).

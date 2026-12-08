@@ -23,11 +23,11 @@ from app.llm.structured_service import (
 )
 from app.llm.provider_models import LLM
 from .contracts import (
-    AgentTask,
+    AgentWork,
     AgentDriverSpec,
     DriverPipelinePolicy,
     ActiveDispatchDecision,
-    TaskDispatchDecision,
+    WorkDispatchDecision,
     ConversationDispatchDecision,
     DispatchDecision,
     DispatchRoute,
@@ -46,16 +46,16 @@ from .registry import get_driver_spec
 DispatchOutputT = TypeVar(
     "DispatchOutputT",
     ActiveDispatchDecision,
-    TaskDispatchDecision,
+    WorkDispatchDecision,
     ConversationDispatchDecision,
 )
 
 
-# Frozen requests retain their original schemas; new Task calls use v5.
-_LegacyTaskDispatchDecision = create_model(
-    "TaskDispatchDecision", __base__=ActiveDispatchDecision,
-    __doc__=TaskDispatchDecision.__doc__,
-    route=(ForcedRoute, Field(description="Select one available Task execution path.")),
+# Frozen requests retain their original schemas; new work item calls use v5.
+_LegacyWorkDispatchDecision = create_model(
+    "WorkDispatchDecision", __base__=ActiveDispatchDecision,
+    __doc__=WorkDispatchDecision.__doc__,
+    route=(ForcedRoute, Field(description="Select one available Work execution path.")),
 )
 _LegacyActiveDispatchDecision = create_model(
     "ActiveDispatchDecision", __base__=ActiveDispatchDecision,
@@ -72,8 +72,8 @@ def register_dispatcher_output_contracts() -> None:
     register_inference_output("galaris.dispatcher.active/v1", _LegacyActiveDispatchDecision)
     register_inference_output("galaris.dispatcher.conversation/v1", _LegacyConversationDispatchDecision)
     register_inference_output("galaris.dispatcher.active/v2", ActiveDispatchDecision)
-    register_inference_output("galaris.dispatcher.active/v4", _LegacyTaskDispatchDecision)
-    register_inference_output("galaris.dispatcher.active/v5", TaskDispatchDecision)
+    register_inference_output("galaris.dispatcher.active/v4", _LegacyWorkDispatchDecision)
+    register_inference_output("galaris.dispatcher.active/v5", WorkDispatchDecision)
     register_inference_output("galaris.dispatcher.conversation/v2", ConversationDispatchDecision)
 
 
@@ -84,14 +84,14 @@ async def _run_dispatch_inference(
     prompted: bool,
     prompt: str,
     system_prompt: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_id: int | None,
     agent_run_id: UUID | None,
     conversation_round_id: UUID | None,
     purpose: LLMCallPurpose,
     reasoning_effort_override: ReasoningEffort | None,
 ) -> StructuredInferenceResult[DispatchOutputT]:
-    """Use prompt-described JSON for conversations and output tools for durable Tasks."""
+    """Use prompt-described JSON for conversations and output tools for durable WorkItems."""
 
     register_dispatcher_output_contracts()
     with record_structured_inferences():
@@ -101,7 +101,7 @@ async def _run_dispatch_inference(
                 output_type=output_type,
                 prompt=prompt,
                 system_prompt=system_prompt,
-                task_id=task_id,
+                work_id=work_id,
                 agent_id=agent_id,
                 temperature=0.0,
                 request_limit=3,
@@ -118,7 +118,7 @@ async def _run_dispatch_inference(
             output_type=output_type,
             prompt=prompt,
             system_prompt=system_prompt,
-            task_id=task_id,
+            work_id=work_id,
             agent_id=agent_id,
             temperature=0.0,
             request_limit=3,
@@ -186,8 +186,8 @@ class _ConversationDispatchContext:
 
 
 @dataclass
-class _EvaluationTaskContext:
-    """Mutable, non-persistent task view consumed by the real Dispatcher."""
+class _EvaluationWorkContext:
+    """Mutable, non-persistent work view consumed by the real Dispatcher."""
 
     id: UUID
     label: str
@@ -206,7 +206,7 @@ class _EvaluationTaskContext:
     agent: _EvaluationAgentContext
 
     @classmethod
-    def from_input(cls, input_data: Mapping[str, Any]) -> "_EvaluationTaskContext":
+    def from_input(cls, input_data: Mapping[str, Any]) -> "_EvaluationWorkContext":
         driver_code = str(input_data.get("driver_code") or "internal")
         policy_input: dict[str, Any] = {
             "execution_efforts": frozenset({"standard", "high"}),
@@ -214,7 +214,7 @@ class _EvaluationTaskContext:
         }
         policy_input.update(input_data.get("pipeline_policy") or {})
         raw_data = input_data.get("data")
-        task_data: dict[str, Any] = (
+        work_data: dict[str, Any] = (
             dict(cast(Mapping[str, Any], raw_data)) if isinstance(raw_data, Mapping) else {}
         )
         raw_messages = input_data.get("messages")
@@ -238,7 +238,7 @@ class _EvaluationTaskContext:
             agent_id=cls._optional_int(input_data.get("agent_id")),
             message_platform=cls._optional_text(input_data.get("message_platform")),
             message_group_id=cls._optional_text(input_data.get("message_group_id")),
-            data=task_data,
+            data=work_data,
             messages=messages,
             parent_id=cls._optional_uuid(input_data.get("parent_id")),
             shared_context=str(input_data.get("shared_context") or ""),
@@ -295,7 +295,7 @@ class _EvaluationTaskContext:
             return None
 
 
-# Conversation-only AI-to-AI loop guards. Durable Task dispatch never uses END.
+# Conversation-only AI-to-AI loop guards. Durable Work dispatch never uses END.
 AI_BURST_WINDOW_SECONDS = 60
 AI_BURST_MAX = 20
 AI_EXCHANGE_MAX_DEPTH = 5
@@ -312,12 +312,12 @@ _DISPATCH_TAG_RE = re.compile(
 
 _DISPATCHER_SYSTEM_PROMPT = """
 You are the main Dispatcher of the enterprise system.
-Your role is to analyze the incoming task and select exactly one route from the routes explicitly listed as available in this prompt.
+Your role is to analyze the incoming work and select exactly one route from the routes explicitly listed as available in this prompt.
 
-Do not infer, mention, or select any route that is not listed in the available routes section. If only one route is listed, use that route. Prefer the simplest available route that can satisfy the task.
+Do not infer, mention, or select any route that is not listed in the available routes section. If only one route is listed, use that route. Prefer the simplest available route that can satisfy the work item.
 
 Route and effort are separate decisions. Start from EXEC with effort "standard", then escalate
-only when the task requires another available choice: EXEC "high" or PLAN.
+only when the work item requires another available choice: EXEC "high" or PLAN.
 
 Choose between them with these definitions:
 - EXEC with effort "standard" is the default: conversation, a direct answer, a clarification, or
@@ -352,14 +352,14 @@ deliverables and a concrete benefit from coordinating their completion or recove
 present, prefer PLAN; if the separation or coordination benefit is unclear, prefer EXEC "high".
 If the selected route is PLAN, set effort to "high".
 
-Do not choose EXEC "high" solely because the task corrects a previous action, touches an existing
+Do not choose EXEC "high" solely because the work item corrects a previous action, touches an existing
 artifact, names a recipient, has external side effects, uses several tools, or performs an
 authorized destructive command such as deleting a known file or resetting one exact repository.
 Those properties require precise scope checks and normal safety controls, but a bounded mechanical
 operation remains EXEC "standard". Choose high only when actual cognitive complexity means that a
 stronger model would materially help.
 
-You must also detect the task/user language:
+You must also detect the work/user language:
 - Choose exactly one language code from the available Galaris languages: ${languages}.
 - If the language is unclear, unsupported, mixed, or not relevant, use "en".
 - Use the same detected language for any user-facing planner/executor communication.
@@ -388,12 +388,12 @@ explanation for the decision.
 
 
 def dispatcher_system_prompt() -> str:
-    """Return the base prompt before task-specific policy constraints are appended."""
+    """Return the base prompt before work-specific policy constraints are appended."""
     return _DISPATCHER_SYSTEM_PROMPT.replace("${languages}", ", ".join(SUPPORTED_LANGUAGES))
 
 
 class Dispatcher:
-    """Choose one permitted Task path, inferring only when alternatives remain.
+    """Choose one permitted Work path, inferring only when alternatives remain.
 
     Creation-time route and effort overrides are honored without reinterpretation.
     Driver capabilities retain higher priority.
@@ -401,34 +401,34 @@ class Dispatcher:
 
     async def run(
         self,
-        task: AgentTask,
+        work: AgentWork,
         use_default_params: bool = False,
         use_memory: bool = False,
         *,
         system_prompt_override: str | None = None,
         llm_override: LLM | None = None,
-        record_task_trace: bool = True,
+        record_work_trace: bool = True,
     ) -> DispatchResult:
         start_time = time.time()
 
-        spec = await self._resolve_task_driver(task)
-        choices, policy_notes = self._task_choices(task, spec)
+        spec = await self._resolve_work_driver(work)
+        choices, policy_notes = self._work_choices(work, spec)
         routes = {route for route, _effort in choices}
 
         def finish(result: DispatchResult) -> DispatchResult:
-            self._attach_contact_infos(result, self.contact_source_text(task))
+            self._attach_contact_infos(result, self.contact_source_text(work))
             result.execution_time = time.time() - start_time
-            return self.trace_result(task, result, routes, policy_notes, spec=spec, choices=choices)
+            return self.trace_result(work, result, routes, policy_notes, spec=spec, choices=choices)
 
         if not choices:
             return finish(DispatchResult(
                 prompt="",
                 success=False,
                 decision=DispatchDecision(
-                    route="EXEC", language=self._task_language(task),
+                    route="EXEC", language=self._work_language(work),
                     reasoning=(
-                        f"Task constraints are incompatible with harness {spec.code}: "
-                        f"route={task.forced_route or 'auto'}, effort={task.forced_effort or task.effort or 'auto'}. "
+                        f"Work constraints are incompatible with harness {spec.code}: "
+                        f"route={work.forced_route or 'auto'}, effort={work.forced_effort or work.effort or 'auto'}. "
                         f"Available choices: {spec.pipeline_policy.dispatch_choices()}."
                     ),
                 ),
@@ -437,7 +437,7 @@ class Dispatcher:
         if len(choices) == 1:
             route, effort = choices[0]
             result = self._forced_decision_result(
-                start_time, route, effort, language=self._task_language(task),
+                start_time, route, effort, language=self._work_language(work),
             )
             result.decision.reasoning = "Only one execution choice remains; no dispatcher inference is needed."
             return finish(result)
@@ -447,12 +447,12 @@ class Dispatcher:
         decision_fallback: LLM | None = None
         allow_decision_fallback = False
         if llm_override is None:
-            llm_override, decision_fallback, allow_decision_fallback = await resolve_agent_decision_models(task.agent)
+            llm_override, decision_fallback, allow_decision_fallback = await resolve_agent_decision_models(work.agent)
             decision_selected = llm_override is not None
-        if llm_override is None and not await has_agent_profile_model(task.agent, model_usages.DISPATCHER):
+        if llm_override is None and not await has_agent_profile_model(work.agent, model_usages.DISPATCHER):
             route, effort = choices[0]
             result = self._forced_decision_result(
-                start_time, route, effort, language=self._task_language(task),
+                start_time, route, effort, language=self._work_language(work),
             )
             result.decision.reasoning = "No dispatcher model is configured; using the simplest permitted choice."
             policy_notes.append("Dispatcher model not configured")
@@ -463,21 +463,21 @@ class Dispatcher:
         forced_effort = choices[0][1] if len(efforts) == 1 else None
         _ = use_default_params, use_memory
         system_prompt, human_prompt = await self.render_prompts(
-            task, routes, forced_route, forced_effort, system_prompt_override,
+            work, routes, forced_route, forced_effort, system_prompt_override,
             spec=spec, choices=choices,
         )
         inference_options: dict[str, Any] = {}
         if llm_override is not None and (decision_selected or "decision" in (llm_override.service_capabilities or [])):
             inference_options["decision_choices"] = choices
             inference_options["decision_fallback_llm_id"] = decision_fallback.id if decision_fallback else None
-            inference_options["allow_decision_fallback"] = allow_decision_fallback and record_task_trace
+            inference_options["allow_decision_fallback"] = allow_decision_fallback and record_work_trace
         if llm_override is not None:
             inference_options["llm_override"] = llm_override
-        if not record_task_trace:
-            inference_options["record_task_trace"] = False
+        if not record_work_trace:
+            inference_options["record_work_trace"] = False
         with llm_call_accounting() as accounting:
             result = await self._infer_dispatch(
-                task, start_time, system_prompt, human_prompt,
+                work, start_time, system_prompt, human_prompt,
                 clamp_to=tuple(sorted(routes)), force_route=forced_route,
                 force_effort=forced_effort, **inference_options,
             )
@@ -488,9 +488,9 @@ class Dispatcher:
             policy_notes.append("Unavailable inferred choice replaced by the simplest permitted choice")
         return finish(result)
 
-    async def _resolve_task_driver(self, task: AgentTask) -> AgentDriverSpec:
-        spec = self._task_executor_driver(task)
-        agent = task.agent
+    async def _resolve_work_driver(self, work: AgentWork) -> AgentDriverSpec:
+        spec = self._work_executor_driver(work)
+        agent = work.agent
         if isinstance(agent, _EvaluationAgentContext) or not isinstance(getattr(agent, "id", None), int):
             return spec
         from .harness_port import harness_selection_port
@@ -499,29 +499,29 @@ class Dispatcher:
         if selected is None:
             return spec
         if selected.driver_code != spec.code:
-            raise ValueError("Selected harness does not match the Task driver.")
+            raise ValueError("Selected harness does not match the work item driver.")
         return replace(spec, pipeline_policy=selected.pipeline_policy) if selected.pipeline_policy else spec
 
-    def _task_choices(
-        self, task: AgentTask, spec: AgentDriverSpec,
+    def _work_choices(
+        self, work: AgentWork, spec: AgentDriverSpec,
     ) -> tuple[tuple[tuple[ForcedRoute, Effort], ...], list[str]]:
         choices = spec.pipeline_policy.dispatch_choices()
         routes = {route for route, _effort in choices}
         ignored: list[str] = []
-        self._apply_message_tags(task, allowed_routes=set(routes), ignored_tags=ignored)
+        self._apply_message_tags(work, allowed_routes=set(routes), ignored_tags=ignored)
         notes = ["Choices derived from the selected harness's declared pipeline capabilities"]
         if ignored:
             notes.append("Ignored unsupported message directives: " + ", ".join(ignored))
-        raw_route = str(task.forced_route or "").strip().upper()
-        raw_effort = str(task.forced_effort or "").strip().lower()
+        raw_route = str(work.forced_route or "").strip().upper()
+        raw_effort = str(work.forced_effort or "").strip().lower()
         if raw_route and raw_route not in {"EXEC", "PLAN"}:
             return (), [*notes, "Invalid forced route"]
         if raw_effort and raw_effort not in {"standard", "high"}:
             return (), [*notes, "Invalid forced effort"]
-        if task.parent_id is not None:
+        if work.parent_id is not None:
             # Planner/delegation children already carry the execution effort.
             choices = tuple(item for item in choices if item[0] == "EXEC")
-            raw_effort = raw_effort or ("high" if task.effort == "high" else "standard")
+            raw_effort = raw_effort or ("high" if work.effort == "high" else "standard")
             notes.append("Child uses the assigned execution effort without replanning")
         choices = tuple(item for item in choices
                         if (not raw_route or item[0] == raw_route)
@@ -530,7 +530,7 @@ class Dispatcher:
 
     async def run_conversation(
         self,
-        task: AgentTask | None = None,
+        work: AgentWork | None = None,
         *,
         round_id: UUID | None = None,
         run_id: UUID | None = None,
@@ -546,13 +546,13 @@ class Dispatcher:
         """Reply directly to humans; gate only peer replies through inference."""
 
         start_time = time.time()
-        if task is not None:
-            context: AgentTask = task
-            effective_round_id = task.id
-            effective_run_id = task.id
-            effective_language = self._task_language(task)
-            effective_objective = str(task.objective or "")
-            effective_sender_is_ai = self._sender_is_ai(task)
+        if work is not None:
+            context: AgentWork = work
+            effective_round_id = work.id
+            effective_run_id = work.id
+            effective_language = self._work_language(work)
+            effective_objective = str(work.objective or "")
+            effective_sender_is_ai = self._sender_is_ai(work)
         else:
             if round_id is None or run_id is None or agent_id is None:
                 raise ValueError("Conversation dispatch requires round_id, run_id, and agent_id.")
@@ -565,7 +565,7 @@ class Dispatcher:
                 language=str(language or "en"),
                 agent=agent,
             )
-            context = cast(AgentTask, conversation_context)
+            context = cast(AgentWork, conversation_context)
             effective_round_id = round_id
             effective_run_id = run_id
             effective_language = str(language or "en")
@@ -628,11 +628,11 @@ class Dispatcher:
             )
             return result
 
-        if task is None and context.agent is None and agent_loader is not None:
+        if work is None and context.agent is None and agent_loader is not None:
             # Only an AI reply gate that survives the deterministic checks needs
             # agent-specific dispatcher settings.
             context = cast(
-                AgentTask,
+                AgentWork,
                 replace(
                     cast(_ConversationDispatchContext, context),
                     agent=await agent_loader(),
@@ -666,7 +666,7 @@ class Dispatcher:
                 clamp_to=allowed_routes,
                 force_effort="standard",
                 allow_end=True,
-                record_task_trace=False,
+                record_work_trace=False,
                 agent_run_id=effective_run_id,
                 conversation_round_id=effective_round_id,
             )
@@ -680,23 +680,23 @@ class Dispatcher:
         )
 
     @staticmethod
-    def contact_source_text(task: AgentTask) -> str:
+    def contact_source_text(work: AgentWork) -> str:
         """Scan the complete current input, never the short routing history or labels."""
-        data = task.data if isinstance(task.data, Mapping) else {}
+        data = work.data if isinstance(work.data, Mapping) else {}
         raw = data.get("text")
         if isinstance(raw, str):
             return raw
-        if task.objective and task.objective.strip():
-            return task.objective
-        if task.messages:
+        if work.objective and work.objective.strip():
+            return work.objective
+        if work.messages:
             from .conversation_context import message_text
 
-            return message_text(task.messages[-1])
+            return message_text(work.messages[-1])
         return ""
 
     @staticmethod
     def _attach_contact_infos(result: DispatchResult, source: str) -> None:
-        # Task objectives use editorial HTML; Messenger text can contain angle-bracket emails.
+        # Work objectives use editorial HTML; Messenger text can contain angle-bracket emails.
         # Coordinates refer to plain visible input, never hidden HTML attributes or history.
         result.contact_infos = detect_contact_infos(plain_contact_text(source),
             default_country=country_from_localization(runtime_settings.LOCALIZATION) or None)
@@ -719,7 +719,7 @@ class Dispatcher:
 
     def trace_result(
         self,
-        task: AgentTask,
+        work: AgentWork,
         result: DispatchResult,
         allowed_routes: set[str],
         policy_notes: list[str],
@@ -729,7 +729,7 @@ class Dispatcher:
     ) -> DispatchResult:
         """Attach the exact driver policy used to make a routing decision."""
 
-        spec = spec or self._task_executor_driver(task)
+        spec = spec or self._work_executor_driver(work)
         result.driver_code = spec.code
         result.allowed_routes = [
             route for route in ("EXEC", "PLAN", "END") if route in allowed_routes
@@ -747,21 +747,21 @@ class Dispatcher:
         return result
 
     @staticmethod
-    def _tag_source_text(task: AgentTask) -> str:
+    def _tag_source_text(work: AgentWork) -> str:
         """Return current message, last OpenAI message, or background objective for tags."""
-        data = task.data if isinstance(task.data, dict) else {}
+        data = work.data if isinstance(work.data, dict) else {}
         text = data.get("text")
         if isinstance(text, str) and text.strip():
             return text
-        for message in reversed(list(task.messages or [])):
+        for message in reversed(list(work.messages or [])):
             message_text = getattr(message, "text", "") or ""
             if message_text.strip():
                 return message_text
-        return task.objective or ""
+        return work.objective or ""
 
     def _apply_message_tags(
         self,
-        task: AgentTask,
+        work: AgentWork,
         *,
         allowed_routes: set[str] | None = None,
         ignored_tags: list[str] | None = None,
@@ -772,40 +772,40 @@ class Dispatcher:
         cannot enable a pipeline stage the selected driver did not declare. The dispatcher
         service persists any mutations. Return applied tags for audit.
         """
-        if self._sender_is_ai(task):
+        if self._sender_is_ai(work):
             return []
-        tags = {m.group(1).lower() for m in _DISPATCH_TAG_RE.finditer(self._tag_source_text(task))}
+        tags = {m.group(1).lower() for m in _DISPATCH_TAG_RE.finditer(self._tag_source_text(work))}
         if not tags:
             return []
 
         applied: list[str] = []
         route_tags = tags & {"exec", "plan"}
-        if len(route_tags) == 1 and task.forced_route is None:
+        if len(route_tags) == 1 and work.forced_route is None:
             tag = route_tags.pop()
             route = tag.upper()
             if allowed_routes is None or route in allowed_routes:
-                task.forced_route = cast(ForcedRoute, route)
+                work.forced_route = cast(ForcedRoute, route)
                 applied.append(f"@{tag}")
             else:
                 if ignored_tags is not None:
                     ignored_tags.append(f"@{tag}")
                 logger.info(
-                    "Dispatcher: ignored unsupported message route tag {} for task {}",
+                    "Dispatcher: ignored unsupported message route tag {} for work {}",
                     f"@{tag}",
-                    task.id,
+                    work.id,
                 )
         effort_tags = tags & {"high", "standard"}
-        if len(effort_tags) == 1 and task.forced_effort is None:
+        if len(effort_tags) == 1 and work.forced_effort is None:
             tag = effort_tags.pop()
-            task.forced_effort = tag
+            work.forced_effort = tag
             applied.append(f"@{tag}")
         if "approve" in tags and ignored_tags is not None:
             ignored_tags.append("@approve")
 
         if applied:
             logger.info(
-                "Dispatcher: applied message tags to task {}: {}",
-                task.id,
+                "Dispatcher: applied message tags to work {}: {}",
+                work.id,
                 ", ".join(applied),
             )
         return applied
@@ -821,7 +821,7 @@ class Dispatcher:
             )
         if forced_effort is not None:
             lines.append(
-                f'The effort level is already fixed to "{forced_effort}" by the task '
+                f'The effort level is already fixed to "{forced_effort}" by the work item '
                 f'constraints: set effort to "{forced_effort}" and focus only on the '
                 "remaining choices (route, language)."
             )
@@ -840,7 +840,7 @@ class Dispatcher:
         """Build a deterministic result when route and effort are both fixed."""
         decision = DispatchDecision(
             reasoning=(
-                f"Route ({route}) and effort ({effort}) were fixed at task creation; "
+                f"Route ({route}) and effort ({effort}) were fixed at work creation; "
                 "dispatch is deterministic and needs no LLM inference."
             ),
             route=route,
@@ -870,10 +870,10 @@ class Dispatcher:
             decision.effort = force_effort
 
     @staticmethod
-    def _task_executor_driver(task: AgentTask) -> AgentDriverSpec:
-        """Resolve the task's executor driver defensively."""
+    def _work_executor_driver(work: AgentWork) -> AgentDriverSpec:
+        """Resolve the work's executor driver defensively."""
         try:
-            agent = task.agent
+            agent = work.agent
         except Exception:
             agent = None
         spec = get_driver_spec(getattr(agent, "agent_driver", None) if agent else None)
@@ -881,7 +881,7 @@ class Dispatcher:
             return replace(spec, pipeline_policy=agent.pipeline_policy)
         return spec
 
-    async def _routing_gate(self, routes: set[str], task: AgentTask) -> str:
+    async def _routing_gate(self, routes: set[str], work: AgentWork) -> str:
         """List only allowed routes and provide the relevant conversation context."""
         lines = [
             "\n\n## AVAILABLE ROUTES",
@@ -906,28 +906,28 @@ class Dispatcher:
                 "- **END**: close the conversation without replying when an AI peer message "
                 "needs no useful response."
             )
-        if self._is_background_objective_task(task):
+        if self._is_background_objective_work(work):
             lines.append(
                 "\nContext: background objective outside a conversation. Do not acknowledge receipt."
             )
         elif "END" not in routes:
             lines.append(
-                "\nContext: this Task contains work to perform. Select an available Task route; "
-                "a Task cannot close a conversation without execution."
+                "\nContext: this work item contains work to perform. Select an available Work route; "
+                "a work item cannot close a conversation without execution."
             )
-        elif not self._sender_is_ai(task):
+        elif not self._sender_is_ai(work):
             lines.append(
                 "\nContext: the message comes from a human. You must respond; never leave it without an answer."
             )
         else:
             toggle = await params_service.get(Params.MESSENGER_AI_GATE, "on")
             if str(toggle).strip().lower() not in ("off", "0", "false", "no", ""):
-                lines.append(self._ai_gate_instruction(self._ai_exchange_depth(task)))
+                lines.append(self._ai_gate_instruction(self._ai_exchange_depth(work)))
         return "\n".join(lines)
 
     async def _infer_dispatch(
         self,
-        task: AgentTask,
+        work: AgentWork,
         start_time: float,
         system_prompt: str,
         human_prompt: str,
@@ -936,7 +936,7 @@ class Dispatcher:
         force_route: ForcedRoute | None = None,
         force_effort: Effort | None = None,
         llm_override: LLM | None = None,
-        record_task_trace: bool = True,
+        record_work_trace: bool = True,
         allow_end: bool = False,
         agent_run_id: UUID | None = None,
         conversation_round_id: UUID | None = None,
@@ -951,17 +951,17 @@ class Dispatcher:
         """
         try:
             llm = llm_override or await require_agent_profile_model(
-                task.agent, model_usages.DISPATCHER
+                work.agent, model_usages.DISPATCHER
             )
-            conversation_inference = not record_task_trace and conversation_round_id is not None
+            conversation_inference = not record_work_trace and conversation_round_id is not None
             inference_purpose = (
                 LLMCallPurpose.AGENT_DISPATCH
-                if record_task_trace or conversation_round_id is not None
+                if record_work_trace or conversation_round_id is not None
                 else LLMCallPurpose.LAB_DISPATCHER_JUDGE
             )
             reasoning_effort_override = cast(
                 ReasoningEffort | None,
-                getattr(task, "reasoning_effort_override", None),
+                getattr(work, "reasoning_effort_override", None),
             )
             decision_metadata: dict[str, Any] = {}
             if decision_choices is not None and not allow_end:
@@ -970,14 +970,14 @@ class Dispatcher:
                     llm_id=llm.id, fallback_llm_id=decision_fallback_llm_id,
                     allow_text_fallback=allow_decision_fallback,
                     prompt=human_prompt, system_prompt=system_prompt,
-                    task_id=task.id if record_task_trace else None, agent_id=task.agent_id,
+                    work_id=work.id if record_work_trace else None, agent_id=work.agent_id,
                     agent_run_id=agent_run_id, purpose=inference_purpose,
                     model_field=model_usages.DISPATCHER,
                     reasoning_effort=reasoning_effort_override, count_tokens_before_request=False,
                     parameters={"temperature": 0.0, "max_tokens": 256},
                     questions={
                         "dispatch": ChoiceQuestion(
-                            instructions="Choose the permitted route and effort best suited to the task, following the dispatch policy.",
+                            instructions="Choose the permitted route and effort best suited to the work item, following the dispatch policy.",
                             criteria={f"{route}:{effort}": (
                                 "Several independent item outputs need separate completion, verification "
                                 "and recovery. This includes full-library migration or restoration before "
@@ -996,7 +996,7 @@ class Dispatcher:
                             ) for route, effort in decision_choices},
                         ),
                         "language": ChoiceQuestion(
-                            instructions="Choose the response language matching the user's task.",
+                            instructions="Choose the response language matching the user's work.",
                             criteria={language: language for language in SUPPORTED_LANGUAGES},
                         ),
                         "organization": ChoiceQuestion(
@@ -1024,8 +1024,8 @@ class Dispatcher:
                     prompted=conversation_inference,
                     prompt=human_prompt,
                     system_prompt=system_prompt,
-                    task_id=task.id if record_task_trace else None,
-                    agent_id=task.agent_id,
+                    work_id=work.id if record_work_trace else None,
+                    agent_id=work.agent_id,
                     agent_run_id=agent_run_id,
                     conversation_round_id=conversation_round_id,
                     purpose=inference_purpose,
@@ -1036,12 +1036,12 @@ class Dispatcher:
             else:
                 active_inference = await _run_dispatch_inference(
                     llm=llm,
-                    output_type=TaskDispatchDecision,
+                    output_type=WorkDispatchDecision,
                     prompted=conversation_inference,
                     prompt=human_prompt,
                     system_prompt=system_prompt,
-                    task_id=task.id if record_task_trace else None,
-                    agent_id=task.agent_id,
+                    work_id=work.id if record_work_trace else None,
+                    agent_id=work.agent_id,
                     agent_run_id=agent_run_id,
                     conversation_round_id=conversation_round_id,
                     purpose=inference_purpose,
@@ -1067,10 +1067,10 @@ class Dispatcher:
 
         except ContentFilterFinishReasonError as e:
             # Structured-output content filters can be provider noise even for harmless
-            # input, so keep the task moving through its deterministic safe route.
+            # input, so keep the work item moving through its deterministic safe route.
             fallback_route = cast(DispatchRoute, "END" if allow_end else "EXEC")
             logger.warning(
-                f"Dispatcher content filter for task {task.id}; "
+                f"Dispatcher content filter for work {work.id}; "
                 f"falling back to {fallback_route}: {e}"
             )
             reasoning = (
@@ -1087,7 +1087,7 @@ class Dispatcher:
             # reply loop.
             fallback_route = cast(DispatchRoute, "END" if allow_end else "EXEC")
             logger.error(
-                f"Unexpected dispatcher error for task {task.id}; "
+                f"Unexpected dispatcher error for work {work.id}; "
                 f"falling back to {fallback_route}: {e}"
             )
             reasoning = f"Unexpected dispatcher error: {e}; falling back to {fallback_route}."
@@ -1096,7 +1096,7 @@ class Dispatcher:
             reasoning=reasoning,
             route=fallback_route,
             effort="standard",
-            language=self._task_language(task),
+            language=self._work_language(work),
         )
         self._apply_forces(decision, force_route, force_effort)
         return DispatchResult(
@@ -1115,24 +1115,24 @@ class Dispatcher:
     async def preview_input(
         self, input_data: Mapping[str, Any], system_prompt: str | None = None
     ) -> tuple[str, str]:
-        """Render the same prompts without invoking a model or loading live Task context."""
-        context = _EvaluationTaskContext.from_input(input_data)
-        task = cast(AgentTask, context)
-        spec = self._task_executor_driver(task)
-        choices, _notes = self._task_choices(task, spec)
+        """Render the same prompts without invoking a model or loading live Work context."""
+        context = _EvaluationWorkContext.from_input(input_data)
+        work = cast(AgentWork, context)
+        spec = self._work_executor_driver(work)
+        choices, _notes = self._work_choices(work, spec)
         if len(choices) <= 1:
             return "", ""
         routes = {route for route, _effort in choices}
         efforts = {effort for _route, effort in choices}
         return await self.render_prompts(
-            task, routes, choices[0][0] if len(routes) == 1 else None,
+            work, routes, choices[0][0] if len(routes) == 1 else None,
             choices[0][1] if len(efforts) == 1 else None, system_prompt,
             spec=spec, choices=choices,
         )
 
     async def render_prompts(
         self,
-        task: AgentTask,
+        work: AgentWork,
         routes: set[str],
         forced_route: ForcedRoute | None,
         forced_effort: Effort | None,
@@ -1142,7 +1142,7 @@ class Dispatcher:
         choices: tuple[tuple[ForcedRoute, Effort], ...] | None = None,
     ) -> tuple[str, str]:
         system_prompt = system_prompt_override or dispatcher_system_prompt()
-        system_prompt += await self._routing_gate(routes, task)
+        system_prompt += await self._routing_gate(routes, work)
         if choices is not None:
             system_prompt += "\n\n## AVAILABLE EXECUTION CHOICES\nChoose exactly one of these route/effort pairs:\n"
             system_prompt += "\n".join(f"- route={route}, effort={effort}" for route, effort in choices)
@@ -1162,11 +1162,11 @@ organize it without asking whether the user really wants the requested work. Tec
 that authorized inspection can resolve belong in preparation, not in a question to the user.
 """
         human_prompt = (
-            self._make_objective_prompt(task)
-            if (self._is_background_objective_task(task) or self._has_standalone_objective(task))
-            else await self._make_human_prompt(task)
+            self._make_objective_prompt(work)
+            if (self._is_background_objective_work(work) or self._has_standalone_objective(work))
+            else await self._make_human_prompt(work)
         )
-        data = task.data if isinstance(task.data, dict) else {}
+        data = work.data if isinstance(work.data, dict) else {}
         if data.get("organization_clarification") and data.get("clarifications"):
             human_prompt += "\nOrganization clarification from the requester:\n" + json.dumps(
                 data["clarifications"], ensure_ascii=False
@@ -1180,40 +1180,40 @@ that authorized inspection can resolve belong in preparation, not in a question 
         llm: LLM,
         system_prompt: str | None = None,
     ) -> DispatchResult:
-        """Run the real Dispatcher from editable JSON without persisting a Task."""
+        """Run the real Dispatcher from editable JSON without persisting a work item."""
 
-        context = _EvaluationTaskContext.from_input(input_data)
+        context = _EvaluationWorkContext.from_input(input_data)
         return await self.run(
-            cast(AgentTask, context),
+            cast(AgentWork, context),
             llm_override=llm,
-            record_task_trace=False,
+            record_work_trace=False,
             system_prompt_override=system_prompt,
         )
 
     @staticmethod
-    def _is_background_objective_task(task: AgentTask) -> bool:
+    def _is_background_objective_work(work: AgentWork) -> bool:
         """Return whether this is an objective outside any conversation."""
-        if task.message_group_id or task.message_platform:
+        if work.message_group_id or work.message_platform:
             return False
-        if task.messages:
+        if work.messages:
             return False
-        return bool(task.objective and task.objective.strip())
+        return bool(work.objective and work.objective.strip())
 
     @staticmethod
-    def _has_standalone_objective(task: AgentTask) -> bool:
-        data = task.data if isinstance(task.data, Mapping) else {}
+    def _has_standalone_objective(work: AgentWork) -> bool:
+        data = work.data if isinstance(work.data, Mapping) else {}
         return bool(
-            data.get(OBJECTIVE_IS_STANDALONE_DATA_KEY) and task.objective and task.objective.strip()
+            data.get(OBJECTIVE_IS_STANDALONE_DATA_KEY) and work.objective and work.objective.strip()
         )
 
     @staticmethod
-    def _make_objective_prompt(task: AgentTask) -> str:
+    def _make_objective_prompt(work: AgentWork) -> str:
         """Build a routing prompt for a background objective."""
         parts: list[str] = []
-        if task.label:
-            parts.append(f"Task: {task.label}")
-        if task.objective:
-            parts.append(f"Objective: {task.objective}")
+        if work.label:
+            parts.append(f"Work: {work.label}")
+        if work.objective:
+            parts.append(f"Objective: {work.objective}")
         return "\n".join(parts)
 
     def _exec_decision_result(
@@ -1245,7 +1245,7 @@ that authorized inspection can resolve belong in preparation, not in a question 
 
     @staticmethod
     def _conversation_route_directive(objective: str) -> ForcedRoute | None:
-        """Return one unambiguous human Task-route directive from a message."""
+        """Return one unambiguous human Work-route directive from a message."""
 
         routes = {
             match.group(1).upper()
@@ -1258,18 +1258,18 @@ that authorized inspection can resolve belong in preparation, not in a question 
         return cast(ForcedRoute, route)
 
     @staticmethod
-    def _sender_is_ai(task: AgentTask) -> bool:
+    def _sender_is_ai(work: AgentWork) -> bool:
         """Return whether the current inbound message came from another AI."""
-        data = task.data if isinstance(task.data, dict) else {}
+        data = work.data if isinstance(work.data, dict) else {}
         return bool(data.get("sender_is_ai"))
 
     @staticmethod
-    async def _ai_burst_detected(task: AgentTask) -> tuple[bool, int, int, int]:
+    async def _ai_burst_detected(work: AgentWork) -> tuple[bool, int, int, int]:
         """Detect a recent consecutive AI message burst for conversation routing."""
         window = AI_BURST_WINDOW_SECONDS
         max_burst = AI_BURST_MAX
 
-        messages = list(getattr(task, "messages", None) or [])
+        messages = list(getattr(work, "messages", None) or [])
         if not messages:
             return False, 0, max_burst, window
 
@@ -1323,9 +1323,9 @@ that authorized inspection can resolve belong in preparation, not in a question 
         )
 
     @staticmethod
-    def _ai_exchange_depth(task: AgentTask) -> int:
+    def _ai_exchange_depth(work: AgentWork) -> int:
         """Count consecutive AI messages in the current conversation thread."""
-        messages = list(getattr(task, "messages", None) or [])
+        messages = list(getattr(work, "messages", None) or [])
         depth = 0
         previous_time: int | None = None
         for message in reversed(messages):
@@ -1433,41 +1433,41 @@ that authorized inspection can resolve belong in preparation, not in a question 
             decision.effort = "standard"
 
     @staticmethod
-    def _task_language(task: AgentTask) -> str:
-        data = task.data if isinstance(task.data, dict) else {}
+    def _work_language(work: AgentWork) -> str:
+        data = work.data if isinstance(work.data, dict) else {}
         language = str(data.get("language") or "").strip().lower()
         return language if language in SUPPORTED_LANGUAGES else "en"
 
-    async def _make_human_prompt(self, task: AgentTask) -> str:
+    async def _make_human_prompt(self, work: AgentWork) -> str:
         """Build the dispatcher input from the current message and short history."""
-        from .facade import build_task_context
+        from .facade import build_work_context
 
-        if isinstance(task, _EvaluationTaskContext):
+        if isinstance(work, _EvaluationWorkContext):
             return "\n\n".join(
                 part
                 for part in (
                     conversation_context_block(
-                        task,
+                        work,
                         max_messages=DISPATCHER_HISTORY_MAX_MESSAGES,
                         max_chars=DISPATCHER_HISTORY_MAX_CHARS_PER_MESSAGE,
                     ),
-                    task.shared_context,
+                    work.shared_context,
                 )
                 if part
             )
-        context = await build_task_context(task, stage="planning")
+        context = await build_work_context(work, stage="planning")
         conversation = conversation_context_block(
-            task,
+            work,
             max_messages=DISPATCHER_HISTORY_MAX_MESSAGES,
             max_chars=DISPATCHER_HISTORY_MAX_CHARS_PER_MESSAGE,
             messages_override=context.conversation_history,
         )
         return "\n\n".join(part for part in (conversation, context.shared_context) if part)
 
-    def _make_conversation_context(self, task: AgentTask) -> str:
+    def _make_conversation_context(self, work: AgentWork) -> str:
         """Build context for messenger and OpenAI flows, or empty text outside chat."""
         return conversation_context_block(
-            task,
+            work,
             max_messages=DISPATCHER_HISTORY_MAX_MESSAGES,
             max_chars=DISPATCHER_HISTORY_MAX_CHARS_PER_MESSAGE,
         )

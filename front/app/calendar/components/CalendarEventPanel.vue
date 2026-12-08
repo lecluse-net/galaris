@@ -12,7 +12,7 @@
           <div v-if="detail.location" class="row items-center q-gutter-sm"><q-icon name="location_on" /><span>{{ detail.location }}</span></div>
           <div class="row items-center q-gutter-sm"><q-icon name="bolt" color="primary" />
             <div><div class="text-caption">{{ t('agenda.triggerAction') }}</div>
-              <div>{{ detail.process_label ?? t(detail.process_definition_id ? 'agenda.processUnavailable' : 'agenda.defaultTask') }}</div>
+              <div>{{ detail.process_label ?? t(detail.process_definition_id ? 'agenda.processUnavailable' : 'agenda.defaultWork') }}</div>
             </div>
           </div>
           <q-btn v-if="detail.contact_id" outline color="primary" icon="person" :label="t('agenda.linkedContact')" @click="contactOpen = true" />
@@ -26,8 +26,8 @@
           <div v-if="writable" class="row q-gutter-sm"><q-btn v-if="!nativeSeries" outline color="primary" icon="edit" :label="t('agenda.edit')" :loading="preparingEdit" @click="edit" /><q-btn color="negative" icon="delete" :label="t('agenda.delete')" @click="deleteDialog = true" /></div>
           <q-btn outline color="primary" icon="file_download" :label="t('agenda.downloadIcal')" @click="download" />
         </q-card-section>
-        <q-tabs v-model="tab" dense align="left" active-color="primary"><q-tab name="tasks" :label="t('agenda.tasks')" /><q-tab name="history" :label="t('agenda.eventHistory')" /></q-tabs><q-separator />
-        <q-card-section v-if="tab === 'tasks'"><CalendarEventTasks :key="`${detail.event_id}:${detail.revision}`" :feed="feed" :detail="detail" :recurrence-key="event.recurrence_key" :can-edit="canEdit && feed.active && !detail.deleted" @changed="emit('changed')" /></q-card-section>
+        <q-tabs v-model="tab" dense align="left" active-color="primary"><q-tab name="work_items" :label="t('agenda.work_items')" /><q-tab name="history" :label="t('agenda.eventHistory')" /></q-tabs><q-separator />
+        <q-card-section v-if="tab === 'work_items'"><CalendarEventWorkItems :key="`${detail.event_id}:${detail.revision}`" :feed="feed" :detail="detail" :recurrence-key="event.recurrence_key" :can-edit="canEdit && feed.active && !detail.deleted" @changed="emit('changed')" /></q-card-section>
         <q-card-section v-else class="q-gutter-y-sm"><q-linear-progress v-if="historyLoading" indeterminate color="primary" /><q-banner v-if="historyError" role="alert">{{ historyError }}<template #action><q-btn outline color="primary" :label="t('agenda.retry')" @click="loadHistory" /></template></q-banner>
           <q-expansion-item v-for="row in history" :key="row.revision" :label="t('agenda.revision', { revision: row.revision })" :caption="format(row.created_at)"><pre class="ical">{{ row.ical }}</pre></q-expansion-item>
           <p v-if="!history.length && !historyLoading">{{ t('agenda.noHistory') }}</p>
@@ -51,12 +51,12 @@ import { ContactResourceDialog } from '@/app/memory'
 import { addDays } from '../calendarDates'
 import { calendarLabel } from '../presentation'
 import { calendarService, type CalendarEvent, type CalendarFeed, type EventDetail, type EventHistory, type EventScope } from '../services/calendarService'
-import CalendarEventTasks from './CalendarEventTasks.vue'
+import CalendarEventWorkItems from './CalendarEventWorkItems.vue'
 import CalendarConfirmDialog from './CalendarConfirmDialog.vue'
 const props = defineProps<{ event: CalendarEvent; feed: CalendarFeed; canEdit: boolean }>()
 const emit = defineEmits<{ close: []; changed: []; edit: [detail: EventDetail, master: EventDetail]; settings: [] }>()
 const { t, locale } = useI18n(), $q = useQuasar()
-const detail = ref<EventDetail | null>(null), loading = ref(false), error = ref(''), preparingEdit = ref(false), tab = ref('tasks')
+const detail = ref<EventDetail | null>(null), loading = ref(false), error = ref(''), preparingEdit = ref(false), tab = ref('work_items')
 const contactOpen = ref(false)
 const history = ref<EventHistory[]>([]), historyLoading = ref(false), historyError = ref(''), historyPage = ref(0)
 const controller = new AbortController(); let alive = true, generation = 0, historyGeneration = 0

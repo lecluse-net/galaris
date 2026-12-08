@@ -9,10 +9,10 @@ from typing import Annotated, Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from core.params import runtime_settings
-from .contracts import AgentTask
+from .contracts import AgentWork
 from .planner_contracts import PlanCollection, PlanStep
 from .planner_inventory_port import read_plan_inventory
-from .task_port import task_port
+from .work_port import work_port
 
 
 MAX_COLLECTION_ITEMS = 1_000
@@ -32,7 +32,7 @@ class CollectionInventory(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal["galaris.collection/v1"]
-    collection_task: str
+    collection_work: str
     complete: Literal[True]
     item_count: int = Field(ge=0, le=MAX_COLLECTION_ITEMS)
     items: list[CollectionItem] = Field(max_length=MAX_COLLECTION_ITEMS)
@@ -53,8 +53,8 @@ class InventoryReceipt(BaseModel):
     inventory_uri: str = Field(pattern=r"^(?:data|document)://[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
-def inventory_step(task: AgentTask) -> dict[str, Any]:
-    spec = PlanCollection.model_validate((task.plan or {})["collection"])
+def inventory_step(work: AgentWork) -> dict[str, Any]:
+    spec = PlanCollection.model_validate((work.plan or {})["collection"])
     contract = (
         "Identify the complete finite list of remaining items using the existing inventory "
         "and authorized sources. Do not execute their work or read all document bodies. "
@@ -68,8 +68,8 @@ def inventory_step(task: AgentTask) -> dict[str, Any]:
         "file_create(path='data://', name=..., content=...). Pass the complete JSON in "
         "the content argument; omitting it does not create an inventory. "
         "Its JSON schema is: "
-        '{"schema_version":"galaris.collection/v1","collection_task":'
-        + json.dumps(f"galaris://task/{task.id}")
+        '{"schema_version":"galaris.collection/v1","collection_work":'
+        + json.dumps(f"galaris://work/{work.id}")
         + ',"complete":true,"item_count":N,"items":[{"key":"stable source key",'
         '"label":"item title","inputs":{"source_uri":"exact URI when available",'
         '"other_exact_identifier":"value"}}]}. '
@@ -81,51 +81,51 @@ def inventory_step(task: AgentTask) -> dict[str, Any]:
         "The server verifies this receipt against recorded resource operations."
     )
     return PlanStep(
-        label=task.label,
+        label=work.label,
         objective=spec.inventory_objective + "<p>" + escape(contract) + "</p>",
         tools=spec.inventory_tools,
     ).model_dump()
 
 
-async def freeze_inventory(task: AgentTask, discovery: AgentTask) -> None:
+async def freeze_inventory(work: AgentWork, discovery: AgentWork) -> None:
     """Read one acknowledged Dataset under the agent's ACLs, then freeze its manifest."""
     result = discovery.get_execution_result()
     if result is None or not result.success:
         raise ValueError("Collection discovery has no successful terminal result")
     receipt = InventoryReceipt.model_validate_json(result.result)
-    working_set = await task_port.get_working_set(task.id)
+    working_set = await work_port.get_working_set(work.id)
     recorded = next((resource for resource in working_set.active() if
         resource.reference == receipt.inventory_uri
-        and resource.producer_task_id == discovery.id
+        and resource.producer_work_id == discovery.id
         and resource.metadata.get("produced") is True
     ), None)
     if recorded is None:
         raise ValueError("Collection inventory has no matching durable resource receipt")
-    if task.agent_id is None:
+    if work.agent_id is None:
         raise ValueError("Collection discovery requires an agent")
     content, revision = await read_plan_inventory(
-        task.agent_id, discovery.id, receipt.inventory_uri, MAX_INVENTORY_CHARS,
+        work.agent_id, discovery.id, receipt.inventory_uri, MAX_INVENTORY_CHARS,
     )
     inventory = CollectionInventory.model_validate_json(content)
-    if inventory.collection_task != f"galaris://task/{task.id}":
-        raise ValueError("Collection inventory belongs to another task")
-    task.plan = {
-        **(task.plan or {}),
+    if inventory.collection_work != f"galaris://work/{work.id}":
+        raise ValueError("Collection inventory belongs to another work")
+    work.plan = {
+        **(work.plan or {}),
         "inventory": inventory.model_dump(),
         "inventory_uri": receipt.inventory_uri,
         "inventory_revision": revision,
     }
-    await task_port.save(task)
+    await work_port.save(work)
 
 
-def append_item_wave(task: AgentTask) -> bool:
+def append_item_wave(work: AgentWork) -> bool:
     """Append a bounded wave; the persisted step count is the allocation checkpoint."""
-    plan = dict(task.plan or {})
+    plan = dict(work.plan or {})
     inventory = CollectionInventory.model_validate(plan["inventory"])
     spec = PlanCollection.model_validate(plan["collection"])
     steps = list(cast(list[dict[str, Any]], plan.get("steps", [])))
     allocated = sum("collection_key" in step for step in steps)
-    wave_size = runtime_settings.TASK_PLAN_MAX_LEAVES
+    wave_size = runtime_settings.WORK_PLAN_MAX_LEAVES
     items = inventory.items[allocated : allocated + wave_size]
     for item in items:
         inputs = escape(item.model_dump_json())
@@ -141,5 +141,5 @@ def append_item_wave(task: AgentTask) -> bool:
         step["collection_key"] = item.key
         steps.append(step)
     plan["steps"] = steps
-    task.plan = plan
+    work.plan = plan
     return bool(items)

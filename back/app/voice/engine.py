@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from loguru import logger
 
-from app.agent.contracts import TaskMessage as Message
+from app.agent.contracts import WorkMessage as Message
 from app.agent import ExecutionResult
 from app.conversation import ConversationRuntimeStream, RoundCheckpointWriter, mark_effect_if_fresh
 from app.llm import tts_service
@@ -261,7 +261,7 @@ class AgentVoiceEngine:
         self._outbound_idle = asyncio.Event()
         self._outbound_idle.set()
         self._stop_requested = stop_requested or asyncio.Event()
-        self._response_task: asyncio.Task[None] | None = None
+        self._response_work: asyncio.Task[None] | None = None
         self._response_tool_lock: asyncio.Lock | None = None
         self._history: list[Message] = []
         self._turn_index = 0
@@ -308,7 +308,7 @@ class AgentVoiceEngine:
             self._stop_requested.wait(),
             name="voice_agent_stop_requested",
         )
-        self._response_task = asyncio.create_task(
+        self._response_work = asyncio.create_task(
             self._speak_initial_greeting(self._generation),
             name="voice_agent_initial_greeting",
         )
@@ -317,17 +317,17 @@ class AgentVoiceEngine:
                 {sender, turns, stop_waiter},
                 return_when=asyncio.FIRST_COMPLETED,
             )
-            for task in done:
-                if task is stop_waiter:
+            for work in done:
+                if work is stop_waiter:
                     continue
-                if task.cancelled():
+                if work.cancelled():
                     continue
-                error = task.exception()
+                error = work.exception()
                 if error is not None:
                     raise error
             if stop_waiter in done and self._playback_ready.is_set():
                 await asyncio.gather(
-                    self._response_task,
+                    self._response_work,
                     return_exceptions=True,
                 )
                 await self._outbound_idle.wait()
@@ -338,8 +338,8 @@ class AgentVoiceEngine:
                 )
         finally:
             await self._interrupt_response()
-            for task in (sender, turns, stop_waiter):
-                task.cancel()
+            for work in (sender, turns, stop_waiter):
+                work.cancel()
             await asyncio.gather(sender, turns, stop_waiter, return_exceptions=True)
             if self._pending_transcription_id is not None:
                 await self._finish_transcription_progress(
@@ -603,7 +603,7 @@ class AgentVoiceEngine:
         self._response_generation = self._generation
         self._drain_outbound()
         await self._transport.interrupt_output(self._handle)
-        if await self._cancel_response(self._response_task):
+        if await self._cancel_response(self._response_work):
             logger.info(
                 "Voice agent: confirmed speech interrupted response room={}",
                 self._room_id,
@@ -629,7 +629,7 @@ class AgentVoiceEngine:
         started_at: float | None = None,
     ) -> bool:
         generation = self._generation if generation is None else generation
-        previous = self._response_task
+        previous = self._response_work
         if previous is not None:
             await asyncio.gather(previous, return_exceptions=True)
         if generation != self._generation:
@@ -638,7 +638,7 @@ class AgentVoiceEngine:
             return False
         self._response_generation = generation
         self._turn_index += 1
-        self._response_task = asyncio.create_task(
+        self._response_work = asyncio.create_task(
             self._respond(
                 utterance,
                 generation,
@@ -1141,18 +1141,18 @@ class AgentVoiceEngine:
         self._playback_ready.set()
         self._drain_outbound()
         await self._transport.interrupt_output(self._handle)
-        task = self._response_task
-        self._response_task = None
-        await self._cancel_response(task)
-        if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+        work = self._response_work
+        self._response_work = None
+        await self._cancel_response(work)
+        if work is not None:
+            await asyncio.gather(work, return_exceptions=True)
 
-    async def _cancel_response(self, task: asyncio.Task[None] | None) -> bool:
+    async def _cancel_response(self, work: asyncio.Task[None] | None) -> bool:
         lock = self._response_tool_lock
         async with lock if lock is not None else nullcontext():
-            if task is None or task.done() or task.cancelling():
+            if work is None or work.done() or work.cancelling():
                 return False
-            task.cancel()
+            work.cancel()
             return True
 
     def _drain_outbound(self) -> None:

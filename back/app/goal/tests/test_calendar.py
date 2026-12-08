@@ -13,7 +13,7 @@ from app.goal import calendar, goal_service, runner
 from app.goal.models import Goal, GoalCalendarPlan, GoalCycle, GoalCycleStatus, GoalOccurrence, GoalVerdict
 from app.goal.schemas import GoalAgentReferrerInput, GoalCommand, GoalCreate, GoalRecurrence, GoalUpdate
 from app.goal.tests.test_goal_runner import _new_agent
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 
 UTC = timezone.utc
 START = datetime(2026, 11, 16, 8, 0, tzinfo=UTC)
@@ -31,8 +31,8 @@ def clock(monkeypatch):
     for module in (calendar, goal_service, runner):
         monkeypatch.setattr(module, "datetime", Clock)
     monkeypatch.setattr(goal_service, "get_tracking_llm", AsyncMock(return_value=SimpleNamespace(id=None)))
-    monkeypatch.setattr("app.task.scheduler.wake", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("app.task.task_service.publish_created", AsyncMock())
+    monkeypatch.setattr("app.work.scheduler.wake", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("app.work.work_service.publish_created", AsyncMock())
     return state
 
 
@@ -47,16 +47,16 @@ async def create_goal(db):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('legacy', [False, True])
-async def test_agenda_reads_live_task_states_without_materializing_task_content(db, clock, legacy):
+async def test_agenda_reads_live_work_states_without_materializing_work_content(db, clock, legacy):
     from sqlalchemy import event
     goal = await create_goal(db)
     agent_id = goal.agent_id
-    objective = '<p>' + 'Synthetic task context. ' * 5000 + '</p>'
-    task = Task(agent_id=agent_id, goal_id=goal.id, label='Synthetic agenda work',
-        objective=objective, data={'synthetic': 'Synthetic payload. ' * 5000}, status=TaskStatus.SUCCESS)
-    db.add(task)
+    objective = '<p>' + 'Synthetic work context. ' * 5000 + '</p>'
+    work = Work(agent_id=agent_id, goal_id=goal.id, label='Synthetic agenda work',
+        objective=objective, data={'synthetic': 'Synthetic payload. ' * 5000}, status=WorkStatus.SUCCESS)
+    db.add(work)
     await db.flush()
-    cycle = GoalCycle(goal_id=goal.id, task_id=task.id, sequence=1, created_at=START,
+    cycle = GoalCycle(goal_id=goal.id, work_id=work.id, sequence=1, created_at=START,
         status=GoalCycleStatus.DECIDED, verdict=GoalVerdict.CONTINUE, reason='Synthetic retained explanation')
     db.add(cycle)
     await db.flush()
@@ -64,22 +64,22 @@ async def test_agenda_reads_live_task_states_without_materializing_task_content(
         db.add(GoalOccurrence(goal_id=goal.id, cycle_id=cycle.id, scheduled_at=START,
             title=goal.title, timezone='UTC', state='linked'))
     await db.commit()
-    task_id = task.id
+    work_id = work.id
     db.expunge_all()
     loaded = []
-    def observed(task, context):
-        loaded.append(bool(task.__dict__.get('objective') or task.__dict__.get('data')))
-    event.listen(Task, 'load', observed)
+    def observed(work, context):
+        loaded.append(bool(work.__dict__.get('objective') or work.__dict__.get('data')))
+    event.listen(Work, 'load', observed)
     try:
         page = await calendar.agenda_window(agent_id, START - timedelta(minutes=1), START + timedelta(days=1))
     finally:
-        event.remove(Task, 'load', observed)
-    passage = next(item for item in page.items if item.task_uri == f'galaris://task/{task_id}')
+        event.remove(Work, 'load', observed)
+    passage = next(item for item in page.items if item.work_uri == f'galaris://work/{work_id}')
     assert passage.state == 'done' and passage.reason == 'Synthetic retained explanation'
     assert not any(loaded)
-    task = await db.get(Task, task_id)
-    assert task.objective == objective
-    task.status = TaskStatus.ERROR
+    work = await db.get(Work, work_id)
+    assert work.objective == objective
+    work.status = WorkStatus.ERROR
     await db.commit()
     page = await calendar.agenda_window(agent_id, START - timedelta(minutes=1), START + timedelta(days=1))
     assert next(item for item in page.items if item.id == passage.id).state == 'error'
@@ -119,10 +119,10 @@ async def test_legacy_cycle_snapshots_are_transactional_idempotent_and_survive_r
     from app.goal.agenda_upgrade import backfill_snapshots, needs_agenda_snapshots, snapshots_complete
 
     goal = await create_goal(db)
-    task = Task(agent_id=goal.agent_id, goal_id=goal.id, label="Synthetic previous work", status=TaskStatus.SUCCESS)
-    cycle = GoalCycle(goal_id=goal.id, sequence=1, task=task, created_at=START - timedelta(days=3),
+    work = Work(agent_id=goal.agent_id, goal_id=goal.id, label="Synthetic previous work", status=WorkStatus.SUCCESS)
+    cycle = GoalCycle(goal_id=goal.id, sequence=1, work=work, created_at=START - timedelta(days=3),
         status=GoalCycleStatus.DECIDED, verdict=GoalVerdict.CONTINUE)
-    db.add_all([task, cycle])
+    db.add_all([work, cycle])
     await db.commit()
     delta = SchemaTransitionSet(added_tables=frozenset({"goal_occurrences"}))
     assert needs_agenda_snapshots(delta)
@@ -141,17 +141,17 @@ async def test_legacy_cycle_snapshots_are_transactional_idempotent_and_survive_r
     await db.commit()
     rows = (await calendar.agenda_window(goal.agent_id, START - timedelta(days=4), START)).items
     assert len(rows) == 1 and rows[0].title == "Synthetic daily objective"
-    assert rows[0].id == cycle.id and rows[0].task_uri == f"galaris://task/{task.id}"
+    assert rows[0].id == cycle.id and rows[0].work_uri == f"galaris://work/{work.id}"
     assert rows[0].scheduled_at == START - timedelta(days=3)
 
 
 @pytest.mark.asyncio
-async def test_each_daily_event_opens_its_own_cycle_task_and_manual_work_is_separate(db, clock):
+async def test_each_daily_event_opens_its_own_cycle_work_and_manual_work_is_separate(db, clock):
     goal = await create_goal(db)
     assert goal.cycle_delay_seconds is None
     window = lambda: calendar.agenda_window(goal.agent_id, START - timedelta(hours=1), START + timedelta(days=3))
     before = (await window()).items
-    assert len(before) == 3 and all(item.projected and item.task_uri is None for item in before)
+    assert len(before) == 3 and all(item.projected and item.work_uri is None for item in before)
     assert await db.scalar(select(func.count()).select_from(GoalOccurrence)) == 0  # Reading never executes work.
     clock.now = START + timedelta(minutes=10)
     await calendar.materialize_due()
@@ -161,23 +161,23 @@ async def test_each_daily_event_opens_its_own_cycle_task_and_manual_work_is_sepa
     first = (await window()).items[0]
     assert first.id == before[0].id and not first.projected
     cycle = await db.get(GoalCycle, first.cycle_id)
-    assert first.task_uri == f"galaris://task/{cycle.task_id}"
+    assert first.work_uri == f"galaris://work/{cycle.work_id}"
     assert first.scheduled_at == START and first.started_at == clock.now
-    task = await db.get(Task, cycle.task_id)
-    task.status = TaskStatus.SUCCESS
+    work = await db.get(Work, cycle.work_id)
+    work.status = WorkStatus.SUCCESS
     cycle.status, cycle.verdict = GoalCycleStatus.DECIDED, GoalVerdict.CONTINUE
     await db.commit()
     clock.now = START + timedelta(days=1, minutes=5)
     await calendar.materialize_due()
     assert await runner.start_due_cycle()
     items = (await window()).items
-    assert items[0].task_uri == first.task_uri
-    assert items[1].task_uri and items[1].task_uri != first.task_uri
+    assert items[0].work_uri == first.work_uri
+    assert items[1].work_uri and items[1].work_uri != first.work_uri
     assert items[1].scheduled_at == START + timedelta(days=1)
     assert await db.scalar(select(func.count()).select_from(GoalOccurrence)) == 2
     second_cycle = await db.get(GoalCycle, items[1].cycle_id)
-    second_task = await db.get(Task, second_cycle.task_id)
-    second_task.status = TaskStatus.SUCCESS
+    second_work = await db.get(Work, second_cycle.work_id)
+    second_work.status = WorkStatus.SUCCESS
     second_cycle.status, second_cycle.verdict = GoalCycleStatus.DECIDED, GoalVerdict.CONTINUE
     await db.commit()
     clock.now += timedelta(minutes=1)
@@ -185,13 +185,13 @@ async def test_each_daily_event_opens_its_own_cycle_task_and_manual_work_is_sepa
     await goal_service.run_now(goal.id, GoalCommand(expected_revision=current.revision))
     assert await runner.start_due_cycle()
     after = (await window()).items
-    assert after[1].id == items[1].id and after[1].task_uri == items[1].task_uri
-    assert after[2].task_uri and after[2].task_uri != items[1].task_uri
+    assert after[1].id == items[1].id and after[1].work_uri == items[1].work_uri
+    assert after[2].work_uri and after[2].work_uri != items[1].work_uri
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("task_status", [TaskStatus.SUCCESS, TaskStatus.ERROR])
-async def test_elapsed_delay_passage_replaces_its_projection_and_preserves_the_next_one(db, clock, task_status):
+@pytest.mark.parametrize("work_status", [WorkStatus.SUCCESS, WorkStatus.ERROR])
+async def test_elapsed_delay_passage_replaces_its_projection_and_preserves_the_next_one(db, clock, work_status):
     agent, referrer = await _new_agent(db), await _new_agent(db)
     created = await goal_service.create(GoalCreate(title="Synthetic delayed objective",
         description="<p>Advance the synthetic dossier.</p>", agent_id=agent.id,
@@ -204,10 +204,10 @@ async def test_elapsed_delay_passage_replaces_its_projection_and_preserves_the_n
     before = (await window()).items
     assert len(before) == 1 and before[0].projected
 
-    task = Task(agent_id=agent.id, goal_id=goal.id, label="Synthetic completed cycle", status=task_status)
-    cycle = GoalCycle(goal_id=goal.id, sequence=1, task=task, created_at=START + timedelta(seconds=2),
+    work = Work(agent_id=agent.id, goal_id=goal.id, label="Synthetic completed cycle", status=work_status)
+    cycle = GoalCycle(goal_id=goal.id, sequence=1, work=work, created_at=START + timedelta(seconds=2),
         status=GoalCycleStatus.DECIDED, verdict=GoalVerdict.CONTINUE)
-    db.add_all([task, cycle])
+    db.add_all([work, cycle])
     await db.flush()
     await calendar.attach_cycle(goal, cycle, now=START + timedelta(seconds=2), manual=False)
     await db.commit()
@@ -217,15 +217,15 @@ async def test_elapsed_delay_passage_replaces_its_projection_and_preserves_the_n
     after = (await window()).items
     assert len(after) == 1
     assert not after[0].projected and after[0].scheduled_at == START
-    assert after[0].task_uri == f"galaris://task/{task.id}"
-    assert after[0].state == ("done" if task_status == TaskStatus.SUCCESS else "error")
+    assert after[0].work_uri == f"galaris://work/{work.id}"
+    assert after[0].state == ("done" if work_status == WorkStatus.SUCCESS else "error")
 
     goal.next_cycle_at = START + timedelta(hours=1)
     await db.commit()
     upcoming = (await window()).items
     assert len(upcoming) == 2 and upcoming[0] == after[0]
     assert upcoming[1].projected and upcoming[1].scheduled_at == goal.next_cycle_at
-    assert upcoming[1].task_uri is None
+    assert upcoming[1].work_uri is None
 
 
 @pytest.mark.asyncio
@@ -240,7 +240,7 @@ async def test_changing_schedule_preserves_elapsed_pending_and_running_passages(
     assert await runner.start_due_cycle()  # Pending old passage survives the edit.
     rows = (await calendar.agenda_window(goal.agent_id, START, START + timedelta(days=2))).items
     assert rows[0].id == old.id and rows[0].title == "Synthetic daily objective"
-    assert rows[0].task_uri and rows[0].scheduled_at == START
+    assert rows[0].work_uri and rows[0].scheduled_at == START
     assert rows[1].scheduled_at == START + timedelta(hours=1)
     assert all(row.title == "Synthetic revised objective" for row in rows[1:])
     again = await goal_service.get_read(goal.id)
@@ -269,7 +269,7 @@ async def test_recovery_retains_old_schedule_without_replaying_missed_cycles(db,
     await goal_service.complete(goal.id, GoalCommand(expected_revision=(await goal_service.get_read(goal.id)).revision))
     closed = (await calendar.agenda_window(goal.agent_id, START, START + timedelta(days=5))).items
     assert len(closed) == 3 and not any(row.projected for row in closed)
-    assert closed[2].task_uri and closed[0].task_uri is None
+    assert closed[2].work_uri and closed[0].work_uri is None
     assert await db.scalar(select(func.count()).select_from(GoalCalendarPlan)) == 2
 
 
@@ -289,7 +289,7 @@ async def test_pause_closes_only_future_and_resume_does_not_replay_the_pause(db,
 
 
 @pytest.mark.asyncio
-async def test_admission_rollback_and_concurrent_workers_keep_one_passage_cycle_and_task(inference_db, clock, monkeypatch):
+async def test_admission_rollback_and_concurrent_workers_keep_one_passage_cycle_and_work(inference_db, clock, monkeypatch):
     from core.database import get_db_session
 
     goal = await create_goal(inference_db)
@@ -311,7 +311,7 @@ async def test_admission_rollback_and_concurrent_workers_keep_one_passage_cycle_
         async with get_db_session():
             await runner.start_due_cycle()
     async with get_db_session() as db:
-        assert await db.scalar(select(func.count()).select_from(Task).where(Task.goal_id == goal.id)) == 0
+        assert await db.scalar(select(func.count()).select_from(Work).where(Work.goal_id == goal.id)) == 0
         occurrence = (await db.scalars(select(GoalOccurrence).where(GoalOccurrence.goal_id == goal.id))).one()
         assert occurrence.state == "waiting" and occurrence.cycle_id is None
         identity = occurrence.id
@@ -323,7 +323,7 @@ async def test_admission_rollback_and_concurrent_workers_keep_one_passage_cycle_
 
     assert sum(await asyncio.gather(worker(), worker())) == 1
     async with get_db_session() as db:
-        assert await db.scalar(select(func.count()).select_from(Task).where(Task.goal_id == goal.id)) == 1
+        assert await db.scalar(select(func.count()).select_from(Work).where(Work.goal_id == goal.id)) == 1
         rows = (await db.scalars(select(GoalOccurrence).where(GoalOccurrence.goal_id == goal.id))).all()
         assert len(rows) == 1 and rows[0].id == identity and rows[0].cycle_id is not None
         assert await db.scalar(select(func.count()).select_from(GoalCycle).where(GoalCycle.goal_id == goal.id)) == 1

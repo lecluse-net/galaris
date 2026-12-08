@@ -14,6 +14,7 @@ import anyio
 from core.util import as_dict, post_multipart_file
 
 from . import llm_call_service, llm_provider_service, llm_service
+from .provider_catalog import resolve_provider_profile
 from .purposes import LLMCallPurpose
 from .provider_facade import (
     ProviderTranscriptionError,
@@ -124,6 +125,11 @@ async def transcription_available_for_agent(agent_id: int) -> bool:
         _resource, connection = await _selected_resource(agent_id)
     except (TranscriptionNotConfigured, ValueError):
         return False
+    profile = resolve_provider_profile(catalog_code=connection.catalog_code, base_url=connection.base_url)
+    if profile is not None and (
+        "transcription" not in profile.capabilities or (profile.api_key_required and not connection.api_key)
+    ):
+        return False
     return (
         transcription_provider_for(connection) is not None
         or connection.provider_type == "openai_compatible"
@@ -163,7 +169,7 @@ async def transcribe_audio_file(
     mime_type: str = "application/octet-stream",
     language: str = "",
     agent_id: int | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
 ) -> str:
     """Transcribe a file, streaming multipart uploads from disk when supported."""
 
@@ -175,7 +181,7 @@ async def transcribe_audio_file(
         mime_type=mime_type,
         language=language,
         agent_id=agent_id,
-        task_id=task_id,
+        work_id=work_id,
         timeout=900.0,
     )
 
@@ -188,7 +194,7 @@ async def _transcribe_audio_source(
     language: str,
     agent_id: int | None,
     timeout: float,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     user_id: int | None = None,
     voice_dialogue: bool = False,
 ) -> str:
@@ -208,7 +214,7 @@ async def _transcribe_audio_source(
         voice_dialogue=voice_dialogue,
         purpose=LLMCallPurpose.AUDIO_TRANSCRIPTION,
         requester_user_id=user_id,
-        task_id=task_id,
+        work_id=work_id,
         agent_run_id=None,
         agent_id=agent_id,
         llm_id=resource.id,

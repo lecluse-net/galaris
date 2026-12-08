@@ -24,7 +24,7 @@ Use this guide to locate a feature in the application. The
 provides exact labels, routes, descriptions and access conditions for the shipped version.
 Paths below are relative to your Galaris instance.
 
-For milestones, plans, questions and recovery, see the [Task guide](tasks.md).
+For milestones, plans, questions and recovery, see the [Work guide](work.md).
 
 The [Windows/Linux client](desktop.md) uses these same menus, with tabs and a separate session
 for each HTTPS server. Its installation and updates are independent of the server's.
@@ -32,8 +32,8 @@ for each HTTPS server. Its installation and updates are independent of the serve
 ## Find work and take action
 
 The member home shows your teams, the agents you can contact, and links to the spaces available
-to your role. Select an agent to see their profile. Tasks, waits, failures and recovery commands
-remain under **Monitor → Activity → Tasks**. Approvals remain under **Monitor → Permissions**.
+to your role. Select an agent to see their profile. work items, waits, failures and recovery commands
+remain under **Monitor → Activity → Work**. Approvals remain under **Monitor → Permissions**.
 
 Search within the relevant screens: Documents, Discussion, Activity, Goals, Files and Memory.
 Welcome (`/welcome`) offers **Complete your first mission** after setup, to prepare a request
@@ -62,7 +62,7 @@ that view unavailable; other actions remain accessible.
 
 Catalogues and preferences display their own loading failure: a successful unrelated
 action does not hide that diagnostic. Use **Retry** in the relevant banner.
-In Discussion, Task details stay open while messages synchronize; changing conversations
+In Discussion, Work details stay open while messages synchronize; changing conversations
 closes them.
 
 Data trees group branches with more than 100 entries into numbered virtual folders,
@@ -90,13 +90,13 @@ theme preferences are separate from the instance's administrative **Preferences*
 
 ## The main sections
 
-Documents, files, attachments, goals, tasks and topics also offer actions through right-click.
+Documents, files, attachments, goals, work items and topics also offer actions through right-click.
 With the keyboard, focus the item or one of its controls and press **Shift+F10**. Available
 commands follow your permissions and the resource state; confirmations still apply.
 In Documents, the **…** button on folders and documents also opens this menu. **Copy
 folder URL** or **Copy document URL** copies the resource reference.
 Chat messages and conversation list items keep the browser menu.
-The Chat task menu also expands or collapses a task without opening its details.
+The Chat work menu also expands or collapses a work item without opening its details.
 Contextual submenus open on hover and stay open while the pointer moves toward their commands.
 Click, touch and keyboard access remain available; opening a sibling submenu closes the previous one.
 Clicking or tapping outside a menu immediately closes its entire submenu chain, including
@@ -130,16 +130,16 @@ requires `SERVICE_ACCESS` or `SERVICE_EDIT`.
 | **Administer** | Preferences, Laboratory, Console, Users & Permissions, Plugins |
 | **Developers** (dev mode only) | Visual reference, Tool inventory |
 
-Technical documentation may refer to “Tasks”, “Conversations” or “AI Lab”. Tasks and
+Technical documentation may refer to “work items”, “Conversations” or “AI Lab”. work items and
 conversation histories are tabs inside **Activity**; the AI Lab is **Laboratory**.
 They are not additional sidebar menus. Use the generated map for labels in each language.
 
 ## Agenda and Mail journal
 
 **Knowledge → Agenda** (`/calendar`) selects an agent and its calendars, offers Month, Week,
-Day and Schedule views and tracks Tasks per event. Reading requires `CALENDAR_ACCESS` or
+Day and Schedule views and tracks work items per event. Reading requires `CALENDAR_ACCESS` or
 `CALENDAR_EDIT`; editing requires `CALENDAR_EDIT`. Connection creation remains under
-Services & connections. See [Agenda and Task launches](calendar.md). The former
+Services & connections. See [Agenda and Work launches](calendar.md). The former
 `/connection/calendars` link opens the same workspace. Agenda appears directly below Memory.
 The Mail journal separately uses
 `MAIL_ACCESS` or `MAIL_EDIT`; send decisions also require `PERMISSION_DECIDE` and the
@@ -207,6 +207,20 @@ desired usages; the standard model remains available separately. The Fast varian
 the original model's capabilities and reasoning setting, with higher subscription usage.
 An explicit rejection of this mode by OpenAI remains visible as an error.
 
+Under **Configure → Providers & models → Providers → OpenAI — ChatGPT**, each connection
+has its own card. Choose **Add a connection** and select a **User**, or leave the field blank
+to assign it later. Each user may have only one connection. Provider editors can choose
+**Connect account** before or after selecting the user. The OpenAI code can be shared with
+the holder. Changing or clearing the **User** field does not disconnect the account. An
+unassigned connection cannot be used for calls. **Delete** removes the connection without
+removing configured models. Users can also connect their own accounts under **My profile → My
+ChatGPT subscription**. Choose **Refresh connections** to see changes made in another session.
+Every connected card shows its own quota and credits, even while unassigned or disabled.
+Use **Connection enabled** on each card to switch it on or off.
+
+The **Concurrent calls** setting applies to all ChatGPT connections together. It is
+independent of each subscription's quota, and 0 means no Galaris limit.
+
 For ChatGPT, the additional credit balance appears in credits, without a gauge, alongside
 subscription windows. A zero balance remains visible; a missing amount or unlimited
 entitlement is not shown as zero. These credits are separate from OpenAI API credits.
@@ -237,7 +251,7 @@ cursor identifies the next page.
 The **Galaris** assistant proposed at installation uses a dedicated avatar: a blue and green G
 over a starry network background.
 Its [product knowledge guide](../admin/product-knowledge.md) loads automatically for text
-and turn-based voice replies and internal Tasks, subject to existing access rights.
+and turn-based voice replies and internal work items, subject to existing access rights.
 You can customize or remove its avatar; updates preserve your choice.
 Renaming or deleting this assistant never causes an update to recreate it.
 
@@ -246,12 +260,12 @@ to permissions. **Agents** shows the agents you manage and those on your teams.
 **All agents** brings those profiles together when several team tabs are available.
 To create an agent, open **Agents**, then **New Agent**. Open an existing
 agent's record from the list to edit it. Tabs in that record differ from page tabs:
-they include general settings, models and MCP according to permissions. Choose the Task
+they include general settings, models and MCP according to permissions. Choose the work item
 engine in the agent's record. The form appears as soon as it opens; selectors load afterward.
 In **General**, the Harness selection follows the identity fields.
 **Pydantic AI** is selected by default when creating an agent. **Claude Agent** is always available.
-Both run in the Galaris backend. The selected harness executes Tasks and handles direct
-`@deep` sessions. Standard Chat and turn-based voice use Pydantic AI. On an existing record, wait for open Tasks to finish before
+Both run in the Galaris backend. The selected harness executes work items and handles direct
+`@deep` sessions. Standard Chat and turn-based voice use Pydantic AI. On an existing record, wait for open work items to finish before
 switching Harnesses.
 To create or replace a portrait, click **Generate avatar**, enter instructions in the
 dialog (appearance, style, framing), then submit generation. You can request a realistic
@@ -262,19 +276,19 @@ Profiles and voices refresh when **Models** opens. Administer harnesses under
 on the server catalog: use the displayed link without inventing an identifier.
 
 To apply the Harness version shipped with Galaris, open its supervision view and select
-**Update** after the agent's Tasks have finished. This action recreates the Harness instance
+**Update** after the agent's work items have finished. This action recreates the Harness instance
 and clears its local data.
 
 An instance of Codex or DeepSeek Agent provisioned with the new
-version can run multiple Tasks for the same agent concurrently. Set **Maximum
-concurrent tasks** on the harness to limit the number per agent. When left blank,
+version can run multiple work items for the same agent concurrently. Set **Maximum
+concurrent work items** on the harness to limit the number per agent. When left blank,
 available scheduler capacity applies. In **Monitor → Activity →
-LLM Activity**, open a call to see its Task and attempt. Other external harnesses
-accept one Task at a time.
+LLM Activity**, open a call to see its work item and attempt. Other external harnesses
+accept one work item at a time.
 
 If a managed Harness rejects its technical identity (`Invalid runtime principal`), use
 **Restart** in its supervision view to recreate the runtime with its credentials, wait
-until it is ready, then retry the Task. **Refresh** only requests Skill projection.
+until it is ready, then retry the work item. **Refresh** only requests Skill projection.
 Recreating the runtime does not retry any business action.
 
 Under **Models**, choose the **Primary profile** and, if needed, a
@@ -401,7 +415,7 @@ chosen button.
 
 For a local action of any managed external Harness (Hermes, DeepSeek Agent, Codex or a configured OpenAI Messages Harness), choose
 **Always allow this action type** or **Always deny this action type**. The decision applies to this agent, Harness and exact action
-name, with any arguments, including future tasks. For example, allowing `write_file` does not
+name, with any arguments, including future work_items. For example, allowing `write_file` does not
 allow command execution. Other pending requests still require a decision; a permanent denial also
 blocks already approved actions that have not started.
 In **Permissions**, **Harness action type decisions** lets you remove either decision.
@@ -438,7 +452,7 @@ This page offers activation and authorization controls without technical configu
 button. Skills and resource access remain on their dedicated pages.
 Review unanswered requests, then allow the action, deny it or choose **Always allow** or
 **Always deny** when available. A permanent decision applies to this connection's function or
-this agent's Harness action type, with any arguments and in future tasks. Changing the Harness,
+this agent's Harness action type, with any arguments and in future work_items. Changing the Harness,
 configuration or manager makes the Harness decision stale.
 Pending network requests can also be answered here. The Agent filter applies to the
 whole page. Answered requests leave the list; expired action requests are excluded.
@@ -475,7 +489,7 @@ An unavailable external catalog shows a warning and keeps known policies visible
 action types remain on request. Future requests
 follow the current policy. Removing a denial creates no approval and replays no blocked action.
 Technical execution records remain available internally
-to prevent duplicate execution and support task recovery; this page does not present them as grants.
+to prevent duplicate execution and support work recovery; this page does not present them as grants.
 For browser access, a blocked action requires a new attempt after your reply; forms are not
 resubmitted automatically.
 
@@ -515,7 +529,7 @@ Use **Act → Chat** (`/chat`) to talk with an agent, **Act → Goals** (`/goal`
 objective, and **Act → Processes** (`/process`) for predefined workflows. Attachment and
 large-report analyses remain available through the request made to the agent and do
 not create entries in this workflow catalogue. The
-[user guide](README.md) explains when to choose a conversation, Task or Goal.
+[user guide](README.md) explains when to choose a conversation, Work or Goal.
 
 In a Goal form, **Frequency** can be set in seconds, minutes, hours, days, weeks, months
 or years. These units represent fixed durations: a week is 7 days, a month 30 days and
@@ -524,7 +538,7 @@ a year 365 days. They do not select a calendar date; allowed time windows still 
 Below **Who supervises?**, **Action to trigger** lists the processes available to the
 responsible agent. Choose one that can start with its default inputs. Manual and automatic
 cycles wait for the run to finish. Select **View process run** under **Cycles** to open it.
-The default option is **No process, start a task**.
+The default option is **No process, start a work**.
 
 **Next cycle** shows the first time allowed by both the global and individual windows,
 after the delay has elapsed. Dates use the schedule timezone shown at the top of the page.
@@ -538,10 +552,10 @@ visible in the Documents list but outside the tree until you classify it. No Goa
 is imposed. Existing folders retain their names and behave as ordinary editable folders,
 without translation or automatic renaming.
 
-Each new cycle Task receives the tracking Document link, to read in bounded pages as
-needed, and the previous cycle's Task result. Tracking remains editable; monitoring never
+Each new cycle Work receives the tracking Document link, to read in bounded pages as
+needed, and the previous cycle's Work result. Tracking remains editable; monitoring never
 rewrites it. Only the profile's decision model can choose `CONTINUE` or `STOP`. Without
-that model, Tasks continue on schedule without automatic completion. A blocker or monitoring
+that model, work items continue on schedule without automatic completion. A blocker or monitoring
 outage does not pause the Goal. Human pauses and referrer questions retain their behavior.
 
 If the agent asks you a question about a Goal, reply in the conversation. Include the
@@ -622,46 +636,46 @@ Agent lists are reused for one minute; titles, groups and parameters for five mi
 Saving these resources invalidates the corresponding cache. To immediately see a change
 made from another session, reload the page with **F5**: all these memory caches start empty.
 
-Monitor work in **Monitor → Activity** (`/task`):
+Monitor work in **Monitor → Activity** (`/work`):
 
 | Tab | Contents | Direct link |
 |---|---|---|
-| Text conversations | Short exchanges and rounds | `/task?tab=conversations` |
-| Phone calls | Voice history | `/task?tab=voice` |
-| Tasks | Durable work, status and execution details | `/task?tab=tasks` |
-| LLM activity | Model calls | `/task?tab=llm` |
-| Processes | Workflow runs, with `PROCESS_READ` | `/task?tab=processes` |
+| Text conversations | Short exchanges and rounds | `/work?tab=conversations` |
+| Phone calls | Voice history | `/work?tab=voice` |
+| work items | Durable work, status and execution details | `/work?tab=work` |
+| LLM activity | Model calls | `/work?tab=llm` |
+| Processes | Workflow runs, with `PROCESS_READ` | `/work?tab=processes` |
 
-There is no separate sidebar menu for Tasks or conversation histories: these are tabs
+There is no separate sidebar menu for work items or conversation histories: these are tabs
 inside **Activity**. **Chat** is for interaction; **Activity** is for monitoring executions.
 Access to the screen does not grant access to every conversation or agent.
 
-Task, conversation round and voice turn references open their details in a dialog on the
+Work, conversation round and voice turn references open their details in a dialog on the
 current page. If you opened the reference from another dialog, closing the details returns
 you to the same tab and draft.
 
 For a plan that must produce and deliver a file, the agent's reported result is checked
 against recorded production and delivery. A different file already delivered cannot
 validate the plan; a stale file or unconfirmed send may leave the work in error. Check
-the cause in task details. If the final file is preserved and no send to the requested
+the cause in work details. If the final file is preserved and no send to the requested
 destination has been attempted, recovery can be limited to delivery. A send with an
 uncertain outcome must be checked before repeating it.
 
 When you request a saved report even if work fails, the plan can retain that closing action.
-The task remains in error with its cause and report; failed work waits for your retry decision.
+The work item remains in error with its cause and report; failed work waits for your retry decision.
 A manual retry also updates the report.
 
-In **LLM activity** and task details, **Stop this LLM call** interrupts a running
+In **LLM activity** and work details, **Stop this LLM call** interrupts a running
 inference with `LLM_CALL_CONTROL`, within your managed agents. Confirm the request, then wait
 for its terminal state: acceptance does not yet confirm that the provider has stopped.
 The trace and costs are retained; these inferences do not offer a delete button.
-The waiting task or conversation may report an interruption. To suspend work while
-keeping it resumable, use the task’s pause action instead.
+The waiting work or conversation may report an interruption. To suspend work while
+keeping it resumable, use the work item’s pause action instead.
 
-Under **Preferences → Tasks**, **Maximum LLM call duration (minutes)** defaults to 30.
+Under **Preferences → Work**, **Maximum LLM call duration (minutes)** defaults to 30.
 A call without a terminal result is interrupted and marked as an error at that deadline,
 even if the model keeps reasoning or producing a partial answer. Calls are timed separately:
-a task with multiple calls may run for hours. Changes apply to new calls.
+a work item with multiple calls may run for hours. Changes apply to new calls.
 
 ## Documents and knowledge
 
@@ -684,7 +698,7 @@ Sharing a link does not grant access to its content.
 Legacy `/memory/documents` links redirect to `/documents`, preserving the selected document
 and attachment. Legacy HTML forms remain accessible in the library.
 
-Click a dossier row, or its mobile card, to open its content. Within a dossier, task,
+Click a dossier row, or its mobile card, to open its content. Within a dossier, work,
 text round, voice round, space, document and memory rows open their target in a dialog
 without leaving the dossier. Keyboard activation is also available. Close the dialog
 with its close button or by clicking outside it. The **Back** button below the dossier
@@ -756,7 +770,7 @@ configured similarity threshold, initially **92%**. Set this threshold in
 old modes while preserving custom thresholds. Disabling Dream suspends this treatment
 along with its other maintenance work.
 Dream can also retain a durable fact from a transcribed audio message or an attachment already
-analysed in a Task linked to the conversation. It preserves evidence and coverage limits;
+analysed in a work item linked to the conversation. It preserves evidence and coverage limits;
 an unanalysed attachment cannot establish a fact. Late evidence can add memories.
 For new memories produced by this treatment, removing the source, correcting the transcript
 or revoking the connection removes the fact from recall unless another independent valid
@@ -847,7 +861,7 @@ from the creation menu and preserves access to saved PNG files. Use the samples
 in Documents and Services. [Sample guide](../dev/plugin-authoring.md)
 
 **Administer → Preferences** (`/params`) presents a section grid and submenus for System,
-Language, Messaging, Memory, Dream, Voice, Processes, Tasks and execution,
+Language, Messaging, Memory, Dream, Voice, Processes, work items and execution,
 Harnesses, Search, Browser, Janus, Instructions and Logs. The
 [generated map](../architecture/generated/navigation.md) provides each route.
 
@@ -866,14 +880,14 @@ The **OneBot 11** and **WhatsApp** preference tabs display an **Experimental mes
 notice. If you encounter a problem, use **Report a problem on GitHub** to provide feedback
 in the [project issues](https://github.com/lecluse-net/galaris/issues).
 
-Under **Tasks and execution → Planner**, planning is bounded by maximum depth and maximum leaves.
+Under **work items and execution → Planner**, planning is bounded by maximum depth and maximum leaves.
 There is no separate limit on the total number of steps.
 
 Agents execute simple actions directly. For long or complex work, durable tracking retains
 milestones and the next action while keeping one coherent deliverable together. If the scope
 or expected depth is ambiguous, the agent asks in the conversation and waits before starting.
 An unanswered question fails at its deadline; silence does not select a course of action.
-Tracking is available through `task_get`.
+Tracking is available through `work_get`.
 
 Useful distinctions:
 
@@ -891,7 +905,7 @@ Useful distinctions:
   filters and paginates errors, then `incident_get` opens one occurrence's trace.
   Activate the connection and delegate personal, team or all scope as needed.
   Only all scope exposes incidents without an agent and global pattern diagnostics.
-- **Administer → Laboratory** (`/lab`) groups task analysis and mechanism evaluations,
+- **Administer → Laboratory** (`/lab`) groups work analysis and mechanism evaluations,
   filtered by permissions. The menu appears when the active role grants access to at
   least one entry. See the [Lab guide](lab-ai.md).
 - The account menu opens your profile (`/authorize/profile`) and **My API Tokens**
@@ -937,7 +951,7 @@ configuration, it should ask for the displayed label or message instead of concl
 feature does not exist. Documentation describes the software's possibilities; it is not
 an observation of your session.
 When conversation replaces durable work, its successor waits for confirmed termination
-of associated tasks and processes. Uncertain remote stop remains pending and never
+of associated work items and processes. Uncertain remote stop remains pending and never
 starts a duplicate. An active Goal requires its own coordination. Independent work and
 your manual holds remain preserved. If a destination differs from the request, the agent
 may ask for clarification on the same work before sending or changing a resource.

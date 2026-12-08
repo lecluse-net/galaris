@@ -7,10 +7,11 @@ from typing import Any, Optional, TypedDict
 
 import httpx
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
 from core.database import get_db
 from core.i18n import render_prompt, tr
+from core.user import UserModel, get_current_user_id
 from core.util import EncryptionService, get_encryption_service
 from .handlers import LLMModelInfo
 from .model_metadata_service import enrich_models, get_model_metadata
@@ -21,9 +22,11 @@ from .provider_catalog import (
     match_provider_profile,
 )
 from .provider_models import LLMProvider
+from .provider_capacity import chatgpt_limit, configure_chatgpt_limit
 from .subscription_policy import (
+    CHATGPT_CATALOG_CODE,
     ensure_subscription_confirmation,
-    update_subscription_confirmation,
+    resolve_subscription_requester,
 )
 from .capabilities import AICapability, with_capability
 from .resource_discovery import list_resources as discover_resources
@@ -39,6 +42,7 @@ from .provider_facade import (
     resource_discovery_for,
 )
 from .provider_schemas import (
+    ChatGPTConnectionSummary,
     LLMCreate,
     LLMProviderCreate,
     LLMProviderResponse,
@@ -74,7 +78,7 @@ async def get_provider_quota(provider_id: int) -> ProviderQuota:
             await tr("llm_api.errors.provider_quota_unsupported"),
             code="provider_quota_unsupported", status_code=400,
         )
-    await ensure_subscription_owner(provider)
+    # The provider quota endpoint authorizes readers independently of who may use the account for inference.
     connection = provider_connection(provider, decrypt_api_key(provider.api_key))
     # Only quota readers receive this credential; inference and resource discovery do not.
     if provider.management_api_key:
@@ -167,8 +171,6 @@ async def _validated_subscription_owner(
             raise ValueError(await tr("llm_api.errors.subscription_owner_required"))
         return None
 
-    from core.user import UserModel
-
     user = await get_db().get(UserModel, user_id)
     if user is None or not user.is_active:
         raise ValueError(await tr("llm_api.errors.subscription_owner_invalid"))
@@ -193,15 +195,92 @@ async def ensure_subscription_owner(provider: LLMProvider) -> int | None:
     return owner
 
 
+async def require_personal_connection(provider: LLMProvider) -> None:
+    """Keep interactive credential operations under the signed-in owner's control."""
+    if provider.catalog_code == CHATGPT_CATALOG_CODE and (
+        provider.user_id is None or provider.user_id != get_current_user_id()
+    ):
+        raise ProviderAuthenticationError(
+            await tr("llm_api.errors.subscription_user_mismatch"),
+            code="subscription_user_mismatch", status_code=403,
+        )
+
+
+async def ensure_subscription_login(provider: LLMProvider) -> None:
+    """Staging permits consent and OAuth only, never subscription transport."""
+    if provider.can_stage_chatgpt_login(get_current_user_id()):
+        await ensure_subscription_confirmation(provider)
+    else:
+        await ensure_subscription_owner(provider)
+
+
+async def ensure_delegated_subscription_login(provider: LLMProvider, owner_id: int) -> None:
+    if (provider.catalog_code != CHATGPT_CATALOG_CODE or provider.user_id != owner_id
+            or get_current_user_id() in (None, owner_id) or not provider.chatgpt_connection_present):
+        raise ProviderAuthenticationError(
+            await tr("llm_api.errors.subscription_user_mismatch"),
+            code="subscription_user_mismatch", status_code=403,
+        )
+    await _validated_subscription_owner(catalog_code=CHATGPT_CATALOG_CODE, user_id=owner_id, is_active=True)
+
+
+async def _lock_chatgpt_assignments() -> None:
+    # Serialize assignment, creation and removal, including connections not yet assigned to a user.
+    await get_db().execute(select(func.pg_advisory_xact_lock(5497933, 2)))
+
+
+async def _reserve_chatgpt_owner(user_id: int | None) -> None:
+    if user_id is None:
+        return
+    await _validated_subscription_owner(catalog_code=CHATGPT_CATALOG_CODE, user_id=user_id, is_active=False)
+    previous = await get_provider_by_catalog_code(CHATGPT_CATALOG_CODE, user_id=user_id, for_update=True)
+    if previous is not None:
+        if previous.chatgpt_connection_present:
+            raise ValueError(await tr("llm_api.errors.subscription_owner_already_configured"))
+        # Older installations retained the user_id after removing a connection backing a model.
+        previous.user_id = None
+        await get_db().flush()
+
+
+def _clear_chatgpt_auth(provider: LLMProvider) -> None:
+    provider.is_active = False
+    provider.subscription_acknowledged = False
+    provider.oauth_credentials = None
+    provider.oauth_device_challenge = None
+
+
+async def _create_chatgpt_connection(data: LLMProviderCreate) -> LLMProvider:
+    profile = get_provider_profile(CHATGPT_CATALOG_CODE)
+    if profile is None:
+        raise ValueError(f"Unknown provider catalog code: {CHATGPT_CATALOG_CODE}")
+    await _lock_chatgpt_assignments()
+    await _reserve_chatgpt_owner(data.user_id)
+    db = get_db()
+    actor_id = get_current_user_id()
+    acknowledged = bool(actor_id is not None and data.subscription_acknowledged and data.user_id in (None, actor_id))
+    provider = LLMProvider(
+        name=await _available_provider_name(profile.display_name),
+        catalog_code=profile.code, provider_type=profile.provider_type, base_url=profile.base_url,
+        user_id=data.user_id, is_active=acknowledged and data.user_id is not None and data.is_active,
+        chatgpt_configured=True, subscription_acknowledged=acknowledged,
+    )
+    db.add(provider)
+    await db.commit()
+    await db.refresh(provider)
+    _configure_admission(provider)
+    return provider
+
+
 async def create_provider(data: LLMProviderCreate) -> LLMProvider:
     """Create a custom connection or route a registered provider type to its profile."""
+    if data.catalog_code == CHATGPT_CATALOG_CODE:
+        return await _create_chatgpt_connection(data)
     if data.catalog_code:
         configured = ProviderCatalogConfigure(
             api_key=data.api_key,
             is_active=data.is_active,
             configuration=data.configuration,
-            user_id=data.user_id,
-            **data.model_dump(include={"subscription_acknowledged", "management_api_key", "max_concurrent_calls"}, exclude_unset=True),
+            **data.model_dump(include={"user_id", "subscription_acknowledged", "management_api_key", "max_concurrent_calls"}, exclude_unset=True),
         )
         return await configure_catalog_provider(data.catalog_code, configured)
 
@@ -219,8 +298,7 @@ async def create_provider(data: LLMProviderCreate) -> LLMProvider:
             api_key=data.api_key,
             is_active=data.is_active,
             configuration=data.configuration,
-            user_id=data.user_id,
-            **data.model_dump(include={"subscription_acknowledged", "management_api_key", "max_concurrent_calls"}, exclude_unset=True),
+            **data.model_dump(include={"user_id", "subscription_acknowledged", "management_api_key", "max_concurrent_calls"}, exclude_unset=True),
         )
         return await configure_catalog_provider(registered.code, configured)
 
@@ -260,13 +338,19 @@ async def get_provider(provider_id: int) -> Optional[LLMProvider]:
     return result.scalar_one_or_none()
 
 
-async def get_provider_by_catalog_code(catalog_code: str) -> Optional[LLMProvider]:
-    """Return the single connection attached to a fixed catalog entry."""
+async def get_provider_by_catalog_code(
+    catalog_code: str, *, user_id: int | None = None, for_update: bool = False,
+) -> Optional[LLMProvider]:
+    """Return the fixed connection, selecting a ChatGPT connection only by its owner."""
     db = get_db()
-    result = await db.execute(
-        select(LLMProvider).where(LLMProvider.catalog_code == catalog_code)
-    )
-    return result.scalar_one_or_none()
+    query = select(LLMProvider).where(LLMProvider.catalog_code == catalog_code)
+    if catalog_code == CHATGPT_CATALOG_CODE:
+        if user_id is None:
+            return None
+        query = query.where(LLMProvider.user_id == user_id)
+    if for_update:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return (await db.execute(query)).scalar_one_or_none()
 
 
 async def get_provider_with_decrypted_key(
@@ -301,29 +385,39 @@ async def configure_catalog_provider(
     management_key = await _encrypted_management_key(data.management_api_key, profile)
 
     db = get_db()
-    provider = await get_provider_by_catalog_code(catalog_code)
-    creating = provider is None
-    if creating:
+    owner_id = None
+    if catalog_code == CHATGPT_CATALOG_CODE:
+        actor_id = get_current_user_id()
+        owner_id = data.user_id if "user_id" in data.model_fields_set else actor_id
+        if owner_id is None:
+            raise ValueError(await tr("llm_api.errors.subscription_owner_required"))
+        if actor_id is not None and owner_id != actor_id:
+            raise ProviderAuthenticationError(
+                await tr("llm_api.errors.subscription_user_mismatch"),
+                code="subscription_user_mismatch", status_code=403,
+            )
+        await _lock_chatgpt_assignments()
+    provider = await get_provider_by_catalog_code(
+        catalog_code, user_id=owner_id, for_update=catalog_code == CHATGPT_CATALOG_CODE,
+    )
+    if provider is None:
         provider = LLMProvider(
-            name=await _available_provider_name(profile.display_name),
+            name=await _available_provider_name(
+                profile.display_name if owner_id is None else f"{profile.display_name} ({owner_id})",
+            ),
             catalog_code=profile.code,
             provider_type=profile.provider_type,
             base_url=profile.base_url,
             configuration=dict(data.configuration),
             is_active=data.is_active,
-            user_id=await _validated_subscription_owner(
-                catalog_code=profile.code,
-                user_id=data.user_id,
-                is_active=data.is_active,
-            ),
+            user_id=owner_id,
         )
         db.add(provider)
 
     provider.provider_type = profile.provider_type
-    if "max_concurrent_calls" in data.model_fields_set:
+    if "max_concurrent_calls" in data.model_fields_set and catalog_code != CHATGPT_CATALOG_CODE:
         provider.max_concurrent_calls = data.max_concurrent_calls
     provider.is_active = data.is_active
-    previous_user_id = provider.user_id
     provider.user_id = await _validated_subscription_owner(
         catalog_code=profile.code,
         user_id=(data.user_id if "user_id" in data.model_fields_set else provider.user_id),
@@ -331,8 +425,10 @@ async def configure_catalog_provider(
     )
     if "subscription_acknowledged" in data.model_fields_set:
         provider.subscription_acknowledged = data.subscription_acknowledged
-    elif provider.user_id != previous_user_id:
-        provider.subscription_acknowledged = False
+    if catalog_code == CHATGPT_CATALOG_CODE and (
+        not provider.is_active or not provider.subscription_acknowledged
+    ):
+        provider.oauth_device_challenge = None
     provider.base_url = profile.base_url
     provider.transcription_base_url = None
 
@@ -357,8 +453,9 @@ async def configure_catalog_provider(
         provider.management_api_key = management_key
 
     await db.commit()
-    update_subscription_confirmation(provider.catalog_code, provider.subscription_acknowledged)
     await db.refresh(provider)
+    if catalog_code == CHATGPT_CATALOG_CODE and data.max_concurrent_calls is not None:
+        await configure_chatgpt_limit(data.max_concurrent_calls)
     logger.info("LLM catalog provider configured: {} active={}", catalog_code, data.is_active)
     _configure_admission(provider)
     return provider
@@ -373,8 +470,64 @@ async def update_provider(
     provider = await get_provider(provider_id)
     if not provider:
         return None
+    if provider.catalog_code == CHATGPT_CATALOG_CODE:
+        await _lock_chatgpt_assignments()
+        provider = await db.scalar(select(LLMProvider).where(LLMProvider.id == provider_id)
+                                   .with_for_update().execution_options(populate_existing=True))
+        if provider is None or not provider.chatgpt_connection_present:
+            return None
+        if "user_id" in data.model_fields_set and data.user_id != provider.user_id:
+            # Assignment changes only the requester allowed to use the account, not the OAuth login.
+            if data.model_fields_set != {"user_id"}:
+                await require_personal_connection(provider)
+                raise ValueError(await tr("llm_api.errors.subscription_assignment_only"))
+            await _reserve_chatgpt_owner(data.user_id)
+            credentials = provider.oauth_credentials
+            acknowledged = bool(credentials and provider.subscription_acknowledged)
+            active = provider.is_active
+            if provider.user_id is not None:
+                # Retire the transport identity. An old call, refresh or OAuth poll must never
+                # pick up credentials that a different owner later stores on the new connection.
+                previous = provider
+                provider = LLMProvider(
+                    name=await _available_provider_name(previous.name), catalog_code=previous.catalog_code,
+                    provider_type=previous.provider_type, base_url=previous.base_url,
+                    configuration=dict(previous.configuration),
+                )
+                _clear_chatgpt_auth(previous)
+                previous.user_id = None
+                previous.chatgpt_configured = False
+                db.add(provider)
+            provider.user_id = data.user_id
+            provider.chatgpt_configured = True
+            provider.is_active = active
+            provider.subscription_acknowledged = acknowledged
+            provider.oauth_credentials = credentials
+            provider.oauth_device_challenge = None
+            await db.commit()
+            await db.refresh(provider)
+            _configure_admission(provider)
+            return provider
+        if data.model_fields_set == {"is_active"}:
+            provider.is_active = bool(data.is_active)
+            if not provider.is_active:
+                provider.oauth_device_challenge = None
+            await db.commit()
+            await db.refresh(provider)
+            _configure_admission(provider)
+            return provider
+        if provider.can_stage_chatgpt_login(get_current_user_id()) and data.model_fields_set == {"subscription_acknowledged"}:
+            if data.subscription_acknowledged:
+                provider.subscription_acknowledged = True
+            else:
+                _clear_chatgpt_auth(provider)
+            await db.commit()
+            await db.refresh(provider)
+            return provider
+        await require_personal_connection(provider)
 
     update_data = data.model_dump(exclude_unset=True)
+    shared_limit = update_data.pop("max_concurrent_calls", None) if provider.catalog_code == CHATGPT_CATALOG_CODE else None
     previous_profile = get_provider_profile(provider.catalog_code)
     profile = get_provider_profile(provider.catalog_code)
     next_profile = profile or next(
@@ -411,8 +564,6 @@ async def update_provider(
         user_id=next_user_id,
         is_active=next_is_active,
     )
-    if next_user_id != provider.user_id and "subscription_acknowledged" not in update_data:
-        update_data["subscription_acknowledged"] = False
 
     if next_profile is not None and next_profile.auth_type == "oauth_device":
         update_data["base_url"] = next_profile.base_url
@@ -425,10 +576,15 @@ async def update_provider(
 
     for field, value in update_data.items():
         setattr(provider, field, value)
+    if provider.catalog_code == CHATGPT_CATALOG_CODE and (
+        not provider.subscription_acknowledged or not provider.is_active
+    ):
+        provider.oauth_device_challenge = None
 
     await db.commit()
-    update_subscription_confirmation(provider.catalog_code, provider.subscription_acknowledged)
     await db.refresh(provider)
+    if isinstance(shared_limit, int):
+        await configure_chatgpt_limit(shared_limit)
     _configure_admission(provider)
     return provider
 
@@ -437,21 +593,37 @@ def _configure_admission(provider: LLMProvider) -> None:
     from .provider_scheduler import get_scheduler
     from .inference_notifications import notify
 
-    get_scheduler().configure(provider.id, provider.effective_max_concurrent_calls)
+    if provider.catalog_code != CHATGPT_CATALOG_CODE:
+        get_scheduler().configure(provider.id, provider.effective_max_concurrent_calls)
     notify("work")
 
 
-async def delete_provider(provider_id: int) -> bool:
-    """Soft-delete a provider connection and its configured LLMs."""
-    provider = await get_provider(provider_id)
+async def delete_provider(provider_id: int, *, manage_personal: bool = False) -> bool:
+    """Remove a personal account or soft-delete a conventional provider and its models."""
+    db = get_db()
+    existing = await get_provider(provider_id)
+    if existing is not None and existing.catalog_code == CHATGPT_CATALOG_CODE:
+        await _lock_chatgpt_assignments()
+    provider = await db.scalar(select(LLMProvider).where(LLMProvider.id == provider_id)
+                               .with_for_update().execution_options(populate_existing=True))
     if not provider:
         return False
+    if provider.catalog_code == CHATGPT_CATALOG_CODE:
+        if not provider.chatgpt_connection_present:
+            return False
+        if provider.user_id is not None and not manage_personal:
+            await require_personal_connection(provider)
+        # Existing model profiles still point to this row, regardless of which owner calls them.
+        _clear_chatgpt_auth(provider)
+        provider.user_id = None
+        provider.chatgpt_configured = False
+        await db.commit()
+        return True
     provider.soft_delete()
 
     from . import llm_service
 
     await llm_service.soft_delete_provider_llms(provider.id)
-    update_subscription_confirmation(provider.catalog_code, False)
     return True
 
 
@@ -536,13 +708,20 @@ def _custom_catalog_item(provider: LLMProvider) -> ProviderCatalogItem:
     )
 
 
-async def get_provider_catalog() -> ProviderCatalogResponse:
+async def get_provider_catalog(
+    *, include_other_chatgpt_connections: bool = False, manage_chatgpt_assignments: bool = False,
+) -> ProviderCatalogResponse:
     """Return every fixed profile plus every custom provider connection."""
     providers = await list_providers()
+    actor_id = get_current_user_id()
     fixed_connections = {
         provider.catalog_code: provider
         for provider in providers
-        if provider.catalog_code
+        if provider.catalog_code and (
+            provider.catalog_code != CHATGPT_CATALOG_CODE or (
+                actor_id is not None and provider.user_id == actor_id and provider.chatgpt_connection_present
+            )
+        )
     }
     items = [
         _fixed_catalog_item(profile, fixed_connections.get(profile.code))
@@ -553,24 +732,65 @@ async def get_provider_catalog() -> ProviderCatalogResponse:
         for provider in providers
         if provider.catalog_code is None
     )
-    from core.user import UserModel
-
+    chatgpt_providers = {
+        provider.user_id: provider for provider in providers
+        if provider.catalog_code == CHATGPT_CATALOG_CODE and provider.user_id is not None
+        and provider.chatgpt_connection_present
+    }
     users = list(
         (
             await get_db().execute(
-                select(UserModel.id, UserModel.display_name, UserModel.email)
-                .where(UserModel.is_active.is_(True))
+                select(UserModel.id, UserModel.display_name, UserModel.email, UserModel.is_active)
+                .where(or_(UserModel.is_active.is_(True), UserModel.id.in_(list(chatgpt_providers))))
                 .order_by(UserModel.display_name, UserModel.email)
             )
         ).all()
     )
+    for item in items:
+        if item.code != CHATGPT_CATALOG_CODE:
+            continue
+        item.chatgpt_max_concurrent_calls = await chatgpt_limit()
+        item.chatgpt_connections = [
+            ChatGPTConnectionSummary(
+                provider_id=provider.id, user_id=None, label=None,
+                status=("not_connected" if not provider.oauth_connected
+                        else "connected" if provider.is_active else "disabled"),
+                is_active=provider.is_active, oauth_connected=provider.oauth_connected, updated_at=provider.updated_at,
+                can_stage_oauth=manage_chatgpt_assignments and provider.can_stage_chatgpt_login(actor_id),
+                staging_acknowledged=manage_chatgpt_assignments and provider.can_stage_chatgpt_login(actor_id)
+                and provider.subscription_acknowledged,
+            )
+            for provider in providers
+            if include_other_chatgpt_connections and provider.catalog_code == CHATGPT_CATALOG_CODE
+            and provider.user_id is None and provider.chatgpt_connection_present
+        ]
+        for identifier, display_name, email, active in users:
+            provider = chatgpt_providers.get(identifier)
+            if provider is None:
+                continue
+            if identifier != actor_id and not include_other_chatgpt_connections:
+                continue
+            row = ChatGPTConnectionSummary(
+                provider_id=provider.id,
+                user_id=identifier,
+                label=display_name or (email if identifier == actor_id else None),
+                is_active=provider.is_active, oauth_connected=provider.oauth_connected, updated_at=provider.updated_at,
+                status=(
+                    "not_connected" if not provider.oauth_connected
+                    else "connected" if active and provider.is_active and provider.subscription_acknowledged
+                    else "disabled"
+                ),
+            )
+            item.chatgpt_connections.append(row)
+        item.chatgpt_connections.sort(key=lambda row: row.user_id != actor_id)
     return ProviderCatalogResponse(
         items=items,
         users=[
-            ProviderUserOption(id=identifier, label=display_name or email)
-            for identifier, display_name, email in users
+            ProviderUserOption(id=identifier, label=display_name or (email if identifier == actor_id else str(identifier)))
+            for identifier, display_name, email, active in users
+            if active and (identifier == actor_id or manage_chatgpt_assignments)
         ],
-        active_user_count=len(users),
+        active_user_count=sum(1 for _, _, _, active in users if active),
     )
 
 
@@ -651,7 +871,10 @@ async def list_catalog_resources(
     profile = get_provider_profile(catalog_code)
     if profile is None:
         raise ValueError(f"Unknown provider catalog code: {catalog_code}")
-    provider = await get_provider_by_catalog_code(catalog_code)
+    owner = await resolve_subscription_requester(work_id=None) if catalog_code == CHATGPT_CATALOG_CODE else None
+    provider = await get_provider_by_catalog_code(catalog_code, user_id=owner)
+    if catalog_code == CHATGPT_CATALOG_CODE and provider is None:
+        raise ValueError(await tr("llm_api.errors.subscription_connection_missing"))
     api_key: Optional[str] = None
     if provider is not None:
         provider_data = await get_provider_with_decrypted_key(provider.id)

@@ -37,7 +37,7 @@ _DELIVERY_TOOLS = FILE_DELIVERY_TOOLS | frozenset(
 
 
 class PlanBrief(BaseModel):
-    """Self-contained mission brief used as the sole context for plan subtasks."""
+    """Self-contained mission brief used as the sole context for plan child_work_items."""
 
     objective: str = Field(
         description="Semantic HTML fragment (paragraphs, lists, links; no images). Restate the request clearly, completely and unambiguously."
@@ -88,7 +88,7 @@ class PlanCollection(BaseModel):
         min_length=1,
         description=(
             "Exact authorized tools for inventory discovery, including file_create and file_read. "
-            "The server adds the JSON Dataset inventory format to the discovery task."
+            "The server adds the JSON Dataset inventory format to the discovery work."
         ),
     )
     item_objective: str = Field(
@@ -154,7 +154,7 @@ class PlanStep(BaseModel):
             "Use tracked for a long or complex item needing preparatory investigation and durable "
             "milestones within this executor. Keep its coherent outcome together. Use direct for "
             "bounded work with straightforward checks. When available, tracked leaves include "
-            "task_get and task_update among their tools."
+            "work_get and work_update among their tools."
         ),
     )
     effort: Literal["standard", "high"] = Field(
@@ -195,10 +195,10 @@ class PlanStep(BaseModel):
     steps: list["PlanStep"] = Field(
         default_factory=lambda: [],
         description=(
-            "Ordered complete tasks for independent items or autonomous requested outcomes. "
+            "Ordered complete work_items for independent items or autonomous requested outcomes. "
             "Prefer a collection when the same workflow repeats across items. Keep each "
             "item's reading, transformation, verification and recording together. Leave empty "
-            "for one coherent task, however complex; never split its phases or components."
+            "for one coherent work, however complex; never split its phases or components."
         ),
     )
     item_count: int | None = Field(
@@ -206,7 +206,7 @@ class PlanStep(BaseModel):
         ge=1,
         description=(
             "Number of independently processable items covered by this step; null if unknown. "
-            "Count one for a coherent task, not its phases, chapters or implementation files. "
+            "Count one for a coherent work, not its phases, chapters or implementation files. "
             "Substantial per-item work or large/unknown batches require substeps or collection. "
             f"A mechanical batch of at most {MAX_MECHANICAL_BATCH_ITEMS} known items may stay one leaf."
         ),
@@ -317,7 +317,7 @@ class Plan(BaseModel):
 
     @model_validator(mode="after")
     def bounded_tree(self) -> "Plan":
-        """Reject a tree that could materialize an unreasonable number of tasks."""
+        """Reject a tree that could materialize an unreasonable number of work_items."""
         if self.clarification_questions:
             return self
         closing_seen = False
@@ -331,7 +331,7 @@ class Plan(BaseModel):
             for step in steps:
                 if (
                     depth + (1 if step.collection is not None else 0)
-                    > runtime_settings.TASK_PLAN_MAX_DEPTH
+                    > runtime_settings.WORK_PLAN_MAX_DEPTH
                 ):
                     raise ValueError("Plan exceeds maximum depth; do not flatten work into a leaf")
                 if step.steps:
@@ -341,10 +341,10 @@ class Plan(BaseModel):
             return leaves
 
         leaves = count_leaves(self.steps)
-        if leaves > runtime_settings.TASK_PLAN_MAX_LEAVES:
+        if leaves > runtime_settings.WORK_PLAN_MAX_LEAVES:
             raise ValueError(
                 f"Plan too large: {leaves} leaves; maximum is "
-                f"{runtime_settings.TASK_PLAN_MAX_LEAVES}."
+                f"{runtime_settings.WORK_PLAN_MAX_LEAVES}."
             )
         return self
 

@@ -10,8 +10,8 @@ from app.agent import checkpoints, registry
 from app.agent.contracts import AgentRunCheckpoint, CheckpointAssessment, ExecutionResult, HarnessFailure
 from app.agent.execution_errors import HarnessCheckpointError
 from app.harness.checkpoint_policy import InternalCheckpointPolicy
-from app.task import scheduler
-from app.task.models import TaskStatus
+from app.work import scheduler
+from app.work.models import WorkStatus
 
 
 def test_new_driver_can_own_an_unfamiliar_checkpoint_format(monkeypatch):
@@ -164,13 +164,13 @@ def test_amendment_admission_preserves_execution_evidence(scenario, active, allo
 @pytest.mark.parametrize("payload", ["corrupt", {}, {"driver_code": "internal"}, {"schema_version": 99}])
 def test_corrupt_checkpoint_never_becomes_a_fresh_run(payload):
     from app.agent import facade
-    task = SimpleNamespace(data={facade.RUN_CHECKPOINT_DATA_KEY: payload})
-    assert not facade.has_resumable_run_checkpoint(task)
-    assert facade.checkpoint_blocks_new_effects(task)
+    work = SimpleNamespace(data={facade.RUN_CHECKPOINT_DATA_KEY: payload})
+    assert not facade.has_resumable_run_checkpoint(work)
+    assert facade.checkpoint_blocks_new_effects(work)
     with pytest.raises(HarnessCheckpointError):
-        facade._read_run_checkpoint(task.data)
+        facade._read_run_checkpoint(work.data)
     with pytest.raises(HarnessCheckpointError):
-        facade.prepare_run_retry(task.data)
+        facade.prepare_run_retry(work.data)
 
 
 @pytest.mark.parametrize("retry,checkpoint_safe,expected", [
@@ -181,5 +181,5 @@ def test_structured_failure_governs_retry_even_without_visible_tool_calls(retry,
     monkeypatch.setattr(app.agent, "has_resumable_run_checkpoint", lambda _: checkpoint_safe)
     result = ExecutionResult(prompt="", result="failed", success=False,
         failure=HarnessFailure(code="unavailable", message="Lost remote reply", retry=retry))
-    task = SimpleNamespace(data={}, get_execution_result=lambda: result)
-    assert scheduler._retry_is_safe(task, TaskStatus.DISPATCH) is expected
+    work = SimpleNamespace(data={}, get_execution_result=lambda: result)
+    assert scheduler._retry_is_safe(work, WorkStatus.DISPATCH) is expected

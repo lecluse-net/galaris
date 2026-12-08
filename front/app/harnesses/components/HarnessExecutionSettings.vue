@@ -67,7 +67,7 @@ const options = computed(() => availableConfigurations.value.map(item => ({
 const capabilityOptions = computed(() => (selected.value?.descriptor.configurable ?? []).map(value => ({
   value, label: t(`harnesses.policy.capabilities.${value}`),
 })))
-const optionalFields = ['max_parallel_tasks', 'execution_timeout_seconds', 'idle_timeout_seconds'] as const
+const optionalFields = ['max_parallel_work_items', 'execution_timeout_seconds', 'idle_timeout_seconds'] as const
 const sizeFields = ['max_message_bytes', 'max_result_bytes', 'max_stream_bytes'] as const
 const fields = [...optionalFields, 'stream_close_timeout_seconds', ...sizeFields] as const
 const isOptional = (field: string): boolean => (optionalFields as readonly string[]).includes(field)

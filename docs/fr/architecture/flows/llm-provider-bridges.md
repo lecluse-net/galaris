@@ -46,7 +46,7 @@ pour les règles de compatibilité et leur validation.
 ## Services spécialisés Hugging Face
 
 Hugging Face conserve `/v1/models` pour le chat et la vision. Ses catalogues spécialisés
-utilisent l'API Hub par tâche et les fournisseurs d'inférence actifs : embeddings et
+utilisent l'API Hub par travail et les fournisseurs d'inférence actifs : embeddings et
 transcription via HF Inference ou DeepInfra, voix MP3 via DeepInfra, images via HF Inference.
 Les modèles uniquement téléchargeables et les protocoles non implémentés restent exclus.
 Le jeton HF existant sert aux appels routés ; aucun compte DeepInfra séparé n'est requis.

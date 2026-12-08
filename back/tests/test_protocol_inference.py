@@ -115,7 +115,7 @@ async def test_live_protocol_delivers_text_and_supervision_before_provider_finis
         if managed_deep:
             async with lifecycle.get_db_session() as observer:
                 call = await observer.scalar(select(LLMCall).where(LLMCall.deep_session_id == session_id))
-                assert call is not None and call.task_id is None and call.conversation_round_id is None
+                assert call is not None and call.work_id is None and call.conversation_round_id is None
     finally:
         finish.set()
         async for _ in iterator:
@@ -371,7 +371,7 @@ async def test_raw_responses_reasoning_closes_provider_and_guides_bounded_recove
 
     monkeypatch.setattr(facade, "create_driver", lambda _spec: RuntimeDriver())
     request = AgentRunRequest(
-        run_id=uuid4(), task_id=None, driver_code="internal", effort="standard",
+        run_id=uuid4(), work_id=None, driver_code="internal", effort="standard",
         agent=AgentSnapshot(id=actor.id, code=actor.code, first_name="Alice", last_name="Martin", driver_code="internal"),
         objective="Review a synthetic record.",
         model=ResolvedModel(id=llm.id, code=llm.code, model_name=llm.llm_name, label="Synthetic", requested_effort="standard"),
@@ -523,7 +523,7 @@ async def test_optional_parameter_rejection_is_best_effort_without_losing_requir
     provider_http(monkeypatch, upstream)
     body = {"model": llm.code, "messages": [{"role": "user", "content": "Bonjour"}],
             "temperature": 0.4, "custom_option": True, "max_tokens": 50, "service_tier": "priority"}
-    response = await protocol_inference.proxy_chat_completion(body, task_id=None)
+    response = await protocol_inference.proxy_chat_completion(body, work_id=None)
     assert response.status_code == (200 if retries else status)
     assert len(sent) == retries + 1
     assert sent[-1]["messages"] == body["messages"]
@@ -572,7 +572,7 @@ async def test_nested_optional_parameter_rejection_preserves_schema_and_reasonin
         "model": llm.code, "input": "Réponds.", "reasoning": {"effort": "high", "max_tokens": 100},
         "text": {"verbosity": "low", "format": output_format},
         "custom_options": {"level": "high"},
-    }, task_id=None)
+    }, work_id=None)
     assert response.status_code == (200 if retry else 400)
     assert len(sent) == (2 if retry else 1)
     assert sent[-1]["reasoning"]["max_tokens"] == 100
@@ -715,7 +715,7 @@ async def test_http_controls_enforce_scope_and_reconnect_to_durable_events(runti
         assert (await client.get(base + f"/events?attempt_id={uuid4()}")).status_code == 404
         assert len(saved.attempts) == 2
         assert (await client.post("/llm/openai/inferences", json={
-            **request_for(llm).model_dump(mode="json"), "task_id": str(uuid4()),
+            **request_for(llm).model_dump(mode="json"), "work_id": str(uuid4()),
         })).status_code == 403
 
 
@@ -767,7 +767,7 @@ async def test_stream_keeps_two_thoughts_fifteen_tools_and_one_answer_as_eightee
         if streaming else httpx.Response(200, json=terminal)
     ))
     response = await protocol_inference.proxy_responses(
-        {"model": llm.code, "stream": streaming, "input": "Recherche puis réponds."}, task_id=None,
+        {"model": llm.code, "stream": streaming, "input": "Recherche puis réponds."}, work_id=None,
     )
     if streaming:
         async for _ in response.body_iterator:
@@ -848,7 +848,7 @@ async def test_raw_protocol_stream_keeps_parameters_and_replays_without_a_harnes
     body = {"model": llm.code, "stream": True,
             "messages": [{"role": "user", "content": "Dis bonjour."}],
             "custom_provider_option": {"value": 12}}
-    response = await protocol_inference.proxy_chat_completion(body, task_id=None)
+    response = await protocol_inference.proxy_chat_completion(body, work_id=None)
     data = b"".join([chunk async for chunk in response.body_iterator])
     assert b"data: [DONE]" in data
     assert requests[0]["custom_provider_option"] == {"value": 12}

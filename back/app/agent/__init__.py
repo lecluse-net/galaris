@@ -1,14 +1,14 @@
 """Generic agent domain and public Galaris facade.
 
 Concrete runtimes are loaded lazily by the registry. Keeping this package importable
-without Pydantic AI or Hermes prevents cycles with task contracts.
+without Pydantic AI or Hermes prevents cycles with work contracts.
 """
 from .work_contracts import WorkPlan, WorkPlanInput, WorkMilestone, objective_blocker, work_plan_progress
 from .reasoning_guard import ReasoningPatternGuard as ReasoningPatternGuard
 
 from .scope_contracts import ExecutionScopeV1, EffectDescriptorV1, ScopePreflightV1
 from .execution_scope import SCOPE_KEY, PREFLIGHT_KEY, admitted_scope, amend_scope, parse_scope, preflight
-from .active_run import get_current_task
+from .active_run import get_current_work
 from .input_analysis import describe_input_image as describe_input_image, input_image_instruction as input_image_instruction
 from .planner_inventory_port import register_plan_inventory_reader as register_plan_inventory_reader
 from .defaults import installed_galaris_agent_id as installed_galaris_agent_id, register_default_agent
@@ -39,10 +39,10 @@ from .contracts import (
     AgentRunContext,
     AgentRunRequest,
     AgentSnapshot,
-    AgentTaskDraft,
-    AgentTaskState,
-    AgentTaskBlocker,
-    AgentTaskBlockers,
+    AgentWorkDraft,
+    AgentWorkState,
+    AgentWorkBlocker,
+    AgentWorkBlockers,
     RealtimeAgentContext,
     OBJECTIVE_IS_STANDALONE_DATA_KEY as OBJECTIVE_IS_STANDALONE_DATA_KEY,
     ConversationDispatchDecision,
@@ -56,8 +56,8 @@ from .contracts import (
     ResolvedModel,
     ResolvedExecutionCapabilities,
     ResolvedExecutionTarget,
-    TaskMessage,
-    TaskMessageAttachment,
+    WorkMessage,
+    WorkMessageAttachment,
     ToolExposureProfile,
     ToolConcurrencyPolicy as ToolConcurrencyPolicy,
     ToolEffectPolicy as ToolEffectPolicy,
@@ -77,9 +77,9 @@ from .observers import (
     notify_agent_profile,
     register_agent_creation_initializer as register_agent_creation_initializer,
     register_agent_profile_observer,
-    register_terminal_task_observer,
+    register_terminal_work_observer,
     unregister_agent_profile_observer,
-    unregister_terminal_task_observer,
+    unregister_terminal_work_observer,
 )
 from .facade import (
     assess_checkpoint,
@@ -87,16 +87,16 @@ from .facade import (
     cancel,
     conversation_driver_for_agent,
     request_call_recovery,
-    build_task_context,
+    build_work_context,
     list_driver_specs,
     list_driver_statuses,
     get_plan_progress,
-    handle_terminal_task,
+    handle_terminal_work,
     has_resumable_run_checkpoint,
     prepare_run_retry,
     objective_amendment_blocker,
     memory_context_trace,
-    max_parallel_tasks_for_agent,
+    max_parallel_work_items_for_agent,
     resolve_driver,
     resolve_conversation_model,
     resolve_execution_model,
@@ -105,17 +105,17 @@ from .facade import (
     resolve_tool_profile,
     reconcile_plan_parent,
     resume_expired_planner_clarifications,
-    run_task,
+    run_work,
     run,
     run_workflow_step,
-    stream_task,
+    stream_work,
     stream,
     stream_conversation_turn,
     stream_conversation_turn_events,
     stream_workflow,
-    submit_background_task,
-    inspect_task_states,
-    find_background_tasks,
+    submit_background_work,
+    inspect_work_states,
+    find_background_work_items,
     validate_agent_driver,
 )
 from .registry import register_driver_spec
@@ -125,9 +125,9 @@ from .dialogue_service import current_dialogue_scope, dialogue_scope_for, requir
 from .assertions import AgentDialogueAssertion
 from .realtime import (
     build_realtime_agent_context,
-    list_realtime_tasks,
-    realtime_task_status,
-    submit_realtime_task,
+    list_realtime_work_items,
+    realtime_work_status,
+    submit_realtime_work,
 )
 from .dispatcher import (
     analyze_conversation_work,
@@ -224,31 +224,31 @@ async def list_agent_records(
     return tuple(records)
 
 
-async def agent_has_open_tasks(agent_id: int) -> bool:
-    """Return whether an agent owns any non-terminal root Task.
+async def agent_has_open_work_items(agent_id: int) -> bool:
+    """Return whether an agent owns any non-terminal root work item.
 
-    Harness replacement consumes this public query so it never imports ``app.task``.
+    Harness replacement consumes this public query so it never imports ``app.work``.
     """
 
-    from .task_port import task_port
+    from .work_port import work_port
 
-    return bool(await task_port.list_for_agent(agent_id, limit=1))
-
-
-async def get_agent_task_blockers(agent_id: int) -> AgentTaskBlockers:
-    """Return the open root Tasks relevant to a Harness selection change."""
-
-    from .task_port import task_port
-
-    return await task_port.harness_blockers(agent_id)
+    return bool(await work_port.list_for_agent(agent_id, limit=1))
 
 
-async def terminate_paused_agent_tasks(agent_id: int) -> AgentTaskBlockers:
-    """Force-terminate paused root Tasks, then return any remaining blockers."""
+async def get_agent_work_blockers(agent_id: int) -> AgentWorkBlockers:
+    """Return the open root WorkItems relevant to a Harness selection change."""
 
-    from .task_port import task_port
+    from .work_port import work_port
 
-    return await task_port.force_terminate_paused_for_agent(agent_id)
+    return await work_port.harness_blockers(agent_id)
+
+
+async def terminate_paused_agent_work_items(agent_id: int) -> AgentWorkBlockers:
+    """Force-terminate paused root WorkItems, then return any remaining blockers."""
+
+    from .work_port import work_port
+
+    return await work_port.force_terminate_paused_for_agent(agent_id)
 
 
 __all__ = [
@@ -287,10 +287,10 @@ __all__ = [
     "ReasoningPatternGuard",
     "AIResult",
     "AgentUsage",
-    "AgentTaskDraft",
-    "AgentTaskState",
-    "AgentTaskBlocker",
-    "AgentTaskBlockers",
+    "AgentWorkDraft",
+    "AgentWorkState",
+    "AgentWorkBlocker",
+    "AgentWorkBlockers",
     "ExecutionResult",
     "DispatchDecision",
     "DispatchResult",
@@ -322,8 +322,8 @@ __all__ = [
     "ResolvedModel",
     "ResolvedExecutionCapabilities",
     "ResolvedExecutionTarget",
-    "TaskMessage",
-    "TaskMessageAttachment",
+    "WorkMessage",
+    "WorkMessageAttachment",
     "ToolExposureProfile",
     "WorkingResource",
     "WorkingSet",
@@ -334,7 +334,7 @@ __all__ = [
     "conversation_reply_text",
     "current_message_data",
     "linked_work_context",
-    "build_task_context",
+    "build_work_context",
     "build_realtime_agent_context",
     "cancel",
     "request_call_recovery",
@@ -343,15 +343,15 @@ __all__ = [
     "get_plan_progress",
     "get_agent_record",
     "list_agent_records",
-    "agent_has_open_tasks",
-    "get_agent_task_blockers",
-    "terminate_paused_agent_tasks",
-    "handle_terminal_task",
+    "agent_has_open_work_items",
+    "get_agent_work_blockers",
+    "terminate_paused_agent_work_items",
+    "handle_terminal_work",
     "has_resumable_run_checkpoint",
     "prepare_run_retry",
     "objective_amendment_blocker",
     "memory_context_trace",
-    "max_parallel_tasks_for_agent",
+    "max_parallel_work_items_for_agent",
     "message_history_prefix",
     "message_author_kind",
     "message_history_role",
@@ -370,27 +370,27 @@ __all__ = [
     "projected_skill_agent_ids",
     "request_skill_sync",
     "registered_context_providers",
-    "register_terminal_task_observer",
+    "register_terminal_work_observer",
     "resolve_execution_model",
     "resolve_execution_target",
     "resolve_pipeline_policy",
     "resolve_tool_profile",
     "reconcile_plan_parent",
     "resume_expired_planner_clarifications",
-    "run_task",
+    "run_work",
     "run",
     "run_workflow_step",
-    "stream_task",
+    "stream_work",
     "stream",
     "stream_conversation_turn",
     "stream_conversation_turn_events",
     "stream_workflow",
-    "submit_background_task",
-    "inspect_task_states",
-    "find_background_tasks",
-    "submit_realtime_task",
-    "list_realtime_tasks",
-    "realtime_task_status",
+    "submit_background_work",
+    "inspect_work_states",
+    "find_background_work_items",
+    "submit_realtime_work",
+    "list_realtime_work_items",
+    "realtime_work_status",
     "validate_agent_driver",
     "evaluate_dispatcher_input",
     "dispatcher_system_prompt",
@@ -412,9 +412,9 @@ __all__ = [
     "section",
     "unregister_context_provider",
     "unregister_agent_profile_observer",
-    "unregister_terminal_task_observer",
+    "unregister_terminal_work_observer",
     "notify_agent_profile",
-    "get_current_task",
+    "get_current_work",
     "sharing_directory",
     "sharing_principals",
     "sharing_owner_teams",

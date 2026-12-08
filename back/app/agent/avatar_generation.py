@@ -51,13 +51,13 @@ def portrait_prompt(description: dict[str, object], instructions: str) -> str:
 
 async def _generate_portrait(snapshot: dict[str, object], model_id: int, *,
                              agent_id: int, instructions: str = "",
-                             task_id: UUID | None = None) -> bytes:
+                             work_id: UUID | None = None) -> bytes:
     """Use the same image service and native size negotiation as image_generate."""
     from app.image import generate_image_bytes
 
     prompt = portrait_prompt(cast(dict[str, object], snapshot["description"]), instructions)
     content, _mime = await generate_image_bytes(
-        prompt, agent_id=agent_id, task_id=task_id, model_id=model_id,
+        prompt, agent_id=agent_id, work_id=work_id, model_id=model_id,
         width=1024, height=1024,
     )
     return content
@@ -99,7 +99,7 @@ async def generate_managed_avatar(target_id: int, instructions: str = "") -> dic
 
 
 async def generate_avatar(caller_id: int, target_id: int, instructions: str = "",
-                          *, task_id: UUID | None = None) -> dict[str, object]:
+                          *, work_id: UUID | None = None) -> dict[str, object]:
     if len(instructions) > 4000:
         raise ValueError("Avatar instructions exceed 4000 characters")
     async with delegated_admin(caller_id, "agent_avatar_generate", "AGENT_EDIT") as grant:
@@ -113,7 +113,7 @@ async def generate_avatar(caller_id: int, target_id: int, instructions: str = ""
     # Release the read transaction before waiting for the image provider.
     await get_db().commit()
     content = await _generate_portrait(snapshot, model_id, agent_id=caller_id,
-                                     task_id=task_id, instructions=instructions)
+                                     work_id=work_id, instructions=instructions)
     async with delegated_admin(caller_id, "agent_avatar_generate", "AGENT_EDIT") as current:
         await current.target(target_id)
         if current.manager.id != manager_id:

@@ -32,8 +32,8 @@ from app.lab.models import (
     LabEvaluationDataset,
     LabEvaluationRun,
     LabEvaluationRunCase,
-    LabTask,
-    LabTaskDiagnosis,
+    LabWork,
+    LabWorkDiagnosis,
 )
 from app.lab.mechanism_rubrics import get_rubric, list_rubrics
 from app.lab.mechanism_registry import get_mechanism
@@ -59,14 +59,14 @@ from app.lab.schemas import (
     PlannerDatasetConfigurationUpdate,
     TopicMessageRangeImport,
     TopicDatasetConfigurationUpdate,
-    TaskAnalysisContent,
-    TaskAnalysisRequest,
+    WorkAnalysisContent,
+    WorkAnalysisRequest,
 )
 from app.llm import LLM, LLMCallPurpose, LLMProvider, model_usages
 from app.llm.models import LLMCall
 from app.messenger import Message
-from app.task import TaskMessage
-from app.task.models import Task, TaskAttempt, TaskStatus
+from app.work import WorkMessage
+from app.work.models import Work, WorkAttempt, WorkStatus
 from app.services.models import Service
 from app.topic import Topic
 from app.topic.evaluation import (
@@ -83,7 +83,7 @@ def test_lab_llm_uses_the_high_text_tier() -> None:
 
 
 def test_lab_analysis_accepts_simplified_chinese() -> None:
-    assert TaskAnalysisRequest(language="zh").language == "zh"
+    assert WorkAnalysisRequest(language="zh").language == "zh"
     assert EvaluationRunAnalysisRequest(language="zh").language == "zh"
 
 
@@ -104,13 +104,13 @@ def test_lab_exposes_all_isolated_ai_mechanisms() -> None:
 
     assert {item.key for item in descriptors} == {
         "dispatcher",
-        "task_analysis",
+        "work_analysis",
         "planner",
         "topic_classification",
         "memory_extraction",
         "outcome_reflection",
         "goal_tracking",
-        "task_executor",
+        "work_executor",
         "conversation_executor",
         "voice_executor",
     }
@@ -226,13 +226,13 @@ def test_every_non_dispatch_mechanism_has_a_complete_versioned_semantic_rubric()
 
     assert {rubric.mechanism for rubric in rubrics} == {
         "dispatcher",
-        "task_analysis",
+        "work_analysis",
         "planner",
         "topic_classification",
         "memory_extraction",
         "outcome_reflection",
         "goal_tracking",
-        "task_executor",
+        "work_executor",
         "conversation_executor",
         "voice_executor",
     }
@@ -242,11 +242,11 @@ def test_every_non_dispatch_mechanism_has_a_complete_versioned_semantic_rubric()
         else:
             expected_version = (
                 ":v5" if rubric.mechanism == "goal_tracking" else ":v1"
-                if rubric.mechanism == "task_analysis"
+                if rubric.mechanism == "work_analysis"
                 else ":v4"
                 if rubric.mechanism in {"planner", "dispatcher", "goal_tracking"}
                 else ":v3"
-                if rubric.mechanism in {"topic_classification", "task_executor", "conversation_executor", "voice_executor"}
+                if rubric.mechanism in {"topic_classification", "work_executor", "conversation_executor", "voice_executor"}
                 else ":v2"
             )
             assert rubric.version.endswith(expected_version)
@@ -294,14 +294,14 @@ async def test_memory_extraction_import_preserves_source_corpus_with_dataset_par
     )
     db.add(agent)
     await db.flush()
-    task = Task(
+    work = Work(
         label="Conserver une préférence",
         objective="Je préfère les réponses courtes.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         topic_id=topic.id,
     )
-    db.add(task)
+    db.add(work)
     await db.commit()
     dataset = await mechanism_evaluation_service.create_dataset(
         "memory_extraction",
@@ -341,20 +341,20 @@ async def test_memory_extraction_import_preserves_source_corpus_with_dataset_par
         mechanism_evaluation_service.import_source_case,
         "memory_extraction",
         dataset.id,
-        MechanismCaseImport(source_id=task.id),
+        MechanismCaseImport(source_id=work.id),
     )
 
-    assert imported.source_capture["input_data"]["source_kind"] == "task"
-    assert imported.input_data["variable_value"]["task_trace"]["objective"] == task.objective
+    assert imported.source_capture["input_data"]["source_kind"] == "work"
+    assert imported.input_data["variable_value"]["work_trace"]["objective"] == work.objective
     assert imported.source_capture["input_data"]["existing_memories"] == corpus
     assert imported.source_capture["memory_corpus_count"] == 1
     assert imported.source_capture["production_memory_identities"] == identities
-    assert corpus_recall.await_args.kwargs["query"] == task.objective
+    assert corpus_recall.await_args.kwargs["query"] == work.objective
     assert corpus_recall.await_args.kwargs["topic_item_id"] is None
 
     await db.execute(delete(LabEvaluationCase).where(LabEvaluationCase.id == imported.id))
     await db.execute(delete(LabEvaluationDataset).where(LabEvaluationDataset.id == dataset.id))
-    await db.execute(delete(Task).where(Task.id == task.id))
+    await db.execute(delete(Work).where(Work.id == work.id))
     await db.execute(delete(Topic).where(Topic.id == topic.id))
     await db.execute(delete(Agent).where(Agent.id == agent.id))
     await db.execute(delete(Title).where(Title.id == title.id))
@@ -362,13 +362,13 @@ async def test_memory_extraction_import_preserves_source_corpus_with_dataset_par
 
 
 @pytest.mark.asyncio
-async def test_task_executor_import_copies_one_execution_into_the_selected_dataset(
+async def test_work_executor_import_copies_one_execution_into_the_selected_dataset(
     db: AsyncSession,
 ) -> None:
-    task = Task(
+    work = Work(
         label="Publish the report",
         objective="Publish the verified report",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         data={"language": "fr"},
         execution_result={
             "prompt": "Exact executor input: publish the verified report",
@@ -382,22 +382,22 @@ async def test_task_executor_import_copies_one_execution_into_the_selected_datas
             ],
         },
     )
-    db.add(task)
+    db.add(work)
     await db.commit()
     dataset = await mechanism_evaluation_service.create_dataset(
-        "task_executor",
-        MechanismDatasetCreate(name=f"Task executor import {uuid4()}"),
+        "work_executor",
+        MechanismDatasetCreate(name=f"Work executor import {uuid4()}"),
     )
 
     imported = await capture_with_source_parameters(
         mechanism_evaluation_service.import_executor_case,
-        "task_executor",
+        "work_executor",
         dataset.id,
-        ExecutorCaseImport(source_id=task.id),
+        ExecutorCaseImport(source_id=work.id),
     )
 
     assert imported.dataset_id == dataset.id
-    assert imported.source_task_id == task.id
+    assert imported.source_work_id == work.id
     assert (
         imported.input_data["variable_value"] == "Exact executor input: publish the verified report"
     )
@@ -407,8 +407,8 @@ async def test_task_executor_import_copies_one_execution_into_the_selected_datas
         "response": "Le rapport a été publié.",
         "tool_calls": [{"name": "messenger_send_file", "arguments": {"path": "report.pdf"}}],
     }
-    assert imported.source_capture["source"]["task"]["execution_result"] == task.execution_result
-    assert imported.reference["source_id"] == str(task.id)
+    assert imported.source_capture["source"]["work"]["execution_result"] == work.execution_result
+    assert imported.reference["source_id"] == str(work.id)
 
 
 @pytest.mark.asyncio
@@ -426,7 +426,7 @@ async def test_conversation_executor_import_copies_the_round_into_the_selected_d
                 "messages": [
                     {
                         "type": "tool",
-                        "tool_name": "task_submit",
+                        "tool_name": "work_submit",
                         "tool_arguments": {"objective": "Préparer le rapport détaillé"},
                     }
                 ]
@@ -450,7 +450,7 @@ async def test_conversation_executor_import_copies_the_round_into_the_selected_d
                 "text": "Je lance la préparation du rapport.",
             },
         ],
-        "task_links": [{"task_id": str(uuid4())}],
+        "work_links": [{"work_id": str(uuid4())}],
         "process_links": [],
         "llm_calls": [],
     }
@@ -472,11 +472,11 @@ async def test_conversation_executor_import_copies_the_round_into_the_selected_d
     )
 
     assert imported.dataset_id == dataset.id
-    assert imported.source_task_id is None
+    assert imported.source_work_id is None
     assert imported.input_data["variable_value"] == "Prépare un rapport détaillé"
     assert imported.source_capture["input_data"]["language"] == "fr"
-    assert imported.expected_output["action"] == "start_task"
-    assert imported.expected_output["tool_calls"][0]["name"] == "task_submit"
+    assert imported.expected_output["action"] == "start_work"
+    assert imported.expected_output["tool_calls"][0]["name"] == "work_submit"
     assert imported.source_capture["source"] == snapshot
     assert imported.reference["source_kind"] == "conversation"
     assert imported.reference["source_id"] == str(source_id)
@@ -601,8 +601,8 @@ async def test_executor_dataset_starts_with_the_current_system_prompt(
     )
 
     dataset = await mechanism_evaluation_service.create_dataset(
-        "task_executor",
-        MechanismDatasetCreate(name=f"Task prompts {uuid4()}"),
+        "work_executor",
+        MechanismDatasetCreate(name=f"Work prompts {uuid4()}"),
     )
 
     assert dataset.prompt_suffix == default_suffix
@@ -642,7 +642,7 @@ async def test_executor_run_freezes_the_dataset_prompt(
         "get_profile_llm",
         AsyncMock(return_value=judge),
     )
-    suffix = "## Benchmark suffix\n\nLaunch substantial work as a Task."
+    suffix = "## Benchmark suffix\n\nLaunch substantial work as a work item."
     dataset = await mechanism_evaluation_service.create_dataset(
         "conversation_executor",
         MechanismDatasetCreate(
@@ -958,19 +958,19 @@ async def test_generic_lab_cases_preserve_native_text_and_json_formats(
 
 
 @pytest.mark.asyncio
-async def test_generic_lab_task_capture_confirms_parameters_and_preserves_source(
+async def test_generic_lab_work_capture_confirms_parameters_and_preserves_source(
     db: AsyncSession,
 ) -> None:
-    task = Task(label="Prepare a report", status=TaskStatus.SUCCESS)
-    db.add(task)
+    work = Work(label="Prepare a report", status=WorkStatus.SUCCESS)
+    db.add(work)
     await db.flush()
     call = LLMCall(
-        task_id=task.id,
+        work_id=work.id,
         provider_name="test",
         requested_model="reference-model",
         effective_model="reference-model",
         status="completed",
-        prompt="Task: prepare and deliver the report",
+        prompt="Work: prepare and deliver the report",
         system_prompt=(
             "You are the Planner. You receive an objective"
         ),
@@ -990,11 +990,11 @@ async def test_generic_lab_task_capture_confirms_parameters_and_preserves_source
     )
 
     candidates = await mechanism_evaluation_service.list_source_candidates("planner", limit=50)
-    capture_request = dispatcher_evaluation_service.DispatcherCaseImport(task_id=task.id)
+    capture_request = dispatcher_evaluation_service.DispatcherCaseImport(work_id=work.id)
     with pytest.raises(CaptureParametersMismatch) as mismatch:
-        await mechanism_evaluation_service.import_task_case("planner", dataset.id, capture_request)
+        await mechanism_evaluation_service.import_work_case("planner", dataset.id, capture_request)
     assert not await mechanism_evaluation_service.list_cases("planner", dataset.id)
-    imported = await mechanism_evaluation_service.import_task_case(
+    imported = await mechanism_evaluation_service.import_work_case(
         "planner",
         dataset.id,
         capture_request.model_copy(
@@ -1003,7 +1003,7 @@ async def test_generic_lab_task_capture_confirms_parameters_and_preserves_source
     )
 
     assert call.id in {candidate.call_id for candidate in candidates}
-    assert imported.source_task_id == task.id
+    assert imported.source_work_id == work.id
     assert imported.readiness == "draft"
     assert imported.source_capture["input_data"] == call.prompt
     assert imported.expected_output["brief"]["objective"].startswith("Prepare")
@@ -1012,7 +1012,7 @@ async def test_generic_lab_task_capture_confirms_parameters_and_preserves_source
 
     await db.execute(delete(LabEvaluationCase).where(LabEvaluationCase.id == imported.id))
     await db.execute(delete(LabEvaluationDataset).where(LabEvaluationDataset.id == dataset.id))
-    await db.execute(delete(Task).where(Task.id == task.id))
+    await db.execute(delete(Work).where(Work.id == work.id))
     await db.commit()
 
 
@@ -1084,9 +1084,9 @@ async def test_topic_lab_previews_and_imports_one_human_ai_exchange_as_one_case(
     db.add_all([connection, topic])
     await db.flush()
     baseline = datetime(2026, 8, 1, 8, 0, tzinfo=timezone.utc)
-    previous_task = Task(
+    previous_work = Work(
         label="Choisir des tomates pour le balcon",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         topic_id=topic.id,
         messenger_connection_id=connection.id,
@@ -1120,14 +1120,14 @@ async def test_topic_lab_previews_and_imports_one_human_ai_exchange_as_one_case(
         text="Ce message ne doit pas entrer dans la fenêtre.",
         created_at=baseline + timedelta(minutes=12),
     )
-    previous_task.messages = [
-        TaskMessage(
+    previous_work.messages = [
+        WorkMessage(
             external_message_id="garden-0",
             platform="telegram",
             text="Message potager 0",
         )
     ]
-    db.add_all([previous_task, *messages, unrelated])
+    db.add_all([previous_work, *messages, unrelated])
     await db.commit()
     dataset = await mechanism_evaluation_service.create_dataset(
         "topic_classification",
@@ -1183,7 +1183,7 @@ async def test_topic_lab_previews_and_imports_one_human_ai_exchange_as_one_case(
     await db.execute(delete(LabEvaluationCase).where(LabEvaluationCase.id == imported.id))
     await db.execute(delete(LabEvaluationDataset).where(LabEvaluationDataset.id == dataset.id))
     await db.execute(delete(Message).where(Message.connection_id == connection.id))
-    await db.execute(delete(Task).where(Task.id == previous_task.id))
+    await db.execute(delete(Work).where(Work.id == previous_work.id))
     await db.execute(delete(Topic).where(Topic.id == topic.id))
     await db.execute(delete(Connection).where(Connection.id == connection.id))
     await db.execute(delete(Service).where(Service.id == tool.id))
@@ -1230,8 +1230,8 @@ async def test_generic_worker_is_isolated_from_dispatcher_and_scores_with_lab_ju
         readiness="draft",
         input_data={"variable_value": ""},
         expected_output={},
-        reference={"source_kind": "task"},
-        source_capture={"source_kind": "task"},
+        reference={"source_kind": "work"},
+        source_capture={"source_kind": "work"},
     )
     db.add(created_row)
     await db.commit()
@@ -1256,7 +1256,7 @@ async def test_generic_worker_is_isolated_from_dispatcher_and_scores_with_lab_ju
     }
     dataset_row = await db.get(LabEvaluationDataset, dataset.id)
     dataset_row.parameters = {
-        "source_kind": "task",
+        "source_kind": "work",
     }
     await db.commit()
     saved = await mechanism_evaluation_service.update_case(
@@ -1267,7 +1267,7 @@ async def test_generic_worker_is_isolated_from_dispatcher_and_scores_with_lab_ju
             input_data=capture_input(
                 "memory_extraction",
                 {
-                    "source_kind": "task",
+                    "source_kind": "work",
                     "topic": {"id": "topic-1", "title": "Preferences"},
                     "history": [],
                     "current": [
@@ -1277,7 +1277,7 @@ async def test_generic_worker_is_isolated_from_dispatcher_and_scores_with_lab_ju
                             "text": "The user explicitly says they prefer French.",
                         }
                     ],
-                    "task_trace": {"objective": "Remember the explicit preference."},
+                    "work_trace": {"objective": "Remember the explicit preference."},
                     "existing_memories": [],
                 },
             ),
@@ -1485,7 +1485,7 @@ async def test_manual_dispatcher_case_starts_as_draft_and_becomes_ready_when_sav
     )
 
     assert created.name == "Manual route case"
-    assert created.source_task_id is None
+    assert created.source_work_id is None
     assert created.readiness == "draft"
     assert created.input_data["variable_value"] == ""
     assert created.input_data == {"variable_value": "", "context": {"messages": []}}
@@ -1520,17 +1520,17 @@ async def test_manual_dispatcher_case_starts_as_draft_and_becomes_ready_when_sav
 
 
 @pytest.mark.asyncio
-async def test_dispatcher_case_import_copies_a_real_task_and_can_be_duplicated(
+async def test_dispatcher_case_import_copies_a_real_work_and_can_be_duplicated(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task = Task(
+    work = Work(
         label="Send the report",
         objective="Deliver the report",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         data={"text": "Envoie le rapport", "api_key": "must-not-be-copied"},
     )
-    task.set_dispatch_result(
+    work.set_dispatch_result(
         DispatchResult(
             prompt="Captured user prompt",
             system_prompt="Captured system prompt",
@@ -1544,8 +1544,8 @@ async def test_dispatcher_case_import_copies_a_real_task_and_can_be_duplicated(
             allowed_routes=["EXEC", "PLAN"],
         )
     )
-    task.dispatch_result["decision"]["requires_action"] = True
-    db.add(task)
+    work.dispatch_result["decision"]["requires_action"] = True
+    db.add(work)
     await db.commit()
     dataset = await dispatcher_evaluation_service.create_dataset(
         EvaluationDatasetCreate(name=f"Dispatcher {uuid4()}")
@@ -1554,8 +1554,8 @@ async def test_dispatcher_case_import_copies_a_real_task_and_can_be_duplicated(
     from fastapi import HTTPException
     from app.lab.router import import_dispatcher_case
 
-    monkeypatch.setitem(import_dispatcher_case.__globals__, "_task_in_scope", AsyncMock())
-    request = dispatcher_evaluation_service.DispatcherCaseImport(task_id=task.id)
+    monkeypatch.setitem(import_dispatcher_case.__globals__, "_work_in_scope", AsyncMock())
+    request = dispatcher_evaluation_service.DispatcherCaseImport(work_id=work.id)
     with pytest.raises(HTTPException) as conflict:
         await import_dispatcher_case(dataset.id, request)
     assert conflict.value.status_code == 409
@@ -1573,13 +1573,13 @@ async def test_dispatcher_case_import_copies_a_real_task_and_can_be_duplicated(
     assert dataset_row.parameters == dataset.parameters
     duplicate = await dispatcher_evaluation_service.duplicate_case(imported.id)
 
-    assert imported.source_task_id == task.id
+    assert imported.source_work_id == work.id
     assert imported.source_capture["prompts"] == {
         "mode": "captured",
         "prompt": "Captured user prompt",
         "system_prompt": "Captured system prompt",
     }
-    assert imported.input_data["variable_value"] == task.objective
+    assert imported.input_data["variable_value"] == work.objective
     assert imported.expected_output["route"] == "EXEC"
     assert "requires_action" not in imported.expected_output
     assert imported.source_capture["input_data"]["data"] == {"text": "Envoie le rapport"}
@@ -1592,7 +1592,7 @@ async def test_dispatcher_case_import_copies_a_real_task_and_can_be_duplicated(
         delete(LabEvaluationCase).where(LabEvaluationCase.id.in_([imported.id, duplicate.id]))
     )
     await db.execute(delete(LabEvaluationDataset).where(LabEvaluationDataset.id == dataset.id))
-    await db.execute(delete(Task).where(Task.id == task.id))
+    await db.execute(delete(Work).where(Work.id == work.id))
     await db.commit()
 
 
@@ -1695,7 +1695,7 @@ async def test_dispatcher_run_freezes_cases_and_persists_a_perfect_score(
         llm_name="example/lab-judge",
         label="Configured Lab model",
     )
-    task = Task(label="Answer briefly", objective="Answer briefly", status=TaskStatus.EXEC)
+    work = Work(label="Answer briefly", objective="Answer briefly", status=WorkStatus.EXEC)
     expected_result = DispatchResult(
         prompt="Captured prompt",
         system_prompt="Captured system",
@@ -1708,16 +1708,16 @@ async def test_dispatcher_run_freezes_cases_and_persists_a_perfect_score(
         ),
         allowed_routes=["EXEC", "PLAN"],
     )
-    task.set_dispatch_result(expected_result)
-    db.add_all([llm, judge, task])
+    work.set_dispatch_result(expected_result)
+    db.add_all([llm, judge, work])
     await db.commit()
     dataset = await dispatcher_evaluation_service.create_dataset(
         EvaluationDatasetCreate(name=f"Frozen run {uuid4()}")
     )
     case = await capture_with_source_parameters(
-        dispatcher_evaluation_service.import_task_case,
+        dispatcher_evaluation_service.import_work_case,
         dataset.id,
-        dispatcher_evaluation_service.DispatcherCaseImport(task_id=task.id),
+        dispatcher_evaluation_service.DispatcherCaseImport(work_id=work.id),
     )
     evaluate = AsyncMock(return_value=expected_result)
     monkeypatch.setattr(mechanism_registry, "evaluate_dispatcher_input", evaluate)
@@ -1745,7 +1745,7 @@ async def test_dispatcher_run_freezes_cases_and_persists_a_perfect_score(
     queued = await dispatcher_evaluation_service.start_run(
         dataset.id, EvaluationRunStart(llm_id=llm.id)
     )
-    task.set_dispatch_result(
+    work.set_dispatch_result(
         DispatchResult(
             prompt="Changed after run start",
             system_prompt="Changed after run start",
@@ -1788,7 +1788,7 @@ async def test_dispatcher_run_freezes_cases_and_persists_a_perfect_score(
     await db.execute(delete(LabEvaluationRun).where(LabEvaluationRun.id == queued.id))
     await db.execute(delete(LabEvaluationCase).where(LabEvaluationCase.id == case.id))
     await db.execute(delete(LabEvaluationDataset).where(LabEvaluationDataset.id == dataset.id))
-    await db.execute(delete(Task).where(Task.id == task.id))
+    await db.execute(delete(Work).where(Work.id == work.id))
     await db.execute(delete(LLM).where(LLM.id.in_([llm.id, judge.id])))
     await db.execute(delete(LLMProvider).where(LLMProvider.id == provider.id))
     await db.commit()
@@ -1902,7 +1902,7 @@ def test_analysis_prompt_describes_real_galaris_levers() -> None:
     assert "not separate\n  configurable Lab targets" in ANALYST_SYSTEM_PROMPT
     assert "standard\n  and high-effort models" in ANALYST_SYSTEM_PROMPT
     assert "Tools and connections" in ANALYST_SYSTEM_PROMPT
-    assert "Preferences -> Tasks" in ANALYST_SYSTEM_PROMPT
+    assert "Preferences -> WorkItems" in ANALYST_SYSTEM_PROMPT
     assert "model's prose is never proof" in ANALYST_SYSTEM_PROMPT
 
 
@@ -1911,7 +1911,7 @@ def test_evidence_sanitizer_redacts_nested_credentials() -> None:
         {
             "api_key": "secret",
             "input_tokens": 123,
-            "TASK_AGENT_MAX_REQUESTS": 50,
+            "WORK_AGENT_MAX_REQUESTS": 50,
             "nested": {
                 "access_token": "token",
                 "safe": "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
@@ -1921,7 +1921,7 @@ def test_evidence_sanitizer_redacts_nested_credentials() -> None:
     assert value == {
         "api_key": "[REDACTED]",
         "input_tokens": 123,
-        "TASK_AGENT_MAX_REQUESTS": 50,
+        "WORK_AGENT_MAX_REQUESTS": 50,
         "nested": {
             "access_token": "[REDACTED]",
             "safe": "Authorization: Bearer [REDACTED]",
@@ -1930,52 +1930,52 @@ def test_evidence_sanitizer_redacts_nested_credentials() -> None:
 
 
 @pytest.mark.asyncio
-async def test_task_selection_is_idempotent_and_candidates_exclude_it(
+async def test_work_selection_is_idempotent_and_candidates_exclude_it(
     db: AsyncSession,
 ) -> None:
-    selected = Task(label="Selected task", status=TaskStatus.SUCCESS)
-    candidate = Task(label="Candidate task", status=TaskStatus.ERROR)
+    selected = Work(label="Selected work", status=WorkStatus.SUCCESS)
+    candidate = Work(label="Candidate work", status=WorkStatus.ERROR)
     db.add_all([selected, candidate])
     await db.commit()
 
-    first = await evaluation_service.add_task(selected.id)
-    second = await evaluation_service.add_task(selected.id)
+    first = await evaluation_service.add_work(selected.id)
+    second = await evaluation_service.add_work(selected.id)
     candidates = await evaluation_service.list_candidates(limit=500)
-    references = await evaluation_service.list_tasks()
+    references = await evaluation_service.list_work_items()
 
-    assert first.task_id == selected.id
-    assert second.task_id == selected.id
-    assert [row.task_id for row in references].count(selected.id) == 1
-    assert candidate.id in {row.task_id for row in candidates}
-    assert selected.id not in {row.task_id for row in candidates}
+    assert first.work_id == selected.id
+    assert second.work_id == selected.id
+    assert [row.work_id for row in references].count(selected.id) == 1
+    assert candidate.id in {row.work_id for row in candidates}
+    assert selected.id not in {row.work_id for row in candidates}
 
-    await db.execute(delete(LabTask).where(LabTask.task_id == selected.id))
-    await db.execute(delete(Task).where(Task.id.in_([selected.id, candidate.id])))
+    await db.execute(delete(LabWork).where(LabWork.work_id == selected.id))
+    await db.execute(delete(Work).where(Work.id.in_([selected.id, candidate.id])))
     await db.commit()
 
 
 @pytest.mark.asyncio
-async def test_live_evidence_contains_attempts_llm_calls_and_related_tasks(
+async def test_live_evidence_contains_attempts_llm_calls_and_related_work_items(
     db: AsyncSession,
 ) -> None:
-    root = Task(
+    root = Work(
         label="Analyze me",
         objective="Send a sourced answer",
-        status=TaskStatus.ERROR,
+        status=WorkStatus.ERROR,
         last_error="Provider timeout",
         data={"api_key": "must-not-leak"},
         execution_result={"success": False, "result": "Timed out"},
     )
     db.add(root)
     await db.flush()
-    child = Task(
+    child = Work(
         label="Related child",
         parent_id=root.id,
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         execution_result={"success": True, "result": "Partial research"},
     )
-    attempt = TaskAttempt(
-        task_id=root.id,
+    attempt = WorkAttempt(
+        work_id=root.id,
         attempt_number=1,
         phase="DISPATCH",
         status="ERROR",
@@ -1985,7 +1985,7 @@ async def test_live_evidence_contains_attempts_llm_calls_and_related_tasks(
         error="Provider timeout",
     )
     call = LLMCall(
-        task_id=root.id,
+        work_id=root.id,
         provider_name="test",
         requested_model="test-model",
         effective_model="test-model",
@@ -1998,26 +1998,26 @@ async def test_live_evidence_contains_attempts_llm_calls_and_related_tasks(
     db.add_all([child, attempt, call])
     await db.commit()
 
-    bundle = await evidence_service.build_task_evidence(root.id)
+    bundle = await evidence_service.build_work_evidence(root.id)
 
-    assert bundle.coverage.task_count == 2
+    assert bundle.coverage.work_count == 2
     assert bundle.coverage.attempt_count == 1
     assert bundle.coverage.llm_call_count == 1
     assert bundle.coverage.tool_call_count == 1
-    assert bundle.payload["selected_task"]["data"]["api_key"] == "[REDACTED]"
-    assert bundle.payload["related_tasks"][0]["uri"] == f"galaris://task/{child.id}"
+    assert bundle.payload["selected_work"]["data"]["api_key"] == "[REDACTED]"
+    assert bundle.payload["related_work_items"][0]["uri"] == f"galaris://work/{child.id}"
     assert any(
         signal["code"] == "attempt_failures" for signal in bundle.payload["deterministic_signals"]
     )
 
-    await db.execute(delete(TaskAttempt).where(TaskAttempt.id == attempt.id))
-    await db.execute(delete(Task).where(Task.id.in_([child.id, root.id])))
+    await db.execute(delete(WorkAttempt).where(WorkAttempt.id == attempt.id))
+    await db.execute(delete(Work).where(Work.id.in_([child.id, root.id])))
     await db.commit()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reasoning_effort", [None, "low", "high"])
-async def test_analysis_is_a_direct_structured_llm_call_without_task_pipeline(
+async def test_analysis_is_a_direct_structured_llm_call_without_work_pipeline(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     reasoning_effort: str | None,
@@ -2025,15 +2025,15 @@ async def test_analysis_is_a_direct_structured_llm_call_without_task_pipeline(
     profile = (await db.scalars(select(LlmProfile))).one()
     profile.text_high_reasoning_effort = reasoning_effort
     await db.flush()
-    task = Task(
+    work = Work(
         label="Independent analysis",
         objective="Return a sourced answer",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         execution_result={"success": True, "result": "Answer without source"},
     )
-    db.add(task)
+    db.add(work)
     await db.commit()
-    await evaluation_service.add_task(task.id)
+    await evaluation_service.add_work(work.id)
 
     fake_llm = SimpleNamespace(label="Lab analyzer")
     build_model = AsyncMock(return_value=object())
@@ -2047,7 +2047,7 @@ async def test_analysis_is_a_direct_structured_llm_call_without_task_pipeline(
         async def run(self, prompt: str) -> SimpleNamespace:
             captured["prompt"] = prompt
             return SimpleNamespace(
-                output=TaskAnalysisContent(
+                output=WorkAnalysisContent(
                     verdict="partial",
                     confidence=0.86,
                     summary="The answer omitted the requested source.",
@@ -2068,44 +2068,44 @@ async def test_analysis_is_a_direct_structured_llm_call_without_task_pipeline(
     monkeypatch.setattr(analysis_service, "PydanticAgent", cast(Any, FakeAgent))
     monkeypatch.setattr(analysis_service, "estimate_cost_from_usage", lambda *_args: 0.02)
 
-    analysis = await analysis_service.analyze_task(
-        task_id=task.id,
+    analysis = await analysis_service.analyze_work(
+        work_id=work.id,
         language="en",
         user_context="I expected a verifiable source.",
     )
 
     build_model.assert_awaited_once_with(
         fake_llm,
-        purpose=LLMCallPurpose.LAB_TASK_ANALYSIS,
+        purpose=LLMCallPurpose.LAB_WORK_ANALYSIS,
         reasoning_effort=reasoning_effort,
     )
     assert captured["agent_kwargs"]["system_prompt"] == ANALYST_SYSTEM_PROMPT
-    assert "SELECTED_TASK" in str(captured["prompt"])
+    assert "SELECTED_WORK" in str(captured["prompt"])
     assert "I expected a verifiable source." in str(captured["prompt"])
-    assert str(task.id) in str(captured["prompt"])
-    assert analysis.task_id == task.id
-    assert analysis.task_revision == task.revision
+    assert str(work.id) in str(captured["prompt"])
+    assert analysis.work_id == work.id
+    assert analysis.work_revision == work.revision
     assert analysis.model == "Lab analyzer"
     assert analysis.cost == 0.02
     assert analysis.evidence.has_final_result is True
     assert analysis.created_at is not None
 
-    row = await db.get(LabTaskDiagnosis, analysis.id)
+    row = await db.get(LabWorkDiagnosis, analysis.id)
     assert row is not None
     assert row.content["summary"] == "The answer omitted the requested source."
     assert row.evidence_coverage["has_final_result"] is True
     assert "user_context" not in row.content
-    diagnoses = await diagnosis_service.list_diagnoses(task.id)
+    diagnoses = await diagnosis_service.list_diagnoses(work.id)
     assert [diagnosis.id for diagnosis in diagnoses] == [analysis.id]
 
-    assert await evaluation_service.remove_task(task.id) is True
-    await evaluation_service.add_task(task.id)
-    retained = await diagnosis_service.list_diagnoses(task.id)
+    assert await evaluation_service.remove_work(work.id) is True
+    await evaluation_service.add_work(work.id)
+    retained = await diagnosis_service.list_diagnoses(work.id)
     assert [diagnosis.id for diagnosis in retained] == [analysis.id]
 
-    await db.execute(delete(LabTaskDiagnosis).where(LabTaskDiagnosis.task_id == task.id))
-    await db.execute(delete(LabTask).where(LabTask.task_id == task.id))
-    await db.execute(delete(Task).where(Task.id == task.id))
+    await db.execute(delete(LabWorkDiagnosis).where(LabWorkDiagnosis.work_id == work.id))
+    await db.execute(delete(LabWork).where(LabWork.work_id == work.id))
+    await db.execute(delete(Work).where(Work.id == work.id))
     await db.commit()
 
 

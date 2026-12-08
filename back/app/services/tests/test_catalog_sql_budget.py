@@ -177,7 +177,7 @@ async def test_native_catalog_batches_configuration_and_reloads_function_overrid
 
 
 @pytest.mark.asyncio
-async def test_task_and_conversation_see_the_current_connection_policy(db, agents):
+async def test_work_and_conversation_see_the_current_connection_policy(db, agents):
     owner, other = agents
     service_id = await db.scalar(select(Service.id).where(Service.code == "process"))
     file_service_id = await db.scalar(select(Service.id).where(Service.code == "file_sharing"))
@@ -217,7 +217,7 @@ async def test_task_and_conversation_see_the_current_connection_policy(db, agent
 @pytest.mark.asyncio
 async def test_aggregate_catalog_reads_stay_bounded_with_more_active_connections(db, agents):
     from app.services.mcp_authorization import bind_native_action
-    from app.services.agent_registry import build_task_capability_context
+    from app.services.agent_registry import build_work_capability_context
 
     owner, _ = agents
     agent_id = owner.id
@@ -237,8 +237,8 @@ async def test_aggregate_catalog_reads_stay_bounded_with_more_active_connections
     async with measured_reads(db, "direct-mcp-discovery") as direct_reads:
         assert await initial.native_tool_names() == frozenset(native_names)
     assert max(len(direct_reads), len(discovery_reads)) <= 2, "Unconnected dynamic tools need only a live account inventory"
-    async with measured_reads(db, "conversation-task-services-initial") as context_reads:
-        await build_task_capability_context(agent_id)
+    async with measured_reads(db, "conversation-work-services-initial") as context_reads:
+        await build_work_capability_context(agent_id)
 
     services = [Service(code=f"synthetic-aggregate-{index}", label="Synthetic non-MCP", connection_schema={})
                 for index in range(50)]
@@ -257,8 +257,8 @@ async def test_aggregate_catalog_reads_stay_bounded_with_more_active_connections
     assert expanded_action.configuration == initial_action.configuration
     assert len(initial_reads) <= 20, "Mounting and binding one Process action must fit the startup query budget"
     assert len(expanded_reads) <= len(initial_reads), "Service reads must not grow with the number of active connections"
-    async with measured_reads(db, "conversation-task-services-expanded") as expanded_context_reads:
-        foreground_context = await build_task_capability_context(agent_id)
+    async with measured_reads(db, "conversation-work-services-expanded") as expanded_context_reads:
+        foreground_context = await build_work_capability_context(agent_id)
     assert all(service.code in foreground_context for service in services)
     assert len(expanded_context_reads) == len(context_reads)
     assert "param_value" not in expanded_context_reads.result_columns

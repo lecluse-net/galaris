@@ -13,8 +13,8 @@ def register_plan_inventory_reader(reader: PlanInventoryReader) -> None:
 
 
 async def read_plan_inventory(
-    agent_id: int, task_id: UUID, uri: str, max_chars: int,
+    agent_id: int, work_id: UUID, uri: str, max_chars: int,
 ) -> tuple[str, int | None]:
     if _reader is None:
         raise RuntimeError("No authorized collection inventory reader is registered")
-    return await _reader(agent_id, task_id, uri, max_chars)
+    return await _reader(agent_id, work_id, uri, max_chars)

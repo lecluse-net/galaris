@@ -92,7 +92,7 @@ welcomeTest('welcome persists the default language and opens configuration pages
   // Explicit confirmation mounts Home's independent panels. Wait for their reads
   // before reloading to verify the account's persisted choice.
   const homeLoaded = Promise.all([
-    '/api/chat/rooms', '/api/tasks/recent', '/api/processes/runs',
+    '/api/chat/rooms', '/api/work/recent', '/api/processes/runs',
     '/api/memory/recent', '/api/incidents/recent', '/api/dashboard',
   ].map(path => page.waitForResponse(response => new URL(response.url()).pathname === path)
     .then(response => response.finished())))

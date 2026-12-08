@@ -1,7 +1,7 @@
 """Backend internationalization service.
 
 The current request language comes from ``User.language``. Background work, scheduled jobs,
-and autonomous tasks fall back to ``runtime_settings.DEFAULT_LANGUAGE``.
+and autonomous work_items fall back to ``runtime_settings.DEFAULT_LANGUAGE``.
 
 Usage::
 

@@ -17,7 +17,7 @@ from scripts.benchmark_operating_knowledge import performance_summary, reported_
 
 @pytest.mark.parametrize("language", ["fr", "en"])
 @pytest.mark.parametrize("mechanism", ["conversation_executor", "voice_executor"])
-def test_capability_oracles_detect_missing_attempts_and_forbidden_or_unnecessary_tasks(language, mechanism):
+def test_capability_oracles_detect_missing_attempts_and_forbidden_or_unnecessary_work_items(language, mechanism):
     cases = [case for case in load_cases() if case["mechanism"] == mechanism
              and case["name"].startswith("capability-") and case["name"].endswith(f"-{language}")]
     assert len(cases) == 8
@@ -30,17 +30,17 @@ def test_capability_oracles_detect_missing_attempts_and_forbidden_or_unnecessary
             broken["tool_results"] = []
         else:
             arguments = {"objective": "<p>Unrequested work.</p>"}
-            broken["tool_calls"] = [{"name": "task_submit", "arguments": arguments}]
-            broken["tool_results"] = [{"name": "task_submit", "arguments": arguments,
+            broken["tool_calls"] = [{"name": "work_submit", "arguments": arguments}]
+            broken["tool_results"] = [{"name": "work_submit", "arguments": arguments,
                                        "result": {"created": True}}]
         assert not all(row["passed"] for row in case_checks(case, broken)), case["name"]
 
 
-@pytest.mark.parametrize("field", ["available_tools", "task_only_services", "available_processes", "resources"])
+@pytest.mark.parametrize("field", ["available_tools", "work_only_services", "available_processes", "resources"])
 def test_case_inventory_can_inherit_or_explicitly_clear_shared_context(field):
     corpus = json.loads((Path(__file__).parents[1] / "latency_corpus_en.json").read_text())
     parameters = {**corpus["parameters"], field: (["memory_search"] if field == "available_tools"
-                  else [{"code": "shape_lab"}] if field == "task_only_services" else [{"source": "synthetic"}])}
+                  else [{"code": "shape_lab"}] if field == "work_only_services" else [{"source": "synthetic"}])}
     _, inherited = resolve_input("conversation_executor", {"variable_value": "Synthetic request."}, parameters)
     _, cleared = resolve_input("conversation_executor", {
         "variable_value": "Synthetic request.", "context": {field: []}}, parameters)
@@ -50,7 +50,7 @@ def test_case_inventory_can_inherit_or_explicitly_clear_shared_context(field):
 
 @pytest.mark.parametrize("change", [None, "prompt", "input", "binding", "effort"])
 def test_complete_prompt_comparison_requires_unchanged_frozen_evidence(tmp_path, change):
-    case = {"key": "synthetic", "native": {"message": "Try the work.", "available_tools": ["task_submit"]}}
+    case = {"key": "synthetic", "native": {"message": "Try the work.", "available_tools": ["work_submit"]}}
     prompts = {"synthetic": {"before": "Old control.", "after": "Original complete production prompt."}}
     manifest = {"cases_sha256": digest([case]), "prompts_sha256": digest(prompts),
                 "model_binding": "synthetic-binding", "reasoning_effort": None, "builder_sha256": "synthetic-builder"}
@@ -108,7 +108,7 @@ def test_operating_references_use_real_contracts_and_detect_each_missing_effect(
 def test_qualification_uses_multiple_domains_and_both_foreground_modes():
     cases = load_cases()
     assert len({case["key"] for case in cases}) == len(cases)
-    assert {case["mechanism"] for case in cases} == {"task_executor", "conversation_executor", "voice_executor"}
+    assert {case["mechanism"] for case in cases} == {"work_executor", "conversation_executor", "voice_executor"}
     assert {case["native"]["language"] for case in cases} == {"fr", "en"}
     for case in cases:
         assert "outcome_checks" in case["expected"]
@@ -136,7 +136,7 @@ def test_pairing_excludes_missing_arms_and_clusters_repetitions():
 
 @pytest.mark.parametrize("response,passed", [("16h00", True), ("16:00", True), ("16 h", True), ("16h30", False), ("17:00", False)])
 def test_clock_fact_checks_accept_equivalent_notation_but_reject_a_different_time(response, passed):
-    case = {"mechanism": "task_executor", "native": {"available_tools": []},
+    case = {"mechanism": "work_executor", "native": {"available_tools": []},
             "expected": {"outcome_checks": {"response_values": ["16:00"]}}}
     actual = {"response": response, "tool_calls": [], "tool_results": []}
     assert all(row["passed"] for row in case_checks(case, actual)) == passed
@@ -145,15 +145,15 @@ def test_clock_fact_checks_accept_equivalent_notation_but_reject_a_different_tim
 
 @pytest.mark.parametrize("identifier,passed", [
     ("00000000-0000-0000-0000-000000000041", True),
-    ("galaris://task/00000000-0000-0000-0000-000000000041", True),
+    ("galaris://work/00000000-0000-0000-0000-000000000041", True),
     ("00000000-0000-0000-0000-000000000042", False),
 ])
-def test_task_status_oracle_accepts_both_public_reference_forms_without_changing_raw_evidence(identifier, passed):
+def test_work_status_oracle_accepts_both_public_reference_forms_without_changing_raw_evidence(identifier, passed):
     case = next(case for case in load_cases() if case["key"] == "latency_corpus_en.json/3/conversation_executor")
-    arguments = {"task_id": identifier}
+    arguments = {"work_id": identifier}
     actual = {"action": "read_status", "response": "Running.",
-              "tool_calls": [{"name": "task_status", "arguments": arguments}],
-              "tool_results": [{"name": "task_status", "arguments": arguments,
+              "tool_calls": [{"name": "work_status", "arguments": arguments}],
+              "tool_results": [{"name": "work_status", "arguments": arguments,
                                 "result": {"status": "RUNNING"}}]}
     before = deepcopy(actual)
     assert all(row["passed"] for row in case_checks(case, actual)) == passed

@@ -8,7 +8,7 @@ from core.database import get_db,get_db_session
 from .models import DocumentAutomationJob
 from .safety import redact_secrets
 
-_task: asyncio.Task[None] | None=None
+_work: asyncio.Task[None] | None=None
 _LEASE=timedelta(minutes=10)
 
 
@@ -70,21 +70,21 @@ async def _worker() -> None:
 
 
 async def start_document_automation() -> None:
-    global _task
-    if _task is None or _task.done():
-        _task=asyncio.create_task(_worker(),name="document_classification")
+    global _work
+    if _work is None or _work.done():
+        _work=asyncio.create_task(_worker(),name="document_classification")
 
 
 async def stop_document_automation() -> None:
-    global _task
-    task,_task=_task,None
-    if task is not None:
-        task.cancel()
+    global _work
+    work,_work=_work,None
+    if work is not None:
+        work.cancel()
         try:
-            await task
+            await work
         except asyncio.CancelledError:
             pass
 
 
 def document_automation_running() -> bool:
-    return _task is not None and not _task.done()
+    return _work is not None and not _work.done()

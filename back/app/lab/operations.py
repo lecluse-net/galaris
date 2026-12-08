@@ -22,7 +22,7 @@ from .operation_models import LabOperation
 from .operation_contracts import Operation
 from .operation_worker import advance as advance, settle_authorization
 from .operation_store import publish
-from app.task import Task
+from app.work import Work
 from app.services import McpToolContext
 from core.database import get_db
 
@@ -35,8 +35,8 @@ from .mcp_access import authorize, fingerprint
 from .mcp_schemas import Page, SourceImport
 from .mechanism_registry import get_mechanism
 from .models import (
-    LabTask,
-    LabTaskDiagnosis,
+    LabWork,
+    LabWorkDiagnosis,
     LabAgentReview,
     LabHumanReview,
     LabEvaluationRunCase,
@@ -57,24 +57,24 @@ def paged(items: list[dict[str, Any]], page: Page) -> dict[str, Any]:
     }
 
 
-async def tasks(page: Page, search: str | None, *, registered: bool) -> dict[str, Any]:
-    query = select(Task).options(selectinload(Task.agent))
-    in_lab = exists(select(LabTask.task_id).where(LabTask.task_id == Task.id))
+async def work_items(page: Page, search: str | None, *, registered: bool) -> dict[str, Any]:
+    query = select(Work).options(selectinload(Work.agent))
+    in_lab = exists(select(LabWork.work_id).where(LabWork.work_id == Work.id))
     query = query.where(in_lab if registered else ~in_lab)
     if search:
         query = query.where(
-            or_(Task.label.ilike(f"%{search[:300]}%"), Task.objective.ilike(f"%{search[:300]}%"))
+            or_(Work.label.ilike(f"%{search[:300]}%"), Work.objective.ilike(f"%{search[:300]}%"))
         )
     rows = (
         await get_db().scalars(
-            query.order_by(Task.created_at, Task.id).offset(page.offset).limit(page.limit + 1)
+            query.order_by(Work.created_at, Work.id).offset(page.offset).limit(page.limit + 1)
         )
     ).all()
     return paged(
         [
             {
-                **service.dump(evaluation_service.task_summary(row)),
-                "task_uri": f"galaris://task/{row.id}",
+                **service.dump(evaluation_service.work_summary(row)),
+                "work_uri": f"galaris://work/{row.id}",
             }
             for row in rows
         ],
@@ -82,14 +82,14 @@ async def tasks(page: Page, search: str | None, *, registered: bool) -> dict[str
     )
 
 
-async def diagnoses(task_id: UUID, page: Page) -> dict[str, Any]:
-    if await evaluation_service.get_task(task_id) is None:
-        raise LookupError("Task not found.")
+async def diagnoses(work_id: UUID, page: Page) -> dict[str, Any]:
+    if await evaluation_service.get_work(work_id) is None:
+        raise LookupError("Work not found.")
     rows = (
         await get_db().scalars(
-            select(LabTaskDiagnosis)
-            .where(LabTaskDiagnosis.task_id == task_id)
-            .order_by(LabTaskDiagnosis.created_at, LabTaskDiagnosis.id)
+            select(LabWorkDiagnosis)
+            .where(LabWorkDiagnosis.work_id == work_id)
+            .order_by(LabWorkDiagnosis.created_at, LabWorkDiagnosis.id)
             .offset(page.offset)
             .limit(page.limit + 1)
         )
@@ -101,11 +101,11 @@ async def source_list(
     mechanism: EvaluationMechanism, page: Page, search: str | None
 ) -> dict[str, Any]:
     # Uniform SQL projection keeps pagination bounded even for mixed memory sources.
-    task_query = select(
-        Task.id.label("source_id"),
-        literal("task").label("source_kind"),
-        Task.created_at.label("created_at"),
-        Task.label.label("label"),
+    work_query = select(
+        Work.id.label("source_id"),
+        literal("work").label("source_kind"),
+        Work.created_at.label("created_at"),
+        Work.label.label("label"),
     )
     round_query = select(
         ConversationRound.id.label("source_id"),
@@ -113,8 +113,8 @@ async def source_list(
         ConversationRound.created_at.label("created_at"),
         ConversationRound.effective_objective.label("label"),
     )
-    if mechanism in {"dispatcher", "task_analysis", "task_executor"}:
-        query = task_query
+    if mechanism in {"dispatcher", "work_analysis", "work_executor"}:
+        query = work_query
     elif mechanism == "conversation_executor":
         query = round_query.where(ConversationRound.voice_session_id.is_(None))
     elif mechanism == "voice_executor":
@@ -127,7 +127,7 @@ async def source_list(
     elif mechanism == "memory_extraction":
         query = select(
             union_all(
-                task_query.where(Task.topic_id.is_not(None)),
+                work_query.where(Work.topic_id.is_not(None)),
                 round_query.where(
                     ConversationRound.topic_id.is_not(None),
                     ConversationRound.contact_memory_item_id.is_not(None),
@@ -192,7 +192,7 @@ async def import_case(
     await service.dataset(mechanism, dataset_id)
     common = {"name": data.name, "confirmation_token": data.confirmation_token}
     executor_sources = {
-        "task_executor": "task",
+        "work_executor": "work",
         "conversation_executor": "conversation_round",
         "voice_executor": "voice_turn",
     }
@@ -203,19 +203,19 @@ async def import_case(
             mechanism, dataset_id, ExecutorCaseImport(source_id=data.source_id, **common)
         )
     elif mechanism == "dispatcher":
-        if data.source_kind != "task":
-            raise ValueError("Dispatcher captures require a Task source.")
-        result = await dispatcher.import_task_case(
-            dataset_id, DispatcherCaseImport(task_id=data.source_id, **common)
+        if data.source_kind != "work":
+            raise ValueError("Dispatcher captures require a work item source.")
+        result = await dispatcher.import_work_case(
+            dataset_id, DispatcherCaseImport(work_id=data.source_id, **common)
         )
-    elif data.source_kind == "task" and mechanism != "memory_extraction":
-        result = await evaluations.import_task_case(
-            mechanism, dataset_id, DispatcherCaseImport(task_id=data.source_id, **common)
+    elif data.source_kind == "work" and mechanism != "memory_extraction":
+        result = await evaluations.import_work_case(
+            mechanism, dataset_id, DispatcherCaseImport(work_id=data.source_id, **common)
         )
     else:
         allowed = {
             "topic_classification": {"messenger_message"},
-            "memory_extraction": {"task", "conversation_round"},
+            "memory_extraction": {"work", "conversation_round"},
         }.get(mechanism, {"llm_call"})
         if data.source_kind not in allowed:
             raise ValueError("The source type does not match this mechanism.")
@@ -397,7 +397,7 @@ async def start(
         dispatch["authorization_permit"] = str(permit)
     identifier = uuid4()
     added = await db.scalar(insert(LabOperation).values(
-        id=identifier, agent_id=ctx.agent_id, task_id=ctx.task_id, input=payload,
+        id=identifier, agent_id=ctx.agent_id, work_id=ctx.work_id, input=payload,
         idempotency_key=key, authority=asdict(authority), dispatch=dispatch,
     ).on_conflict_do_nothing().returning(LabOperation.id))
     await db.commit()
@@ -417,7 +417,7 @@ async def operation(ctx: McpToolContext, identifier: UUID) -> LabOperation:
     if row is None:
         raise LookupError("Lab operation not found.")
     # Lab administrators can inspect all Lab operations; real-source results require the additional grant.
-    if row.input.get("action") == "lab_task_analyze":
+    if row.input.get("action") == "lab_work_analyze":
         await authorize(ctx, "lab_operation_get", sources=True)
     return row
 

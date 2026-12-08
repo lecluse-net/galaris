@@ -1,4 +1,4 @@
-"""Manage voice sessions running as background tasks."""
+"""Manage voice sessions running as background work_items."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ class VoiceCallInfo:
 @dataclass(slots=True)
 class _ActiveVoiceCall:
     info: VoiceCallInfo
-    task: asyncio.Task[None]
+    work: asyncio.Task[None]
     stop_requested: asyncio.Event
     transport: CallTransport
 
@@ -48,7 +48,7 @@ class VoiceCallManager:
     def has_active_calls(self) -> bool:
         """Return whether this backend process currently owns a live voice call."""
 
-        return any(not active.task.done() for active in self._active.values())
+        return any(not active.work.done() for active in self._active.values())
 
     def register_activity_listener(self, listener: Callable[[bool], None]) -> None:
         """Subscribe a non-blocking callback to voice active/idle transitions."""
@@ -117,7 +117,7 @@ class VoiceCallManager:
         call_id = self.call_id_for(agent_id, connection_id, room_id)
 
         existing = self._active.get(call_id)
-        if existing and not existing.task.done():
+        if existing and not existing.work.done():
             return existing.info, False
         if existing:
             self._active.pop(call_id, None)
@@ -139,18 +139,18 @@ class VoiceCallManager:
             conversation_room_id=conversation_room_id,
         )
         stop_requested = asyncio.Event()
-        task = asyncio.create_task(
+        work = asyncio.create_task(
             self._run_agent(info, session, language, stop_requested),
             name=f"voice_call:{call_id}",
         )
         self._active[call_id] = _ActiveVoiceCall(
             info=info,
-            task=task,
+            work=work,
             stop_requested=stop_requested,
             transport=transport,
         )
         self._notify_activity()
-        task.add_done_callback(lambda done, cid=call_id: self._on_done(cid, done))
+        work.add_done_callback(lambda done, cid=call_id: self._on_done(cid, done))
         logger.info(
             "Voice call: start requested call_id={} agent={} transport={} room={}",
             call_id,
@@ -162,18 +162,18 @@ class VoiceCallManager:
 
     async def stop_call(self, call_id: str) -> bool:
         active = self._active.get(call_id)
-        if not active or active.task.done():
+        if not active or active.work.done():
             self._active.pop(call_id, None)
             return False
-        active.task.cancel()
-        await asyncio.gather(active.task, return_exceptions=True)
+        active.work.cancel()
+        await asyncio.gather(active.work, return_exceptions=True)
         return True
 
     async def request_stop_call(self, call_id: str) -> bool:
         """Ask one live call to finish its current response, then hang up."""
 
         active = self._active.get(call_id)
-        if not active or active.task.done():
+        if not active or active.work.done():
             self._active.pop(call_id, None)
             return False
         active.stop_requested.set()
@@ -197,7 +197,7 @@ class VoiceCallManager:
                 connection_id is None
                 or active.info.connection_id == connection_id
             )
-            and not active.task.done()
+            and not active.work.done()
         ]
         for active in targets:
             active.stop_requested.set()
@@ -219,7 +219,7 @@ class VoiceCallManager:
                 connection_id is None
                 or active.info.connection_id == connection_id
             )
-            and not active.task.done()
+            and not active.work.done()
         ]
         count = 0
         for call_id in targets:
@@ -232,7 +232,7 @@ class VoiceCallManager:
         targets = [
             call_id
             for call_id, active in self._active.items()
-            if not active.task.done()
+            if not active.work.done()
         ]
         count = 0
         for call_id in targets:
@@ -247,7 +247,7 @@ class VoiceCallManager:
             call_id
             for call_id, active in self._active.items()
             if active.info.transport_kind == transport_kind
-            and not active.task.done()
+            and not active.work.done()
         ]
         count = 0
         for call_id in targets:
@@ -259,7 +259,7 @@ class VoiceCallManager:
         return [
             active.info
             for active in self._active.values()
-            if not active.task.done()
+            if not active.work.done()
             and (agent_id is None or active.info.agent_id == agent_id)
         ]
 
@@ -267,7 +267,7 @@ class VoiceCallManager:
         """Return the transport for a live call owned by this process."""
 
         active = self._active.get(call_id)
-        if active is None or active.task.done():
+        if active is None or active.work.done():
             return None
         return active.transport
 
@@ -294,12 +294,12 @@ class VoiceCallManager:
             self._notify_activity()
             await self._notify_call_ended(info)
 
-    def _on_done(self, call_id: str, task: asyncio.Task[None]) -> None:
-        if task.cancelled():
+    def _on_done(self, call_id: str, work: asyncio.Task[None]) -> None:
+        if work.cancelled():
             return
-        exc = task.exception()
+        exc = work.exception()
         if exc is not None:
-            logger.warning("Voice call: task ended with error call_id={} error={}", call_id, exc)
+            logger.warning("Voice call: work ended with error call_id={} error={}", call_id, exc)
 
 
 voice_call_manager = VoiceCallManager()

@@ -8,19 +8,6 @@ function setup() { return serviceRecorder(new URL('./chatService.ts', import.met
   '@/app/agent/facade': { agentDialogueService: {} }, axios: { isAxiosError: () => false },
 }) }
 
-function nativeSetup() {
-  const requests = []
-  const { chatService: service } = loadTypescript(new URL('./chatService.ts', import.meta.url), {
-    '@/core/api': { usesNativeWork: true, sessionGeneration: () => '', api: {
-      async post(...args) { requests.push({ method: 'post', args }); return { data: { id: 'server-result' } } },
-    } },
-    '@/core/util/facade': sessionReadCache(),
-    '@/app/agent/facade': { agentDialogueService: {} },
-    axios: { isAxiosError: () => false },
-  })
-  return { service, requests }
-}
-
 test('voice callbacks retained across a development reload can still send ICE candidates', async () => {
   const { service, requests } = setup()
   const candidate = { candidate: 'candidate:1 1 udp 1 192.0.2.10 50000 typ host', sdp_mid: '0', sdp_m_line_index: 0 }
@@ -53,24 +40,21 @@ test('archive and external filters are independent and archiving sends the reque
   }
 })
 
-for (const [field, setupMode] of [['task_requested', setup], ['work_requested', nativeSetup]]) test(`text and attachment messages preserve ${field}, effort and idempotency identity`, async () => {
-  const { service, requests } = setupMode()
+test('text and attachment messages preserve work intent, effort and idempotency identity', async () => {
+  const { service, requests } = setup()
   await service.send('room-a', '@effort Solve', 'reply-a', 'topic-a', 'client-a', 'max', true, null, 'fr')
-  assert.deepEqual(requests.pop(), { method: 'post', args: ['/chat/rooms/room-a/messages', { client_message_id: 'client-a', text: '@effort Solve', language: 'fr', topic_id: 'topic-a', reply_to_message_id: 'reply-a', reasoning_effort_override: 'max', [field]: true }] })
+  assert.deepEqual(requests.pop(), { method: 'post', args: ['/chat/rooms/room-a/messages', { client_message_id: 'client-a', text: '@effort Solve', language: 'fr', topic_id: 'topic-a', reply_to_message_id: 'reply-a', reasoning_effort_override: 'max', work_requested: true }] })
   await service.upload('room-a', [new File(['example'], 'example.txt')], 'Solve', 'reply-a', 'topic-a', 'client-b', 'high', true, null, 'fr')
   const { args: [url, form] } = requests.pop()
   assert.equal(url, '/chat/rooms/room-a/attachments')
   assert.deepEqual(Object.fromEntries([...form.entries()].filter(([key]) => key !== 'files')), {
-    client_message_id: 'client-b', text: 'Solve', language: 'fr', topic_id: 'topic-a', reply_to_message_id: 'reply-a', reasoning_effort_override: 'high', [field]: 'true',
+    client_message_id: 'client-b', text: 'Solve', language: 'fr', topic_id: 'topic-a', reply_to_message_id: 'reply-a', reasoning_effort_override: 'high', work_requested: 'true',
   })
   assert.equal(form.get('files').name, 'example.txt')
   assert.equal(await form.get('files').text(), 'example')
   const resources = ['file://synthetic-image', 'document://00000000-0000-4000-8000-000000000001']
   await service.send('room-a', '', null, null, 'client-c', null, false, null, 'fr', null, null, resources)
-  const ordinary = requests.pop().args[1]
-  assert.deepEqual(ordinary.resource_uris, resources)
-  assert.equal(ordinary[field], false)
-  assert.equal(Object.hasOwn(ordinary, field === 'work_requested' ? 'task_requested' : 'work_requested'), false)
+  assert.deepEqual(requests.pop().args[1].resource_uris, resources)
   await service.upload('room-a', [new File(['example'], 'example.txt')], 'Caption', null, null, 'client-d', null, false, null, 'fr', null, null, resources)
   assert.deepEqual(JSON.parse(requests.pop().args[1].get('resource_uris')), resources)
 })

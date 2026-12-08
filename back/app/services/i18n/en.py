@@ -61,8 +61,8 @@ default: dict[str, object] = {
         "recipient": "Recipient",
         "calendar_id": "Calendar",
         "event_id": "Event",
-        "task_id": "Task",
-        "objective": "Task objective",
+        "work_id": "Work",
+        "objective": "Work objective",
         "process_code": "Process",
         "workflow_id": "Process",
         "process_outline": "Proposed workflow",
@@ -83,9 +83,9 @@ default: dict[str, object] = {
             "goal_delete": "Delete a goal",
             "goal_update_suivi": "Replace a goal’s tracking notes",
             "goal_run_now": "Start a goal cycle as soon as possible",
-            "task_run": "Start a task",
-            "task_stop": "Stop a task",
-            "task_cancel": "Stop a task",
+            "work_run": "Start a work",
+            "work_stop": "Stop a work",
+            "work_cancel": "Stop a work",
             "document_share": "Change access to a document",
             "process_start": "Start a process",
             "process_create": "Create a process",
@@ -188,13 +188,13 @@ default: dict[str, object] = {
         "call_failure_hints": {
             "scope_clarification": (
                 "No effect occurred. Do not retry this target with different arguments or another tool. "
-                "The requester must explicitly authorize its exact URI in an amendment to the root Task. "
-                "If that Task is terminal, it cannot be amended: request a new Task explicitly authorizing the remaining targets. "
+                "The requester must explicitly authorize its exact URI in an amendment to the root work item. "
+                "If that work item is terminal, it cannot be amended: request a new work item explicitly authorizing the remaining targets. "
                 "If this step requires the action, report BLOCKED with the target and missing authorization; "
                 "do not create substitute artifacts to bypass the restriction."
             ),
             "scope_denied": (
-                "No effect occurred. Do not retry by changing arguments or tools. Inspect the current Task "
+                "No effect occurred. Do not retry by changing arguments or tools. Inspect the current work item "
                 "and replan against its current admitted scope; stop and report the blocker if it remains denied."
             ),
             "actionable": "Apply the correction stated in the cause before retrying.",

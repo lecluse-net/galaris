@@ -6,7 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 
-from app.task.facade import inspect_workflow_tasks
+from app.work.facade import inspect_workflow_work_items
 from core.database import get_db
 from core.user import UserModel
 
@@ -58,7 +58,7 @@ async def observe_run(run: ProcessRun, *, can_control: bool, visible_children: s
         ProcessNodeAttempt.node_run_id.in_([node.id for node in active]))
         .order_by(ProcessNodeAttempt.node_run_id, ProcessNodeAttempt.number.desc(), ProcessNodeAttempt.id.desc()))) if active else []
     latest = {attempt.node_run_id: attempt for attempt in attempts}
-    task_states = await inspect_workflow_tasks([attempt.task_id for attempt in latest.values() if attempt.task_id])
+    work_states = await inspect_workflow_work_items([attempt.work_id for attempt in latest.values() if attempt.work_id])
     assignees = {node.context["human_user_id"] for node in active if type(node.context.get("human_user_id")) is int}
     names = dict((await db.execute(select(UserModel.id, UserModel.display_name).where(UserModel.id.in_(assignees)))).tuples().all()) if assignees else {}
     visible_rooms: set[str] = set()
@@ -76,7 +76,7 @@ async def observe_run(run: ProcessRun, *, can_control: bool, visible_children: s
                 cast(list[dict[str, Any]], graph.get("nodes", [])) if item.get("id") == key), dict[str, Any]())
         definition = next((item for item in cast(list[dict[str, Any]], graph.get("nodes", [])) if item.get("id") == node.node_key), dict[str, Any]())
         question = context.get("activity_question", {})
-        task = task_states.get(attempt.task_id) if attempt and attempt.task_id else None
+        work = work_states.get(attempt.work_id) if attempt and attempt.work_id else None
         kind = "ready" if node.status == "ready" else "engine"
         detail: dict[str, Any] = {}
         if context.get("pending_waits"):
@@ -100,15 +100,15 @@ async def observe_run(run: ProcessRun, *, can_control: bool, visible_children: s
             kind = "child_process"
             if str(attempt.child_run_id) in visible_children:
                 detail["run_id"] = str(attempt.child_run_id)
-        elif task:
-            kind = {"RUNNING": "agent_task", "QUEUED": "task_queue", "PAUSED": "task_paused", "WAITING": "task_wait"}.get(task["operational_state"], "engine")
-            if "approval" in task["pause_reasons"]:
+        elif work:
+            kind = {"RUNNING": "agent_work", "QUEUED": "work_queue", "PAUSED": "work_paused", "WAITING": "work_wait"}.get(work["operational_state"], "engine")
+            if "approval" in work["pause_reasons"]:
                 kind = "authorization"
-            # A Task may await a process outside this run's readable child scope.
-            task["waits"] = [{key: value for key, value in wait.items()
+            # A work item may await a process outside this run's readable child scope.
+            work["waits"] = [{key: value for key, value in wait.items()
                 if key not in {"process_run_id", "process_label"} or wait.get("process_run_id") in visible_children}
-                for wait in task["waits"]]
-            detail = {"task_uri": f"galaris://task/{attempt.task_id}" if attempt else None, "task": task}
+                for wait in work["waits"]]
+            detail = {"work_uri": f"galaris://work/{attempt.work_id}" if attempt else None, "work": work}
         elif attempt and attempt.status == "llm_waiting":
             kind = "llm_inference"
         elif attempt and attempt.status in {"rest_ready", "tool_ready", "started", "claiming"}:
@@ -125,12 +125,12 @@ async def observe_run(run: ProcessRun, *, can_control: bool, visible_children: s
         .where(ProcessRunEvent.run_id == run.id, ProcessRunEvent.event_type != "run.inputs.provenance").order_by(ProcessRunEvent.id.desc()).limit(1))).first()
     last_activity = max(value for value in (run.created_at, run.started_at, run.finished_at, last_node_time,
         last_event.created_at if last_event else None) if value is not None)
-    for task in task_states.values():
-        last_activity = max(last_activity, datetime.fromisoformat(task["updated_at"]))
+    for work in work_states.values():
+        last_activity = max(last_activity, datetime.fromisoformat(work["updated_at"]))
     uncertain = (run.status not in TERMINAL_STATUSES and
         (run.status == "unknown" or state.get("error", {}).get("code") == "effect_outcome_unknown"))
     stopping = run.status == "cancelling" or bool(state.get("cancel_requested"))
-    in_flight = any(signal["kind"] in {"agent_task", "task_queue", "llm_inference", "external_operation", "code_execution", "engine"} for signal in signals)
+    in_flight = any(signal["kind"] in {"agent_work", "work_queue", "llm_inference", "external_operation", "code_execution", "engine"} for signal in signals)
     phase = run.status
     if run.status not in TERMINAL_STATUSES:
         if stopping:

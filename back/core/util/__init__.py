@@ -36,6 +36,7 @@ from .thread_io import complete_await, complete_io
 from .http_buffer import post_buffered, read_response
 from .http_range import iter_http_range
 from .http_multipart import post_multipart_file
+from .media import AudioEncodingError, encode_audio_mp3
 from .byte_budget import BufferedAdmissionDeferred, ByteBudget, buffered_io_budget
 
 from .rich_text import (
@@ -122,6 +123,8 @@ __all__ = [
     "complete_await",
     "post_buffered",
     "post_multipart_file",
+    "AudioEncodingError",
+    "encode_audio_mp3",
     "read_response",
     "iter_http_range",
     "BufferedAdmissionDeferred",

@@ -13,11 +13,12 @@ pas de second système d'agents ni de gestion des fichiers.
    L'URL par défaut est `https://api.mammouth.ai/v1`.
 3. Tester la connexion puis importer les modèles par capacité. Ce test vérifie la clé
    par une lecture authentifiée, sans génération ; il ne garantit pas un solde suffisant.
-4. Affecter les modèles aux usages du profil LLM. Pour `audio_read` et `video_read`,
+4. Affecter les modèles aux usages du profil LLM. Pour `audio_listen` et `video_read`,
    utiliser la section **Multimédia** et vérifier la connexion Multimedia de l’agent.
 
 Les connexions Multimedia sont créées automatiquement et actives par défaut. Les désactivations
-déjà enregistrées sont conservées. Les fonctions Multimedia sont réservées aux tâches.
+déjà enregistrées sont conservées. `audio_listen` est aussi disponible en conversation si
+le modèle d’analyse sonore est utilisable et que les permissions l’autorisent.
 Leurs fonctions ne sont exposées que si le profil possède une ressource compatible
 et que le fournisseur et la connexion sont actifs. Voir [Multimédia](multimedia.md).
 Les crédits API sont distincts des quotas de l'application Mammouth ; le fournisseur
@@ -37,7 +38,7 @@ liste de ces 93 identifiants n'est figée dans Galaris.
 | Vision | Lecture d'image existante | Modèles déclarant `supports_vision` |
 | Génération d'images, avec références si le modèle les accepte | Image | Chat Completions ; sortie `message.images[].image_url.url` en base64 |
 | Embeddings | Façade embeddings | `/v1/embeddings` ; catalogue dédié par capacité |
-| Analyse de sons et musique | Multimedia `audio_read` | Entrée `input_audio`, WAV ou MP3 ; `supports_audio_input` doit être vrai |
+| Analyse de sons et musique | Multimedia `audio_listen` | Entrée `input_audio` en MP3 à 96 kbit/s. Le modèle doit accepter l’audio (`supports_audio_input=true`). |
 | Analyse vidéo | Multimedia `video_read` | Entrée `video_url` ; `supports_video_input` doit être vrai |
 | Sélection automatique du modèle | Preset `mammouth-recommended` | L'alias est transmis tel quel ; Mammouth choisit le modèle sous-jacent |
 
@@ -46,7 +47,7 @@ ne promet pas une taille exacte et n'envoie pas de paramètres Images API non pu
 Responses utilise l'historique explicite avec `store=false`, sans réinjecter les
 identifiants de raisonnement d'un modèle dans un autre ; la compaction passe par le
 contrat Responses existant. Les opérations distantes de stockage, consultation ou
-annulation des réponses ne remplacent pas les tâches persistées par Galaris.
+annulation des réponses ne remplacent pas les travaux persistées par Galaris.
 
 ## Catalogue et facturation
 

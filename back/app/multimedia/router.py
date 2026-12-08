@@ -59,5 +59,5 @@ async def acknowledge_callback(run_id: UUID, token: str) -> dict[str, bool]:
     if run is None or not secrets.compare_digest(run.callback_token, token):
         raise HTTPException(status_code=404)
     # Never trust an unsigned vendor payload or consume its URLs. The periodic refresh
-    # obtains authenticated task state and performs idempotent finalization.
+    # obtains authenticated work state and performs idempotent finalization.
     return {"received": True}

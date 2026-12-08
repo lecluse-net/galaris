@@ -40,12 +40,14 @@
       </div>
     </component>
   </q-card>
+  <PersonalChatGptConnection v-if="!embedded" />
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QForm } from 'quasar'
+import PersonalChatGptConnection from './PersonalChatGptConnection.vue'
 import { useLLMProfileStore } from '../stores/llmProfileStore'
 import service, { type NativeVoiceOptions, type PersonalLlmPreferences } from '../services/personalLlmService'
 

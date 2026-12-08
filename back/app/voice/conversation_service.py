@@ -33,7 +33,7 @@ async def keep_turn_lease(round_id: UUID, lease_token: UUID | None) -> AsyncGene
 
     owner = asyncio.current_task()
     if owner is None:
-        raise RuntimeError("Voice inference requires a live asyncio task.")
+        raise RuntimeError("Voice inference requires a live asyncio work.")
     lease_lost = False
 
     async def renew() -> None:
@@ -142,7 +142,7 @@ async def _wake_authorization_context(agent_id: int, context_key: str) -> bool:
             # Keep the outbox wake until that owner has released the turn.
             return False
         if round_ is None or round_.status != "WAITING_APPROVAL":
-            return True  # A live realtime SDK owns its callback and polls without a Task lease.
+            return True  # A live realtime SDK owns its callback and polls without a work item lease.
         if await authorization_context_pending(agent_id, context_key):
             return False
         round_.status = "FROZEN"

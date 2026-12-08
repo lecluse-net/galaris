@@ -10,17 +10,17 @@ distributed. `STAGED` and `DEGRADED` report discrepancies without preventing a u
 
 ## Budgets and retention
 
-Advanced Task settings expose `TASK_ROOT_MAX_TOKENS`, `TASK_ROOT_MAX_COST` and
-`TASK_ROOT_MAX_SECONDS` (0 disables each limit). They cover a root and its causal descendants,
+Advanced Work settings expose `WORK_ROOT_MAX_TOKENS`, `WORK_ROOT_MAX_COST` and
+`WORK_ROOT_MAX_SECONDS` (0 disables each limit). They cover a root and its causal descendants,
 including retries. Reservations estimate each active phase: a phase may exceed its reservation,
-external harness accounting may be incomplete. Enabling `TASK_BUDGET_SHARE_GOAL` shares these
-limits across all tasks in the same Goal, starting with its first task. Archived tasks remain
+external harness accounting may be incomplete. Enabling `WORK_BUDGET_SHARE_GOAL` shares these
+limits across all work items in the same Goal, starting with its first work. Archived work items remain
 included; distinct Goals keep separate budgets.
 These are admission controls, not provider billing caps. Raising or disabling a limit permits
 resumption on the next scheduler pass, within the 60-second admission delay.
 
 The **Usage and budgets** panel loads a snapshot when opened and supports manual refresh.
-`GET /api/tasks/<uuid>/budget` uses the task's management scope. It exposes recorded lineage
+`GET /api/work/<uuid>/budget` uses the work's management scope. It exposes recorded lineage
 usage, active phases, estimated reservations and remaining capacity after reservations.
 A `null` limit or remainder means unlimited, never zero available. Viewing it enables no
 budget and changes no lease or admission state. Expired leases release their reservations.
@@ -32,10 +32,10 @@ quota. Storage remains local to the worker; quota tests explicitly enable it. Pr
 trust is a deployment concern: keep the backend behind its trusted proxy without untrusted
 direct access.
 
-`TASK_SCHEDULER_FAIRNESS_SECONDS` promotes old tasks ahead of new requests. Zero preserves
-existing priorities. `TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER` limits simultaneous phases across
+`WORK_SCHEDULER_FAIRNESS_SECONDS` promotes old work items ahead of new requests. Zero preserves
+existing priorities. `WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER` limits simultaneous phases across
 all agents of an owner (0 disables it). Transaction locks protect lease reservations; expiry
-releases capacity. Excess tasks wait at least five seconds, preserving their phase and results.
+releases capacity. Excess work items wait at least five seconds, preserving their phase and results.
 
 `INCIDENT_TRACE_RETENTION_DAYS` defaults to zero. Positive values permit hourly batches of
 at most 100 eligible diagnostic payloads. Incident rows remain available.
@@ -49,7 +49,7 @@ to shorten that period. Each pass processes up to 100 calls and keeps the first 
 of each call's `prompt` field. Costs, tokens and durations stay in `llm_calls` and remain
 available to reports after manual archiving. The call detail view keeps each
 tool's name, status and available timestamps. Retention removes tool arguments and result contents.
-Diagnostic details needed by active tasks,
+Diagnostic details needed by active work items,
 conversations, processes and inferences remain available while that work needs them. Retention
 preview reports eligible calls without changing their data.
 
@@ -62,18 +62,18 @@ more than 30 seconds (or three intervals) is not ready. When work waits despite 
 inspect leases, budgets and harness limits. Investigate repeated maintenance exceptions and
 provider availability. Do not automatically replay external effects to clear a health signal.
 
-Initial startup uses `task_objective_preparation_seconds`, `task_admission_seconds` and
-`task_initial_queue_wait_upper_bound_seconds`. Histograms are emitted at the first claim when
-the corresponding boundaries were recorded. Every Task source now records enqueue, while
+Initial startup uses `work_objective_preparation_seconds`, `work_admission_seconds` and
+`work_initial_queue_wait_upper_bound_seconds`. Histograms are emitted at the first claim when
+the corresponding boundaries were recorded. Every Work source now records enqueue, while
 conversation admission additionally measures preparation. The last interval includes
 persistence before commit and any pause before the first claim: it is an upper bound, not
-evidence of scheduler saturation. Retries and historical Tasks without measurements are excluded.
-The previous `task_queue_wait_seconds`, based on `updated_at`/`created_at`, is no longer emitted;
-update dashboards without mixing the two series. Task and round details retain these measurements
+evidence of scheduler saturation. Retries and historical work items without measurements are excluded.
+The previous `work_queue_wait_seconds`, based on `updated_at`/`created_at`, is no longer emitted;
+update dashboards without mixing the two series. Work and round details retain these measurements
 across restarts, independently of Logfire availability.
 
-`Task.lifecycle_timing` separates queue time, leased processing, user pauses, external waits
-and backoff, including a breakdown by phase. Historical Tasks recover processing timestamps
+`Work.lifecycle_timing` separates queue time, leased processing, user pauses, external waits
+and backoff, including a breakdown by phase. Historical work items recover processing timestamps
 from `llm_calls`; a historical commit time cannot be reconstructed exactly without a recorded
 trace. Dispatcher costs are projected from persisted calls even when a truncated response
 forces a fallback decision. Repeated updates count one call once; subscriptions retain zero
@@ -82,7 +82,7 @@ the exact URI and destination and do not resend an already delivered image.
 Successful results from the common inference facades use the same accounting, preventing
 objective preparation from replacing a known cost with a local estimate.
 
-Conversation deliveries and Task/Process notifications in `UNKNOWN` can be resolved in the round
+Conversation deliveries and Work/Process notifications in `UNKNOWN` can be resolved in the round
 detail with evidence and edit privileges within the agent scope. Decisions are recorded per
 attempt; active leases and stale attempts cannot be resolved. Resolution sends no message and
 replays no work. Check the destination before marking delivered or skipped;
@@ -239,15 +239,15 @@ kind, never payloads, account identifiers or secrets. Initial staging thresholds
 | `process_oldest_observation_seconds` | > 120 s for 2 min | Repair the connection and refresh the same run |
 | `process_unknown_runs` | > 0 for 2 min | Distinguish observation failure from uncertain delivery |
 | `runtime_event_loop_lag_seconds` | > 1 s for 1 min | Correlate CPU and I/O, reduce competing work and restore failed components |
-| `task_oldest_ready_seconds` | > 60 s for 5 min | Inspect capacity and occupied agents |
-| `task_expired_leases` | Nonzero for two samples | Inspect event loop, pool and scheduler recovery |
+| `work_oldest_ready_seconds` | > 60 s for 5 min | Inspect capacity and occupied agents |
+| `work_expired_leases` | Nonzero for two samples | Inspect event loop, pool and scheduler recovery |
 | `conversation_oldest_notification_seconds` | > 60 s for 5 min | Verify the destination and resolve with evidence |
 | `buffered_io_reserved_bytes` | > 90% of 1 GiB for 5 min | Reduce buffered workload and inspect active operations |
 | `db_pool_checked_out / db_pool_capacity` | > 90% for 1 min | Find long transactions before enlarging the pool |
 | `db_pool_acquisition_seconds` | p95 > 0.5 s for 1 min | Inspect queueing, connection establishment, pre-ping and timeouts |
 | `temporary_filesystem_free_bytes` | < 1 GiB | Free temporary storage before retrying transfers |
 
-Observation age includes runs never observed. Task notification age uses its last update, not
+Observation age includes runs never observed. Work notification age uses its last update, not
 a delivery percentile. The pool histogram measures acquisition including queueing, connection
 establishment and pre-ping, labelled `acquired`, `timeout` or `error`. Hourly
 `db_relation_storage_bytes` includes data, TOAST and indexes; `db_relation_estimated_rows`
@@ -265,7 +265,7 @@ it does not measure remote-provider capacity or billing.
 `GET /api/processes/retention/preview` requires Process administration and global Agent scope.
 It describes the next batch without mutation. Purges handle at most 500 runs and 500 events per
 run per pass. Refresh tokens expired for seven days are purged in batches of 500; unexpired
-tokens retain replay evidence. LLM accounting survives content-trace expiration. Active Task
+tokens retain replay evidence. LLM accounting survives content-trace expiration. Active Work
 causal components, unresolved result consumers and undelivered media bytes protect their runs.
 
 `GET /api/processes/runs/<uuid>/export` provides an administrative diagnostic export scoped
@@ -357,7 +357,7 @@ in `e2e/specs/chat.spec.mjs` attaches preparation, first visible response and du
 timings, plus JS/CSS/font/API transfers for its navigation. The provider is simulated and
 completion is released explicitly.
 
-Periodic file-indexing, Task-activity and home-activity reads stop in hidden tabs and resume immediately
+Periodic file-indexing, Work-activity and home-activity reads stop in hidden tabs and resume immediately
 on return. Real-time events remain processed; an already pending request may finish.
 No deadline or permission is cached.
 
@@ -421,7 +421,7 @@ CHECK/exclusion expressions are recorded directly from PostgreSQL; semantic SQL 
 and destructive transformations are not inferred from these observations.
 
 Generic webhooks accept `Idempotency-Key` (1–255 characters). Replaying the same payload
-for the same connection returns the original Task. Reusing that key with another payload
+for the same connection returns the original Work. Reusing that key with another payload
 returns 409. Requests without a key remain distinct.
 
 Memory revision endpoints accept `limit`/`offset`, default 50, maximum 500; subsequent pages
@@ -452,7 +452,7 @@ invalid templates and prop mutations fail the gate. File-based routes keep `inde
 and `[id].vue` names. Strict typing remains enforced through `make typecheck`, including
 Vite configuration and bridges.
 
-`make tests-coverage` measures branches in DbAdmin, browser sessions, Task transitions/budgets,
+`make tests-coverage` measures branches in DbAdmin, browser sessions, Work transitions/budgets,
 Process, multimedia receipts and bounded IO. Its 95% gate is not whole-product
 coverage. Missing branches remain visible in `artifacts/coverage.xml`.
 `make tests-mutations` separately proves that weakened transition guards are detected.

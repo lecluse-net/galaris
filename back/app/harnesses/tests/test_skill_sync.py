@@ -50,9 +50,9 @@ async def runtime(db, tmp_path, monkeypatch, request):
     transport = AsyncMock(side_effect=project)
     monkeypatch.setattr(provider, "run_action", transport)
     run = AgentRunRequest(
-        run_id=uuid4(), task_id=uuid4(),
+        run_id=uuid4(), work_id=uuid4(),
         agent=AgentSnapshot(id=agent.id, code=agent.code, first_name=agent.first_name, last_name=agent.last_name, driver_code=agent.agent_driver),
-        driver_code=agent.agent_driver, effort="standard", objective="Synthetic task",
+        driver_code=agent.agent_driver, effort="standard", objective="Synthetic work",
         model=ResolvedModel(id=1, code="synthetic", model_name="synthetic", label="Synthetic", requested_effort="standard"),
         target=ResolvedExecutionTarget(provider_code=code, target_ref=f"harness:{assignment.id}", revision=str(assignment.revision), transport="chat_completions"),
     )
@@ -63,11 +63,11 @@ async def runtime(db, tmp_path, monkeypatch, request):
 @pytest.mark.parametrize("runtime", ["codex", "deepseek_harness", "hermes"], indirect=True)
 async def test_skill_refresh_accepts_the_selected_network_harness(runtime, db):
     """The compatibility endpoint must not depend on the legacy supervisor registry."""
-    # Only queue the request: a running task must never be restarted by this API.
+    # Only queue the request: a running work must never be restarted by this API.
     background = BackgroundTasks()
     result = await compatibility_router.sync_harness_skills(runtime.agent.id, background)
     assert result.status in {"synchronizing", "pending"}
-    assert background.tasks == []
+    assert background.work_items == []
     runtime.transport.assert_not_awaited()
     await db.refresh(runtime.assignment)
     assert runtime.assignment.provider_metadata["skill_sync_requested"]
@@ -103,7 +103,7 @@ async def test_next_execution_receives_changes_without_any_frontend_refresh(runt
 @pytest.mark.parametrize("runtime", ["codex", "deepseek_harness", "hermes"], indirect=True)
 async def test_deep_execution_projects_skills_without_changing_the_session_target(runtime, db):
     _, target = await deep_harness_target(runtime.agent.id)
-    run = replace(runtime.run, task_id=None, deep_session_id=uuid4(), target=target)
+    run = replace(runtime.run, work_id=None, deep_session_id=uuid4(), target=target)
 
     await skill_sync.prepare_skill_execution(run)
 
@@ -118,7 +118,7 @@ async def test_deep_execution_projects_skills_without_changing_the_session_targe
 @pytest.mark.asyncio
 async def test_pending_skills_do_not_restart_a_runtime_that_is_streaming(runtime, db):
     await skill_sync.prepare_skill_execution(runtime.run)
-    follow_up = replace(runtime.run, run_id=uuid4(), task_id=None, deep_session_id=uuid4())
+    follow_up = replace(runtime.run, run_id=uuid4(), work_id=None, deep_session_id=uuid4())
     with own_run(object(), runtime.run):
         mark_run_prepared(runtime.run.run_id)
         # Current skills allow concurrent work on this runtime.
@@ -260,5 +260,5 @@ async def test_remote_continuation_keeps_its_runtime_until_a_fresh_execution(run
     await skill_sync.prepare_skill_execution(continuation)
     runtime.transport.assert_awaited_once()
     assert (await skill_sync.skill_sync_status(runtime.agent.id))[0] == "pending"
-    await skill_sync.prepare_skill_execution(replace(runtime.run, task_id=uuid4(), run_id=uuid4()))
+    await skill_sync.prepare_skill_execution(replace(runtime.run, work_id=uuid4(), run_id=uuid4()))
     assert ("synthetic", "SKILL.md") not in runtime.projected[-1]

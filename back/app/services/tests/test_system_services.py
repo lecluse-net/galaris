@@ -137,9 +137,9 @@ def test_native_function_families_have_their_expected_owners():
     assert {"platform_admin", "voice", "audio", "image", "search"}.isdisjoint(names)
     assert {"chat_choice_resolve", "chat_round_get", "voice_call_start", "voice_call_stop",
             "voice_call_list", "voice_turn_get"} <= set(names["chat"])
-    assert sorted(names["task"]) == sorted((
-        "task_list", "task_get", "task_pause", "task_resume", "task_cancel",
-        "task_run", "task_update",
+    assert sorted(names["work"]) == sorted((
+        "work_list", "work_get", "work_pause", "work_resume", "work_cancel",
+        "work_run", "work_update",
     ))
     assert {"process_start_conversation", "process_pending", "process_respond"} <= set(names["process"])
 

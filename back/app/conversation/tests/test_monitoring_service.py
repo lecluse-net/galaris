@@ -18,9 +18,9 @@ from app.conversation import (
     monitoring_service,
     scheduler,
 )
-from app.conversation.task_objective import PreparedTaskFields
+from app.conversation.work_objective import PreparedWorkFields
 from app.conversation.contracts import ConversationOutcome, ConversationTurn
-from app.conversation.models import ConversationRound, ConversationRoundAttempt, ConversationTaskLink
+from app.conversation.models import ConversationRound, ConversationRoundAttempt, ConversationWorkLink
 from app.conversation.service import admit_message, claim_next_round, complete_round, fail_round
 from app.llm import LLMCall
 from app.messenger import Message, MessengerUser, Room
@@ -32,7 +32,7 @@ from core.authorize import Privileges
 @pytest.mark.asyncio
 async def test_admission_timings_are_durable_shared_with_round_and_not_rewritten_on_redelivery(db, monkeypatch):
     from app.conversation import mcp
-    from app.task import task_startup_timings
+    from app.work import work_startup_timings
 
     agent, connection, room, _sender = await _scope(db)
     round_ = ConversationRound(room_id=room.id, status="RUNNING", language="fr")
@@ -43,39 +43,39 @@ async def test_admission_timings_are_durable_shared_with_round_and_not_rewritten
         objective="Génère une image.", messages=(),
         messaging_context={"connection_id": connection.id, "room_id": str(room.id), "platform": "telegram"},
     )
-    generate = AsyncMock(return_value=PreparedTaskFields("Image", "<p>Générer une image.</p>", 0.0))
-    monkeypatch.setattr(mcp, "generate_task_fields", generate)
-    monkeypatch.setattr("app.task.task_service.publish_created", AsyncMock())
-    monkeypatch.setattr("app.task.runner.go_next", lambda _id: None)
+    generate = AsyncMock(return_value=PreparedWorkFields("Image", "<p>Générer une image.</p>", 0.0))
+    monkeypatch.setattr(mcp, "generate_work_fields", generate)
+    monkeypatch.setattr("app.work.work_service.publish_created", AsyncMock())
+    monkeypatch.setattr("app.work.runner.go_next", lambda _id: None)
     arguments = dict(clean_label="Image", clean_objective=turn.objective,
                      normalized_effort="standard", action_key="one-image", requested_disposition="CREATE_NEW")
-    first = await mcp._create_conversation_task(turn, **arguments)
-    task_id = UUID(first["id"])
-    timing = (await task_startup_timings([task_id]))[0]
+    first = await mcp._create_conversation_work(turn, **arguments)
+    work_id = UUID(first["id"])
+    timing = (await work_startup_timings([work_id]))[0]
     assert timing.preparation_started_at <= timing.preparation_finished_at <= timing.enqueued_at
     assert timing.queue_wait_upper_bound_seconds is None
-    second = await mcp._create_conversation_task(turn, **arguments)
+    second = await mcp._create_conversation_work(turn, **arguments)
     assert second["id"] == first["id"]
     assert second["created"] is False
     generate.assert_awaited_once()
     fixed = {"lifecycle_seconds", "phase_seconds"}
-    assert (await task_startup_timings([task_id]))[0].model_dump(exclude=fixed) == timing.model_dump(exclude=fixed)
+    assert (await work_startup_timings([work_id]))[0].model_dump(exclude=fixed) == timing.model_dump(exclude=fixed)
     detail = await monitoring_service.get_round(round_.id)
-    assert [item.model_dump(exclude=fixed) for item in detail.task_startup_timings] == [timing.model_dump(exclude=fixed)]
+    assert [item.model_dump(exclude=fixed) for item in detail.work_startup_timings] == [timing.model_dump(exclude=fixed)]
     inspected = await inspection_service.inspect_round(round_.id)
     assert [{key: value for key, value in item.items() if key not in fixed}
-            for item in inspected["task_startup_timings"]] == [timing.model_dump(mode="json", exclude=fixed)]
+            for item in inspected["work_startup_timings"]] == [timing.model_dump(mode="json", exclude=fixed)]
     # Reassignment does not make the old round's link an authorization to read
-    # the Task's new label or timing in another agent's scope.
-    from app.task import Task
+    # the Work's new label or timing in another agent's scope.
+    from app.work import Work
 
     other_agent, _connection, _room, _other_sender = await _scope(db)
-    task = await db.get(Task, task_id)
-    task.agent_id = other_agent.id
-    task.label = "Private after reassignment"
+    work = await db.get(Work, work_id)
+    work.agent_id = other_agent.id
+    work.label = "Private after reassignment"
     await db.flush()
-    assert (await monitoring_service.get_round(round_.id)).task_startup_timings == []
-    assert (await inspection_service.inspect_round(round_.id))["task_startup_timings"] == []
+    assert (await monitoring_service.get_round(round_.id)).work_startup_timings == []
+    assert (await inspection_service.inspect_round(round_.id))["work_startup_timings"] == []
 
 
 @pytest.mark.asyncio
@@ -106,39 +106,39 @@ async def test_direct_round_latency_reads_useful_output_and_preserves_agent_scop
 
 
 @pytest.mark.asyncio
-async def test_historical_preparation_is_recovered_only_with_unambiguous_task_lineage(db):
+async def test_historical_preparation_is_recovered_only_with_unambiguous_work_lineage(db):
     from sqlalchemy import update
-    from app.task import Task, task_startup_timings
+    from app.work import Work, work_startup_timings
     from app.llm import LLMCall
 
     agent, _connection, room, _sender = await _scope(db)
     round_ = ConversationRound(room_id=room.id, status="COMPLETED", language="fr")
-    task = Task(label="Historical image", agent_id=agent.id)
-    db.add_all([round_, task])
+    work = Work(label="Historical image", agent_id=agent.id)
+    db.add_all([round_, work])
     await db.flush()
-    await db.execute(update(Task).where(Task.id == task.id).values(lifecycle_timing=None))
+    await db.execute(update(Work).where(Work.id == work.id).values(lifecycle_timing=None))
     start = datetime(2026, 9, 13, 5, 44, 40, tzinfo=timezone.utc)
     db.add_all([
-        ConversationTaskLink(round_id=round_.id, task_id=task.id, action_key="create"),
-        LLMCall(conversation_round_id=round_.id, purpose="conversation.task_objective",
+        ConversationWorkLink(round_id=round_.id, work_id=work.id, action_key="create"),
+        LLMCall(conversation_round_id=round_.id, purpose="conversation.work_objective",
                 started_at=start, completed_at=start + timedelta(seconds=15), duration=15),
-        LLMCall(task_id=task.id, purpose="agent.dispatch", started_at=start + timedelta(seconds=15.3),
+        LLMCall(work_id=work.id, purpose="agent.dispatch", started_at=start + timedelta(seconds=15.3),
                 completed_at=start + timedelta(seconds=18), duration=2.7),
     ])
     await db.flush()
-    recovered = (await task_startup_timings([task.id]))[0]
+    recovered = (await work_startup_timings([work.id]))[0]
     assert recovered.preparation_source == "llm_calls"
     assert recovered.preparation_seconds == 15
     assert recovered.preparation_started_at == start
     assert recovered.preparation_to_first_call_seconds == pytest.approx(.3)
     assert recovered.queue_wait_upper_bound_seconds is None
 
-    another = Task(label="Other admission", agent_id=agent.id)
+    another = Work(label="Other admission", agent_id=agent.id)
     db.add(another)
     await db.flush()
-    db.add(ConversationTaskLink(round_id=round_.id, task_id=another.id, action_key="another"))
+    db.add(ConversationWorkLink(round_id=round_.id, work_id=another.id, action_key="another"))
     await db.flush()
-    ambiguous = (await task_startup_timings([task.id]))[0]
+    ambiguous = (await work_startup_timings([work.id]))[0]
     assert ambiguous.preparation_seconds is None
     assert [interval.purpose for interval in ambiguous.processing_intervals] == ["agent.dispatch"]
 

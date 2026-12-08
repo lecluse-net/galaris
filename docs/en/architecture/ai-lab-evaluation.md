@@ -30,10 +30,10 @@ configuration schema, inference limits, output schema and rubric.
 | Memory extraction | Source content | Ranking and memory operations |
 | Learning | Execution outcome and observations | Supported lessons |
 | Goal tracking | Cycle result | Progress assessment and continuation |
-| Task executor | Request | Response and recorded tool calls |
+| Work executor | Request | Response and recorded tool calls |
 | Conversation executor | Current turn | Response and proposed actions |
 | Voice executor | Turn transcript | Response and proposed actions |
-| Task analysis | Evidence dossier | Structured diagnosis |
+| Work analysis | Evidence dossier | Structured diagnosis |
 
 A variable may be structured: a dossier or execution outcome is one business object.
 The original mission in learning remains a parameter. Topic message contents belong to the
@@ -64,7 +64,7 @@ the same rule. Source parameters remain provenance only, never executable overri
 
 Captures copy available evidence without changing the source. Insufficient traces remain drafts
 to review: historical text cannot silently reconstruct all its original parameters.
-Diagnosis benchmarks accept Task captures. Interactive Task analysis remains available.
+Diagnosis benchmarks accept Work captures. Interactive Work analysis remains available.
 
 ## 3. Theoretical Foundations
 
@@ -181,7 +181,7 @@ dataset + ready cases → frozen inputs, parameters and model bindings
 ```
 
 Candidates receive only resolved input. Executor tools record calls and return configurable
-fixtures; they create no Task, Process or message. Other mechanisms use their business contracts
+fixtures; they create no Work, Process or message. Other mechanisms use their business contracts
 and corresponding shared services.
 
 Runs freeze cases, instructions, parameters, rubric, reasoning profile and model bindings.

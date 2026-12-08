@@ -42,7 +42,7 @@ class _Entry:
 _entries: dict[str, _Entry] = {}
 
 
-def _revision(info: ResourceDescriptor) -> str:
+def document_source_version(info: ResourceDescriptor) -> str:
     # Native document reads can update access metadata while materializing the
     # same content. Keep weak-provider timestamps, but trust an explicit content
     # revision/checksum instead of invalidating preparation on its own reads.
@@ -92,7 +92,7 @@ async def prepared_resource(ctx: ResourceContext, uri: str, *, revision: int | N
 
 
 def _key(ctx: ResourceContext, uri: str, info: ResourceDescriptor, identity: object) -> str:
-    return hashlib.sha256(json.dumps([ctx.agent_id, uri, _revision(info), identity,
+    return hashlib.sha256(json.dumps([ctx.agent_id, uri, document_source_version(info), identity,
                                      preparation_version(info.name)]).encode()).hexdigest()
 
 
@@ -143,7 +143,7 @@ async def _download(ctx: ResourceContext, uri: str, before: ResourceDescriptor,
 
 
 async def _recheck(ctx: ResourceContext, uri: str, before: ResourceDescriptor, *, revision: int | None = None) -> None:
-    if _revision(before) != _revision(await resource_info(ctx, uri, revision=revision)):
+    if document_source_version(before) != document_source_version(await resource_info(ctx, uri, revision=revision)):
         raise ValueError('Document access or version changed while preparing')
 
 

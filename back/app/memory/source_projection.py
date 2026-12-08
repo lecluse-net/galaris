@@ -205,20 +205,20 @@ def goal_to_markdown(goal: Goal, *, description: str, tracking: str) -> str:
 def goal_cycle_to_markdown(cycle: GoalCycle) -> str:
     """Render the durable account of one Goal execution/evaluation cycle."""
 
-    task = cycle.task
-    result = task.get_execution_result() if task is not None else None
-    task_status = _enum_value(task.status) if task is not None else ""
+    work = cycle.work
+    result = work.get_execution_result() if work is not None else None
+    work_status = _enum_value(work.status) if work is not None else ""
     tools = [] if result is None else list(dict.fromkeys(result.tools_used))
     evidence = "\n".join(f"- {_safe_inline(item, limit=2_000)}" for item in cycle.evidence)
     if not evidence:
         evidence = _MISSING
     tool_list = "\n".join(f"- `{_safe_inline(tool)}`" for tool in tools) or _MISSING
-    task_result = result.result if result is not None else None
+    work_result = result.result if result is not None else None
     lines = [
         f"# Cycle {cycle.sequence} — {_safe_inline(cycle.goal.title)}",
         "",
         "> Compte rendu généré automatiquement depuis un cycle de Goal Galaris. ",
-        "> Le Goal, le cycle et sa Task restent les sources de vérité.",
+        "> Le Goal, le cycle et sa Work restent les sources de vérité.",
         "",
         "## Références",
         "",
@@ -227,27 +227,27 @@ def goal_cycle_to_markdown(cycle: GoalCycle) -> str:
         _bullet("Numéro de cycle", cycle.sequence),
         _bullet("Agent responsable", _agent_name(cycle.goal.agent, cycle.goal.agent_id)),
         _bullet(
-            "Ressource Task",
-            f"galaris://task/{cycle.task_id}" if cycle.task_id is not None else None,
+            "Ressource Work",
+            f"galaris://work/{cycle.work_id}" if cycle.work_id is not None else None,
         ),
-        _bullet("Libellé de Task", task.label if task is not None else None),
+        _bullet("Libellé de Work", work.label if work is not None else None),
         "",
         "## État du cycle",
         "",
         _bullet("Statut du cycle", _enum_value(cycle.status)),
         _bullet("Verdict", _enum_value(cycle.verdict)),
-        _bullet("Statut de la Task", task_status),
+        _bullet("Statut de la Work", work_status),
         _bullet("Progression constatée", cycle.progress_changed),
-        _bullet("Task terminée le", _iso(cycle.task_finished_at)),
+        _bullet("Work terminée le", _iso(cycle.work_finished_at)),
         _bullet("Évaluation terminée le", _iso(cycle.judge_finished_at)),
         "",
         "## Compte rendu de progression",
         "",
         _safe_text(cycle.progress_summary, limit=30_000),
         "",
-        "## Résultat de la Task",
+        "## Résultat de la Work",
         "",
-        _safe_text(task_result),
+        _safe_text(work_result),
         "",
         "## Éléments de preuve",
         "",
@@ -267,7 +267,7 @@ def goal_cycle_to_markdown(cycle: GoalCycle) -> str:
         "",
         "## Coûts techniques",
         "",
-        _bullet("Task", f"{float(cycle.task_cost or 0.0):.6f}"),
+        _bullet("Work", f"{float(cycle.work_cost or 0.0):.6f}"),
         _bullet("Évaluation", f"{float(cycle.judge_cost or 0.0):.6f}"),
         "",
         "## Erreur",
@@ -396,7 +396,7 @@ def goal_cycle_projection(cycle: GoalCycle) -> SourceMemoryDocument:
         memory_item_id=cycle.memory_item_id,
         title=f"Cycle {cycle.sequence} — {_safe_inline(cycle.goal.title)}",
         content=_editorial_projection(
-            goal_cycle_to_markdown(cycle), (cycle.task.objective if cycle.task else None,)
+            goal_cycle_to_markdown(cycle), (cycle.work.objective if cycle.work else None,)
         ),
         media_type="text/html",
         filename=f"goal-cycle-{cycle.id}.html",
@@ -410,7 +410,7 @@ def goal_cycle_projection(cycle: GoalCycle) -> SourceMemoryDocument:
             "sequence": cycle.sequence,
             "status": _enum_value(cycle.status),
             "verdict": _enum_value(cycle.verdict) or None,
-            "task_id": str(cycle.task_id) if cycle.task_id is not None else None,
+            "work_id": str(cycle.work_id) if cycle.work_id is not None else None,
         },
     )
 
@@ -441,14 +441,14 @@ def _goal_query(goal_id: UUID, *, include_historized: bool = False):
 
 
 async def _recent_goal_cycles(goal_id: UUID) -> list[GoalCycle]:
-    """Load only the bounded projection window, including historized Tasks."""
+    """Load only the bounded projection window, including historized WorkItems."""
 
     cycles = list(
         (
             await get_db().scalars(
                 select(GoalCycle)
                 .options(
-                    selectinload(GoalCycle.task),
+                    selectinload(GoalCycle.work),
                     selectinload(GoalCycle.goal).selectinload(Goal.agent).selectinload(Agent.title),
                 )
                 .where(GoalCycle.goal_id == goal_id)
@@ -582,7 +582,7 @@ async def sync_goal_source(
             await get_db().commit()
         return None
 
-    # Goal Tasks may be historized after their retention duty ends. They remain
+    # Goal WorkItems may be historized after their retention duty ends. They remain
     # canonical cycle evidence inside the bounded recent window.
     cycles = await _recent_goal_cycles(goal_id)
     markdown = await goal_service.read_markdown(goal)

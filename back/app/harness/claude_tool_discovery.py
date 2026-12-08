@@ -31,23 +31,23 @@ class DiscoveredToolInput(BaseModel):
 
 
 class ClaudeToolDiscovery:
-    def __init__(self, mounted: MountedMcpTools, *, agent_id: int, task_id: UUID,
+    def __init__(self, mounted: MountedMcpTools, *, agent_id: int, work_id: UUID,
                  candidate_names: Collection[str]) -> None:
         self._mounted = mounted
         self._agent_id = agent_id
-        self._task_id = task_id
+        self._work_id = work_id
         self.candidate_names = frozenset(candidate_names)
         self._revealed: set[str] = set()
         self.definitions = {
             SEARCH_TOOLS: Tool.model_validate({
                 "name": SEARCH_TOOLS,
-                "description": "Find authorized tools for this task when the currently listed tools do not cover the work. "
+                "description": "Find authorized tools for this work item when the currently listed tools do not cover the work. "
                                "Call this first, then use call_discovered_tool with an exact result name and its schema.",
                 "inputSchema": _SearchInput.model_json_schema(),
             }),
             CALL_TOOL: Tool.model_validate({
                 "name": CALL_TOOL,
-                "description": "Run one tool discovered in a preceding search_deferred_tools result in this task attempt.",
+                "description": "Run one tool discovered in a preceding search_deferred_tools result in this work item attempt.",
                 "inputSchema": DiscoveredToolInput.model_json_schema(),
             }),
         }
@@ -94,7 +94,7 @@ class ClaudeToolDiscovery:
         if native:
             async with get_db_session():
                 visible = await mcp_loader.list_enabled_native_mcp_definitions(
-                    self._agent_id, runtime="internal", task_id=self._task_id, allowed_tool_names=native,
+                    self._agent_id, runtime="internal", work_id=self._work_id, allowed_tool_names=native,
                 )
             definitions.update((item.name, self._mounted.definitions[item.name]) for item in visible)
         external = set(names) - native

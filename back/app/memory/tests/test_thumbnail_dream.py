@@ -47,7 +47,7 @@ async def test_dream_attachment_thumbnail_survives_reopening_and_checks_access(a
     await receipts.mark_success(claim, result_count=result)
     assert await mechanism.count_pending() == 0
     read = document_thumbnail_service.read_or_schedule_document_attachment_thumbnail
-    document_thumbnail_service._tasks.clear()
+    document_thumbnail_service._work_items.clear()
     assert await read(item.id, attachment.id, actor_agent_id=owner.id) == png
     assert await read(item.id, attachment.id, actor_agent_id=owner.id) == png
     renderer.assert_awaited_once()

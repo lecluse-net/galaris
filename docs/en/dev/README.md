@@ -198,7 +198,7 @@ back/
 ├── app/                  Galaris business domains
 │   ├── agent/            generic agent facade and orchestration
 │   ├── harness/            internal Pydantic AI harness
-│   ├── task/             task persistence and scheduler
+│   ├── work/             work persistence and scheduler
 │   ├── llm, tools, messenger, memory, process, browser, ...
 │   ├── file_share/       resource URIs, providers, and streamed transfers
 │   └── audio/            multimedia normalization and MCP transcription tool
@@ -220,8 +220,8 @@ Backend modules are declared in `back/modules.py`. Each package can expose a
 bootstrap loads only declared elements.
 
 Domain maintenance jobs receive the `core.scheduling.PeriodicJobRegistrar` contract from `main`;
-Process also receives job removal to preserve live configuration refresh. Task still hosts their
-execution. Its required surfaces propagate import failures. Conversation context reads Task
+Process also receives job removal to preserve live configuration refresh. Work still hosts their
+execution. Its required surfaces propagate import failures. Conversation context reads Work
 projections through its facade without exposing ORM models.
 
 The vector model is resolved by `app.llm.configured_embedding_model` or its required variant.
@@ -235,7 +235,7 @@ file-based routing; navigation is aggregated from the `navigation.ts` files.
 The agentic browser is described in
 [`docs/en/architecture/flows/browser.md`](../architecture/flows/browser.md). Its container
 shares Chromium, but each session has an isolated context and authorization tied to
-the agent and task.
+the agent and work.
 
 Dependency rules:
 
@@ -274,7 +274,7 @@ or new/expanded cycle causes `make architecture-check` to fail.
 - the registry and availability state of drivers;
 - model resolution and `standard` and `high` execution strategies;
 - the dispatcher, planner, and common workflow;
-- the public `run`, `stream`, and `cancel` facade, as well as task adapters;
+- the public `run`, `stream`, and `cancel` facade, as well as work adapters;
 - the port to durable persistence.
 
 `app.harness` is the internal Pydantic AI harness: adaptation to the `AgentDriver` contract,
@@ -299,7 +299,7 @@ Preferences → Harnesses separates **Internal harness**, **Managed harnesses** 
 Each technical policy is edited within the corresponding harness configuration and applies
 to all harnesses using the same provider. The internal tab exposes the `internal` policy
 and the binary file input limit.
-**Tasks and execution** groups scheduling, retries, overall budgets, objective creation,
+**work items and execution** groups scheduling, retries, overall budgets, objective creation,
 collaboration and per-run model request and tool call limits. The internal engine enforces
 these limits; compatible network harnesses receive them and are responsible for enforcing
 them. Legacy links to the harness `common` and `advanced` tabs redirect to this page.
@@ -348,12 +348,12 @@ The harness manager, its authentication, and its systemd service are documented 
 of the Hermes consumer are documented in
 [`docs/en/components/hermes.md`](../components/hermes.md).
 
-`app.task` owns the SQLAlchemy models, durable state machine, leases, attempts,
+`app.work` owns the SQLAlchemy models, durable state machine, leases, attempts,
 retries, administration commands, and scheduler. It does not choose the driver, model,
 or whether to use the planner.
 
 Its scheduling, retry, planning, budget, and collaboration limits are stored in `params` and
-administered under **Preferences → Tasks**. Consumers read their typed view at the boundary of
+administered under **Preferences → Work**. Consumers read their typed view at the boundary of
 a new action; an execution that has already started retains the bounds captured at startup.
 
 Params declared with kind `prompt` follow a contract similar to Debian configuration files. A
@@ -365,7 +365,7 @@ or adopting the new default after comparison. Startup always remains non-interac
 
 The three executor suffixes and the topic-classification addition remain empty by default:
 the code supplies shared working habits without copying the Galaris guide into every Param.
-The Task/text/voice foundation covers relevant recalled memories, linked resources and authorized
+The Work/text/voice foundation covers relevant recalled memories, linked resources and authorized
 personal or library skills. The internal harness distinguishes already loaded skills from those
 requiring on-demand loading. Details remain in packages and effective schemas; this guidance
 enables neither disabled historical recall, functions nor permissions. Documents stay current
@@ -376,28 +376,28 @@ when requested or useful for a decision or material limitation.
 
 `app.agent.context` composes named providers before entering a driver. A provider may
 supply instructions, shared context, conversation history, structured candidates, and metadata,
-but must not modify the Task. Each failure is fail-open and recorded in the run metadata.
+but must not modify the work item. Each failure is fail-open and recorded in the run metadata.
 `app.agent.observers` is a small projection bus, not a runtime lifecycle manager: it notifies
-of profile changes and terminal Tasks. Its observers must schedule short, idempotent work,
+of profile changes and terminal work items. Its observers must schedule short, idempotent work,
 never perform an expensive extraction on the response path. The Memory projection of agent
 profiles is its primary active consumer.
 
-For a human Messenger Task, non-conversational candidates form a continuity capsule strictly
-bound to the canonical contact: recent root Tasks, active resources from their Working Sets,
+For a human Messenger Work, non-conversational candidates form a continuity capsule strictly
+bound to the canonical contact: recent root work items, active resources from their Working Sets,
 and memories sealed to the contact. The Topic, assigned later by Dream, is never a filter for
 this capsule. The composer deduplicates, ranks, and bounds excerpts, merges resources proposed
-multiple times under the same canonical URI, then freezes the manifest on the root Task before
+multiple times under the same canonical URI, then freezes the manifest on the root work item before
 dispatch. All children and retries receive the same references; the current Working Set remains
 dynamic. An unproven identity does not authorize fallback to the room's collective history. The
-Task view renders the manifest and its provenance for inspection under “Provided context.”
+Work view renders the manifest and its provenance for inspection under “Provided context.”
 
-Explicit exception: when a new conversation Task has already received a standalone objective
+Explicit exception: when a new conversation Work has already received a standalone objective
 built by the admission call, this capsule and the source history are not rebuilt.
-Providers retain only the Task's live context, notably its Working Set, and the server metadata
+Providers retain only the Work's live context, notably its Working Set, and the server metadata
 of the room and interlocutor.
 
 `app.messenger.session` projects the recent session from the canonical journal. For an identified
-human Task, reading follows the exact contact across rooms and connections; the room
+human Work, reading follows the exact contact across rooms and connections; the room
 continues to bound the conversational round and its routing. As soon as a canonical line exists,
 local runtime histories are no longer merged:
 they are only fallbacks. The internal harness supplies this snapshot as native
@@ -407,7 +407,7 @@ continuity capsule. In the conversational prompt, durable recall and operational
 continuity have the respective sections `Long-term memory` and `Continuity context`.
 These ordinary exchanges do not become durable memories on every turn;
 explicit promotion remains available through memory tools. Autonomous extraction is
-performed outside the terminal path by `app.dream`, one historical Task at a time.
+performed outside the terminal path by `app.dream`, one historical Work at a time.
 
 A session can be requested with the canonical UUID of `MessengerRoom` or its external identifier.
 Resolution is always bounded to the connection, then the query accepts both corresponding
@@ -419,23 +419,23 @@ full address remains stable in `X-Hermes-Session-Key`, while an opaque `session_
 compaction lineage. The checkpoint retains both the run origin and its effective tip. Historical
 bindings are deduplicated by agent during upgrade, then a `room:*` scope can be claimed by only
 one concrete connection. Final rotation always compares the checkpoint's origin pointer: a
-late-retried task cannot move backward a conversation that a newer run has already advanced.
+late-retried work cannot move backward a conversation that a newer run has already advanced.
 
-Real-time voice calls follow a lineage distinct from Tasks. `app.voice` persists the
-session and each turn; the agent facade receives an `AgentRunRequest(task_id=None)` correlated by
+Real-time voice calls follow a lineage distinct from work items. `app.voice` persists the
+session and each turn; the agent facade receives an `AgentRunRequest(work_id=None)` correlated by
 `run_id` and `voice_turn_id`. A barge-in ends the turn as `INTERRUPTED` and carries its effective
 objective into the next turn. The new transcript therefore completes the interrupted request
-rather than replacing it, and no Task error is created for a normal dialogue interruption.
+rather than replacing it, and no Work error is created for a normal dialogue interruption.
 
-Before delegating substantial new work, the text and voice controllers read related Tasks that
+Before delegating substantial new work, the text and voice controllers read related work items that
 are still active or upcoming, human pauses no more than 24 hours old, and at most the
-two terminal Tasks completed less than one hour ago. Their projection contains the local creation
+two terminal work items completed less than one hour ago. Their projection contains the local creation
 date and `state_since`, based on the last update with fallback to creation, as well as an
 objective bounded to 250 characters, the revision, amendability, and operational state. The
 model chooses `CREATE_NEW`, `AMEND_CURRENT`, or `AMEND_QUEUED`, or asks a question if the
-relationship between deliverables is ambiguous. The Task service remains authoritative: it
+relationship between deliverables is ambiguous. The work item service remains authoritative: it
 checks scope and revision, notably refuses materialized plans, and records every accepted
-amendment in `task_amendments`. Colleague or Process expectations are projected as `WAITING`
+amendment in `work_amendments`. Colleague or Process expectations are projected as `WAITING`
 with their question and deadline; a human pause remains `PAUSED`.
 During delegation, an accepted instruction is retained with `applied_at=null` and a `deferred=true`
 receipt. Fan-in applies it after contributions and before synthesis, in the same transaction as
@@ -444,39 +444,39 @@ checkpoints and terminal states retain their protections.
 An amendment strictly preserves the same artifact or primary target and substantially identical
 success criteria. A target, repository, resource, deliverable, or separately verifiable result
 requires `CREATE_NEW`, even when it extends the same incident. The round exposes the
-`TaskAmendment` objects it produced. Resuming an amended Task preserves the effect replay
+`WorkAmendment` objects it produced. Resuming an amended Work preserves the effect replay
 journal, but invalidates the old model history; the objective fingerprint prevents an obsolete
 checkpoint or terminal result from overwriting the new run. The scheduler closes this
-old attempt as canceled, without retry or error on the amended Task.
+old attempt as canceled, without retry or error on the amended Work.
 
 Any new root originating from a conversation then goes through a dedicated structured call using
 the agent's `standard` model. It produces the label and standalone execution context from the
 admitted turn, canonical history, Memory, continuity, related work, and their references. The
 instructions for this construction come from the administrable Markdown Param
-`ai.task-objective-system-prompt` and follow the shipped default when no customization is
+`ai.work-objective-system-prompt` and follow the shipped default when no customization is
 registered. The server then composes the objective from two sections: the source request quoted
 without rewriting and the generated context supplement. Admitted source messages and attachment
 references are preserved before conversation budgeting and display annotations; any HTML in the
 message is escaped as text. Voice uses the admitted request as its source.
-`Task.data._original_demand` retains that source alone. The context resolves earlier references,
-retains applicable constraints, and identifies this Task's scope when the message requests several
-independent outcomes. The values sent to `task_run` remain hints and cannot erase a
+`Work.data._original_demand` retains that source alone. The context resolves earlier references,
+retains applicable constraints, and identifies this Work's scope when the message requests several
+independent outcomes. The values sent to `work_run` remain hints and cannot erase a
 source constraint. The backend alone retains the connection, room, interlocutor, Topic,
 contact, and the choices `@exec`, `@plan`, `@standard`, `@high`, or `@effort`. `@approve` grants
 no agreement; permissions are configured per function or action type. In
-native Chat, `task_run` exposes no effort choice: the Task dispatcher decides
+native Chat, `work_run` exposes no effort choice: the work item dispatcher decides
 between `standard` and `high`. Explicit directives override this conversational choice and remain
-persisted as creation constraints, notably `@high`. `@plan` implies creation of a planned Task
-and `@effort` implies creation of a Task with additional reasoning overhead; `@task` alone
+persisted as creation constraints, notably `@high`. `@plan` implies creation of a planned Work
+and `@effort` implies creation of a work item with additional reasoning overhead; `@work` alone
 retains the profile setting. The tags
-`@task` and `@effort` are removed from visible text and their intent
+`@work` and `@effort` are removed from visible text and their intent
 is carried through server metadata. The parser rejects
 invented URIs, checks idempotency before this call, and rechecks round freshness before directly
-persisting the `Task`; no intermediate objective object exists.
-This Task is then marked as carrying a standalone objective. The dispatcher reads this `label` and
+persisting the `Work`; no intermediate objective object exists.
+This work item is then marked as carrying a standalone objective. The dispatcher reads this `label` and
 `objective`, while the Messenger session, Memory, and continuity used by the admission call are
 purged from downstream prompts. Server fields for the room and interlocutor remain in
-`Task.data` and messaging context; future contributions from the planner, Working Set,
+`Work.data` and messaging context; future contributions from the planner, Working Set,
 and harness remain independent.
 
 For a numbered interaction, exact responses continue to be handled without a model. Text that
@@ -484,7 +484,7 @@ does not match any option is admitted as a conversational round with only the pe
 within its Messenger scope. The conversational LLM may resolve them through
 `chat_choice_resolve`, but only to a persisted option. An ambiguous intent
 causes a question; an instruction such as “don't do that, do this instead” may reject the
-current approval and then amend the Task through the durable path above.
+current approval and then amend the work item through the durable path above.
 
 For a human textual round, the reply gate returns `EXEC standard` without inference.
 A separate dispatcher analysis runs only if the effective profile configures Decision:
@@ -497,21 +497,21 @@ The executor chooses its tools and durable work
 admission according to the action policy. The controller delivers a successful response without
 judging its wording, repetition, or missing tool activity. Only an execution error can trigger
 the scheduler's bounded retry, subject to its effect-safety conditions. Admission persists the
-Task before acknowledging success. This Task retains the agent's driver, including Hermes,
+Work before acknowledging success. This work item retains the agent's driver, including Hermes,
 while the short round runs through the internal controller. Technical conversation labels are
 ignored as memory-recall subjects and injected recent candidates are bounded. For AI peers,
 the dispatcher retains its `EXEC`/`END` gate and applies its deterministic fallback without
 retrying malformed structured output.
 
 The Param `ai.conversation-action-policy` alone arbitrates between a direct response, a small
-governed conversational effect, an assigned Process, and a Task. An explicitly available Memory
+governed conversational effect, an assigned Process, and a work item. An explicitly available Memory
 search, read, capture, correction, or deletion can therefore be executed in the round without
-creating a Task. A compatible Process retains absolute priority; the Task handles durable
+creating a work item. A compatible Process retains absolute priority; the work item handles durable
 resources, deliveries, third parties, external systems without a Process, and substantial work.
 The conversational Process catalog remains a data projection and no longer repeats this policy.
 
 This policy also owns capability limits: a function absent from the round or an unknown method
-does not establish that a Task cannot perform the work. The Task may explore the means and attempt
+does not establish that a work item cannot perform the work. The work item may explore the means and attempt
 the requested outcome; verified prohibitions still apply. Inventories provide bounded facts,
 shared by text and both voice paths, without a second admission instruction. The operating guide
 refers to this policy; transport rules retain style and receipt requirements. Execution remains
@@ -524,7 +524,7 @@ resources, and retrieved results. Conversation and voice prompts declare identit
 first-person speech, then briefly recall this embodiment at the end of the tree,
 before the configurable suffix. This intentional reminder avoids character prefixes and role
 narration without changing the textual inventory of tools.
-For Tasks, the same builder renders name, gender, position, personality, and job description in
+For work items, the same builder renders name, gender, position, personality, and job description in
 the common system foundation. The profile also governs the writing, formatting, and author of
 deliverables, including an explicit signature preference when relevant. Internal, Hermes, and
 network harnesses receive this canonical profile; a signature modifies content and never by
@@ -537,10 +537,10 @@ routing and tracing. The system prompt renders language, channel, room, current 
 location, and continuity once in `Turn context` or `Call context`; the output parser
 continues removing old envelopes for session compatibility.
 
-Simple commands to stop an active Task bypass the model when their target is unique.
+Simple commands to stop an active Work bypass the model when their target is unique.
 Attachment resend requests go through the conversational model: it interprets the request,
 selects the file and destination, then calls authorized tools. No keyword detector triggers
-delivery or rejects Task admission. Displayed document context remains descriptive data.
+delivery or rejects Work admission. Displayed document context remains descriptive data.
 A dispatcher inference failure for an AI peer produces `END`;
 other execution errors propagate to the scheduler. Narrations preceding a tool call remain only
 in the audit trace.
@@ -590,7 +590,7 @@ links from these vectors; none of these signals alone modifies a canonical `topi
 
 Working HTML documents belong to `app.document` and persist in `documents`, independently of the private memories owned by `app.memory`.
 They are the canonical home for content authored and shared by agents, even within
-a single Task. Document, Memory and File Sharing are mandatory system services; resource ACLs and
+a single Work. Document, Memory and File Sharing are mandatory system services; resource ACLs and
 context restrictions still apply. See the [document contract](editorial-html.md).
 They remain private at creation, are neither deduplicated with ordinary memories, targeted
 by Dream, nor automatically forgotten due to inactivity. `file_create`, `file_edit`,
@@ -599,22 +599,22 @@ atomic revisions without exposing a complex patch protocol to the model. `docume
 `read|edit|none` grant after resolving the target human, agent or team; only the owner administers these grants
 while deletion uses the document editor and its dedicated API; `memory_forget` rejects
 document syntheses. `file_search` provides discovery and the brief injects only bounded
-excerpts. Each revision retains the agent and, when it exists, the authoring Task.
+excerpts. Each revision retains the agent and, when it exists, the authoring Work.
 Attachments are exposed under `document://<uuid>/attachments/`: `file_list` enumerates them,
 `file_read` and specialized tools consume them, while `file_create`, `file_copy`, and
 `file_delete` require write permission on the parent document. Adding or removing them does not
 create a content revision.
 
-Each Task tree also has a versioned Working Set in its root's data.
+Each work item tree also has a versioned Working Set in its root's data.
 It centralizes active references—primary document, auxiliary documents, provider resources,
 final artifact, destination, and delivery receipt—without copying their content. A new resource
 with the same role leaves the old one in `superseded` state. The
-`task_working_set` provider projects this bounded registry into every step and related
+`work_working_set` provider projects this bounded registry into every step and related
 conversational retries according to the executing agent's current document permissions.
 In direct conversation and real-time audio, where no current Working Set
-exists, providers inject documents recently handled by Tasks and tool traces from completed
+exists, providers inject documents recently handled by work items and tool traces from completed
 rounds for the same agent and contact under their `document://` URI, without broadening selection
-to the room or extracting a URI from free text. The first document created in a Task takes the
+to the room or extracting a URI from free text. The first document created in a work item takes the
 canonical role `primary_working_document`; subsequent documents receive a distinct reference role.
 
 File references for this Working Set and the tools follow the URI contract of
@@ -622,7 +622,7 @@ File references for this Working Set and the tools follow the URI contract of
 `console://path`,
 `<code-tool>://room-provider/attachment-uuid`, `memory://uuid`, `document://uuid`,
 `document://uuid/attachments/attachment-uuid`,
-`galaris://task/uuid`, `galaris://process/workflow-id`,
+`galaris://work/uuid`, `galaris://process/workflow-id`,
 `galaris://skill/skill-code/SKILL.md`, a public HTTPS URL, or
 `<code-tool>://locator`. The code of a Service
 that provides file sharing or Messenger is its scheme and must be lowercase;
@@ -640,7 +640,7 @@ bytes (`image_read`, `image_generate` attachments, `audio_transcribe`, Messenger
 accept these same URIs directly and use `materialize_resource` to create a bounded,
 automatically cleaned temporary. They never ask the agent for a preparatory local copy. A
 collection destination preserves the name returned by source metadata, including when its locator
-is opaque. `galaris://` projects Tasks, conversation rounds, Goals, Goal cycles, and assigned
+is opaque. `galaris://` projects work items, conversation rounds, Goals, Goal cycles, and assigned
 Processes as read-only, with their domain ACLs. Under `galaris://skill/`, an active
 `skills` connection allows reading authorized skills and administering packages within its local
 scope. Personal packages use `galaris://skill/personnal/<agent>/<code>/`; system definitions
@@ -679,7 +679,7 @@ a console, Nextcloud, Mail, Messenger, or HTTPS resource directly without a prep
 step.
 
 To avoid turning a very long Goal objective into an impossible FTS query, the brief uses a
-bounded seed: the Goal title, otherwise the Task label without a cycle suffix, otherwise a short
+bounded seed: the Goal title, otherwise the work item label without a cycle suffix, otherwise a short
 excerpt of the objective. A common system policy asks the model to evaluate recall relevance for
 `high`, recurring, or long-running work, but to call `file_search(memory://)` only if the
 brief is insufficient and durable context could change the work. Authoritative business tools
@@ -695,7 +695,7 @@ Eligible acquisitions are applied immediately and refusals are automatic. Their 
 serves provenance, idempotency, and retry, never as a human validation queue. The interface
 allows auditing, correction, and forgetting.
 
-Dream's automatic extraction covers successful Tasks, textual conversation rounds, and
+Dream's automatic extraction covers successful work items, textual conversation rounds, and
 transcribed Voice turns. It requires a source only when its `topic_id` is non-null; conversational
 sources also require their exact contact. Text rounds and Voice provide at most five prior
 messages, separate from the current turn. The server first recalls permitted ordinary memories.
@@ -734,16 +734,16 @@ Sharing permissions and the parent document remain unchanged.
 
 The rotation nevertheless preserves a strict dependency between the two classifications:
 when they occur in the same pass, `topic.classify_message` is always attempted before
-`topic.classify_task`. A Task originating from a conversation therefore cannot precede its source's
+`topic.classify_work`. A work item originating from a conversation therefore cannot precede its source's
 Topic; other mechanisms retain their relative order in the rotation.
-A Task extraction remains ineligible while its Topic classification receipt is `running` or
+A work item extraction remains ineligible while its Topic classification receipt is `running` or
 `retry`; counters therefore do not simultaneously count both steps for the same subject.
 `DREAM_POLL_SECONDS` is a pause from end to start: it begins when the current operation is
 completely finished, then must elapse before the next one. It is not a periodic window in which
 a long LLM call would consume part of the interval.
 
-When a Memory tool writes during a Task, it immediately associates the created or merged item with
-the provenance `task:<uuid>`. The `app.memory` reconciler then derives Topic, contact,
+When a Memory tool writes during a work item, it immediately associates the created or merged item with
+the provenance `work:<uuid>`. The `app.memory` reconciler then derives Topic, contact,
 Contact–Topic, Goal, and Process edges, as well as authoritative conversational scopes.
 It is idempotent, calls no model, processes touched nodes after each Dream success, and performs
 a scheduled global sweep only during zero load. Triggers after Dream and scheduled triggers are
@@ -786,7 +786,7 @@ contents through `galaris://goal/<uuid>` or use the tracking Document's `documen
 
 Tracking is created unclassified: visible in the list, absent from the tree and its root.
 Each user chooses its placement. No Goal folders are automatically created or renamed,
-including for task deliverables. Historical jobs are neutralized; existing folders and
+including for work deliverables. Historical jobs are neutralized; existing folders and
 placements become ordinary, editable personal organization.
 
 Dream also examines completed Voice turns that have a textual objective, then associates new
@@ -812,11 +812,11 @@ command replays the latest human senders from the journal without depending on t
 registry. The two index commands repair or recalculate the semantic index for the selected
 vector model. Dataset synchronization automatically reconciles source projections, assigns
 public Topic projections their owner key `topic_id`, then reconciles Messenger contacts and the
-index. Goal Tasks are excluded from generic terminal capture because their result belongs to the
+index. Goal work items are excluded from generic terminal capture because their result belongs to the
 `GoalCycle` projection.
 
 The MemoryProvider plugin projected into Hermes retrieves exactly this brief already calculated
-for the active Task. It exposes no second set of tools: complete actions pass through the
+for the active Work. It exposes no second set of tools: complete actions pass through the
 `memory_*` MCPs, and native Hermes writes become immediate acquisitions. See the
 [memory flow](../architecture/flows/memory.md) and
 [ADR 0010](../../../project/decisions/0010-governed-agent-memory.md).
@@ -835,10 +835,10 @@ Hermes after this projection.
 ### Execution Flow
 
 ```text
-Task SQLAlchemy
-    │  app.task.agent_adapter
+Work SQLAlchemy
+    │  app.work.agent_adapter
     ▼
-AgentTask + app.agent facade
+AgentWork + app.agent facade
     │
     ├── dispatcher ──► EXEC / PLAN
     ├── driver policy ──► direct execution
@@ -857,11 +857,11 @@ Immutable AgentRunRequest
 AgentEvent* + a single terminal ExecutionResult
     │
     ▼
-app.agent applies the result, app.task persists it and resumes the workflow
+app.agent applies the result, app.work persists it and resumes the workflow
 ```
 
 The model and the `reasoning_effort` associated with its tier are resolved once before
-entering the driver. These two values remain independent of the Task's execution effort.
+entering the driver. These two values remain independent of the Work's execution effort.
 The Hermes and Codex LLM gateways use this frozen trace context; they must not recalculate a
 different model or reasoning effort in the middle of the run. Codex uses the provider name for
 App Server capabilities and simultaneously passes the stable Galaris code to the Responses
@@ -890,7 +890,7 @@ Completions chunks remain ephemeral live events. Service completions and public 
 use `galaris.agent-message/v1` and are never reconstructed from the final text.
 The frontend retains these live events exclusively as a list of `AIMessage`s; it does
 not create a partial `ExecutionResult`. At termination, only the persistent `ExecutionResult` of
-the Task or round becomes authoritative.
+the work item or round becomes authoritative.
 The live projection is append-only: an already streamed fragment is neither replaced nor deleted.
 Divergent revisions are retained in a new semantic block, notably for Codex reflections
 segmented by `itemId` and `summaryIndex`. The optional `stream_id` of an
@@ -901,7 +901,7 @@ delta.
 The facade observes `thinking` blocks and generated text from all drivers. If the same reasoning
 pattern repeats more than 30 consecutive times without tool activity, it immediately closes the
 stream and fails the run with an explicit degeneration error, without automatically retrying
-the Task. The pattern content is not copied into the error or guardrail logs.
+the work item. The pattern content is not copied into the error or guardrail logs.
 
 A driver declared without streaming automatically uses its non-streamed result. Cancellation
 capability is refused until `supports_cancellation` is explicitly enabled. The internal and
@@ -918,7 +918,7 @@ resumes directly from its terminal result.
 
 After a genuinely successful tool result, a generic projection records its references in
 the Working Set. Business errors from documents, shared files, and Messenger deliveries are
-tool errors, not strings resembling success. File production cannot complete the root Task
+tool errors, not strings resembling success. File production cannot complete the root work item
 without a final artifact; a Messenger origin additionally requires a receipt. Subtasks never
 automatically emit their terminal text into the conversation, even though they may explicitly
 use a Messenger tool required by their step.
@@ -926,7 +926,7 @@ use a Messenger tool required by their step.
 Services in the internal harness explicitly declared `safe` may execute in parallel under
 a bounded limit; `exclusive` tools remain barriers. Each native call opens its own short
 SQLAlchemy session. The checkpoint journal serializes only its writes and persists them in
-independent transactions that reload the locked Task. An error and its rollback therefore cannot
+independent transactions that reload the locked Work. An error and its rollback therefore cannot
 contaminate another tool or the scheduler session. The driver retains this sequential session
 during initialization, then the internal harness releases its transaction before model execution.
 Each parallel branch explicitly replaces the context with its own short session; it never uses the
@@ -939,7 +939,7 @@ capabilities.
 
 ### Static Policies
 
-Helpers are not selected by `app.task`. They are hard-coded in the driver's descriptor:
+Helpers are not selected by `app.work`. They are hard-coded in the driver's descriptor:
 
 ```python
 DriverPipelinePolicy(
@@ -958,22 +958,22 @@ The dispatcher filters routes according to this policy and annotates its decisio
 permitted routes, and policy notes. Workflow transitions then honor this decision; they do not
 make a second hidden decision.
 
-### Task Port
+### Work Port
 
-`app.agent` never imports `app.task`. It depends on `AgentTaskPort`, registered by
-`app.task.agent_adapter` during bootstrap. The port exposes only the required operations:
+`app.agent` never imports `app.work`. It depends on `AgentWorkPort`, registered by
+`app.work.agent_adapter` during bootstrap. The port exposes only the required operations:
 load, list candidates, create, amend, read operational state, save, change phase,
 suspend, resume, and coordinate children.
 
 SQLAlchemy represents attributes using `Mapped[T]`, which does not directly satisfy the
 mutable protocol in Pyright's view. Static conversion is centralized in
-`as_agent_task`; do not scatter `cast()` calls across consumer domains.
+`as_agent_work`; do not scatter `cast()` calls across consumer domains.
 
 ### Adding a Future Driver
 
 When another driver is implemented:
 
-1. create its concrete package without modifying `app.task`;
+1. create its concrete package without modifying `app.work`;
 2. implement `AgentDriver` with `run`, `stream`, and `cancel`;
 3. define an `AgentDriverSpec` in the registry: factory, policies, capabilities, and
    configuration;
@@ -982,7 +982,7 @@ When another driver is implemented:
 6. for an optional external runtime, declare its activation parameter in the spec; the
    internal harness remains unconditionally available.
 
-A driver must not import the `Task` ORM model. An optional capability uses a dedicated
+A driver must not import the `Work` ORM model. An optional capability uses a dedicated
 protocol, such as `DriverConfigurationProvider`, not
 an `if driver == ...` test in the facade.
 
@@ -994,17 +994,17 @@ subscription keeps standard execution only; without a planner, dispatch requires
 no LLM call. Managed providers currently enforce the Galaris gateway
 and retain both effort levels.
 
-The Task dispatcher supports an optional **Decision** model in the LLM profile. Add Jev from
+The work item dispatcher supports an optional **Decision** model in the LLM profile. Add Jev from
 the OpenRouter catalog under the Decision capability, then select it in the profile usages.
 An empty selection preserves the Low text model. The fallback setting permits one text call
 after a recoverable specialized failure; access refusals, exhausted budgets and cancellations
 never trigger that fallback. No additional SDK or service is needed. The Dispatcher Lab accepts
 both candidate categories and freezes each run's model. Candidate comparisons disable fallback;
-Task traces expose fallback during normal operation.
+Work traces expose fallback during normal operation.
 See [ADR 0127](../../../project/decisions/0127-optional-dispatcher-decision-model.md).
 
 The same **Decision** selection now handles message topic continuity, existing-topic selection
-for activities and Tasks, and Dream memory retention: ignore, link source evidence to existing
+for activities and work items, and Dream memory retention: ignore, link source evidence to existing
 memories, or request extraction. It also verifies semantic equivalence before treating a new
 memory as a vector-retrieved duplicate. Linking preserves existing content. New facts,
 contradictions and partial coverage go to the text extractor with the complete source; new
@@ -1045,7 +1045,7 @@ The planner's generation schema requires each step's tools, effort and work-unit
 read historical plans; they do not replace these generation choices. Artifact and delivery
 policies remain server-derived.
 
-The planner produces a mission brief and then a bounded tree. All tasks are
+The planner produces a mission brief and then a bounded tree. All work items are
 materialized durably, but only one leaf is activated at a time. Results from previous steps
 feed the next; the parent performs the final synthesis. It builds the complete tree in one pass
 and evaluates decomposition based on substantial, verifiable components of the work. A single
@@ -1063,8 +1063,8 @@ before materialization. Retry is idempotent and the scheduler reconciles a misse
 A leaf reporting `BLOCKED:` triggers one planner recovery decision. An alternative is inserted
 only if it is safe, authorized, and materially different from the blocked action; otherwise the
 plan fails explicitly. This retry cannot loop and can never weaken a security control. Failures
-of Tasks originating from a conversation are notified through their durable link after lease
-release; older Messenger Tasks without a link receive a direct notice.
+of work items originating from a conversation are notified through their durable link after lease
+release; older Messenger work items without a link receive a direct notice.
 
 In a planned leaf, selected tools remain eagerly loaded. Other permitted MCP tools are no longer
 removed: Pydantic AI marks them deferred and exposes `search_tools`, whose strategy uses the
@@ -1096,7 +1096,7 @@ Snapshots freeze resolved inputs, profiles, instructions and rubrics; fingerprin
 corpus, context, candidate and judge. Costs are separate. Critical check failures prevent a
 passing verdict regardless of semantic score. Judge failure remains inconclusive and lowers coverage.
 
-Task, conversation and voice captures preserve provenance. Incomplete evidence remains
+Work, conversation and voice captures preserve provenance. Incomplete evidence remains
 a draft. Captures do not modify business sources.
 
 Changes must verify input contracts, the actual shared services invoked, absence of external
@@ -1110,7 +1110,7 @@ copying the case.
 The text and voice modals also offer copying the complete JSON and deleting the turn.
 Deletion routes require `CONVERSATION_CONTROL` and `VOICE_HISTORY_CONTROL` respectively,
 and retain already produced
-Tasks, ProcessRuns, and audit LLM calls. LLM calls are detached from the deleted turn so their
+Work items, ProcessRuns, and audit LLM calls. LLM calls are detached from the deleted turn so their
 global journal remains usable.
 Text deletion interrupts the round; voice deletion may remain pending (HTTP 202) during
 durable revocation and cleanup. See [state machines](../architecture/state-machines.md).
@@ -1240,12 +1240,12 @@ and paginating. Pass `owner_agent_id` to target an address book when listing or 
 Creation defaults to the caller's own address book. Writes require approval by default, and
 updates preserve identities and omitted coordinates.
 
-Documents and Tasks tools use their own connection scope, with `personal` as the
+Documents and work items tools use their own connection scope, with `personal` as the
 default. Documents tools check the target owner and the resource ACL. Delegated
 sharing requires write access. Document analysis rechecks source access between
-steps. Task MCP projections use the Tasks scope, including `galaris://task/`.
+steps. Work MCP projections use the work items scope, including `galaris://work/`.
 The scope filter runs before pagination and UUID-prefix resolution. Work tracking
-targets the current task.
+targets the current work item.
 
 The `galaris://contact/<uuid>` projection also accepts `file_write` and `file_edit`:
 only `display_name` and `coordinates` are editable. The Contact port bound at bootstrap
@@ -1260,11 +1260,11 @@ connection then selects the groups actually mounted in its toolset. Function sta
 tool and connection levels further refine this exposure.
 
 Each driver's prompt receives a compact inventory built from this same authorization projection:
-active connection, runtime capability, function state, and any task scope. It must never contain
+active connection, runtime capability, function state, and any work scope. It must never contain
 a static list of functions. `services_list` follows the same principle and completely omits
 unauthorized groups and functions instead of reporting them as unavailable.
 
-The internal harness exposes exact native names (`task_get`, `file_read`, `process_start`, etc.)
+The internal harness exposes exact native names (`work_get`, `file_read`, `process_start`, etc.)
 without adding a `galaris_` prefix. Historical names already present in a trace or checkpoint
 are normalized on read. An external MCP server, however, retains its connection code as a
 namespace to avoid collisions between providers.
@@ -1273,7 +1273,7 @@ Self-service Goal reads pass through the `file_sharing` Service, via
 `file_list`, `file_search`, and `file_read` under `galaris://goal/`.
 The commands `goal_update_suivi`, `goal_run_now`, and
 `goal_ask_referrer` belong to the `goal` Service. `app.goal` checks the Goal's owner and the
-delegated scope. `goal_ask_referrer` requires the current Task of the calling agent's own
+delegated scope. `goal_ask_referrer` requires the current work item of the calling agent's own
 Goal at every management scope.
 
 `file_list("galaris://goal/")` exposes one directory per Goal, named after its title,
@@ -1288,20 +1288,21 @@ File Sharing lists readable Process definitions under `galaris://processes/` and
 `galaris://processes/runs/`. Pass the returned URI to `file_read`. Definitions provide
 the `workflow_id` expected by the launch tools. SQL queries paginate both collections.
 
-Tasks are fully discovered and read through `galaris://task/`. The Tasks Service
-(`task`) exposes `task_get` as a compact operational view: it projects
+Work items are fully discovered and read through `galaris://work/`. The work items Service
+(`work`) exposes `work_get` as a compact operational view: it projects
 progress, expectations, pause, and amendability without replacing the complete snapshot from
 `file_read`.
 
-`task_run`, `task_get` and `task_cancel` are shared by Task execution and conversation.
+`work_run`, `work_get` and `work_cancel` are shared by Work execution and conversation.
 Omit `agent_id` to submit or revise background work from Chat. Pass `agent_id` during
-execution to delegate a child Task.
-`task_list` finds recent work in the current conversation. On upgrade, DbAdmin combines
+execution to delegate a child work item.
+`work_list` finds recent work in the current conversation. On upgrade, DbAdmin combines
 the function settings for the former names using the most restrictive effective permission.
 
 Browser (`browser`) and Multimedia (`multimedia`) connections start active. The native list
-admits `search_web`, `image_read`, `audio_read` and `audio_transcribe` in conversation
-subject to function permissions and runtime support. Tasks can use `image_from_pdf`.
+admits `search_web`, `image_read`, `audio_listen` and `audio_transcribe` in conversation
+subject to function permissions and runtime support. Each audio tool also needs a usable model
+for its own purpose in the effective LLM profile. work items can use `image_from_pdf`.
 The embedded Console is provisioned for the internal harness and becomes
 active after SSH/SFTP verification. Provisioning can be retried from Connections.
 
@@ -1314,7 +1315,7 @@ when each administrative command is called, even if the function had already bee
 toolset. Without this witness, shared functions inject the calling agent's identifier into the
 service request and respond as if every foreign Goal were nonexistent.
 
-The `galaris`, `chat`, `document`, `memory`, `file_sharing`, `calendar`, `contact` and `task`
+The `galaris`, `chat`, `document`, `memory`, `file_sharing`, `calendar`, `contact` and `work`
 Services carry `can_disable=false`. See the [Service guide](../admin/service-administration.md).
 This persisted property is software-owned and absent from write contracts. Their connections are
 created for every agent and converge to active, including previously disabled connections. The API protects their definitions, active connections and system parameters from ordinary
@@ -1325,7 +1326,7 @@ administrator-owned activation and restrictions. Business ACLs, harness compatib
 context restrictions still apply.
 
 Processes expose `process_start_conversation` and `process_respond` in conversation.
-Documents provides `document_show` for internal text Chat. Task executions can launch
+Documents provides `document_show` for internal text Chat. Work executions can launch
 Processes with `process_start`. Clicking a described Service
 opens its description; empty descriptions have no link. The shipped catalog describes every
 native Service and known messaging/file bridge. Synchronization fills empty bridge descriptions
@@ -1535,7 +1536,7 @@ that agent. Both drivers add to the prompt a compact catalog of only the process
 the caller, including when the caller has administrative rights. All are displayed when the
 agent has at most ten; beyond that, the configured multilingual vector model selects the ten
 most relevant to the request, without a threshold, with deterministic lexical fallback. A
-compatible Process retains priority over any Task creation or modification.
+compatible Process retains priority over any Work creation or modification.
 
 The `process_admin_*` functions use the same service and enforce the connection's management scope.
 Team and global scopes require human delegation. Discovering or synchronizing engines and
@@ -1616,7 +1617,7 @@ All visible text passes through `t()` or `$t()`. Purely technical values such as
 
 `DEFAULT_LANGUAGE` and `LOCALIZATION` are optional and empty by default. Existing saved
 values are preserved; “Not set” clears the fallback language. The user's profile language
-takes priority over context and routing detection. Conversation and Task admission preserve
+takes priority over context and routing detection. Conversation and Work admission preserve
 it for background processing. Without an associated user, the context language is retained,
 then the configured fallback applies; English is used when no language is known. An empty
 location does not imply any place.
@@ -1702,7 +1703,7 @@ is therefore no longer injected into SQL visible in PostgreSQL logs; correlation
 available in Logfire.
 
 `app.incident` complements this telemetry with a durable PostgreSQL journal of every failed LLM
-or tool call. Capture occurs before harness event compaction and retains correlations for Task,
+or tool call. Capture occurs before harness event compaction and retains correlations for Work,
 attempt, run, agent, provider, model, and tool, as well as the available retry policy. Secrets
 are masked and bytes are replaced with their size and fingerprint. A global 8 MiB limit,
 reported in the record, protects the database from an accidentally unbounded payload.
@@ -1735,7 +1736,7 @@ text built through concatenation when word order may vary by language; use named
 
 See the [reliability operations guide](reliability-operations.md) for budgets, retention,
 image promotion and upgrade/restore rehearsals. `make lint` blocks high-confidence Python errors;
-`make tests-coverage` measures branches in DbAdmin, Task budgets and the Task state machine,
+`make tests-coverage` measures branches in DbAdmin, Work budgets and the work item state machine,
 with a blocking 95% threshold.
 
 ```bash
@@ -1770,7 +1771,7 @@ Runner and branch protection activation on the GitLab remote is described in
 [the testing guide](testing.md); versioned YAML does not prove activation.
 
 Do not run pytest in the development backend: the former behavior could create
-tasks and modify real data.
+Work items and modify real data.
 
 Expected tests for an agentic change:
 
@@ -1848,7 +1849,7 @@ Suggested commit format:
 
 ```text
 refactor(agent): isolate runtime drivers behind the agent facade
-fix(task): keep pytest writes out of the development database
+fix(work): keep pytest writes out of the development database
 docs: rebuild user, administrator and developer guides
 ```
 
@@ -1857,12 +1858,12 @@ make it explicit in the contract, tests, and documentation.
 
 ## 11. Known Pitfalls
 
-- importing `app.task.models.Task` in a driver recreates the coupling that the facade eliminates;
+- importing `app.work.models.Work` in a driver recreates the coupling that the facade eliminates;
 - choosing a model in the proxy after the run has begun makes traces inconsistent;
 - having the planner decide a second time cancels the dispatcher's choice;
 - retaining a silent fallback for an unknown driver code masks a configuration error;
 - treating final text as proof of an action allows hallucinated confirmations;
-- persisting a test fixture to the development database creates stray tasks;
+- persisting a test fixture to the development database creates stray work items;
 - adding a visible English string without a French key breaks the i18n promise;
 - shrinking a table in the same version as its backfill prevents a safe rollback.
 

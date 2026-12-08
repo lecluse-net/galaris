@@ -37,7 +37,7 @@ def _request(
 ) -> AgentRunRequest:
     return AgentRunRequest(
         run_id=uuid4(),
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent=AgentSnapshot(
             id=7,
             code="alice",
@@ -78,13 +78,13 @@ def _request(
 
 @pytest.mark.asyncio
 async def test_driver_rejects_taskless_requests() -> None:
-    request = replace(_request(), task_id=None)
+    request = replace(_request(), work_id=None)
     driver = HermesAgentDriver()
 
-    with pytest.raises(AgentDriverError, match="requires a durable Galaris Task"):
+    with pytest.raises(AgentDriverError, match="requires a durable Galaris Work"):
         await driver.run(request)
 
-    with pytest.raises(AgentDriverError, match="requires a durable Galaris Task"):
+    with pytest.raises(AgentDriverError, match="requires a durable Galaris Work"):
         async for _event in driver.stream(request):
             pass
 
@@ -98,13 +98,13 @@ async def test_high_effort_card_is_correlated_checkpointed_and_terminal(
     save_checkpoint = AsyncMock()
     request = _request(save_checkpoint=save_checkpoint)
     create = AsyncMock(
-        return_value={"task": {"id": "t_deadbeef", "status": "ready"}}
+        return_value={"work": {"id": "t_deadbeef", "status": "ready"}}
     )
     dispatch = AsyncMock()
     get = AsyncMock(
         side_effect=[
             {
-                "task": {
+                "work": {
                     "id": "t_deadbeef",
                     "status": "running",
                     "current_run_id": 12,
@@ -112,7 +112,7 @@ async def test_high_effort_card_is_correlated_checkpointed_and_terminal(
                 }
             },
             {
-                "task": {
+                "work": {
                     "id": "t_deadbeef",
                     "status": "done",
                     "current_run_id": None,
@@ -131,7 +131,7 @@ async def test_high_effort_card_is_correlated_checkpointed_and_terminal(
     )
     monkeypatch.setattr(
         executor_service,
-        "build_task_prompt",
+        "build_work_prompt",
         AsyncMock(return_value="human prompt"),
     )
     monkeypatch.setattr(
@@ -140,9 +140,9 @@ async def test_high_effort_card_is_correlated_checkpointed_and_terminal(
         AsyncMock(return_value="system prompt"),
     )
     monkeypatch.setattr(kanban, "hermes_context_values", lambda _request: {})
-    monkeypatch.setattr(kanban.manager, "create_kanban_task", create)
+    monkeypatch.setattr(kanban.manager, "create_kanban_work", create)
     monkeypatch.setattr(kanban.manager, "dispatch_kanban", dispatch)
-    monkeypatch.setattr(kanban.manager, "get_kanban_task", get)
+    monkeypatch.setattr(kanban.manager, "get_kanban_work", get)
     monkeypatch.setattr(llm_call_service, "list_calls", AsyncMock(return_value=[]))
     sync_llm_tools = AsyncMock()
     monkeypatch.setattr(executor, "sync_llm_tool_messages", sync_llm_tools)
@@ -205,13 +205,13 @@ async def test_kanban_publishes_live_llm_trace_and_keeps_it_when_session_is_unav
     )
     poll = 0
 
-    async def get_kanban_task(*_args: object, **_kwargs: object) -> dict[str, object]:
+    async def get_kanban_work(*_args: object, **_kwargs: object) -> dict[str, object]:
         nonlocal poll
         poll += 1
         if poll == 1:
             call.reasoning = "Inspect the available sources."
             return {
-                "task": {
+                "work": {
                     "id": "t_deadbeef",
                     "status": "running",
                     "current_run_id": 12,
@@ -226,14 +226,14 @@ async def test_kanban_publishes_live_llm_trace_and_keeps_it_when_session_is_unav
                 }
             )
             return {
-                "task": {
+                "work": {
                     "id": "t_deadbeef",
                     "status": "running",
                     "current_run_id": 12,
                 }
             }
         return {
-            "task": {
+            "work": {
                 "id": "t_deadbeef",
                 "status": "done",
                 "latest_summary": "Finished.",
@@ -248,8 +248,8 @@ async def test_kanban_publishes_live_llm_trace_and_keeps_it_when_session_is_unav
             ],
         }
 
-    async def list_calls(*, task_id: object = None, limit: int = 200):
-        del task_id, limit
+    async def list_calls(*, work_id: object = None, limit: int = 200):
+        del work_id, limit
         return [] if poll == 0 else [call]
 
     monkeypatch.setattr(
@@ -259,11 +259,11 @@ async def test_kanban_publishes_live_llm_trace_and_keeps_it_when_session_is_unav
     )
     monkeypatch.setattr(
         kanban.manager,
-        "create_kanban_task",
-        AsyncMock(return_value={"task": {"id": "t_deadbeef", "status": "ready"}}),
+        "create_kanban_work",
+        AsyncMock(return_value={"work": {"id": "t_deadbeef", "status": "ready"}}),
     )
     monkeypatch.setattr(kanban.manager, "dispatch_kanban", AsyncMock())
-    monkeypatch.setattr(kanban.manager, "get_kanban_task", get_kanban_task)
+    monkeypatch.setattr(kanban.manager, "get_kanban_work", get_kanban_work)
     monkeypatch.setattr(llm_call_service, "list_calls", list_calls)
     monkeypatch.setattr(
         executor.client,
@@ -306,7 +306,7 @@ async def test_kanban_replaces_provisional_progress_with_terminal_hermes_session
 ) -> None:
     request = _request(save_checkpoint=AsyncMock())
     detail = {
-        "task": {
+        "work": {
             "id": "t_deadbeef",
             "status": "done",
             "latest_summary": "Canonical result.",
@@ -321,7 +321,7 @@ async def test_kanban_replaces_provisional_progress_with_terminal_hermes_session
         ],
     }
     session_messages = [
-        {"id": 1, "role": "user", "content": "work kanban task t_deadbeef"},
+        {"id": 1, "role": "user", "content": "work kanban work t_deadbeef"},
         {
             "id": 2,
             "role": "assistant",
@@ -353,13 +353,13 @@ async def test_kanban_replaces_provisional_progress_with_terminal_hermes_session
     )
     monkeypatch.setattr(
         kanban.manager,
-        "create_kanban_task",
-        AsyncMock(return_value={"task": {"id": "t_deadbeef", "status": "ready"}}),
+        "create_kanban_work",
+        AsyncMock(return_value={"work": {"id": "t_deadbeef", "status": "ready"}}),
     )
     monkeypatch.setattr(kanban.manager, "dispatch_kanban", AsyncMock())
     monkeypatch.setattr(
         kanban.manager,
-        "get_kanban_task",
+        "get_kanban_work",
         AsyncMock(return_value=detail),
     )
     monkeypatch.setattr(llm_call_service, "list_calls", AsyncMock(return_value=[]))
@@ -414,7 +414,7 @@ async def test_kanban_resume_uses_the_transport_frozen_in_its_checkpoint(
     dispatch = AsyncMock()
     get = AsyncMock(
         return_value={
-            "task": {
+            "work": {
                 "id": "t_cafebabe",
                 "status": "done",
                 "result": "Resumed result",
@@ -426,9 +426,9 @@ async def test_kanban_resume_uses_the_transport_frozen_in_its_checkpoint(
         "_build_card_body",
         AsyncMock(return_value=("human prompt", "system prompt", "card body")),
     )
-    monkeypatch.setattr(kanban.manager, "create_kanban_task", create)
+    monkeypatch.setattr(kanban.manager, "create_kanban_work", create)
     monkeypatch.setattr(kanban.manager, "dispatch_kanban", dispatch)
-    monkeypatch.setattr(kanban.manager, "get_kanban_task", get)
+    monkeypatch.setattr(kanban.manager, "get_kanban_work", get)
     monkeypatch.setattr(llm_call_service, "list_calls", AsyncMock(return_value=[]))
 
     events = [event async for event in kanban._stream(request)]

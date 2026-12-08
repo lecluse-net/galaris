@@ -31,12 +31,12 @@
       <p>{{ analysis.summary }}</p>
       <ul><li v-for="item in analysis.recommendations" :key="item">{{ item }}</li></ul>
     </template>
-    <template v-if="run.task_ids?.length">
+    <template v-if="run.work_ids?.length">
       <q-separator />
-      <div class="text-subtitle2">{{ t('processes.linkedTasks') }}</div>
-      <div class="linked-task-actions">
-        <q-btn v-for="taskId in canReadTasks ? run.task_ids : []" :key="taskId" outline color="primary"
-          icon="task_alt" :label="taskResourceUri(taskId)" @click="selectedTaskId = taskId" />
+      <div class="text-subtitle2">{{ t('processes.linkedWorkItems') }}</div>
+      <div class="linked-work-actions">
+        <q-btn v-for="workId in canReadWorkItems ? run.work_ids : []" :key="workId" outline color="primary"
+          icon="task_alt" :label="workResourceUri(workId)" @click="selectedWorkId = workId" />
       </div>
     </template>
     <template v-if="run.llm_calls?.length">
@@ -81,15 +81,15 @@
       </q-timeline>
     </q-expansion-item>
   </q-card-section>
-  <ResourceDetailDialog v-if="selectedTaskTarget && canReadTasks" :target="selectedTaskTarget"
-    @close="selectedTaskId = null" />
+  <ResourceDetailDialog v-if="selectedWorkTarget && canReadWorkItems" :target="selectedWorkTarget"
+    @close="selectedWorkId = null" />
 </template>
 
 <script setup lang="ts">
 import { watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatDollars } from '@/core/util/facade'
-import { taskResourceUri } from '@/app/task'
+import { workResourceUri } from '@/app/work'
 import { CodeEditor, ResourceDetailDialog, useResourceDetail } from '@/core/util'
 import type { ProcessAnalysis, ProcessLLMCall, ProcessRun } from '../services/processService'
 
@@ -99,7 +99,7 @@ const props = defineProps<{
   canOperateRuns: boolean
   canAnalyze: boolean
   canAdmin: boolean
-  canReadTasks: boolean
+  canReadWorkItems: boolean
 }>()
 
 const emit = defineEmits<{
@@ -112,8 +112,8 @@ const emit = defineEmits<{
 }>()
 
 const { t, te, locale } = useI18n()
-const { id: selectedTaskId, target: selectedTaskTarget } = useResourceDetail('task')
-watch(() => props.run.id, () => { selectedTaskId.value = null })
+const { id: selectedWorkId, target: selectedWorkTarget } = useResourceDetail('task')
+watch(() => props.run.id, () => { selectedWorkId.value = null })
 function refreshRun(): void { emit('refresh') }
 
 function pretty(value: unknown): string { return JSON.stringify(value ?? null, null, 2) }
@@ -142,7 +142,7 @@ function terminal(status: string): boolean { return ['success', 'error', 'cancel
 </script>
 
 <style scoped>
-.current-run-actions, .linked-task-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.current-run-actions, .linked-work-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .run-data-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .process-llm-metrics { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
 .process-llm-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -165,10 +165,10 @@ function terminal(status: string): boolean { return ['success', 'error', 'cancel
   .current-run-header-row > .q-icon { margin-top: 2px; }
   .current-run-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .current-run-actions > .q-btn, .current-run-actions > span, .current-run-actions > span > .q-btn { width: 100%; }
-  .linked-task-actions { justify-content: flex-start; }
-  .linked-task-actions .q-btn { max-width: 100%; }
-  .linked-task-actions :deep(.q-btn__content) { min-width: 0; }
-  .linked-task-actions :deep(.q-btn__content > span) { overflow: hidden; text-overflow: ellipsis; }
+  .linked-work-actions { justify-content: flex-start; }
+  .linked-work-actions .q-btn { max-width: 100%; }
+  .linked-work-actions :deep(.q-btn__content) { min-width: 0; }
+  .linked-work-actions :deep(.q-btn__content > span) { overflow: hidden; text-overflow: ellipsis; }
   .process-llm-call > :deep(.q-item__section--avatar) { min-width: 36px; padding-right: 8px; }
   .process-llm-call > :deep(.q-item__section--side) { padding-left: 36px; }
   :deep(.q-timeline) { padding-left: 8px; padding-right: 0; }

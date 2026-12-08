@@ -27,7 +27,7 @@ sans console SSH attachée à l'agent.
 
 | Surface actuelle | Conséquence pour l'intégration |
 |---|---|
-| `back/app/browser/mcp.py`, `service.py` et `tests/test_mcp.py` | Référence pour l'exécuteur isolé, le propriétaire agent/Task, le nettoyage et les images MCP. Le navigateur reste consacré au Web. |
+| `back/app/browser/mcp.py`, `service.py` et `tests/test_mcp.py` | Référence pour l'exécuteur isolé, le propriétaire agent/Work, le nettoyage et les images MCP. Le navigateur reste consacré au Web. |
 | `back/app/connection/facade.py`, `models.py` et `tests/test_function_states.py` | Réutiliser configuration, secrets et modes Actif/Bloqué/Sur demande. Une seule Connection existe par couple Service/agent. |
 | `back/app/services/contracts.py`, `tests/test_live_authorization.py` | Réutiliser l'identité d'opération et la révocation vérifiée à l'appel ; une découverte ancienne ne confère aucun droit. |
 | `back/app/file_share/__init__.py` et `resource_contracts.py` | Toute capture conservée est créée via la façade publique et rend une URI canonique. |
@@ -39,12 +39,12 @@ stockage local obligatoire : préserver cette garantie pour le nouveau Service.
 
 Ne pas élargir les droits du navigateur, de la console, des fichiers ou des agents pour
 introduire VNC. Une session distante est un canal technique ; sa durée ne justifie pas
-un Process métier. Les Tasks existantes restent responsables des workflows agentiques.
+un Process métier. Les WorkItems existantes restent responsables des workflows agentiques.
 
 ## Architecture proposée
 
 ```text
-Agent / Task ── MCP ──────────────┐
+Agent / Work ── MCP ──────────────┐
                                  v
 Utilisateur ── API / WebSocket ── bridge.vnc
                                  │ authentification, droits, propriétaire,
@@ -199,7 +199,7 @@ clavier demandée par un collage. Le presse-papiers est une extension séparée 
 
 ## Sessions, concurrence et récupération
 
-- Identité agent : `{agent_id, task_id}` issue du contexte ; identité humaine : utilisateur
+- Identité agent : `{agent_id, work_id}` issue du contexte ; identité humaine : utilisateur
   authentifié et cible autorisée. Un identifiant de session opaque ne vaut jamais droit d'accès.
 - États : `opening → ready → closing → closed`, ou `failed` depuis un état actif.
   Expiration, révocation et panne terminent la session ; les états terminaux ne se rouvrent pas.
@@ -238,7 +238,7 @@ et la sortie du plein écran. Appliquer les conventions Vue/Quasar, Solaire et i
 Les agents utilisent la boucle capture → action bornée → capture → vérification.
 Tester que les images du Service atteignent réellement le modèle multimodal dans chaque
 harness supporté ; pour un modèle sans vision, annoncer la limitation. Ne pas ajouter
-d'OCR obligatoire, de contrôle via shell distant ou de second workflow de Tasks.
+d'OCR obligatoire, de contrôle via shell distant ou de second workflow de WorkItems.
 Les contenus affichés sur le PC restent des données externes, sans autorité pour élargir
 les permissions d'un agent.
 
@@ -251,7 +251,7 @@ les permissions d'un agent.
 | 2 — Captures MCP | Captures synchronisées avec les actions, observation espacée pendant les attentes, frames complètes, métadonnées, régions, réduction, persistance via File Share. | Image reçue sans console ; saisie complète sans capture par frappe ; attente observée jusqu'au changement ou délai ; aucune boucle fixe ni capture pendant une analyse ; arrêt de l'observation à la fermeture ; transformation de coordonnées correcte ; refus d'ACL de sauvegarde distinct ; résolution changée détectée. |
 | 3 — Actions | Clavier, raccourcis, souris, file ordonnée, déduplication et bail par cible. | Texte exact dans l'éditeur, glisser complet, modificateurs relâchés ; doublon sans deuxième effet ; timeout sans rejeu. |
 | 4 — Vue humaine | Observation, contrôle, reprise à l'agent et fermeture. | Reprise pendant une saisie sans mélange ; refus RBAC serveur ; navigation/réouverture, petit écran, clavier et réponses tardives. |
-| 5 — Parcours agentique | Exposition commune, permissions Sur demande, images, nettoyage. | Un agent réalise le parcours complet ; révocation sur catalogue déjà monté ; reprise de Task sans réutilisation aveugle d'une session. |
+| 5 — Parcours agentique | Exposition commune, permissions Sur demande, images, nettoyage. | Un agent réalise le parcours complet ; révocation sur catalogue déjà monté ; reprise de Work sans réutilisation aveugle d'une session. |
 | 6 — Qualification | Matrice OS/serveur, mesures, exploitation et documentation. | Capacités supportées documentées par combinaison ; panne réseau, expiration, limites et charge mesurées ; validation globale avant publication. |
 
 Les lots 1 à 5 livrent la première version fonctionnelle. Commencer par une combinaison

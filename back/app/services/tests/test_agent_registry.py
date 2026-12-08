@@ -45,24 +45,24 @@ async def test_internal_mcp_toolset_uses_internal_runtime(monkeypatch: pytest.Mo
         agent_id: int,
         *,
         runtime: str = "hermes",
-        task_id: object = None,
+        work_id: object = None,
         resources: dict[str, object] | None = None,
     ) -> object:
         assert resources is None
-        calls.append((agent_id, runtime, task_id))
-        return _server("task_get")
+        calls.append((agent_id, runtime, work_id))
+        return _server("work_get")
 
     monkeypatch.setattr("app.services.mcp_loader.build_agent_mcp", fake_build_agent_mcp)
 
-    task_id = uuid4()
-    toolset = await mcp_toolset.build_agent_mcp_toolset(12, task_id=task_id)
+    work_id = uuid4()
+    toolset = await mcp_toolset.build_agent_mcp_toolset(12, work_id=work_id)
 
-    assert calls == [(12, "internal", task_id)]
+    assert calls == [(12, "internal", work_id)]
     assert toolset.id == "agent-mcp-12"
     assert toolset.max_retries == 3
     assert toolset.cache_tools is False
     async with toolset:
-        assert set(await toolset.get_tools(None)) == {"task_get"}
+        assert set(await toolset.get_tools(None)) == {"work_get"}
 
 
 @pytest.mark.asyncio
@@ -107,8 +107,8 @@ async def test_internal_mcp_toolset_defers_tools_outside_preselected_scope(
             expected_catalog_version="outdated-version",
         ))
         await discovering.wait()
-        # A slow external listing for the planned task must leave the sole
-        # local mount slot available to another task.
+        # A slow external listing for the planned work must leave the sole
+        # local mount slot available to another work item.
         other = await mcp_toolset.build_agent_mcp_toolset(13)
         assert other.id == "agent-mcp-13"
         resume.set()
@@ -199,12 +199,12 @@ async def test_tool_advertisement_contains_only_projected_native_functions(
     projected = AsyncMock(return_value=definitions)
     monkeypatch.setattr(mcp_loader, "list_enabled_native_mcp_definitions", projected)
 
-    task_id = uuid4()
+    work_id = uuid4()
     advertisement = await agent_registry.build_agent_tool_advertisement(
         12,
         runtime="internal",
         allowed_tool_names={"services_list", "process_start"},
-        task_id=task_id,
+        work_id=work_id,
     )
 
     assert advertisement.tool_names == frozenset({"services_list", "process_start"})
@@ -217,12 +217,12 @@ async def test_tool_advertisement_contains_only_projected_native_functions(
         allowed_tool_names={"services_list", "process_start"},
         conversation_only=False,
         resources=None,
-        task_id=task_id,
+        work_id=work_id,
     )
 
 
 @pytest.mark.asyncio
-async def test_conversation_advertisement_lists_only_task_only_application_tools(
+async def test_conversation_advertisement_lists_only_work_only_application_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.services import agent_registry, mcp_loader
@@ -292,11 +292,11 @@ async def test_conversation_advertisement_lists_only_task_only_application_tools
         12,
         runtime="internal",
         conversation_only=True,
-        include_task_only_tools=True,
+        include_work_only_tools=True,
     )
 
     assert advertisement.tool_names == frozenset({"search_web", "file_list"})
-    assert "## Task capability context" in advertisement.text
+    assert "## Work capability context" in advertisement.text
     assert '{"code": "multimedia", "label": "Multimedia"}' in advertisement.text
     assert '{"code": "gitlab", "label": "GitLab"}' in advertisement.text
     assert '{"code": "browser", "label": "Browser"}' not in advertisement.text
@@ -304,26 +304,26 @@ async def test_conversation_advertisement_lists_only_task_only_application_tools
     assert '"code": "mixed-share"' in advertisement.text
     assert "file_list(uri='<tool-code>://')" in advertisement.text
     # The projection supplies facts; the action policy owns admission decisions.
-    assert advertisement.text.endswith(await agent_registry.build_task_capability_context(12))
+    assert advertisement.text.endswith(await agent_registry.build_work_capability_context(12))
     disabled.remove("browser_open")
-    assert '{"code": "browser", "label": "Browser"}' in await agent_registry.build_task_capability_context(12)
+    assert '{"code": "browser", "label": "Browser"}' in await agent_registry.build_work_capability_context(12)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("task_services", [(), ({"code": "shape_lab", "label": "3D modelling"},)])
-async def test_task_capability_context_is_shared_even_with_no_known_task_only_service(monkeypatch, task_services):
-    from app.services import agent_registry, render_task_capability_context
+@pytest.mark.parametrize("work_services", [(), ({"code": "shape_lab", "label": "3D modelling"},)])
+async def test_work_capability_context_is_shared_even_with_no_known_work_only_service(monkeypatch, work_services):
+    from app.services import agent_registry, render_work_capability_context
 
     from app.services import mcp_loader
     from app.services.schemas import Service
 
-    projection = AsyncMock(return_value=[(SimpleNamespace(id=1), Service(**item)) for item in task_services])
+    projection = AsyncMock(return_value=[(SimpleNamespace(id=1), Service(**item)) for item in work_services])
     monkeypatch.setattr(mcp_loader, "active_service_bindings", projection)
-    context = await agent_registry.build_task_capability_context(12)
+    context = await agent_registry.build_work_capability_context(12)
     projection.assert_awaited_once_with(12)
-    assert context == render_task_capability_context(task_services)
+    assert context == render_work_capability_context(work_services)
     assert context
-    for service in task_services:
+    for service in work_services:
         assert service["code"] in context
 
 
@@ -373,13 +373,13 @@ async def test_conversation_toolset_uses_complete_checked_tool_projection(
     from app.services import agent_registry, mcp_loader
 
     server = mcp_loader.MountedAgentMcp("synthetic agent")
-    server.native_server = _server("task_run")
+    server.native_server = _server("work_run")
     server.mount(server.native_server)
     server.mount(_server("external_lookup"), namespace="synthetic")
     built = AsyncMock(return_value=server)
 
     monkeypatch.setattr("app.services.mcp_loader.build_agent_mcp", built)
-    monkeypatch.setattr(agent_registry, "build_task_capability_context", AsyncMock(return_value=""))
+    monkeypatch.setattr(agent_registry, "build_work_capability_context", AsyncMock(return_value=""))
     projected_again = AsyncMock(side_effect=AssertionError("A mounted catalog must not re-read the native projection"))
     monkeypatch.setattr(mcp_loader, "list_enabled_native_mcp_definitions", projected_again)
     resources = {"conversation_turn": object()}
@@ -389,16 +389,16 @@ async def test_conversation_toolset_uses_complete_checked_tool_projection(
     built.assert_awaited_once_with(
         12,
         runtime="internal",
-        task_id=None,
+        work_id=None,
         resources=resources,
         conversation_only=True,
         allowed_tool_names=None,
-        include_task_context=True,
+        include_work_context=True,
     )
     projected_again.assert_not_awaited()
-    assert advertisement.tool_names == {"task_run"}
+    assert advertisement.tool_names == {"work_run"}
     async with toolset:
-        assert set(await toolset.get_tools(None)) == {"task_run", "synthetic_external_lookup"}
+        assert set(await toolset.get_tools(None)) == {"work_run", "synthetic_external_lookup"}
 
 
 @pytest.mark.asyncio
@@ -406,8 +406,8 @@ async def test_native_compatibility_toolsets_keep_short_mcp_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.harness import mcp_toolset
-    complete_server = _server("task_get", "task_create")
-    agent_server = _server("task_get")
+    complete_server = _server("work_get", "work_create")
+    agent_server = _server("work_get")
     monkeypatch.setattr(
         mcp_toolset,
         "build_galaris_fastmcp",
@@ -423,8 +423,8 @@ async def test_native_compatibility_toolsets_keep_short_mcp_names(
     agent = await mcp_toolset.build_agent_galaris_toolset(12)
 
     async with complete, agent:
-        assert set(await complete.get_tools(None)) == {"task_get", "task_create"}
-        assert set(await agent.get_tools(None)) == {"task_get"}
+        assert set(await complete.get_tools(None)) == {"work_get", "work_create"}
+        assert set(await agent.get_tools(None)) == {"work_get"}
 
 
 @pytest.mark.asyncio

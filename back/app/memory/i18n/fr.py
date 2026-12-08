@@ -6,7 +6,7 @@ default = {
         "capture": {
             "user_request": "Demande utilisateur",
             "outcome": "Résultat",
-            "default_title": "Résultat de la tâche",
+            "default_title": "Résultat de le travail",
         },
         "tools": {
             "default_title": "Mémoire",

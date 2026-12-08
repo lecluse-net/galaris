@@ -85,7 +85,7 @@ _register_events()
 
 
 def register_scheduler_jobs(register: PeriodicJobRegistrar) -> None:
-    """Register LLM trace reconciliation in the durable Task scheduler."""
+    """Register LLM trace reconciliation in the durable Work scheduler."""
 
     register("llm-trace-retention", prune_traces, interval=60.0, timeout=30.0)
     register("llm-call-event-retention", prune_call_events, interval=10.0, timeout=30.0)

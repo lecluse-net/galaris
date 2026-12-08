@@ -46,7 +46,7 @@ async def service_connection_test(ctx: McpToolContext, service_code: str, agent_
     return await admin.invoke_service(ctx, "service_connection_test", admin.mcp_test, service_code=service_code, account_agent_id=agent_id, account_email=account_email, offset=offset, limit=limit)
 
 
-@mcp_tool("service", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect", description="Discover functions for this connection and show local/global/effective permission plus availability for the selected runtime and conversation/task context.", effect_policy="read", conversation_policy="deferred", timeout_seconds=40)
+@mcp_tool("service", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect", description="Discover functions for this connection and show local/global/effective permission plus availability for the selected runtime and conversation/work context.", effect_policy="read", conversation_policy="deferred", timeout_seconds=40)
 async def service_connection_function_list(ctx: McpToolContext, service_code: str, agent_id: int, offset: int = 0, limit: int = 50, runtime: str = "internal", conversation_only: bool = False, account_email: str | None = None) -> str:
     return await admin.invoke_service(ctx, "service_connection_function_list", admin.connection_function_list, service_code=service_code, account_agent_id=agent_id, account_email=account_email, offset=offset, limit=limit, runtime=runtime, conversation_only=conversation_only)
 

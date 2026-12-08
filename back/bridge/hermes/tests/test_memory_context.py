@@ -46,26 +46,26 @@ async def test_removed_management_endpoints_return_not_found(client: AsyncClient
     assert (await client.get(path)).status_code == 404
 
 
-def test_memory_context_handoff_is_task_scoped() -> None:
+def test_memory_context_handoff_is_work_scoped() -> None:
     reset_memory_contexts()
-    task_id = uuid4()
-    other_task_id = uuid4()
-    bind_memory_context(agent_id=7, task_id=task_id, context="exact brief")
+    work_id = uuid4()
+    other_work_id = uuid4()
+    bind_memory_context(agent_id=7, work_id=work_id, context="exact brief")
 
-    prepared = get_memory_context(agent_id=7, task_id=task_id)
+    prepared = get_memory_context(agent_id=7, work_id=work_id)
     assert prepared is not None and prepared.context == "exact brief"
-    assert get_memory_context(agent_id=7, task_id=other_task_id) is None
-    clear_memory_context(agent_id=7, task_id=other_task_id)
-    assert get_memory_context(agent_id=7, task_id=task_id) is not None
-    clear_memory_context(agent_id=7, task_id=task_id)
-    assert get_memory_context(agent_id=7, task_id=task_id) is None
+    assert get_memory_context(agent_id=7, work_id=other_work_id) is None
+    clear_memory_context(agent_id=7, work_id=other_work_id)
+    assert get_memory_context(agent_id=7, work_id=work_id) is not None
+    clear_memory_context(agent_id=7, work_id=work_id)
+    assert get_memory_context(agent_id=7, work_id=work_id) is None
 
 
 @pytest.mark.asyncio
-async def test_provider_returns_only_the_prepared_active_task_brief(
+async def test_provider_returns_only_the_prepared_active_work_brief(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
 
     async def authenticated_agent(_request: Request) -> int:
         return 7
@@ -75,7 +75,7 @@ async def test_provider_returns_only_the_prepared_active_task_brief(
     )
     request = Request({"type": "http", "headers": []})
     reset_memory_contexts()
-    bind_memory_context(agent_id=7, task_id=task_id, context="ranked once")
+    bind_memory_context(agent_id=7, work_id=work_id, context="ranked once")
 
     with pytest.raises(HTTPException) as direct:
         await hermes_provider_search(
@@ -83,14 +83,14 @@ async def test_provider_returns_only_the_prepared_active_task_brief(
         )
     assert direct.value.status_code == 409
 
-    active_run.push(7, task_id)
+    active_run.push(7, work_id)
     try:
         scoped = await hermes_provider_search(
             HermesMemorySearchRequest(query="different runtime query"), request
         )
     finally:
-        active_run.pop(7, task_id)
-        clear_memory_context(agent_id=7, task_id=task_id)
+        active_run.pop(7, work_id)
+        clear_memory_context(agent_id=7, work_id=work_id)
 
     assert scoped.context == "ranked once"
     assert scoped.memories == []

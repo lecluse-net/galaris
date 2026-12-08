@@ -101,11 +101,11 @@ async def test_derivative_lifetime_and_source_preservation(tmp_path, outcome):
                 await asyncio.Event().wait()
 
     if outcome == "cancel":
-        task = asyncio.create_task(consume())
+        work = asyncio.create_task(consume())
         await asyncio.wait_for(entered.wait(), timeout=1)
-        task.cancel()
+        work.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await task
+            await work
     elif outcome.endswith("error"):
         with pytest.raises(RuntimeError, match="failed"):
             await consume()

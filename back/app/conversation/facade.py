@@ -49,14 +49,14 @@ _runtime_listeners: set[ConversationRuntimeListener] = set()
 
 async def active_work_snapshot(agent_id: int, *, reader: AgentManagementScope | None = None) -> tuple[Mapping[str, object], ...]:
     """Refresh live personal work independently of the current conversation room."""
-    from app.task.facade import list_work_snapshots
+    from app.work.facade import list_work_snapshots
     from app.process.facade import active_work_for_agent
 
-    tasks = await list_work_snapshots(active_agent_id=agent_id)
+    work_items = await list_work_snapshots(active_agent_id=agent_id)
     processes = await active_work_for_agent(agent_id, reader=reader)
-    return (*({**task.fields, "kind": "task", "id": str(task.task_id), "objective": str(task.fields["objective"])[:250],
-        "created_at": task.created_at.isoformat(), "state_since": task.activity_at.isoformat()}
-        for task in tasks), *processes)
+    return (*({**work.fields, "kind": "work", "id": str(work.work_id), "objective": str(work.fields["objective"])[:250],
+        "created_at": work.created_at.isoformat(), "state_since": work.activity_at.isoformat()}
+        for work in work_items), *processes)
 
 
 async def inherit_reply_topics(round_id: UUID) -> None:
@@ -155,28 +155,28 @@ async def admit_messenger_input(
 def register_runtime() -> None:
     """Initialize the conversation runtime after every dependent module is loaded.
 
-    Background Tasks retain their normal Messenger contract and therefore publish their own
+    Background WorkItems retain their normal Messenger contract and therefore publish their own
     progress, questions, approvals, planner messages, and terminal result. Conversation keeps
-    lineage for status inspection but must not proxy or duplicate Task output.
+    lineage for status inspection but must not proxy or duplicate Work output.
     """
     from app.process import register_retention_guard
     from app.llm import register_trace_release
-    from app.task import register_queued_chat_force_stop
-    from .management_service import skip_native_queued_task_notification
+    from app.work import register_queued_chat_force_stop
+    from .management_service import skip_native_queued_work_notification
 
     register_retention_guard("conversation", _process_results_still_needed)
     register_trace_release("conversation_round", _released_trace_ids)
-    register_queued_chat_force_stop(skip_native_queued_task_notification)
+    register_queued_chat_force_stop(skip_native_queued_work_notification)
 
 
 def _released_trace_ids() -> Select[tuple[UUID]]:
-    from .models import ConversationRound, ConversationTaskLink, ConversationProcessLink
+    from .models import ConversationRound, ConversationWorkLink, ConversationProcessLink
     from .service import TERMINAL_ROUND_STATUSES
-    from app.task import protected_task_ids
+    from app.work import protected_work_ids
 
-    pending_tasks = select(ConversationTaskLink.round_id).where(
-        (ConversationTaskLink.notification_state.not_in(("DELIVERED", "SKIPPED")))
-        | ConversationTaskLink.task_id.in_(protected_task_ids())
+    pending_work_items = select(ConversationWorkLink.round_id).where(
+        (ConversationWorkLink.notification_state.not_in(("DELIVERED", "SKIPPED")))
+        | ConversationWorkLink.work_id.in_(protected_work_ids())
     )
     pending_processes = select(ConversationProcessLink.round_id).where(
         ConversationProcessLink.notification_state.not_in(("DELIVERED", "SKIPPED"))
@@ -185,7 +185,7 @@ def _released_trace_ids() -> Select[tuple[UUID]]:
         ConversationRound.status.in_(TERMINAL_ROUND_STATUSES),
         ConversationRound.finished_at.is_not(None),
         ConversationRound.delivery_state.in_(("DELIVERED", "SKIPPED")),
-        ConversationRound.id.not_in(pending_tasks),
+        ConversationRound.id.not_in(pending_work_items),
         ConversationRound.id.not_in(pending_processes),
     )
 

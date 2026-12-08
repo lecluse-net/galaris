@@ -93,14 +93,14 @@ async def test_chat_admission_and_reply_share_one_sql_connection(attachment_cont
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("prefix", "controls", "action_key"), [
-    pytest.param("@task ", {}, "direct-submit:df1e833bd6e3d4482a976614b3f99f0e", id="literal-tag"),
+    pytest.param("@work ", {}, "direct-submit:df1e833bd6e3d4482a976614b3f99f0e", id="literal-tag"),
     pytest.param("", {}, "direct-submit:df1e833bd6e3d4482a976614b3f99f0e", id="hidden-control"),
     pytest.param(
-        "@task @exec @standard ", {"forced_route": "EXEC", "forced_effort": "standard"},
+        "@work @exec @standard ", {"forced_route": "EXEC", "forced_effort": "standard"},
         "direct-submit:d5a26f14b94198f79a4655b7fe0f7e8a", id="explicit-exec",
     ),
 ])
-async def test_chat_task_directive_admits_one_task_with_a_real_preparation(
+async def test_chat_work_directive_admits_one_work_with_a_real_preparation(
     attachment_context, inference_db, monkeypatch: pytest.MonkeyPatch, responses_sse,
     prefix: str, controls: dict[str, str], action_key: str,
 ) -> None:
@@ -110,14 +110,14 @@ async def test_chat_task_directive_admits_one_task_with_a_real_preparation(
     from app.agent import AIResult, Agent
     from app.agent.models import AgentTeam
     from app.conversation import controller, scheduler
-    from app.conversation.models import ConversationRoundMessage, ConversationTaskLink
+    from app.conversation.models import ConversationRoundMessage, ConversationWorkLink
     from app.conversation.service import claim_next_round
     from app.harness.conversation import HarnessConversationController
     from app.llm import LLMCall, LlmProfile
     from app.llm.provider_models import LLM, LLMProvider
-    from app.messenger import TASK_REQUESTED_METADATA_KEY
-    from app.task import runner
-    from app.task.models import Task, TaskStatus
+    from app.messenger import WORK_REQUESTED_METADATA_KEY
+    from app.work import runner
+    from app.work.models import Work, WorkStatus
     from core.team.models import Team, TeamUser
     from core.user import UserModel
     from core.util import visible_text
@@ -127,16 +127,16 @@ async def test_chat_task_directive_admits_one_task_with_a_real_preparation(
     agent = await db.get(Agent, ctx["agent_id"])
     assert agent is not None
     member = UserModel(
-        email="synthetic-task-sender@example.test", display_name="Synthetic sender",
+        email="synthetic-work-sender@example.test", display_name="Synthetic sender",
         hashed_password="unused", is_active=True,
     )
-    team = Team(name="Synthetic task team")
+    team = Team(name="Synthetic work team")
     send = (await db.scalars(select(Privilege).where(Privilege.code == "CHAT_SEND"))).one()
     provider = (await db.scalars(select(LLMProvider).where(LLMProvider.catalog_code == "openrouter"))).one()
-    allowed = Role(code="synthetic-task-sender", privileges=[send])
-    forbidden = Role(code="synthetic-task-reader", privileges=[])
+    allowed = Role(code="synthetic-work-sender", privileges=[send])
+    forbidden = Role(code="synthetic-work-reader", privileges=[])
     provider.api_key = "test-key"
-    model = LLM(code="synthetic-task-objective", label="Synthetic preparation",
+    model = LLM(code="synthetic-work-objective", label="Synthetic preparation",
                 llm_name="deepseek/deepseek-v4-flash-0731", provider=provider)
     conversation_model = LLM(code="synthetic-unused-reply", label="Synthetic reply",
                              llm_name="synthetic-must-not-be-called", provider=provider)
@@ -146,7 +146,7 @@ async def test_chat_task_directive_admits_one_task_with_a_real_preparation(
         AgentTeam(agent_id=agent.id, team_id=team.id), TeamUser(team_id=team.id, user_id=member.id),
         Assignment(user_id=member.id, role_id=allowed.id), Assignment(user_id=member.id, role_id=forbidden.id),
     ])
-    profile = LlmProfile(label="Synthetic task preparation", text_standard_llm_id=model.id,
+    profile = LlmProfile(label="Synthetic work preparation", text_standard_llm_id=model.id,
                          text_low_llm_id=conversation_model.id)
     db.add(profile)
     await db.flush()
@@ -172,9 +172,9 @@ async def test_chat_task_directive_admits_one_task_with_a_real_preparation(
         calls.append(body)
         tool = next(tool for tool in body["tools"] if tool["type"] == "function")
         response = {
-            "id": "resp_task_directive", "object": "response", "model": model.llm_name,
+            "id": "resp_work_directive", "object": "response", "model": model.llm_name,
             "created_at": 1, "status": "completed", "output": [{
-                "id": "fc_task_directive", "type": "function_call", "call_id": "call_task_directive",
+                "id": "fc_work_directive", "type": "function_call", "call_id": "call_work_directive",
                 "name": tool["name"], "status": "completed",
                 "arguments": json.dumps({"label": label, "objective": context, "write_targets": []}),
             }],
@@ -192,7 +192,7 @@ async def test_chat_task_directive_admits_one_task_with_a_real_preparation(
 
     path = f"/api/chat/rooms/{room.id}/messages"
     payload = {"client_message_id": str(uuid4()), "text": submitted, "language": "fr",
-               "task_requested": not prefix, "expected_deep": False}
+               "work_requested": not prefix, "expected_deep": False}
     denied = await ctx["client"].post(path, headers=headers(forbidden), json=payload)
     assert denied.status_code == 403
     assert await db.scalar(select(Message.id).where(
@@ -202,85 +202,85 @@ async def test_chat_task_directive_admits_one_task_with_a_real_preparation(
     assert posted.status_code == 201, posted.text
     payload_out = posted.json()
     inbound_id = UUID(payload_out["id"])
-    visible_source = prefix.removeprefix("@task ") + source
+    visible_source = prefix.removeprefix("@work ") + source
     assert (payload_out["direction"], payload_out["text"], payload_out["status"]) == (
         "inbound", visible_source, "admitted",
     )
     inbound = await db.get(Message, inbound_id)
     assert inbound is not None and inbound.requester_user_id == member.id
     assert inbound.text == submitted
-    assert inbound.metadata_.get(TASK_REQUESTED_METADATA_KEY) is (None if prefix else True)
+    assert inbound.metadata_.get(WORK_REQUESTED_METADATA_KEY) is (None if prefix else True)
 
-    round_ = await claim_next_round("synthetic-task-directive-worker")
+    round_ = await claim_next_round("synthetic-work-directive-worker")
     assert round_ is not None and round_.room_id == room.id and round_.lease_token is not None
     await scheduler._execute_action(round_.id, round_.lease_token)
     repeated = await ctx["client"].post(path, headers=headers(allowed), json=payload)
     assert repeated.status_code == 201 and repeated.json()["id"] == str(inbound_id)
-    assert await claim_next_round("synthetic-task-directive-replay") is None
+    assert await claim_next_round("synthetic-work-directive-replay") is None
 
     await db.refresh(round_)
     assert (round_.status, round_.delivery_state, round_.effect_started) == ("SUCCEEDED", "DELIVERED", True)
     assert round_.requester_user_id == member.id
-    task_link = (await db.scalars(select(ConversationTaskLink).where(
-        ConversationTaskLink.round_id == round_.id
+    work_link = (await db.scalars(select(ConversationWorkLink).where(
+        ConversationWorkLink.round_id == round_.id
     ))).one()
-    task = await db.get(Task, task_link.task_id)
-    assert task is not None and task.status == TaskStatus.CREATE and task.label == label
-    assert task.requester_user_id == member.id and task.agent_id == agent.id
-    assert (task.message_platform, task.message_group_id, task.messenger_connection_id) == (
+    work = await db.get(Work, work_link.work_id)
+    assert work is not None and work.status == WorkStatus.CREATE and work.label == label
+    assert work.requester_user_id == member.id and work.agent_id == agent.id
+    assert (work.message_platform, work.message_group_id, work.messenger_connection_id) == (
         "internal", str(room.id), room.connection_id,
     )
-    assert task.messages is None and task.effort == "standard"
-    assert (task.forced_route, task.forced_effort) == (
+    assert work.messages is None and work.effort == "standard"
+    assert (work.forced_route, work.forced_effort) == (
         controls.get("forced_route"), controls.get("forced_effort"),
     )
-    assert task.data["objective_is_standalone"] is True
-    assert task_link.action_key == action_key
-    assert task.data["conversation_action_key"] == task_link.action_key
-    assert submitted in visible_text(task.data["_original_demand"])
-    assert submitted in visible_text(task.objective) and visible_text(context) in visible_text(task.objective)
-    assert "&lt; 7 &amp;" in task.objective
-    assert wakeups == [task.id]
+    assert work.data["objective_is_standalone"] is True
+    assert work_link.action_key == action_key
+    assert work.data["conversation_action_key"] == work_link.action_key
+    assert submitted in visible_text(work.data["_original_demand"])
+    assert submitted in visible_text(work.objective) and visible_text(context) in visible_text(work.objective)
+    assert "&lt; 7 &amp;" in work.objective
+    assert wakeups == [work.id]
     assert len(calls) == 1
     preparation = (await db.scalars(select(LLMCall).where(
         LLMCall.conversation_round_id == round_.id
     ))).one()
     assert (preparation.purpose, preparation.status, preparation.llm_id) == (
-        "conversation.task_objective", "completed", model.id,
+        "conversation.work_objective", "completed", model.id,
     )
-    assert preparation.task_id is None and preparation.agent_run_id == round_.id
+    assert preparation.work_id is None and preparation.agent_run_id == round_.id
 
     output = (await db.scalars(select(Message).join(
         ConversationRoundMessage, ConversationRoundMessage.message_id == Message.id,
     ).where(ConversationRoundMessage.round_id == round_.id, ConversationRoundMessage.role == "output"))).one()
     acknowledgement = (
-        "J’ai créé et lancé la tâche « Catalogue fictif ». "
-        "Je publierai son résultat ici dès qu’elle sera terminée."
+        "J’ai créé et lancé le travail « Catalogue fictif ». "
+        "Je publierai son résultat ici dès qu’il sera terminé."
     )
     assert output.direction == "outbound" and output.text == acknowledgement
     result = AIResult.model_validate(round_.execution_result)
     assert result.success and result.result == acknowledgement and result.cost == 0.0
-    assert result.metadata["deterministic_control"] is True and result.tools_used == ["task_run"]
+    assert result.metadata["deterministic_control"] is True and result.tools_used == ["work_run"]
     tool, text = result.messages
     assert tool.tool_arguments == {"objective": source, "auto_approve": False, **controls}
-    assert tool.content == f"Task admission completed: created=True, task=galaris://task/{task.id}"
+    assert tool.content == f"Work admission completed: created=True, work=galaris://work/{work.id}"
     assert text.type == "text" and text.content == acknowledgement
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stop_mode", ["cancel", "force", "force-after-cancel", "wrong-worker", "python-owned"])
-async def test_native_queued_chat_task_stays_visible_and_can_be_cancelled(attachment_context, monkeypatch, stop_mode):
+async def test_native_queued_chat_work_stays_visible_and_can_be_cancelled(attachment_context, monkeypatch, stop_mode):
     from datetime import datetime, timezone
 
     from app.agent import AIMessage, AIResult
     from app.conversation.contracts import ConversationOutcome
-    from app.conversation.models import ConversationRoundAttempt, ConversationRoundMessage, ConversationTaskLink
+    from app.conversation.models import ConversationRoundAttempt, ConversationRoundMessage, ConversationWorkLink
     from app.conversation.service import claim_next_round, complete_round
     from app.llm.models import LLMInference, LLMInferenceAttempt
-    from app.task import runner, scheduler, task_service
-    from app.task.models import NATIVE_TEXT_LEASE_OWNER, Task, TaskAttempt, TaskStatus
+    from app.work import runner, scheduler, work_service
+    from app.work.models import NATIVE_TEXT_LEASE_OWNER, Work, WorkAttempt, WorkStatus
 
-    monkeypatch.setattr(task_service, "_queued_chat_force_stop", None, raising=False)
+    monkeypatch.setattr(work_service, "_queued_chat_force_stop", None, raising=False)
     conversation_facade.register_runtime()
     kick = Mock()
     monkeypatch.setattr(runner, "go_next", kick)
@@ -289,16 +289,16 @@ async def test_native_queued_chat_task_stays_visible_and_can_be_cancelled(attach
     source = "Summarize the synthetic note."
     native_owner = stop_mode != "python-owned"
     retains_owner = stop_mode not in ("wrong-worker", "python-owned")
-    worker = "synthetic-chat-acceptance" if stop_mode == "wrong-worker" else "rust-native-chat-task-objective"
+    worker = "synthetic-chat-acceptance" if stop_mode == "wrong-worker" else "rust-native-chat-work-objective"
     posted = await http.post(f'/api/chat/rooms/{ctx["room_id"]}/messages', headers=ctx["headers"], json={
-        "client_message_id": str(uuid4()), "text": source, "task_requested": True, "language": "en",
+        "client_message_id": str(uuid4()), "text": source, "work_requested": True, "language": "en",
     })
     assert posted.status_code == 201, posted.text
     input_id = UUID(posted.json()["id"])
     async with get_db_session() as db:
         round_ = await claim_next_round(worker)
         assert round_ is not None and round_.room_id == ctx["room_id"] and round_.lease_token is not None
-        read = (await db.scalars(select(Privilege).where(Privilege.code == "TASK_ACCESS"))).one()
+        read = (await db.scalars(select(Privilege).where(Privilege.code == "WORK_ACCESS"))).one()
         reader = Role(code="synthetic-native-chat-reader", privileges=[read])
         db.add(reader)
         await db.flush()
@@ -306,22 +306,22 @@ async def test_native_queued_chat_task_stays_visible_and_can_be_cancelled(attach
         token = create_access_token({"sub": ctx["user_email"], "user_id": ctx["user_id"], "role_id": reader.id})
         read_headers = {"Authorization": f"Bearer {token}"}
         action_key = "direct-submit:0123456789abcdef0123456789abcdef"
-        task = Task(
+        work = Work(
             id=uuid4(), label="Synthetic queued Chat work", objective=f"<p>{source}</p>",
-            status=TaskStatus.CREATE, agent_id=ctx["agent_id"], requester_user_id=ctx["user_id"],
+            status=WorkStatus.CREATE, agent_id=ctx["agent_id"], requester_user_id=ctx["user_id"],
             lease_owner=NATIVE_TEXT_LEASE_OWNER if native_owner else None, messenger_connection_id=ctx["connection_id"],
             messenger_message_id=input_id, message_platform="internal", message_group_id=str(round_.room_id),
             data={"origin": "conversation", "conversation_round_id": str(round_.id),
                   "conversation_action_key": action_key, "message_id": str(input_id), "objective_is_standalone": True},
         )
-        task_id = task.id
-        db.add(task)
+        work_id = work.id
+        db.add(work)
         await db.flush()
-        link = ConversationTaskLink(round_id=round_.id, task_id=task_id, action_key=action_key,
-                                    notification_task_attempt_count=0)
+        link = ConversationWorkLink(round_id=round_.id, work_id=work_id, action_key=action_key,
+                                    notification_work_attempt_count=0)
         db.add(link)
         await db.commit()
-        text = "I accepted the queued Task."
+        text = "I accepted the queued Work."
         outcome = ConversationOutcome(text=text, effect_started=True, execution_result=AIResult(
             prompt=source, result=text, messages=[AIMessage(type="text", content=text)],
             metadata={"deterministic_control": True},
@@ -348,12 +348,12 @@ async def test_native_queued_chat_task_stays_visible_and_can_be_cancelled(attach
         ack.metadata_ = {**ack.metadata_, "conversation_round_id": str(round_.id)}
         db.add(LLMInference(
             id=prep.id, status="completed", requester_user_id=ctx["user_id"],
-            request={"purpose": "conversation.task_objective", "run_id": str(round_.id), "agent_id": ctx["agent_id"]},
+            request={"purpose": "conversation.work_objective", "run_id": str(round_.id), "agent_id": ctx["agent_id"]},
             authority={
                 "source_kind": "conversation", "source_id": f"round:{round_.id}:attempt:{prep.id}",
                 "conversation_input_id": str(input_id),
                 "origin_claim": {
-                    "kind": "task_objective", "input_id": str(input_id), "role_id": ctx["role_id"],
+                    "kind": "work_objective", "input_id": str(input_id), "role_id": ctx["role_id"],
                     "round": {"round_id": str(round_.id), "attempt_id": str(prep.id),
                               "lease_token": str(prep.lease_token), "agent_id": ctx["agent_id"]},
                 },
@@ -365,13 +365,13 @@ async def test_native_queued_chat_task_stays_visible_and_can_be_cancelled(attach
         await db.commit()
 
     if native_owner:
-        assert await scheduler._next_task(set(), set()) is None
-        assert await scheduler._claim_specific(task_id, priority=-1) is None
-    path = f"/api/tasks/{task_id}"
+        assert await scheduler._next_work(set(), set()) is None
+        assert await scheduler._claim_specific(work_id, priority=-1) is None
+    path = f"/api/work/{work_id}"
     visible = await http.get(path, headers=read_headers)
     assert visible.status_code == 200 and visible.json()["status"] == "CREATE"
     revision = visible.json()["revision"]
-    activity = await http.post("/api/tasks/activity", headers=read_headers, json={"task_ids": [str(task_id)]})
+    activity = await http.post("/api/work/activity", headers=read_headers, json={"work_ids": [str(work_id)]})
     assert activity.status_code == 200, activity.text
     [snapshot] = activity.json()
     assert snapshot["phase"] == "CREATE" and snapshot["operational"]["operational_state"] == "QUEUED"
@@ -390,9 +390,9 @@ async def test_native_queued_chat_task_stays_visible_and_can_be_cancelled(attach
         assert cancelled.status_code == 200 and cancelled.json()["status"] == "ERROR"
         cancelled_feedback = cancelled.json()["feedback"]
         async with get_db_session() as db:
-            link = await db.get(ConversationTaskLink, link_id)
+            link = await db.get(ConversationWorkLink, link_id)
             assert link is not None and link.notification_state == "IDLE"
-            expected_last_error = await db.scalar(select(Task.last_error).where(Task.id == task_id))
+            expected_last_error = await db.scalar(select(Work.last_error).where(Work.id == work_id))
 
     if stop_mode != "cancel":
         force = f"{path}/force-terminate"
@@ -403,31 +403,31 @@ async def test_native_queued_chat_task_stays_visible_and_can_be_cancelled(attach
             assert stopped.json()["feedback"] == cancelled_feedback
         else:
             async with get_db_session() as db:
-                expected_last_error = await db.scalar(select(Task.last_error).where(Task.id == task_id))
+                expected_last_error = await db.scalar(select(Work.last_error).where(Work.id == work_id))
         repeated = await http.post(force, headers=ctx["headers"], json={"expected_revision": revision})
         assert repeated.status_code == 200 and repeated.json()["feedback"] == stopped.json()["feedback"]
 
     async with get_db_session() as db:
-        task = await db.get(Task, task_id)
-        assert task is not None and task.status == TaskStatus.ERROR and task.attempt_count == 0
-        assert task.lease_owner == (NATIVE_TEXT_LEASE_OWNER if retains_owner else None)
-        assert expected_last_error is not None and task.last_error == expected_last_error
-        assert not task.cancel_requested
-        assert task.lease_token is None and task.lease_expires_at is None
-        assert await db.scalar(select(TaskAttempt.id).where(TaskAttempt.task_id == task_id)) is None
-        stopped_revision = task.revision
-        link = await db.get(ConversationTaskLink, link_id)
+        work = await db.get(Work, work_id)
+        assert work is not None and work.status == WorkStatus.ERROR and work.attempt_count == 0
+        assert work.lease_owner == (NATIVE_TEXT_LEASE_OWNER if retains_owner else None)
+        assert expected_last_error is not None and work.last_error == expected_last_error
+        assert not work.cancel_requested
+        assert work.lease_token is None and work.lease_expires_at is None
+        assert await db.scalar(select(WorkAttempt.id).where(WorkAttempt.work_id == work_id)) is None
+        stopped_revision = work.revision
+        link = await db.get(ConversationWorkLink, link_id)
         assert link is not None and link.notification_message_id is None and link.notification_attempt_count == 0
         assert link.notification_state == ("SKIPPED" if retains_owner and stop_mode != "cancel" else "IDLE")
 
     retry = await http.post(f"{path}/retry", headers=ctx["headers"], json={"expected_revision": stopped_revision})
     if retains_owner:
         assert retry.status_code == 409
-        assert await scheduler._next_task(set(), set()) is None
+        assert await scheduler._next_work(set(), set()) is None
         kick.assert_not_called()
     else:
         assert retry.status_code == 200 and retry.json()["status"] == "DISPATCH", retry.text
-        kick.assert_called_once_with(task_id, fast=True)
+        kick.assert_called_once_with(work_id, fast=True)
 
 
 @pytest.mark.asyncio
@@ -454,11 +454,11 @@ async def test_multipart_upload_preserves_internal_references_and_uploaded_bytes
         assert stored is not None and stored.resource_uris == expected
         hydrated = (await journal.hydrate_messages([stored]))[0]
         assert len(hydrated.files) == file_count
-        from app.agent.contracts import TaskMessage
+        from app.agent.contracts import WorkMessage
         from app.agent.conversation_context import message_prompt
         from app.file_share import resource_read
 
-        current = TaskMessage.from_messenger(hydrated)
+        current = WorkMessage.from_messenger(hydrated)
         prompt = message_prompt(current)
         by_name = {file.name: file for file in current.attachments}
         for name, content, _mime in uploads:
@@ -471,6 +471,58 @@ async def test_multipart_upload_preserves_internal_references_and_uploaded_bytes
     assert reopened.status_code == 200, reopened.text
     assert any(item["id"] == message["id"] and item["resource_uris"] == expected
                and item["files"] == message["files"] for item in reopened.json()["items"])
+
+
+@pytest.mark.asyncio
+async def test_chat_attachment_remains_recallable_after_catalogue_binding_changes(attachment_context, monkeypatch):
+    from app.agent import AgentContextRequest, AgentSnapshot, build_agent_run_context
+    from app.file_share import annotate_catalogue_entry, refresh_known_tick
+    from app.memory import search_memory_detailed
+    from app.services import ServiceModel
+    from app.connection import Connection
+
+    monkeypatch.setattr("app.llm.transcription_service.transcribe_audio", AsyncMock(return_value=""))
+    ctx = attachment_context
+    response = await ctx["client"].post(ctx["url"], headers=ctx["headers"],
+        data={"client_message_id": str(uuid4()), "text": "Synthetic musical recording"},
+        files={"files": ("boreal-sonata.mp3", b"Synthetic audio metadata fixture", "audio/mpeg")})
+    assert response.status_code == 201, response.text
+
+    async def lookup(agent_id):
+        return (await search_memory_detailed("boreal-sonata", agent_id=agent_id)).hits
+
+    async with get_db_session() as db:
+        original, = await lookup(ctx["agent_id"])
+        uri, = original.item.urls
+        await annotate_catalogue_entry(ResourceContext(ctx["agent_id"], "internal"), uri, "Synthetic cue")
+        connection = await db.get(Connection, ctx["connection_id"])
+        assert connection is not None
+        tool = await db.get(ServiceModel, connection.service_id)
+        assert tool is not None
+        # A software update changes the connection schema, not the Chat file's identity.
+        tool.connection_schema = {**tool.connection_schema, "description": "Updated synthetic schema"}
+        await db.commit()
+        assert not await lookup(ctx["agent_id"])
+
+        await refresh_known_tick()
+        restored, = await lookup(ctx["agent_id"])
+        assert restored.item.id == original.item.id
+        assert restored.item.urls == [uri]
+        assert "Synthetic cue" in restored.excerpt
+        assert not await lookup(ctx["other_agent_id"])
+
+        prepared = await build_agent_run_context(AgentContextRequest(work_id=None,
+            agent=AgentSnapshot(ctx["agent_id"], "synthetic-composer", "Synthetic", "Composer", "internal"),
+            label="Conversation",
+            objective=("Tu peux enfin écouter tes compositions ! Après plusieurs essais infructueux, "
+                       "ce petit atelier nous permet maintenant de les découvrir ensemble."),
+            fallback_history=({"role": "user", "text": "Voici un exemple : console://archive/boreal-sonata.mp3"},)))
+        assert uri in prepared.memory_context
+
+        connection.active = False
+        await db.commit()
+        await refresh_known_tick()
+        assert not await lookup(ctx["agent_id"])
 
 
 @pytest.mark.asyncio

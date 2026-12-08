@@ -157,7 +157,7 @@ async def _judge(
             "only when they can invalidate the result. Return exactly one entry for every rubric code, "
             "explain concise observable findings, and never reveal hidden reasoning."
         ),
-        task_id=None,
+        work_id=None,
         agent_id=None,
         temperature=0.0,
         request_limit=3,

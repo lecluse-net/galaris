@@ -200,7 +200,7 @@ async def _assess(turn: ConversationTurn, contract: dict[str, Any], previous: di
         raise RecoverableToolError("A conversation model is required to collect process inputs; no process was launched.")
     with reasoning_effort_scope("none"):
         result = await run_structured(llm=llm, output_type=ProcessInputAssessment, prompt=prompt, system_prompt=PROCESS_INPUT_ASSESSMENT_PROMPT,
-            agent_id=turn.agent_id, task_id=None, agent_run_id=turn.round_id, conversation_round_id=turn.round_id,
+            agent_id=turn.agent_id, work_id=None, agent_run_id=turn.round_id, conversation_round_id=turn.round_id,
             purpose=LLMCallPurpose.CONVERSATION_PROCESS_INPUTS, model_field=model_usages.CONVERSATION,
             temperature=0.0, request_limit=2, output_retries=1, count_tokens_before_request=False)
     return result.output

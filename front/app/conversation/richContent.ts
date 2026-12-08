@@ -1,7 +1,7 @@
 import type { RichContentContribution } from '@/core/util'
 import { referenceId, referenceCardHtml, referenceDate, referenceStatus } from '@/core/util/facade'
 import { conversationService } from './services/conversationService'
-const idFrom = (uri: string) => referenceId(uri, 'text', '/task', 'round_id')
+const idFrom = (uri: string) => referenceId(uri, 'text', '/work', 'round_id')
 export default {
   schemes: ['galaris'],
   canonical(value) { const id = idFrom(value); return id ? `galaris://text/${id}` : null },
@@ -11,7 +11,7 @@ export default {
       uri: `galaris://text/${item.round_id}`, title: formatting.t('conversation.history.detail.turn'), context: [item.agent_name, item.channel_kind, referenceDate(item.created_at, formatting)].filter(Boolean).join(' · '),
     }])).values()]
   },
-  href(uri) { const id = idFrom(uri); return id ? `/task?round_id=${id}` : null },
+  href(uri) { const id = idFrom(uri); return id ? `/work?round_id=${id}` : null },
   target(uri, title = '') { const id = idFrom(uri); return id ? { kind: 'round', id, title } : null },
   async title(uri, _agentId, formatting) { const id = idFrom(uri); if (!id) return uri; const round = await conversationService.getRound(id); return [formatting.t('conversation.history.detail.turn'), round.agent_name, referenceDate(round.created_at, formatting)].filter(Boolean).join(' · ') },
   async card(uri, _agentId, formatting) {

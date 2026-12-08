@@ -26,13 +26,16 @@ async def test_conversation_recovery_requires_durable_success(db, monkeypatch, s
     import asyncio
 
     from app.agent import ExecutionResult
-    from app.conversation import controller, scheduler
+    from app.conversation import controller, facade, scheduler
     from app.conversation.contracts import ConversationExecutionError, ConversationLeaseLostError, ConversationOutcome
     from app.conversation.service import admit_message, claim_next_round
     from app.conversation.tests.test_service import _install_messenger, _message, _scope
     from app.incident import service
     from core import failure_journal
 
+    # Realtime observers are outside this test and their cancellable reads cannot
+    # share the rollback fixture's single connection with the worker.
+    monkeypatch.setattr(facade, "_activity_listeners", set())
     agent, connection, room = await _scope(db)
     message = await _message(db, connection, room, 1, "Check a synthetic calculation")
     await admit_message(message, agent_id=agent.id, connection_id=connection.id)
@@ -89,23 +92,23 @@ async def test_conversation_recovery_requires_durable_success(db, monkeypatch, s
 async def _request(db: AsyncSession):
     from app.agent.contracts import AgentRunRequest, AgentSnapshot, ResolvedModel
     from app.agent.models import Agent, Title
-    from app.task.models import Task, TaskAttempt
+    from app.work.models import Work, WorkAttempt
 
     title = Title(label="Mx", gender="N")
     db.add(title)
     await db.flush()
     agent = Agent(code=f"journal-{uuid4().hex[:8]}", first_name="Ari", last_name="Test", title_id=title.id)
-    task = Task(label="Synthetic journal recovery", objective="<p>Check recovery.</p>")
-    db.add_all([agent, task])
+    work = Work(label="Synthetic journal recovery", objective="<p>Check recovery.</p>")
+    db.add_all([agent, work])
     await db.flush()
-    task.agent_id = agent.id
+    work.agent_id = agent.id
     from app.services import mandatory_services
     await mandatory_services.sync_integrated_service_connections(agent.id)
-    attempt = TaskAttempt(task_id=task.id, attempt_number=1, phase="DISPATCH", worker_id="test", lease_token=uuid4())
+    attempt = WorkAttempt(work_id=work.id, attempt_number=1, phase="DISPATCH", worker_id="test", lease_token=uuid4())
     db.add(attempt)
     await db.commit()
     return AgentRunRequest(
-        run_id=uuid4(), task_id=task.id, attempt_id=attempt.id,
+        run_id=uuid4(), work_id=work.id, attempt_id=attempt.id,
         agent=AgentSnapshot(id=agent.id, code=agent.code, first_name="Ari", last_name="Test", driver_code="internal"),
         driver_code="internal", effort="standard", objective="<p>Check recovery.</p>",
         model=ResolvedModel(id=1, code="test", model_name="test/model", label="Test", requested_effort="standard"),
@@ -118,7 +121,7 @@ async def test_retried_run_preserves_each_attempt_without_duplicate_observations
     from app.agent import facade
     from app.agent.contracts import ExecutionResult, ReasoningDegenerationError
     from app.incident import service
-    from app.task.models import TaskAttempt
+    from app.work.models import WorkAttempt
     from core import failure_journal
 
     monkeypatch.setattr(failure_journal, "_record_isolated", service.record_failure_isolated)
@@ -127,13 +130,13 @@ async def test_retried_run_preserves_each_attempt_without_duplicate_observations
     if legacy:
         await service.record_failure(db, failure_journal.FailureEvent(
             idempotency_key=f"agent-run:{request.run_id}:terminal", kind="llm", phase="agent_run",
-            task_id=request.task_id, task_attempt_id=request.attempt_id, run_uuid=request.run_id,
+            work_id=request.work_id, work_attempt_id=request.attempt_id, run_uuid=request.run_id,
             error_type=type(first).__name__, error_message=str(first),
         ))
         await db.commit()
     await facade._record_run_outcome(request, ExecutionResult(prompt="synthetic", success=False, result=str(first)), exc=first)
     await facade._record_run_outcome(request, ExecutionResult(prompt="synthetic", success=False, result=str(first)), exc=first)
-    attempt = TaskAttempt(task_id=request.task_id, attempt_number=2, phase="DISPATCH", worker_id="test", lease_token=uuid4())
+    attempt = WorkAttempt(work_id=request.work_id, attempt_number=2, phase="DISPATCH", worker_id="test", lease_token=uuid4())
     db.add(attempt)
     await db.commit()
     second = ReasoningDegenerationError("Repeated reasoning")
@@ -143,7 +146,7 @@ async def test_retried_run_preserves_each_attempt_without_duplicate_observations
     rows = list(await db.scalars(select(FailureIncident).where(FailureIncident.run_uuid == request.run_id)))
     assert len(rows) == 2
     assert {row.error_type for row in rows} == {"RuntimeError", "ReasoningDegenerationError"}
-    assert {row.task_attempt_id for row in rows} == {request.attempt_id, attempt.id}
+    assert {row.work_attempt_id for row in rows} == {request.attempt_id, attempt.id}
     assert all(row.will_retry is None for row in rows)
     monkeypatch.setattr(failure_journal, "_mark_recovered", service.mark_run_recovered_isolated)
     await facade._record_run_outcome(resumed, ExecutionResult(prompt="synthetic", success=True, result="Recovered"))
@@ -162,14 +165,14 @@ async def test_native_diagnostic_is_durable_private_and_enriched_without_duplica
     from app.services import mcp_loader
     from core import failure_journal
     from core.database import get_db
-    from app.task.models import Task
+    from app.work.models import Work
     from sqlalchemy import update
 
     monkeypatch.setattr(failure_journal, "_record_isolated", service.record_failure_isolated)
     request = await _request(db)
 
     async def broken(ctx):
-        await get_db().execute(update(Task).where(Task.id == ctx.task_id).values(label="Must roll back"))
+        await get_db().execute(update(Work).where(Work.id == ctx.work_id).values(label="Must roll back"))
         raise ValueError("Invalid offset 900; password=synthetic-password-value; https://example.test/a?signature=synthetic-signature")
 
     definition = mcp_loader.McpToolDefinition(
@@ -179,7 +182,7 @@ async def test_native_diagnostic_is_durable_private_and_enriched_without_duplica
     monkeypatch.setattr("app.agent.effective_capabilities", AsyncMock(return_value={"execute"}))
     monkeypatch.setattr(mcp_loader, "list_enabled_native_mcp_definitions", AsyncMock(return_value=(definition,)))
     monkeypatch.setattr(mcp_loader, "context_language", AsyncMock(return_value="en"))
-    wrapped = mcp_loader._wrap_tool(definition, mcp_loader.McpToolContext(agent_id=request.agent.id, runtime="internal", task_id=request.task_id))
+    wrapped = mcp_loader._wrap_tool(definition, mcp_loader.McpToolContext(agent_id=request.agent.id, runtime="internal", work_id=request.work_id))
     with pytest.raises(ToolError) as error:
         await wrapped()
     public_message = str(error.value)
@@ -187,7 +190,7 @@ async def test_native_diagnostic_is_durable_private_and_enriched_without_duplica
     assert "synthetic-password-value" not in public_message
     message = AIMessage(type="tool", tool_name="file_read", content=public_message, success=False, tool_call_external_id="call-synthetic")
     observer = runtime.Agent(
-        llm=SimpleNamespace(code="synthetic"), task_id=request.task_id,
+        llm=SimpleNamespace(code="synthetic"), work_id=request.work_id,
         agent_id=request.agent.id, agent_run_id=request.run_id,
     )
     await observer._record_tool_failure(
@@ -197,11 +200,11 @@ async def test_native_diagnostic_is_durable_private_and_enriched_without_duplica
     )
     await facade._record_tool_failure(request, message, sequence=1)
     await facade._record_tool_failure(request, message, sequence=1)
-    rows = list(await db.scalars(select(FailureIncident).where(FailureIncident.task_id == request.task_id)))
+    rows = list(await db.scalars(select(FailureIncident).where(FailureIncident.work_id == request.work_id)))
     assert len(rows) == 1
     row = rows[0]
     assert row.run_uuid == request.run_id
-    assert row.task_attempt_id == request.attempt_id
+    assert row.work_attempt_id == request.attempt_id
     assert row.error_code == "invalid_arguments"
     trace = await db.get(FailureIncidentTrace, row.id)
     assert trace is not None
@@ -211,7 +214,7 @@ async def test_native_diagnostic_is_durable_private_and_enriched_without_duplica
     assert trace.payload["message"]["tool_call_external_id"] == "call-synthetic"
     assert trace.payload["native_failure"]["exceptions"][0]["locations"]
     assert trace.payload["tool_result"]["tool_call_id"] == "call-synthetic"
-    assert await db.scalar(select(Task.label).where(Task.id == request.task_id)) == "Synthetic journal recovery"
+    assert await db.scalar(select(Work.label).where(Work.id == request.work_id)) == "Synthetic journal recovery"
 
 
 @pytest.mark.asyncio
@@ -227,7 +230,7 @@ async def test_old_tool_checkpoint_does_not_duplicate_its_failure_after_upgrade(
     old = await service.record_failure(db, failure_journal.FailureEvent(
         idempotency_key=f"tool-call:{request.run_id}:historical-call",
         kind="tool", error_message=message, run_uuid=request.run_id,
-        task_id=request.task_id, tool_call_external_id="historical-call",
+        work_id=request.work_id, tool_call_external_id="historical-call",
         trace={"historical": True},
     ))
     await db.commit()
@@ -251,9 +254,16 @@ def test_administrative_exception_diagnostics_redact_quoted_secrets_and_urls():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "error_type", "category"), [
+    ("ProviderError: unavailable", "ProviderError", "unavailable"),
+    ('{"error":{"type":"usage_limit_reached","resets_in_seconds":3600}}', "usage_limit_reached", "rate_limit"),
+])
 async def test_failed_llm_finalization_snapshots_full_trace(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    error: str,
+    error_type: str,
+    category: str,
 ) -> None:
     call = LLMCall(
         id=uuid4(),
@@ -277,7 +287,7 @@ async def test_failed_llm_finalization_snapshots_full_trace(
         trace={"response_text": "partial", "usage": {"total_tokens": 3}},
         raw_response='{"error":"provider failure"}',
         status="error",
-        error="ProviderError: unavailable",
+        error=error,
     )
 
     incident = await db.scalar(
@@ -286,6 +296,7 @@ async def test_failed_llm_finalization_snapshots_full_trace(
         )
     )
     assert incident is not None
+    assert (incident.error_type, incident.category) == (error_type, category)
     trace = await db.get(FailureIncidentTrace, incident.id)
     assert trace is not None
     assert trace.payload["llm_call"]["prompt"] == "private prompt"

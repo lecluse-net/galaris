@@ -1,7 +1,7 @@
 export default {
   fr: {
     contextHelpPages: {
-      "dream": "Dream est le travail de fond par lequel Galaris exploite ce qui s’est passé dans les conversations et les tâches. Lorsqu’aucune activité prioritaire ne le mobilise, il peut classer les échanges par sujet, extraire des informations utiles dans la mémoire et tirer des enseignements des résultats observés pour améliorer les compétences des agents. Il cède la priorité aux tâches actives et aux échanges vocaux. Ce mécanisme enrichit les connaissances et les méthodes des agents ; il ne réentraîne pas les modèles d’IA. Cette page montre les opérations effectuées, celles qui restent à traiter et leurs effets, afin de comprendre ce que Galaris a réellement retenu."
+      "dream": "Dream est le travail de fond par lequel Galaris exploite ce qui s’est passé dans les conversations et les travaux. Lorsqu’aucune activité prioritaire ne le mobilise, il peut classer les échanges par sujet, extraire des informations utiles dans la mémoire et tirer des enseignements des résultats observés pour améliorer les compétences des agents. Il cède la priorité aux travaux actifs et aux échanges vocaux. Ce mécanisme enrichit les connaissances et les méthodes des agents ; il ne réentraîne pas les modèles d’IA. Cette page montre les opérations effectuées, celles qui restent à traiter et leurs effets, afin de comprendre ce que Galaris a réellement retenu."
     },
     nav: {
       dream: 'Dream',
@@ -27,7 +27,7 @@ export default {
         starting: 'Démarrage',
         running: 'Analyse en cours',
         paused_voice: 'Suspendu par Voice',
-        paused_tasks: 'Suspendu par une tâche active',
+        paused_work_items: 'Suspendu par un travail actif',
         idle: 'En veille',
         unavailable: 'Modèle Dream non configuré',
         faulted: 'En erreur',
@@ -53,7 +53,7 @@ export default {
           startup: 'Le worker Dream est en cours de démarrage.',
           disabled: 'Dream est désactivé dans les paramètres.',
           voice_active: 'Une conversation Voice est active ; Dream lui cède immédiatement la priorité.',
-          task_active: 'Une tâche agentique est active ou prête à être exécutée.',
+          work_active: 'Un travail agentique est active ou prête à être exécutée.',
           checking_activity: 'Dream vérifie si le premier plan peut rester libre.',
           checking_mechanism: 'Dream vérifie si le mécanisme courant est disponible.',
           claiming_subject: 'Dream cherche le prochain sujet qui n’a jamais été analysé.',
@@ -122,15 +122,15 @@ export default {
         attachmentImage: 'Description des images',
         attachmentVideo: 'Résumé audio des vidéos',
         voiceTurnTopicClassification: 'Classement des tours Voice par sujet',
-        taskTopicClassification: 'Classement des tâches par sujet',
+        workTopicClassification: 'Classement des travaux par sujet',
         documentTopicClassification: 'Classement des documents par sujet',
         documentSummary: "Résumé des documents", datasetSummary: "Résumé des jeux de données",
         datasetIndex: "Indexation des jeux de données",
         datasetTopicClassification: 'Classement des jeux de données par sujet',
         voiceTopicClassification: 'Classement des conversations Voice par sujet',
-        taskMemory: 'Extraction des souvenirs des tâches',
+        workMemory: 'Extraction des souvenirs des travaux',
         conversationMemory: 'Extraction des souvenirs des échanges textuels',
-        taskOutcomeReflection: 'Apprentissage après une tâche',
+        workOutcomeReflection: 'Apprentissage après un travail',
         learnedSkills: 'Création et renforcement des compétences apprises',
         voiceMemory: 'Extraction des souvenirs des échanges Voice',
         topicMemoryLinks: 'Projection des souvenirs dans les sujets',
@@ -143,7 +143,7 @@ export default {
       detail: {
         title: 'Détail du travail Dream',
         close: 'Fermer',
-        task: 'Ouvrir la tâche',
+        work: 'Ouvrir le travail',
         receipt: 'Témoin',
         subject: 'Sujet',
         mechanism: 'Mécanisme',
@@ -156,7 +156,7 @@ export default {
         inferenceHint: 'Une exécution du mécanisme peut comporter plusieurs appels LLM pour enchaîner des étapes de décision ou corriger une sortie structurée invalide. Dépliez un appel pour consulter sa trace complète.',
         noInference: 'Aucun appel LLM n’est associé à ce travail Dream.',
         outcomeDiagnostics: 'Preuves de l’apprentissage',
-        outcomeDiagnosticsHint: 'Instantané expurgé et borné utilisé pour décider si cette tâche porte une leçon réutilisable.',
+        outcomeDiagnosticsHint: 'Instantané expurgé et borné utilisé pour décider si ce travail porte une leçon réutilisable.',
         significance: 'Signal : {reason}',
         applicationMode: 'Mode : {mode}',
         included: 'Retenu',
@@ -177,7 +177,7 @@ export default {
   },
   en: {
     contextHelpPages: {
-      "dream": "Dream is Galaris’s background work on what happened in conversations and tasks. When no higher-priority activity needs attention, it can organize exchanges by topic, extract useful information into memory and learn from observed outcomes to improve agents’ skills. Active tasks and voice exchanges take priority. This mechanism enriches agents’ knowledge and working methods; it does not retrain AI models. This page shows completed operations, remaining work and their effects so you can understand what Galaris actually retained."
+      "dream": "Dream is Galaris’s background work on what happened in conversations and work_items. When no higher-priority activity needs attention, it can organize exchanges by topic, extract useful information into memory and learn from observed outcomes to improve agents’ skills. Active work items and voice exchanges take priority. This mechanism enriches agents’ knowledge and working methods; it does not retrain AI models. This page shows completed operations, remaining work and their effects so you can understand what Galaris actually retained."
     },
     nav: {
       dream: 'Dream',
@@ -203,7 +203,7 @@ export default {
         starting: 'Starting',
         running: 'Analysis running',
         paused_voice: 'Paused by Voice',
-        paused_tasks: 'Paused by an active task',
+        paused_work_items: 'Paused by an active work',
         idle: 'Idle',
         unavailable: 'Dream model not configured',
         faulted: 'Faulted',
@@ -229,7 +229,7 @@ export default {
           startup: 'The Dream worker is starting.',
           disabled: 'Dream is disabled in settings.',
           voice_active: 'A Voice conversation is active; Dream immediately yields priority.',
-          task_active: 'An agentic task is active or ready to run.',
+          work_active: 'An agentic work is active or ready to run.',
           checking_activity: 'Dream is checking whether foreground capacity is free.',
           checking_mechanism: 'Dream is checking whether the current mechanism is available.',
           claiming_subject: 'Dream is looking for the next subject that has never been analyzed.',
@@ -298,15 +298,15 @@ export default {
         attachmentImage: 'Image descriptions',
         attachmentVideo: 'Video audio summaries',
         voiceTurnTopicClassification: 'Voice-turn thematic classification',
-        taskTopicClassification: 'Task thematic classification',
+        workTopicClassification: 'Work thematic classification',
         documentTopicClassification: 'Document thematic classification',
         documentSummary: "Document descriptions", datasetSummary: "Dataset descriptions",
         datasetIndex: "Dataset indexing",
         datasetTopicClassification: 'Dataset thematic classification',
         voiceTopicClassification: 'Voice conversation thematic classification',
-        taskMemory: 'Task memory extraction',
+        workMemory: 'Work memory extraction',
         conversationMemory: 'Text conversation memory extraction',
-        taskOutcomeReflection: 'Post-Task learning',
+        workOutcomeReflection: 'Post-Work learning',
         learnedSkills: 'Learned-skill creation and reinforcement',
         voiceMemory: 'Voice-turn memory extraction',
         topicMemoryLinks: 'Memory projection into thematic dossiers',
@@ -319,7 +319,7 @@ export default {
       detail: {
         title: 'Dream work details',
         close: 'Close',
-        task: 'Open task',
+        work: 'Open work',
         receipt: 'Receipt',
         subject: 'Subject',
         mechanism: 'Mechanism',
@@ -332,7 +332,7 @@ export default {
         inferenceHint: 'One mechanism execution may contain several LLM calls to chain decision stages or correct an invalid structured output. Expand a call to inspect its complete trace.',
         noInference: 'No LLM call is associated with this Dream work item.',
         outcomeDiagnostics: 'Learning evidence',
-        outcomeDiagnosticsHint: 'Redacted, bounded snapshot used to decide whether this task contains a reusable lesson.',
+        outcomeDiagnosticsHint: 'Redacted, bounded snapshot used to decide whether this work item contains a reusable lesson.',
         significance: 'Signal: {reason}',
         applicationMode: 'Mode: {mode}',
         included: 'Included',
@@ -353,7 +353,7 @@ export default {
   },
   zh: {
     contextHelpPages: {
-      "dream": "梦境 是 Galaris 根据对话和任务开展的后台整理工作。在没有更高优先级活动时，它可以按主题归类交流内容，将有用信息提取到记忆中，并从已观察到的结果中总结经验，以改进智能体的技能。活跃任务和语音交流会优先处理。这一机制丰富智能体的知识和工作方法，而不会重新训练 AI 模型。此页面展示已完成的操作、待处理内容和实际产生的效果，帮助您了解 Galaris 真正保留了什么。"
+      "dream": "梦境 是 Galaris 根据对话和工作事项开展的后台整理工作。在没有更高优先级活动时，它可以按主题归类交流内容，将有用信息提取到记忆中，并从已观察到的结果中总结经验，以改进智能体的技能。活跃工作事项和语音交流会优先处理。这一机制丰富智能体的知识和工作方法，而不会重新训练 AI 模型。此页面展示已完成的操作、待处理内容和实际产生的效果，帮助您了解 Galaris 真正保留了什么。"
     },
     nav: { dream: '梦境', dream_desc: '跟踪后台工作' },
     dream: {
@@ -370,14 +370,14 @@ export default {
       },
       live: '实时', loadError: '无法加载梦境监控。',
       runtime: {
-        disabled: '已禁用', stopped: '已停止', starting: '正在启动', running: '分析进行中', paused_voice: '因语音对话暂停', paused_tasks: '因活动任务暂停',
+        disabled: '已禁用', stopped: '已停止', starting: '正在启动', running: '分析进行中', paused_voice: '因语音对话暂停', paused_work_items: '因活动工作事项暂停',
         idle: '空闲', unavailable: '未配置梦境模型', faulted: '发生故障', current: '{mechanism} 正在处理 {subject}。', lastCycle: '上次检查：{date}',
         lastCycleFinished: '上个周期完成时间：{date}', nextCycle: '下次检查：{date}', cycleCount: '启动后周期数：{count}', lastError: '最近的工作进程错误：{type}',
         noCycle: '启动后尚未运行任何周期。',
         phases: { stopped: '已停止', starting: '正在启动', checking: '正在检查', claiming: '正在领取', preparing: 'LLM 分析', applying: '正在保存', waiting: '等待中', faulted: '发生故障' },
         reasons: {
           not_started: '梦境工作进程尚未启动。', startup: '梦境工作进程正在启动。', disabled: '设置中已禁用梦境。',
-          voice_active: '语音对话正在进行；梦境会立即让出优先级。', task_active: '有智能体任务正在运行或已准备运行。',
+          voice_active: '语音对话正在进行；梦境会立即让出优先级。', work_active: '有智能体工作事项正在运行或已准备运行。',
           checking_activity: '梦境正在检查前台容量是否空闲。', checking_mechanism: '梦境正在检查当前机制是否可用。',
           claiming_subject: '梦境正在查找下一个从未分析的主题。', preparing_subject: '小型本地模型正在分析所选主题。', applying_subject: '正在保存建议的效果。',
           cycle_completed: '上一主题已处理；梦境正在等待下一个周期。', no_eligible_subject: '当前没有未扫描的合格主题。',
@@ -401,22 +401,22 @@ export default {
         manualDescription: '按需生成描述', manualDocument: '按需分析文档',
         manualThumbnail: '按需重新生成缩略图', manualFindings: '按需检查记忆',
         manualStructure: '按需同步图谱链接',
-        messageTopicClassification: '消息主题分类', voiceTurnTopicClassification: '语音轮次主题分类', taskTopicClassification: '任务主题分类',
+        messageTopicClassification: '消息主题分类', voiceTurnTopicClassification: '语音轮次主题分类', workTopicClassification: '工作事项主题分类',
         documentTopicClassification: '文档主题分类',
         documentSummary: "文档摘要", datasetSummary: "数据集摘要", datasetTopicClassification: '数据集主题分类',
         datasetIndex: "数据集索引",
         fileThumbnails: '准备文件缩略图',
         attachmentText: '文本附件摘要', attachmentDocument: '不可提取文本的文档描述', attachmentImage: '图片描述', attachmentVideo: '视频音频摘要', fileCatalogue: '文件索引和丰富',
-        voiceTopicClassification: '语音对话主题分类', taskMemory: '任务记忆提取', conversationMemory: '文字对话记忆提取', taskOutcomeReflection: '任务后学习',
+        voiceTopicClassification: '语音对话主题分类', workMemory: '工作事项记忆提取', conversationMemory: '文字对话记忆提取', workOutcomeReflection: '工作事项后学习',
         learnedSkills: '已学习技能的创建与强化', voiceMemory: '语音轮次记忆提取', topicMemoryLinks: '将记忆投射到主题档案', processMemory: '流程记忆投射',
         memoryMaintenance: '确定性记忆检测与维护', contactReconciliation: '重复联系人合并审查', topicMaintenance: '主题档案维护建议', staleMemory: '遗忘不活跃记忆',
       },
       detail: {
-        title: '梦境工作详情', close: '关闭', task: '打开任务', receipt: '回执', subject: '主题', mechanism: '机制', created: '创建时间', updated: '更新时间',
+        title: '梦境工作详情', close: '关闭', work: '打开工作事项', receipt: '回执', subject: '主题', mechanism: '机制', created: '创建时间', updated: '更新时间',
         attempts: '机制执行', lease: '租约', error: '最近错误', inference: 'LLM 调用（{count}）',
         inferenceHint: '一次机制执行可能包含多个 LLM 调用，用于串联决策阶段或修正无效的结构化输出。展开调用可查看完整跟踪。',
         noInference: '此梦境工作项没有关联的 LLM 调用。', outcomeDiagnostics: '学习证据',
-        outcomeDiagnosticsHint: '用于判断此任务是否包含可复用经验的、已脱敏且有界的快照。', significance: '信号：{reason}', applicationMode: '模式：{mode}',
+        outcomeDiagnosticsHint: '用于判断此工作事项是否包含可复用经验的、已脱敏且有界的快照。', significance: '信号：{reason}', applicationMode: '模式：{mode}',
         included: '已纳入', excluded: '已排除', noStatus: '无状态', noEvidence: '此次学习运行没有相关观察。', proposed: '记忆决策',
         proposedHint: '在写入或关联记忆之前验证的结构化输出。', noProposal: '此分析既未建议创建，也未建议关联。', createAction: '创建', linkAction: '关联', enrichAction: '补充', contradictAction: '保留矛盾',
         linkTarget: '现有记忆 {id}', agent: '智能体 #{id}',

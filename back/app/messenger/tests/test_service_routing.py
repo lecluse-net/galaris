@@ -15,7 +15,7 @@ from app.messenger.models import Capability, MessengerUser
     ("messenger_kind", "expected_resolved"),
     [("matrix", True), ("telegram", False)],
 )
-async def test_task_messaging_keeps_exact_connection_and_platform(
+async def test_work_messaging_keeps_exact_connection_and_platform(
     monkeypatch: pytest.MonkeyPatch,
     messenger_kind: str,
     expected_resolved: bool,
@@ -41,7 +41,7 @@ async def test_task_messaging_keeps_exact_connection_and_platform(
         "get_messenger",
         AsyncMock(return_value=messenger),
     )
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         id=uuid4(),
         agent_id=7,
         messenger_connection_id=73,
@@ -49,7 +49,7 @@ async def test_task_messaging_keeps_exact_connection_and_platform(
         data={},
     )
 
-    resolved, self_id = await service.resolve_task_messaging(task)
+    resolved, self_id = await service.resolve_work_messaging(work)
 
     assert (resolved is not None) is expected_resolved
     assert self_id == "@agent:example.test"
@@ -57,7 +57,7 @@ async def test_task_messaging_keeps_exact_connection_and_platform(
 
 
 @pytest.mark.asyncio
-async def test_task_messaging_rejects_another_agents_pinned_connection(
+async def test_work_messaging_rejects_another_agents_pinned_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     connection = SimpleNamespace(id=73, agent_id=99, service_id=9, active=True)
@@ -70,7 +70,7 @@ async def test_task_messaging_rejects_another_agents_pinned_connection(
 
     get_service_record = AsyncMock(return_value=SimpleNamespace(id=9))
     monkeypatch.setattr(service_catalog, "get_service_record", get_service_record)
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         id=uuid4(),
         agent_id=7,
         messenger_connection_id=73,
@@ -78,7 +78,7 @@ async def test_task_messaging_rejects_another_agents_pinned_connection(
         data={},
     )
 
-    resolved, self_id = await service.resolve_task_messaging(task)
+    resolved, self_id = await service.resolve_work_messaging(work)
 
     assert resolved is None
     assert self_id is None
@@ -86,7 +86,7 @@ async def test_task_messaging_rejects_another_agents_pinned_connection(
 
 
 @pytest.mark.asyncio
-async def test_task_messaging_rejects_inactive_pinned_connection(
+async def test_work_messaging_rejects_inactive_pinned_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     connection = SimpleNamespace(id=73, agent_id=7, service_id=9, active=False)
@@ -97,7 +97,7 @@ async def test_task_messaging_rejects_inactive_pinned_connection(
     )
     get_messenger = AsyncMock()
     monkeypatch.setattr(service.facade, "get_messenger", get_messenger)
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         id=uuid4(),
         agent_id=7,
         messenger_connection_id=73,
@@ -105,7 +105,7 @@ async def test_task_messaging_rejects_inactive_pinned_connection(
         data={},
     )
 
-    resolved, self_id = await service.resolve_task_messaging(task)
+    resolved, self_id = await service.resolve_work_messaging(work)
 
     assert resolved is None
     assert self_id is None

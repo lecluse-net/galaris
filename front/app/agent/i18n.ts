@@ -1,7 +1,7 @@
 export default {
   fr: {
     contextHelpPages: {
-      "agents": "Un agent Galaris est un collaborateur IA doté d’une identité, d’une personnalité et d’une mission. Son modèle lui permet de raisonner, ses outils lui permettent d’agir et ses compétences lui apportent des méthodes de travail. Les agents peuvent communiquer entre eux et se déléguer du travail selon les accès qui leur sont accordés : vous pouvez ainsi spécialiser plusieurs agents et les faire coopérer. Leur mémoire conserve les informations utiles au fil des échanges. Commencez par définir la mission d’un agent, choisissez ses moyens d’action, puis adressez-lui une demande dans le Chat ; ses tâches et ses objectifs permettent de suivre le travail au-delà d’un simple échange."
+      "agents": "Un agent Galaris est un collaborateur IA doté d’une identité, d’une personnalité et d’une mission. Son modèle lui permet de raisonner, ses outils lui permettent d’agir et ses compétences lui apportent des méthodes de travail. Les agents peuvent communiquer entre eux et se déléguer du travail selon les accès qui leur sont accordés : vous pouvez ainsi spécialiser plusieurs agents et les faire coopérer. Leur mémoire conserve les informations utiles au fil des échanges. Commencez par définir la mission d’un agent, choisissez ses moyens d’action, puis adressez-lui une demande dans le Chat ; ses travaux et ses objectifs permettent de suivre le travail au-delà d’un simple échange."
     },
     agent_titles: { mr: 'Monsieur', ms: 'Madame' },
     nav: {
@@ -61,17 +61,17 @@ export default {
         changeConfirmMessage: 'L’ancien conteneur de cet agent sera supprimé. Toutes les données qu’il contient seront définitivement perdues.',
         changeConfirmNextStep: 'Le nouveau conteneur ne sera pas créé automatiquement : utilisez ensuite Redémarrer sur la carte de l’agent.',
         changeConfirmAction: 'Supprimer et enregistrer',
-        pausedTasksTitle: 'Des tâches en pause bloquent le changement',
-        blockingTasksTitle: 'Des tâches bloquent le changement de harnais',
-        activeTasksMessage: 'Cet agent a {count} tâche(s) non terminée(s), en cours ou en attente de reprise après un échec. Ouvrez leur fiche pour consulter les tentatives et les arrêter si nécessaire. Aucune ne sera arrêtée automatiquement.',
-        pausedTasksMessage: 'Le changement de harnais est bloqué par des tâches en pause ({count}).',
-        pausedTasksConsequence: 'En continuant, ces tâches seront terminées de force et marquées en erreur afin de libérer le changement de harnais.',
-        pausedTasksActiveWarning: 'D’autres tâches sont actuellement actives ({count}). Même après cette opération, leur fin restera nécessaire avant de pouvoir changer de harnais.',
-        pausedTasksMore: 'Autres tâches non affichées : {count}.',
-        pausedTasksAction: 'Terminer les tâches et continuer',
-        pausedTasksCheckError: 'Impossible de vérifier les tâches qui bloquent le changement de harnais.',
-        pausedTasksTerminateError: 'Impossible de terminer toutes les tâches en pause.',
-        activeTasksStillBlock: 'Les tâches en pause ont été terminées, mais d’autres tâches bloquent encore le changement de harnais.',
+        pausedWorkItemsTitle: 'Des travaux en pause bloquent le changement',
+        blockingWorkItemsTitle: 'Des travaux bloquent le changement de harnais',
+        activeWorkItemsMessage: 'Cet agent a {count} travail(s) non terminée(s), en cours ou en attente de reprise après un échec. Ouvrez leur fiche pour consulter les tentatives et les arrêter si nécessaire. Aucune ne sera arrêtée automatiquement.',
+        pausedWorkItemsMessage: 'Le changement de harnais est bloqué par des travaux en pause ({count}).',
+        pausedWorkItemsConsequence: 'En continuant, ces travaux seront terminées de force et marquées en erreur afin de libérer le changement de harnais.',
+        pausedWorkItemsActiveWarning: 'D’autres travaux sont actuellement actives ({count}). Même après cette opération, leur fin restera nécessaire avant de pouvoir changer de harnais.',
+        pausedWorkItemsMore: 'Autres travaux non affichées : {count}.',
+        pausedWorkItemsAction: 'Terminer les travaux et continuer',
+        pausedWorkItemsCheckError: 'Impossible de vérifier les travaux qui bloquent le changement de harnais.',
+        pausedWorkItemsTerminateError: 'Impossible de terminer toutes les travaux en pause.',
+        activeWorkItemsStillBlock: 'Les travaux en pause ont été terminées, mais d’autres travaux bloquent encore le changement de harnais.',
         status: {
           loading: 'Chargement…',
           running: 'En ligne',
@@ -238,7 +238,7 @@ export default {
   },
   en: {
     contextHelpPages: {
-      "agents": "A Galaris agent is an AI collaborator with an identity, a personality and a mission. Its model provides reasoning, its tools let it act and its skills provide working methods. Agents can communicate with each other and delegate work according to their access, so you can create specialists that cooperate. Their memory keeps useful information across exchanges. Start by defining an agent’s mission and capabilities, then send it a request in Chat; tasks and goals let you track work beyond a single exchange."
+      "agents": "A Galaris agent is an AI collaborator with an identity, a personality and a mission. Its model provides reasoning, its tools let it act and its skills provide working methods. Agents can communicate with each other and delegate work according to their access, so you can create specialists that cooperate. Their memory keeps useful information across exchanges. Start by defining an agent’s mission and capabilities, then send it a request in Chat; work_items and goals let you track work beyond a single exchange."
     },
     agent_titles: { mr: 'Mr', ms: 'Ms' },
     nav: {
@@ -298,17 +298,17 @@ export default {
         changeConfirmMessage: 'This agent’s previous container will be deleted. All data stored in it will be permanently lost.',
         changeConfirmNextStep: 'The new container will not be created automatically: then use Restart on the agent card.',
         changeConfirmAction: 'Delete and save',
-        pausedTasksTitle: 'Paused tasks are blocking this change',
-        blockingTasksTitle: 'Tasks are blocking the harness change',
-        activeTasksMessage: 'This agent has {count} unfinished task(s), running or awaiting a retry after a failure. Open their details to inspect attempts and stop them if needed. None will be stopped automatically.',
-        pausedTasksMessage: 'The harness cannot be changed while this agent has paused tasks ({count}).',
-        pausedTasksConsequence: 'If you continue, these tasks will be force-terminated and marked as failed so the harness can be changed.',
-        pausedTasksActiveWarning: 'Other tasks are currently active ({count}). Even after this operation, they must finish before the harness can be changed.',
-        pausedTasksMore: 'Other tasks not shown: {count}.',
-        pausedTasksAction: 'Terminate tasks and continue',
-        pausedTasksCheckError: 'Unable to check which tasks are blocking the harness change.',
-        pausedTasksTerminateError: 'Unable to terminate all paused tasks.',
-        activeTasksStillBlock: 'The paused tasks were terminated, but other tasks are still blocking the harness change.',
+        pausedWorkItemsTitle: 'Paused work items are blocking this change',
+        blockingWorkItemsTitle: 'Work are blocking the harness change',
+        activeWorkItemsMessage: 'This agent has {count} unfinished work(s), running or awaiting a retry after a failure. Open their details to inspect attempts and stop them if needed. None will be stopped automatically.',
+        pausedWorkItemsMessage: 'The harness cannot be changed while this agent has paused work items ({count}).',
+        pausedWorkItemsConsequence: 'If you continue, these work items will be force-terminated and marked as failed so the harness can be changed.',
+        pausedWorkItemsActiveWarning: 'Other work items are currently active ({count}). Even after this operation, they must finish before the harness can be changed.',
+        pausedWorkItemsMore: 'Other work items not shown: {count}.',
+        pausedWorkItemsAction: 'Terminate work items and continue',
+        pausedWorkItemsCheckError: 'Unable to check which work items are blocking the harness change.',
+        pausedWorkItemsTerminateError: 'Unable to terminate all paused work items.',
+        activeWorkItemsStillBlock: 'The paused work items were terminated, but other work items are still blocking the harness change.',
         status: {
           loading: 'Loading…',
           running: 'Online',
@@ -475,7 +475,7 @@ export default {
   },
   zh: {
     contextHelpPages: {
-      "agents": "Galaris 智能体是具有身份、个性和职责的 AI 协作者。模型提供推理能力，工具让它执行操作，技能提供工作方法。智能体可以按获授权限相互交流和委派工作，因此您可以创建不同领域的专家并让它们协作。记忆会保留交流中的有用信息。首先定义智能体的职责和可用能力，再在聊天中提出请求；通过任务和目标，您还可以跟踪单次交流之外的持续工作。"
+      "agents": "Galaris 智能体是具有身份、个性和职责的 AI 协作者。模型提供推理能力，工具让它执行操作，技能提供工作方法。智能体可以按获授权限相互交流和委派工作，因此您可以创建不同领域的专家并让它们协作。记忆会保留交流中的有用信息。首先定义智能体的职责和可用能力，再在聊天中提出请求；通过工作事项和目标，您还可以跟踪单次交流之外的持续工作。"
     },
     agent_titles: { mr: '先生', ms: '女士' },
     nav: { agent: '智能体', agent_desc: '智能体管理' },
@@ -491,12 +491,12 @@ export default {
         managerUnavailable: '无法连接 Harness Manager，不能监控已配置的内部运行框架。系统会自动检查连接。', logsTitle: '运行框架日志', logsEmpty: '没有可用日志。',
         logsError: '无法获取运行框架日志。', preferenceSaved: '偏好设置已保存。请在智能体卡片上点击“重启”以创建容器。', changeConfirmTitle: '更改运行框架？',
         changeConfirmMessage: '此智能体原有的容器将被删除，其中存储的所有数据都会永久丢失。', changeConfirmNextStep: '新容器不会自动创建；之后请在智能体卡片上点击“重启”。',
-        changeConfirmAction: '删除并保存', pausedTasksTitle: '暂停的任务阻止了此次更改', pausedTasksMessage: '此智能体存在暂停任务（{count} 个），因此无法更改运行框架。',
-        blockingTasksTitle: '任务阻止更改运行框架',
-        activeTasksMessage: '此智能体有 {count} 个未完成的任务，正在运行或等待失败后的重试。打开任务详情可查看尝试记录，并在需要时停止任务。系统不会自动停止任何任务。',
-        pausedTasksConsequence: '如果继续，这些任务将被强制终止并标记为失败，以便更改运行框架。', pausedTasksActiveWarning: '另有 {count} 个任务正在活动。即使完成此操作，也必须等待它们结束后才能更改运行框架。',
-        pausedTasksMore: '另有 {count} 个任务未显示。', pausedTasksAction: '终止任务并继续', pausedTasksCheckError: '无法检查哪些任务阻止更改运行框架。',
-        pausedTasksTerminateError: '无法终止所有暂停的任务。', activeTasksStillBlock: '暂停的任务已终止，但仍有其他任务阻止更改运行框架。',
+        changeConfirmAction: '删除并保存', pausedWorkItemsTitle: '暂停的工作事项阻止了此次更改', pausedWorkItemsMessage: '此智能体存在暂停工作事项（{count} 个），因此无法更改运行框架。',
+        blockingWorkItemsTitle: '工作事项阻止更改运行框架',
+        activeWorkItemsMessage: '此智能体有 {count} 个未完成的工作事项，正在运行或等待失败后的重试。打开工作事项详情可查看尝试记录，并在需要时停止工作事项。系统不会自动停止任何工作事项。',
+        pausedWorkItemsConsequence: '如果继续，这些工作事项将被强制终止并标记为失败，以便更改运行框架。', pausedWorkItemsActiveWarning: '另有 {count} 个工作事项正在活动。即使完成此操作，也必须等待它们结束后才能更改运行框架。',
+        pausedWorkItemsMore: '另有 {count} 个工作事项未显示。', pausedWorkItemsAction: '终止工作事项并继续', pausedWorkItemsCheckError: '无法检查哪些工作事项阻止更改运行框架。',
+        pausedWorkItemsTerminateError: '无法终止所有暂停的工作事项。', activeWorkItemsStillBlock: '暂停的工作事项已终止，但仍有其他工作事项阻止更改运行框架。',
         status: { loading: '正在加载…', running: '在线', stopped: '已停止', absent: '不存在', unknown: '未知', disabled: '已禁用' },
         action: {
           startQueued: '启动操作已加入后台队列。', stopQueued: '停止操作已加入后台队列。', restartQueued: '重建操作已加入后台队列。',

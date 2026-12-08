@@ -19,24 +19,24 @@ BUILTIN_TOOL_RENAMES = {
         "conversation_process_pending": "process_pending",
         "conversation_process_respond": "process_respond",
     },
-    "task": {
-        "conversation_task_submit": "task_submit",
-        "conversation_task_list": "task_list",
-        "conversation_task_status": "task_status",
-        "conversation_task_pause": "task_pause",
-        "conversation_task_resume": "task_resume",
-        "conversation_task_retry": "task_retry",
-        "conversation_task_stop": "task_stop_conversation",
-        "task_work_update": "task_update",
+    "work": {
+        "conversation_work_submit": "work_submit",
+        "conversation_work_list": "work_list",
+        "conversation_work_status": "work_status",
+        "conversation_work_pause": "work_pause",
+        "conversation_work_resume": "work_resume",
+        "conversation_work_retry": "work_retry",
+        "conversation_work_stop": "work_stop_conversation",
+        "work_progress_update": "work_update",
     },
 }
 _RENAMED_TOOLS = {old: new for names in BUILTIN_TOOL_RENAMES.values() for old, new in names.items()}
-MERGED_TASK_TOOLS = {
-    "task_retry": "task_resume",
-    "task_submit": "task_run",
-    "task_status": "task_get",
-    "task_stop": "task_cancel",
-    "task_stop_conversation": "task_cancel",
+MERGED_WORK_TOOLS = {
+    "work_retry": "work_resume",
+    "work_submit": "work_run",
+    "work_status": "work_get",
+    "work_stop": "work_cancel",
+    "work_stop_conversation": "work_cancel",
 }
 _ID_FUNCTIONS = frozenset({
     "service_get", "service_update", "service_impact", "service_delete",
@@ -53,9 +53,9 @@ def canonical_service_call(name: str, arguments: dict[str, Any]) -> tuple[str, d
         "tools_list": "services_list", "agent_tool_list": "agent_service_list",
     }.get(name, name)
     canonical = _RENAMED_TOOLS.get(canonical, canonical)
-    # The previous Chat-only actions cannot be replayed from a Process Task.
-    if canonical == "task_stop":
-        canonical = MERGED_TASK_TOOLS[canonical]
+    # The previous Chat-only actions cannot be replayed from a Process Work.
+    if canonical == "work_stop":
+        canonical = MERGED_WORK_TOOLS[canonical]
     values = dict(arguments)
     aliases = {"tool_id": "service_id"} if canonical in _ID_FUNCTIONS else {
         "tool_code": "service_code"} if canonical in _CODE_FUNCTIONS else {}

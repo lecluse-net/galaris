@@ -1,8 +1,8 @@
 """Ephemeral context hand-off to the Hermes MemoryProvider plugin.
 
-The task scheduler guarantees at most one active task per agent. This small
+The work item scheduler guarantees at most one active work per agent. This small
 process-local cache therefore lets Hermes reuse the brief already ranked by
-``app.memory`` without performing a second search or copying it into the task
+``app.memory`` without performing a second search or copying it into the work item
 prompt twice. The governed-memory MCP tools remain the durable fallback.
 """
 
@@ -15,7 +15,7 @@ from uuid import UUID
 
 @dataclass(frozen=True)
 class PreparedMemoryContext:
-    task_id: UUID
+    work_id: UUID
     context: str
     expires_at: datetime
 
@@ -24,18 +24,18 @@ _prepared: dict[int, PreparedMemoryContext] = {}
 _TTL = timedelta(hours=1)
 
 
-def bind_memory_context(*, agent_id: int, task_id: UUID, context: str) -> None:
+def bind_memory_context(*, agent_id: int, work_id: UUID, context: str) -> None:
     """Publish one immutable brief immediately before starting a Hermes run."""
 
     _prepared[agent_id] = PreparedMemoryContext(
-        task_id=task_id,
+        work_id=work_id,
         context=context,
         expires_at=datetime.now(timezone.utc) + _TTL,
     )
 
 
 def get_memory_context(
-    *, agent_id: int, task_id: UUID
+    *, agent_id: int, work_id: UUID
 ) -> PreparedMemoryContext | None:
     prepared = _prepared.get(agent_id)
     if prepared is None:
@@ -43,12 +43,12 @@ def get_memory_context(
     if prepared.expires_at <= datetime.now(timezone.utc):
         _prepared.pop(agent_id, None)
         return None
-    return prepared if prepared.task_id == task_id else None
+    return prepared if prepared.work_id == work_id else None
 
 
-def clear_memory_context(*, agent_id: int, task_id: UUID) -> None:
+def clear_memory_context(*, agent_id: int, work_id: UUID) -> None:
     prepared = _prepared.get(agent_id)
-    if prepared is not None and prepared.task_id == task_id:
+    if prepared is not None and prepared.work_id == work_id:
         _prepared.pop(agent_id, None)
 
 

@@ -156,7 +156,7 @@ pas la réception de notifications quand elle est fermée.
 Les appels et les notifications nécessitent une qualification sur votre système ; les tests
 automatisés ne vérifient ni les périphériques physiques ni la livraison Web Push.
 
-Les conversations, tâches et documents restent sur le serveur. Une désinstallation n’est pas
+Les conversations, travaux et documents restent sur le serveur. Une désinstallation n’est pas
 une déconnexion garantie : sur un appareil partagé ou cédé, se déconnecter dans Galaris avant
 de désinstaller. Le changement de serveur conserve sa session locale pour un retour ultérieur.
 

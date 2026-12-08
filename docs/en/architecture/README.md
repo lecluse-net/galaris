@@ -10,7 +10,7 @@ knowledge: invariants explained by humans and a map automatically reconstructed 
 | Need | Document |
 |---|---|
 | Understand non-negotiable rules | [Invariants](invariants.md) |
-| Follow a task and its driver | [Agentic Execution](flows/agent-execution.md) |
+| Follow a work item and its driver | [Agentic Execution](flows/agent-execution.md) |
 | Follow a message and its bridge | [Messaging](flows/messaging.md) |
 | Audit the internal Messenger | [Architecture and Data Validation](chat-validation.md) |
 | Understand session, recall, and consolidation | [Memory](flows/memory.md) |

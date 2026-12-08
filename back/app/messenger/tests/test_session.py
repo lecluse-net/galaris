@@ -458,7 +458,7 @@ async def test_session_provider_keeps_connection_scope_server_side(
         AsyncMock(return_value=73),
     )
     request = AgentContextRequest(
-        task_id=None,
+        work_id=None,
         agent=AgentSnapshot(
             id=7,
             code="session-agent",
@@ -470,7 +470,7 @@ async def test_session_provider_keeps_connection_scope_server_side(
         messenger_connection_id=73,
         message_platform="matrix",
         message_group_id="room-42",
-        task_data={"sender_is_ai": True},
+        work_data={"sender_is_ai": True},
     )
 
     contribution = await session_module.session_context_provider(request)
@@ -525,7 +525,7 @@ async def test_session_provider_keeps_file_only_message_only_in_native_history(
         AsyncMock(return_value=73),
     )
     request = AgentContextRequest(
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent=AgentSnapshot(
             id=7,
             code="session-agent",
@@ -537,7 +537,7 @@ async def test_session_provider_keeps_file_only_message_only_in_native_history(
         messenger_connection_id=73,
         message_platform="matrix",
         message_group_id=str(room_id),
-        task_data={"sender_is_ai": True},
+        work_data={"sender_is_ai": True},
     )
 
     contribution = await session_module.session_context_provider(request)
@@ -600,7 +600,7 @@ async def test_voice_context_keeps_answered_history_without_repeating_pending_in
     await db.commit()
     contribution = await session_module.session_context_provider(
         AgentContextRequest(
-            task_id=None,
+            work_id=None,
             agent=AgentSnapshot(
                 id=agent.id, code=agent.code,
                 first_name=agent.first_name, last_name=agent.last_name,
@@ -611,7 +611,7 @@ async def test_voice_context_keeps_answered_history_without_repeating_pending_in
             message_platform="voice:test",
             message_group_id="voice-room",
             contact_memory_item_id=contact_id,
-            task_data={
+            work_data={
                 "voice_call": True,
                 "message_id": ids[2],
                 "excluded_message_ids": ids[1:3],
@@ -643,7 +643,7 @@ async def test_session_provider_excludes_conversation_trigger_from_fallback_iden
         AsyncMock(return_value=73),
     )
     request = AgentContextRequest(
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent=AgentSnapshot(
             id=7,
             code="session-agent",
@@ -655,7 +655,7 @@ async def test_session_provider_excludes_conversation_trigger_from_fallback_iden
         messenger_connection_id=73,
         message_platform="matrix",
         message_group_id="room-42",
-        task_data={"origin": "conversation", "sender_is_ai": True},
+        work_data={"origin": "conversation", "sender_is_ai": True},
         fallback_history=(
             {
                 "external_message_id": "current-remote-id",
@@ -684,7 +684,7 @@ async def test_session_provider_rejects_foreign_connection_before_history_read(
     build = AsyncMock()
     monkeypatch.setattr(session_module, "build_conversation_session", build)
     request = AgentContextRequest(
-        task_id=None,
+        work_id=None,
         agent=AgentSnapshot(
             id=7,
             code="session-agent",
@@ -712,7 +712,7 @@ async def test_session_provider_does_not_guess_connection_from_platform(
     build = AsyncMock()
     monkeypatch.setattr(session_module, "build_conversation_session", build)
     request = AgentContextRequest(
-        task_id=None,
+        work_id=None,
         agent=AgentSnapshot(
             id=7,
             code="session-agent",

@@ -76,8 +76,8 @@
                         </SettingsBlock>
                     </q-tab-panel>
 
-                    <q-tab-panel name="tasks" class="settings-panel">
-                        <TaskSettingsPanel />
+                    <q-tab-panel name="work_items" class="settings-panel">
+                        <WorkSettingsPanel />
                     </q-tab-panel>
 
                     <q-tab-panel name="harnesses" class="settings-panel settings-panel--harnesses">
@@ -219,7 +219,7 @@ const DreamSettingsPanel = defineAsyncView(() => import('./DreamSettingsPanel.vu
 const LogCleanupPanel = defineAsyncView(() => import('./LogCleanupPanel.vue'))
 const MemorySettingsPanel = defineAsyncView(() => import('./MemorySettingsPanel.vue'))
 const MessagingSettingsPanel = defineAsyncView(() => import('./MessagingSettingsPanel.vue'))
-const TaskSettingsPanel = defineAsyncView(() => import('./TaskSettingsPanel.vue'))
+const WorkSettingsPanel = defineAsyncView(() => import('./WorkSettingsPanel.vue'))
 
 const { section } = defineProps<{ section: PreferenceSectionKey }>()
 

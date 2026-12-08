@@ -31,7 +31,7 @@ from app.memory.models import (
 from app.memory.schemas import MemoryItemCreate, MemoryPayload
 from core.storage import NativeFileStorage, register_storage, reset_storage_registry
 from app.messenger import Message, Room
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.services import ServiceModel
 from tests.sql_reads import measured_reads
 
@@ -412,15 +412,15 @@ async def test_merge_repoints_identities_memory_and_conversation_lineage(
             owner_agent_id=owner.id,
             contact_item_id=source_id,
             memory_item_id=source_memory.id,
-            source_kind="task",
-            source_ref=f"task:{uuid4()}",
+            source_kind="work",
+            source_ref=f"work:{uuid4()}",
         )
         await memory_service.ensure_contact_memory_scope(
             owner_agent_id=owner.id,
             contact_item_id=target_id,
             memory_item_id=target_memory.id,
-            source_kind="task",
-            source_ref=f"task:{uuid4()}",
+            source_kind="work",
+            source_ref=f"work:{uuid4()}",
         )
         db.add_all(
             [
@@ -491,10 +491,10 @@ async def test_merge_repoints_identities_memory_and_conversation_lineage(
             language="fr",
             status="FINISHED",
         )
-        task = Task(
+        work = Work(
             label="Répondre à Alice",
             objective="Répondre à Alice",
-            status=TaskStatus.CREATE,
+            status=WorkStatus.CREATE,
             paused=False,
             ai=False,
             cost=0.0,
@@ -503,7 +503,7 @@ async def test_merge_repoints_identities_memory_and_conversation_lineage(
             agent_id=owner.id,
             contact_memory_item_id=source_id,
         )
-        db.add_all([message, round_, task])
+        db.add_all([message, round_, work])
         await db.commit()
 
         result = await contact_service.merge_contacts(
@@ -515,14 +515,14 @@ async def test_merge_repoints_identities_memory_and_conversation_lineage(
         assert result.contact.linked_memory_count == 2
         assert result.rewired["messages"] == 1
         assert result.rewired["conversation_rounds"] == 1
-        assert result.rewired["tasks"] == 1
+        assert result.rewired["work_items"] == 1
         assert await db.get(MemoryItem, source_id) is None
         await db.refresh(message)
         await db.refresh(round_)
-        await db.refresh(task)
+        await db.refresh(work)
         assert message.contact_memory_item_id == target_id
         assert round_.contact_memory_item_id == target_id
-        assert task.contact_memory_item_id == target_id
+        assert work.contact_memory_item_id == target_id
         from app.messenger import project_agent_messages
         from app.agent.conversation_context import message_prompt
 
@@ -542,7 +542,7 @@ async def test_merge_repoints_identities_memory_and_conversation_lineage(
         from app.messenger.agent_identity import contact_identity_context_provider
 
         context = await contact_identity_context_provider(AgentContextRequest(
-            task_id=None,
+            work_id=None,
             agent=AgentSnapshot(id=owner.id, code=owner.code, first_name="Synthetic", last_name="Agent", driver_code="internal"),
             objective="Answer", contact_memory_item_id=target_id, include_historical_context=False,
         ))
@@ -630,8 +630,8 @@ async def test_forget_erases_contact_memories_and_clears_conversation_lineage(
             owner_agent_id=owner.id,
             contact_item_id=contact_id,
             memory_item_id=memory.id,
-            source_kind="task",
-            source_ref=f"task:{uuid4()}",
+            source_kind="work",
+            source_ref=f"work:{uuid4()}",
         )
 
         tool = ServiceModel(
@@ -671,10 +671,10 @@ async def test_forget_erases_contact_memories_and_clears_conversation_lineage(
             language="fr",
             status="FINISHED",
         )
-        task = Task(
-            label="Ancienne tâche",
-            objective="Ancienne tâche",
-            status=TaskStatus.CREATE,
+        work = Work(
+            label="Ancienne travail",
+            objective="Ancienne travail",
+            status=WorkStatus.CREATE,
             paused=False,
             ai=False,
             cost=0.0,
@@ -683,7 +683,7 @@ async def test_forget_erases_contact_memories_and_clears_conversation_lineage(
             agent_id=owner.id,
             contact_memory_item_id=contact_id,
         )
-        db.add_all([message, round_, task])
+        db.add_all([message, round_, work])
         await db.commit()
 
         result = await contact_service.forget_contact(contact_item_id=contact_id)
@@ -695,7 +695,7 @@ async def test_forget_erases_contact_memories_and_clears_conversation_lineage(
         assert result.cleared == {
             "messages": 1,
             "conversation_rounds": 1,
-            "tasks": 1,
+            "work_items": 1,
         }
         assert await db.get(
             MemoryItem,
@@ -728,9 +728,9 @@ async def test_forget_erases_contact_memories_and_clears_conversation_lineage(
         ) == 0
         await db.refresh(message)
         await db.refresh(round_)
-        await db.refresh(task)
+        await db.refresh(work)
         assert message.contact_memory_item_id is None
         assert round_.contact_memory_item_id is None
-        assert task.contact_memory_item_id is None
+        assert work.contact_memory_item_id is None
     finally:
         reset_storage_registry()

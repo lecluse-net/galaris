@@ -284,7 +284,7 @@ def _sessions() -> list[dict[str, Any]]:
                     "command": str(metadata.get("command") or "")[:300],
                     "cwd": metadata.get("cwd_relative", "."),
                     "started_at": metadata.get("started_at"),
-                    "task_id": metadata.get("task_id"),
+                    "work_id": metadata.get("work_id"),
                 })
             except (OSError, ValueError, KeyError, json.JSONDecodeError):
                 continue

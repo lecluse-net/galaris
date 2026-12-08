@@ -10,7 +10,7 @@ from app.process.models import ProcessNodeAttempt, ProcessNodeRun
 from app.process.native_definitions import create
 from app.process.native_runs import inspect_run
 from app.process.values import Variable
-from app.task import task_service
+from app.work import work_service
 
 from .test_bpmn_error_end import add_boundary, business_error_graph, error_node
 from .test_bpmn_multi_instance import collection_workflow, integer
@@ -131,13 +131,13 @@ async def test_event_subprocess_waits_for_interrupted_effects_across_engine_rest
     for _ in range(12):
         await process_service.refresh_run(run_id)
         attempts = dict((await db.execute(select(ProcessNodeRun.node_key, ProcessNodeAttempt).join(ProcessNodeAttempt)
-            .where(ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.task_id.is_not(None)))).all())
+            .where(ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.work_id.is_not(None)))).all())
         if {"left", "right", "unrelated"} <= attempts.keys():
             break
     else:
-        pytest.fail("The parallel tasks must start before the error is thrown")
-    right_task = attempts["right"].task_id
-    held = await task_service.get_by_id(right_task)
+        pytest.fail("The parallel work_items must start before the error is thrown")
+    right_work = attempts["right"].work_id
+    held = await work_service.get_by_id(right_work)
     held.lease_token = uuid4()
     await db.commit()
     left = attempts["left"].id
@@ -151,7 +151,7 @@ async def test_event_subprocess_waits_for_interrupted_effects_across_engine_rest
     assert "handler" not in states
     registry.register(native_engine.NativeProcessEngine())
     db.expire_all()
-    held = await task_service.get_by_id(right_task)
+    held = await work_service.get_by_id(right_work)
     held.lease_token = None
     await db.commit()
     result = await finish_run(db, run_id)

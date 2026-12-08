@@ -23,7 +23,7 @@ async def test_saves_are_immediate_but_only_quiet_content_enters_history(db, age
     owner = agents[0]
     body = (lambda value: f'<p>{value}</p>') if kind == "text" else (lambda value: f'{{"text":"{value}"}}')
     item = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic draft",
-        content=body("initial"), task_id=None, document_format=kind)
+        content=body("initial"), work_id=None, document_format=kind)
     for value in ("first edit", "second edit", "final edit"):
         revision_clock.advance(200)
         if kind == "text":
@@ -65,7 +65,7 @@ async def test_saves_are_immediate_but_only_quiet_content_enters_history(db, age
 async def test_reverting_content_and_metadata_do_not_create_redundant_checkpoints(db, agents, memory_storage, revision_clock):
     owner = agents[0]
     item = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic source",
-        content="<p>Original</p>", task_id=None)
+        content="<p>Original</p>", work_id=None)
     for text in ("Temporary", "Original"):
         item = await resource_service.update_item(item.id, DocumentUpdate(payload=DocumentPayload(text=f"<p>{text}</p>")),
             actor_agent_id=owner.id)
@@ -82,7 +82,7 @@ async def test_reverting_content_and_metadata_do_not_create_redundant_checkpoint
 @pytest.mark.asyncio
 async def test_new_edit_supersedes_an_already_claimed_checkpoint(db, agents, memory_storage, revision_clock):
     item = await document_service.create_document(owner_agent_id=agents[0].id, title="Synthetic source",
-        content="<p>Original</p>", task_id=None)
+        content="<p>Original</p>", work_id=None)
     item = await resource_service.update_item(item.id, DocumentUpdate(payload=DocumentPayload(text="<p>First</p>")), actor_agent_id=agents[0].id)
     stale_revision = item.revision
     revision_clock.advance()
@@ -98,7 +98,7 @@ async def test_checkpoint_failure_retries_without_losing_saved_content(db, agent
     from app.document import revision_batching
 
     item = await document_service.create_document(owner_agent_id=agents[0].id, title="Synthetic source",
-        content="<p>Original</p>", task_id=None)
+        content="<p>Original</p>", work_id=None)
     item = await resource_service.update_item(item.id, DocumentUpdate(payload=DocumentPayload(text="<p>Latest</p>")), actor_agent_id=agents[0].id)
     revision_clock.advance()
     with monkeypatch.context() as failure:

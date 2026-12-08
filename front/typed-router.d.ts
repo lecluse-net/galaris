@@ -66,16 +66,16 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
-    '///task': RouteRecordInfo<
-      '///task',
-      '/task',
+    '///tool-inventory': RouteRecordInfo<
+      '///tool-inventory',
+      '/tool-inventory',
       Record<never, never>,
       Record<never, never>,
       | never
     >,
-    '///tool-inventory': RouteRecordInfo<
-      '///tool-inventory',
-      '/tool-inventory',
+    '///work': RouteRecordInfo<
+      '///work',
+      '/work',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -511,17 +511,17 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
-    'app/index/pages/task.vue': {
+    'app/index/pages/tool-inventory.vue': {
       routes:
-        | '///task'
+        | '///tool-inventory'
       views:
         | never
       pathParamNames:
         | never
     }
-    'app/index/pages/tool-inventory.vue': {
+    'app/index/pages/work.vue': {
       routes:
-        | '///tool-inventory'
+        | '///work'
       views:
         | never
       pathParamNames:

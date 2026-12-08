@@ -209,7 +209,7 @@ class DocumentContentRevisionPublic(BaseModel):
     document_format: str = "text"
     format_version: int = 1
     revision: int
-    task_id: UUID | None
+    work_id: UUID | None
     content_hash: str
     author_agent_id: int | None
     author_user_id: int | None = None

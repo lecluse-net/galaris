@@ -3,7 +3,7 @@ import { goal as goalFixture, result } from './data.mjs'
 
 const id = '00000000-0000-4000-8000-000000000251'
 const at = '2026-09-01T12:00:00Z'
-const task = { id, label: 'Synthetic work item', objective: '<p>FULL TASK OBJECTIVE</p>', status: 'SUCCESS', paused: false,
+const work = { id, label: 'Synthetic work item', objective: '<p>FULL WORK OBJECTIVE</p>', status: 'SUCCESS', paused: false,
   agent_id: null, parent_id: null, topic_id: null, data: {}, execution_result: result, revision: 1,
   created_at: at, updated_at: null, effort: 'standard', ai: true, cost: 0, assignments: [] }
 const round = { id, agent_id: 7, agent_name: 'Synthetic agent', channel_kind: 'chat', connection_id: 1,
@@ -21,11 +21,11 @@ const topic = { id, title: 'Synthetic dossier', description: 'A reusable dossier
 const goal = { ...goalFixture, id, description: '<p>FULL GOAL DESCRIPTION</p>' }
 
 async function fixtures(page) {
-  await jsonRoute(page, `**/api/tasks/${id}`, task)
-  await jsonRoute(page, `**/api/tasks/${id}/full`, task)
-  await jsonRoute(page, `**/api/tasks/${id}/children?summary=true`, [])
-  await jsonRoute(page, `**/api/tasks/${id}/budget`, { enabled: false })
-  await jsonRoute(page, '**/api/tasks/activity', [])
+  await jsonRoute(page, `**/api/work/${id}`, work)
+  await jsonRoute(page, `**/api/work/${id}/full`, work)
+  await jsonRoute(page, `**/api/work/${id}/children?summary=true`, [])
+  await jsonRoute(page, `**/api/work/${id}/budget`, { enabled: false })
+  await jsonRoute(page, '**/api/work/activity', [])
   await jsonRoute(page, `**/api/conversations/rounds/${id}`, round)
   await jsonRoute(page, '**/api/llm-calls?*', [])
   await jsonRoute(page, `**/api/voice/conversations/turns/${id}`, turn)
@@ -35,8 +35,8 @@ async function fixtures(page) {
   await jsonRoute(page, `**/api/chat/rooms/${id}/speech/status`, { available_agent_ids: [] })
   await jsonRoute(page, `**/api/chat/rooms/${id}/messages?*`, { items: [], total: 0, history_has_more: false, history_next_cursor: null })
   await jsonRoute(page, `**/api/topics/${id}`, topic)
-  await jsonRoute(page, `**/api/topics/${id}/content?*`, { topic, summary: { tasks: 0, conversation_rounds: 0, voice_turns: 0, rooms: 0, memories: 0, documents: 0 },
-    tasks: [], conversation_rounds: [], voice_turns: [], rooms: [], memories: [], documents: [] })
+  await jsonRoute(page, `**/api/topics/${id}/content?*`, { topic, summary: { work_items: 0, conversation_rounds: 0, voice_turns: 0, rooms: 0, memories: 0, documents: 0 },
+    work_items: [], conversation_rounds: [], voice_turns: [], rooms: [], memories: [], documents: [] })
   await jsonRoute(page, '**/api/agents?*', [])
   await jsonRoute(page, '**/api/agents/titles?*', [])
   await jsonRoute(page, '**/api/goals/settings', { globally_paused: false, schedule_enabled: false, schedule: [], timezone: 'UTC', is_active: true })
@@ -45,48 +45,48 @@ async function fixtures(page) {
   await jsonRoute(page, `**/api/goals/${id}/cycles?*`, { items: [], total: 0, page: 1, page_size: 50 })
   await jsonRoute(page, `**/api/goals/${id}`, goal)
 }
-test('a direct Task dialog survives query normalization and follows navigation and dismissal', async ({ page }) => {
+test('a direct Work dialog survives query normalization and follows navigation and dismissal', async ({ page }) => {
   await fixtures(page)
-  await jsonRoute(page, '**/api/tasks/recent?*', { items: [], total: 0,
+  await jsonRoute(page, '**/api/work/recent?*', { items: [], total: 0,
     summary: { completed: 0, paused: 0, running: 0, errors: 0 } })
-  await mount(page, 'app/index/pages/task.vue', {
-    route: `/task?tab=tasks&task_id=${id}`, privileges: ['TASK_ACCESS'],
+  await mount(page, 'app/index/pages/work.vue', {
+    route: `/work?tab=work&work_id=${id}`, privileges: ['WORK_ACCESS'],
   })
   const dialog = page.getByRole('dialog')
-  await expect(dialog).toContainText('FULL TASK OBJECTIVE')
-  // Rewriting the activity query must not dismiss an unchanged Task reference.
-  await page.evaluate(value => window.testApp.navigate(value), `/task?task_id=${id}`)
+  await expect(dialog).toContainText('FULL WORK OBJECTIVE')
+  // Rewriting the activity query must not dismiss an unchanged Work reference.
+  await page.evaluate(value => window.testApp.navigate(value), `/work?work_id=${id}`)
   await dialog.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {}))))
   await expect(dialog).toBeVisible()
-  await page.evaluate(() => window.testApp.navigate('/task?tab=tasks'))
+  await page.evaluate(() => window.testApp.navigate('/work?tab=work'))
   await expect(dialog).toHaveCount(0)
-  await page.evaluate(value => window.testApp.navigate(value), `/task?tab=tasks&task_id=${id}`)
-  await expect(dialog).toContainText('FULL TASK OBJECTIVE')
+  await page.evaluate(value => window.testApp.navigate(value), `/work?tab=work&work_id=${id}`)
+  await expect(dialog).toContainText('FULL WORK OBJECTIVE')
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
-  await page.evaluate(() => window.testApp.navigate('/task?tab=tasks'))
-  await page.evaluate(value => window.testApp.navigate(value), `/task?tab=tasks&task_id=${id}`)
+  await page.evaluate(() => window.testApp.navigate('/work?tab=work'))
+  await page.evaluate(value => window.testApp.navigate(value), `/work?tab=work&work_id=${id}`)
   await expect(dialog).toBeVisible()
   await page.locator('.q-dialog__backdrop').last().click({ position: { x: 4, y: 4 } })
   await expect(dialog).toHaveCount(0)
-  await page.evaluate(() => window.testApp.navigate('/task?tab=tasks'))
-  await page.evaluate(value => window.testApp.navigate(value), `/task?tab=tasks&task_id=${id}`)
+  await page.evaluate(() => window.testApp.navigate('/work?tab=work'))
+  await page.evaluate(value => window.testApp.navigate(value), `/work?tab=work&work_id=${id}`)
   await expect(dialog).toBeVisible()
   await setPrivileges(page, [])
   await expect(dialog).toHaveCount(0)
 })
 
-test('a recent task opens over the home page and returns focus to its row', async ({ page }) => {
+test('a recent work opens over the home page and returns focus to its row', async ({ page }) => {
   await fixtures(page)
-  await jsonRoute(page, '**/api/tasks/recent?*', { items: [task], total: 1 })
+  await jsonRoute(page, '**/api/work/recent?*', { items: [work], total: 1 })
   await mount(page, 'app/index/components/HomeActionCenter.vue', {
-    privileges: ['TASK_ACCESS'], shell: true, browserHistory: true,
+    privileges: ['WORK_ACCESS'], shell: true, browserHistory: true,
   })
   const origin = page.url()
-  const entry = page.getByRole('button', { name: new RegExp(task.label) })
+  const entry = page.getByRole('button', { name: new RegExp(work.label) })
   await entry.press('Enter')
   const dialog = page.getByRole('dialog')
-  await expect(dialog).toContainText('FULL TASK OBJECTIVE')
+  await expect(dialog).toContainText('FULL WORK OBJECTIVE')
   await expect(page).toHaveURL(origin)
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
@@ -100,21 +100,21 @@ async function paste(page, text) {
   }, text)
 }
 const cases = [
-  ['task', `/task?task_id=${id}`, task.label, 'FULL TASK OBJECTIVE'],
+  ['work', `/work?work_id=${id}`, work.label, 'FULL WORK OBJECTIVE'],
   ['goal', `/goal?goal_id=${id}`, goal.title, 'FULL GOAL DESCRIPTION'],
   ['topic', `/topic/${id}`, topic.title, 'A reusable dossier'],
-  ['text', `/task?round_id=${id}`, 'Text conversation round', 'FULL ROUND RESPONSE'],
-  ['voice', `/task?voice_turn_id=${id}`, 'Round #1', 'FULL VOICE RESPONSE'],
-  ['voice_session', `/task?voice_session_id=${id}`, '1 conversation round', 'Synthetic agent'],
+  ['text', `/work?round_id=${id}`, 'Text conversation round', 'FULL ROUND RESPONSE'],
+  ['voice', `/work?voice_turn_id=${id}`, 'Round #1', 'FULL VOICE RESPONSE'],
+  ['voice_session', `/work?voice_session_id=${id}`, '1 conversation round', 'Synthetic agent'],
   ['room', `/chat?room=${id}`, room.label, 'No messages in this conversation yet.'],
 ]
 
-for (const [kind, url, , detail] of cases.filter(([kind]) => ['task', 'text', 'voice'].includes(kind))) {
+for (const [kind, url, , detail] of cases.filter(([kind]) => ['work', 'text', 'voice'].includes(kind))) {
   test(`Markdown opens the ${kind} dialog over the current page`, async ({ page }) => {
     await fixtures(page)
     await mount(page, 'core/util/components/Markdown.vue', {
       props: { content: `[Reference](galaris://${kind}/${id}) · [Existing link](${url})` },
-      privileges: ['TASK_ACCESS', 'CONVERSATION_ACCESS', 'VOICE_HISTORY_ACCESS'],
+      privileges: ['WORK_ACCESS', 'CONVERSATION_ACCESS', 'VOICE_HISTORY_ACCESS'],
       route: '/source?filter=keep', browserHistory: true,
     })
     const origin = page.url()
@@ -135,13 +135,13 @@ for (const [kind, , title, detail] of cases) test(`message resource cards open t
   const uri = `galaris://${kind}/${id}`
   await jsonRoute(page, '**/api/chat/rooms/source/messages/another-message/previews', [])
   await jsonRoute(page, '**/api/chat/rooms/source/messages/message/previews', [{
-    uri, kind: ['task', 'goal', 'text', 'voice'].includes(kind) ? kind : 'resource', title,
+    uri, kind: ['work', 'goal', 'text', 'voice'].includes(kind) ? kind : 'resource', title,
     description: '', metadata: {}, media_type: 'application/json', content: '{"summary":"Preview only"}',
     content_format: 'json', download_available: true, image_available: false, open_mode: 'inline',
   }])
   await mount(page, 'app/chat/components/MessageResourcePreviews.vue', {
     props: { roomId: 'source', messageId: 'message' },
-    privileges: ['TASK_ACCESS', 'GOAL_ACCESS', 'TOPIC_ACCESS', 'CONVERSATION_ACCESS', 'VOICE_HISTORY_ACCESS', 'CHAT_ACCESS'],
+    privileges: ['WORK_ACCESS', 'GOAL_ACCESS', 'TOPIC_ACCESS', 'CONVERSATION_ACCESS', 'VOICE_HISTORY_ACCESS', 'CHAT_ACCESS'],
   })
   const open = page.locator('.resource-preview-main')
   await open.focus()
@@ -166,7 +166,7 @@ for (const [kind, url, title, detail] of cases) for (const format of ['uri', 'ur
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])
     await fixtures(page)
     const uri = `galaris://${kind}/${id}`
-    const grants = { task: 'TASK_ACCESS', goal: 'GOAL_ACCESS', topic: 'TOPIC_ACCESS',
+    const grants = { work: 'WORK_ACCESS', goal: 'GOAL_ACCESS', topic: 'TOPIC_ACCESS',
       text: 'CONVERSATION_ACCESS', voice: 'VOICE_HISTORY_ACCESS', voice_session: 'VOICE_HISTORY_ACCESS', room: 'CHAT_ACCESS' }
     await mount(page, 'core/util/components/RichTextEditor.vue', { props: { modelValue: '<p>Keep surrounding text</p>', profile: 'document' }, privileges: [grants[kind]] })
     const surface = page.locator('[data-editor-surface]')
@@ -182,7 +182,7 @@ for (const [kind, url, title, detail] of cases) for (const format of ['uri', 'ur
     await page.getByRole('button', { name: 'Show card', exact: true }).click()
     const card = surface.locator('blockquote.galaris-link-card')
     await expect(card).toContainText(title)
-    if (['task', 'text', 'voice'].includes(kind)) await expect(card).not.toContainText(/FULL /)
+    if (['work', 'text', 'voice'].includes(kind)) await expect(card).not.toContainText(/FULL /)
     const stored = await editorHtml(page)
     expect(stored).toContain(uri)
     expect(stored).toContain('Keep surrounding text')
@@ -202,8 +202,8 @@ for (const [kind, url, title, detail] of cases) for (const format of ['uri', 'ur
       await page.keyboard.press('Escape')
       await selectDocumentContext(page, card)
       await page.getByRole('toolbar', { name: 'Contextual actions', exact: true }).getByRole('button', { name: 'Copy reference', exact: true }).click()
-    } else if (kind === 'task') {
-      await dialog.locator('.task-detail').click({ button: 'right' })
+    } else if (kind === 'work') {
+      await dialog.locator('.work-detail').click({ button: 'right' })
       await page.getByRole('menuitem', { name: 'Copy reference', exact: true }).click()
     } else if (kind === 'goal') {
       const copy = dialog.getByRole('button', { name: id, exact: true })
@@ -221,7 +221,7 @@ for (const [kind, url, title, detail] of cases) for (const format of ['uri', 'ur
     await page.evaluate(() => window.testApp.dark(true))
     await card.screenshot({ path: testInfo.outputPath('compact-card-dark-mobile.png') })
     // A stored card works in the independent reader, with no navigation or editor mutation.
-    await mount(page, 'core/util/components/RichText.vue', { props: { content: stored, profile: 'document' }, privileges: ['TASK_ACCESS', 'TOPIC_ACCESS'] })
+    await mount(page, 'core/util/components/RichText.vue', { props: { content: stored, profile: 'document' }, privileges: ['WORK_ACCESS', 'TOPIC_ACCESS'] })
     const before = page.url()
     await page.locator('.galaris-link-card').click({ button: 'right' })
     await expect(page.getByRole('menu')).toBeHidden()
@@ -251,7 +251,7 @@ for (const mode of ['denied', 'late']) test(`business reference lookup handles $
 
 async function searchFixtures(page, failure = false) {
   for (const [path, value] of [
-    ['tasks/recent', { items: [task] }], ['goals', { items: [goal] }], ['topics', { items: [topic] }],
+    ['work_items/recent', { items: [work] }], ['goals', { items: [goal] }], ['topics', { items: [topic] }],
     ['conversations/messages', { items: [{ ...round, round_id: id }] }], ['voice/conversations', { items: [session] }],
     ['chat/rooms', { items: [room] }],
     ['calendars/resources', []],
@@ -285,12 +285,12 @@ test('the editor file picker inserts Galaris references, retries failures and pr
   await expect(page.locator('[data-editor-surface] a')).toHaveCount(0)
 })
 
-test('the activity task menu copies a reference usable in a document', async ({ page, context }) => {
+test('the activity work menu copies a reference usable in a document', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  await mount(page, 'app/task/components/ActiveTaskNode.vue', { props: { task } })
-  await page.locator('.active-task-row').click({ button: 'right' })
+  await mount(page, 'app/work/components/ActiveWorkNode.vue', { props: { work } })
+  await page.locator('.active-work-row').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Copy reference', exact: true }).click()
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`galaris://task/${id}`)
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`galaris://work/${id}`)
 })
 
 test('an object remains selectable while a debounced search starts during the click', async ({ page }) => {

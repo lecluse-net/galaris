@@ -49,15 +49,15 @@ from .mcp_loader import (
     mcp_replay_arguments as mcp_replay_arguments,
     request_mcp_presentation as request_mcp_presentation,
 )
-from .task_mcp_receipts import (
-    TaskMcpEffect as TaskMcpEffect,
-    claim_task_mcp_dispatch as claim_task_mcp_dispatch,
+from .work_mcp_receipts import (
+    WorkMcpEffect as WorkMcpEffect,
+    claim_work_mcp_dispatch as claim_work_mcp_dispatch,
     mcp_acknowledgement as mcp_acknowledgement,
     mcp_effect_confirmation as mcp_effect_confirmation,
-    register_task_mcp_effect_probe as register_task_mcp_effect_probe,
-    recover_task_mcp_receipt as recover_task_mcp_receipt,
-    task_mcp_dispatch_status as task_mcp_dispatch_status,
-    verify_task_mcp_effect as verify_task_mcp_effect,
+    register_work_mcp_effect_probe as register_work_mcp_effect_probe,
+    recover_work_mcp_receipt as recover_work_mcp_receipt,
+    work_mcp_dispatch_status as work_mcp_dispatch_status,
+    verify_work_mcp_effect as verify_work_mcp_effect,
 )
 
 
@@ -254,7 +254,7 @@ __all__ = [
 ]
 
 
-async def has_completed_workflow_tool_receipt(*, request_id: UUID, agent_id: int, task_id: UUID,
+async def has_completed_workflow_tool_receipt(*, request_id: UUID, agent_id: int, work_id: UUID,
                                               tool_name: str, operation_id: UUID) -> bool:
     """Verify a recorded outcome for the exact admitted tool operation without dispatching it."""
     from core.database import get_db
@@ -264,29 +264,29 @@ async def has_completed_workflow_tool_receipt(*, request_id: UUID, agent_id: int
     row = await get_db().get(ActionAuthorization, request_id, populate_existing=True)
     if row is None or row.status != "completed" or row.encrypted_receipt is None or row.connection_id is None:
         return False
-    expected = fingerprint((agent_id, "internal", f"task:{task_id}", str(operation_id),
+    expected = fingerprint((agent_id, "internal", f"work:{work_id}", str(operation_id),
                             "mcp", "tool", tool_name, row.connection_id))
     return row.operation_key == expected
 
 
-async def record_recovered_file_creation(agent_id: int, task_id: UUID, receipt: dict[str, object]) -> None:
+async def record_recovered_file_creation(agent_id: int, work_id: UUID, receipt: dict[str, object]) -> None:
     from .resource_effects import record_recovered_file_creation as record
 
-    await record(agent_id, task_id, receipt)
+    await record(agent_id, work_id, receipt)
 
 
-async def recover_authorized_task_file_creation(
-    agent_id: int, runtime: str, task_id: UUID, operation_id: UUID,
+async def recover_authorized_work_file_creation(
+    agent_id: int, runtime: str, work_id: UUID, operation_id: UUID,
 ) -> ResourceMutation | None:
-    from .resource_effects import recover_authorized_task_file_creation as recover
+    from .resource_effects import recover_authorized_work_file_creation as recover
 
-    return await recover(agent_id, runtime, task_id, operation_id)
+    return await recover(agent_id, runtime, work_id, operation_id)
 
 
 async def execute_workflow_tool(
     *,
     agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     tool_name: str,
     arguments: dict[str, Any],
     operation_id: UUID,
@@ -300,8 +300,8 @@ async def execute_workflow_tool(
     from fastmcp import Client
     from pydantic import BaseModel
 
-    if task_id is None:
-        raise ValueError("A Service activity requires an admitted execution Task")
+    if work_id is None:
+        raise ValueError("A Service activity requires an admitted execution Work")
     tool_name, arguments = canonical_service_call(tool_name, arguments)
     evidence = ToolExecutionContext(
         operation_id, tool_name, authorization_continuation=continuation
@@ -315,7 +315,7 @@ async def execute_workflow_tool(
                 result = await execute_native_mcp_tool(
                     agent_id,
                     runtime="internal",
-                    task_id=task_id,
+                    work_id=work_id,
                     tool_name=tool_name,
                     arguments=arguments,
                 )
@@ -329,7 +329,7 @@ async def execute_workflow_tool(
         else:
             # External APIs use their declared MCP connection. Credentials stay
             # inside the shared loader and its live authorization middleware.
-            server = await build_agent_mcp(agent_id, runtime="internal", task_id=task_id)
+            server = await build_agent_mcp(agent_id, runtime="internal", work_id=work_id)
             async with Client(server) as client:
                 remote = await client.call_tool(
                     tool_name,

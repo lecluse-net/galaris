@@ -1,7 +1,7 @@
 """Standalone control support copied into isolated managed runtime images.
 
 This module deliberately uses the standard library only. Human waiting belongs to
-the runtime actor, outside its HTTP response and outside the Galaris Task lease.
+the runtime actor, outside its HTTP response and outside the Galaris Work lease.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ class ActionApprovals:
                 self._active_calls += 1
         if not admitted:
             self.cancelled.wait()
-            raise PermissionError("The runtime yielded to its child tasks")
+            raise PermissionError("The runtime yielded to its child work_items")
         try:
             yield
         except BaseException:
@@ -195,7 +195,7 @@ class ActionApprovals:
             # Keep the SDK at the completed tool boundary. The actor closes only
             # after every other admitted call has drained, before another model turn.
             self.cancelled.wait()
-            raise PermissionError("The runtime yielded to its child tasks")
+            raise PermissionError("The runtime yielded to its child work_items")
         return response
 
     def _mcp(self, body: dict[str, Any]) -> tuple[int, bytes]:
@@ -319,7 +319,7 @@ class RuntimeActor:
         self.lock = threading.RLock()
         self.approvals: ActionApprovals | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
-        self.task: asyncio.Task[Any] | None = None
+        self.work: asyncio.Task[Any] | None = None
         self._cancel_requested = False
         self.state: dict[str, Any] = state if state is not None else {"runtime_run_id": identifier, "status": "running",
             "messages": [], "result": "", "authorization_requests": []}
@@ -387,7 +387,7 @@ class RuntimeActor:
             self.persist()
 
     def children(self, messages: list[dict[str, Any]]) -> None:
-        """End this inference at a drained tool boundary; Task owns the continuation."""
+        """End this inference at a drained tool boundary; Work owns the continuation."""
         with self.lock:
             if self.state.get("stopped") or self.state["status"] not in ("running", "waiting_for_authorization"):
                 return
@@ -399,24 +399,24 @@ class RuntimeActor:
             self.cancel()
 
     def cancel(self) -> None:
-        loop, task = self.loop, self.task
-        if loop is None or task is None:
+        loop, work = self.loop, self.work
+        if loop is None or work is None:
             return
 
         def cancel_once() -> None:
             # Check on the actor's loop, so simultaneous stop requests cannot
             # cancel a second time while the SDK is closing its subprocess.
-            # SDKs also use cancellation internally; their task counter does not
+            # SDKs also use cancellation internally; their work counter does not
             # tell us whether this actor has already received its stop request.
-            if not task.done() and not self._cancel_requested:
+            if not work.done() and not self._cancel_requested:
                 self._cancel_requested = True
-                task.cancel()
+                work.cancel()
 
         loop.call_soon_threadsafe(cancel_once)
 
     async def consume(self, events: AsyncIterator[tuple[str, dict[str, Any]]]) -> None:
         self.loop = asyncio.get_running_loop()
-        self.task = asyncio.current_task()
+        self.work = asyncio.current_task()
         try:
             async for kind, payload in events:
                 with self.lock:
@@ -558,5 +558,5 @@ class RuntimeRuns:
                 return
             if actor.approvals is not None:
                 actor.approvals.cancelled.set()
-            if actor.task is not None and not actor.task.done():
+            if actor.work is not None and not actor.work.done():
                 actor.cancel()

@@ -1,6 +1,6 @@
 const fr = {
   title: 'Réaliser votre première mission', description: 'Choisissez une demande, adaptez-la et suivez sa réalisation jusqu’au document produit.',
-  permission: 'Ce parcours demande les droits Discussion (accès, création et envoi), suivi des tâches et lecture des Documents. Demandez les accès manquants à votre administrateur.', agent: 'Agent', noAgent: 'Aucun agent actif accessible en Discussion. Vérifiez vos équipes et la configuration de la messagerie.',
+  permission: 'Ce parcours demande les droits Discussion (accès, création et envoi), suivi des travaux et lecture des Documents. Demandez les accès manquants à votre administrateur.', agent: 'Agent', noAgent: 'Aucun agent actif accessible en Discussion. Vérifiez vos équipes et la configuration de la messagerie.',
   kind: 'Votre besoin', request: 'Demande à confier', start: 'Lancer la mission', cost: 'Le lancement utilise vos modèles et peut entraîner un coût. Les outils et les accès habituels de l’agent s’appliquent.',
   error: 'L’opération n’a pas pu être confirmée. Réessayez ; un message déjà envoyé conserve son identité et ne lance pas une seconde mission.',
   open: 'Ouvrir la discussion', refresh: 'Actualiser le suivi', again: 'Préparer une autre mission', room: 'Ma première mission',
@@ -14,7 +14,7 @@ const fr = {
 }
 const en = {
   title: 'Complete your first mission', description: 'Choose a request, adapt it and follow the work through to its document.',
-  permission: 'This journey requires Discussion access, creation and sending, Task monitoring and Document reading. Ask your administrator for any missing access.', agent: 'Agent', noAgent: 'No active agent is accessible in Discussion. Check your teams and messaging configuration.',
+  permission: 'This journey requires Discussion access, creation and sending, Work monitoring and Document reading. Ask your administrator for any missing access.', agent: 'Agent', noAgent: 'No active agent is accessible in Discussion. Check your teams and messaging configuration.',
   kind: 'Your need', request: 'Request to delegate', start: 'Start mission', cost: 'Starting uses your models and may incur a cost. The agent’s usual tools and access rules apply.',
   error: 'The operation could not be confirmed. Retry; a message already sent keeps its identity and does not start a second mission.', open: 'Open discussion', refresh: 'Refresh progress', again: 'Prepare another mission', room: 'My first mission',
   kinds: { summary: 'Summarize notes', brief: 'Prepare a document', plan: 'Organize a project' },
@@ -93,10 +93,10 @@ export default {
         },
         agent: {
           title: 'Créer votre premier agent',
-          description: 'Créez l’identité qui recevra les tâches, puis associez-lui un modèle et des instructions adaptées à son rôle.',
+          description: 'Créez l’identité qui recevra les travaux, puis associez-lui un modèle et des instructions adaptées à son rôle.',
           action: 'Créer un agent',
           reviewAction: 'Gérer les agents',
-          tipIdentity: 'Choisissez un nom et un code faciles à reconnaître dans les conversations et les tâches.',
+          tipIdentity: 'Choisissez un nom et un code faciles à reconnaître dans les conversations et les travaux.',
           tipModel: 'Associez l’agent au LLM configuré à l’étape précédente.',
           tipRole: 'Décrivez clairement sa mission, ses responsabilités et ses limites.',
         },
@@ -204,10 +204,10 @@ export default {
         },
         agent: {
           title: 'Create your first agent',
-          description: 'Create the identity that will receive tasks, then assign a model and instructions suited to its role.',
+          description: 'Create the identity that will receive work items, then assign a model and instructions suited to its role.',
           action: 'Create an agent',
           reviewAction: 'Manage agents',
-          tipIdentity: 'Choose a name and code that are easy to recognize in conversations and tasks.',
+          tipIdentity: 'Choose a name and code that are easy to recognize in conversations and work items.',
           tipModel: 'Assign the LLM configured in the previous step to the agent.',
           tipRole: 'Clearly describe its mission, responsibilities, and boundaries.',
         },
@@ -274,8 +274,8 @@ export default {
           tipModel: '从服务商目录中添加至少一个对话模型。', tipTest: '继续之前测试连接，以便立即发现错误的密钥或 URL。',
         },
         agent: {
-          title: '创建第一个智能体', description: '创建接收任务的身份，然后为其分配适合角色的模型和指令。', action: '创建智能体', reviewAction: '管理智能体',
-          tipIdentity: '选择在对话和任务中容易识别的名称与代码。', tipModel: '将上一步配置的 LLM 分配给智能体。', tipRole: '清楚描述其使命、职责和边界。',
+          title: '创建第一个智能体', description: '创建接收工作事项的身份，然后为其分配适合角色的模型和指令。', action: '创建智能体', reviewAction: '管理智能体',
+          tipIdentity: '选择在对话和工作事项中容易识别的名称与代码。', tipModel: '将上一步配置的 LLM 分配给智能体。', tipRole: '清楚描述其使命、职责和边界。',
         },
         tools: {
           title: '添加工具', description: '工具让智能体能够执行操作：搜索、处理文件或触发您的服务。', action: '配置工具', reviewAction: '管理工具',

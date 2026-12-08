@@ -6,7 +6,7 @@ from .events import register_events
 
 register_events()
 from .scheduler import is_running, run_cycle, runtime_snapshot, start, stop
-from .outcome_evidence import build_task_outcome_evidence as build_task_outcome_evidence
+from .outcome_evidence import build_work_outcome_evidence as build_work_outcome_evidence
 from .outcome_evidence import significance_reason as significance_reason
 
 # Register provenance admission at bootstrap, even when Dream capture is disabled.

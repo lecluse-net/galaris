@@ -60,7 +60,7 @@ async def test_turn_relevance_benchmark(db, agents, memory_storage, monkeypatch)
         ids.append(str(item.id))
         uri = f"document://{uuid4()}"
         documents.append(AgentContextCandidate(key=uri, reference=uri, kind="resource", title=item.title,
-            excerpt=f"Role: primary_working_document; source Task: {topic}", base_score=0.9,
+            excerpt=f"Role: primary_working_document; source Work: {topic}", base_score=0.9,
             metadata={"resource_type": "memory_document"}))
     private, _ = await service.create_item(MemoryItemCreate(owner_agent_id=peer.id,
         title=TOPICS[0][0], payload=MemoryPayload(text="<p>Confidential tuning chart.</p>")))
@@ -73,7 +73,7 @@ async def test_turn_relevance_benchmark(db, agents, memory_storage, monkeypatch)
     for index, question in enumerate(questions):
         previous = TOPICS[(index + 3) % len(TOPICS)][0]
         prepared = await agent_context.build_agent_run_context(AgentContextRequest(
-            task_id=None, agent=snapshot, label="Conversation", objective=question,
+            work_id=None, agent=snapshot, label="Conversation", objective=question,
             contact_memory_item_id=contact_id,
             fallback_history=({"role": "assistant", "text": previous},)))
         assert not any(key.endswith("_error") for key in prepared.metadata), prepared.metadata

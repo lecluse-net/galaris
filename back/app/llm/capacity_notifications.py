@@ -61,7 +61,7 @@ def subscribe(engine: Engine, provider_id: int) -> Generator[asyncio.Event]:
     if key not in _listeners:
         listener = _Listener()
         _listeners[key] = listener, asyncio.create_task(listener.listen(engine), context=Context())
-    listener, task = _listeners[key]
+    listener, work = _listeners[key]
     event = asyncio.Event()
     events = listener.waiters.setdefault(provider_id, set())
     events.add(event)
@@ -73,4 +73,4 @@ def subscribe(engine: Engine, provider_id: int) -> Generator[asyncio.Event]:
             del listener.waiters[provider_id]
         if not listener.waiters:
             del _listeners[key]
-            task.cancel()
+            work.cancel()

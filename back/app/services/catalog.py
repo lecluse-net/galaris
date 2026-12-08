@@ -205,7 +205,7 @@ async def build_effective_tool_catalog(
     agent_id: int,
     *,
     runtime: RuntimeName,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     allowed_tool_names: Collection[str] | None = None,
     resources: dict[str, Any] | None = None,
     discovery_failures: set[str] | None = None,
@@ -218,7 +218,7 @@ async def build_effective_tool_catalog(
     mcp = await build_agent_mcp(
         agent_id,
         runtime=runtime,
-        task_id=task_id,
+        work_id=work_id,
         resources=resources,
         discovery_failures=discovery_failures,
         allow_stdio=allow_stdio,

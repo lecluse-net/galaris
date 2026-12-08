@@ -1,4 +1,4 @@
-"""Single-call task and IF inference, owned durably by the activity attempt."""
+"""Single-call work and IF inference, owned durably by the activity attempt."""
 
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -28,12 +28,12 @@ class BinaryAnswer(BaseModel):
 register_inference_output("galaris.process.binary-answer/v1", BinaryAnswer)
 
 
-class TaskAnswer(BaseModel):
+class WorkAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid")
     output: dict[str, JsonValue]
 
 
-register_inference_output("galaris.process.task-answer/v1", TaskAnswer)
+register_inference_output("galaris.process.work-answer/v1", WorkAnswer)
 
 
 def simple_llm(node: Node) -> bool:
@@ -58,7 +58,7 @@ async def observe_decision(
     decision_node = graph.node(node.id).kind == "if"
     if "llm_inference_id" not in occurrence.context and await automatic_budget_blocked(process_run_id=run.id):
         return None
-    failure_code = "llm_if_failed" if decision_node else "llm_task_failed"
+    failure_code = "llm_if_failed" if decision_node else "llm_work_failed"
     # Persist ownership before admission in the independent LLM transaction.
     # Cancellation can discover even an admission whose reply was lost.
     occurrence.context = {**occurrence.context, "llm_inference_id": str(identity)}
@@ -99,9 +99,9 @@ async def observe_decision(
         request: DecisionInferenceRequest | StructuredInferenceRequest
         if not decision_node:
             if "chat" not in capabilities:
-                raise ValueError("An LLM task requires a text model")
+                raise ValueError("An LLM work requires a text model")
             request = StructuredInferenceRequest(**common,
-                output=inference_output_spec("galaris.process.task-answer/v1"), output_retries=0)
+                output=inference_output_spec("galaris.process.work-answer/v1"), output_retries=0)
         elif "decision" in capabilities:
             request = DecisionInferenceRequest(**common, allow_text_fallback=False, questions={
                 "decision": ChoiceQuestion(instructions=node.human_instructions, criteria={
@@ -145,7 +145,7 @@ async def observe_decision(
     if result is None or not result.success:
         raise ProcessEngineError(failure_code, "Activity inference did not return a successful result")
     if not decision_node:
-        answer = TaskAnswer.model_validate(result.structured_output)
+        answer = WorkAnswer.model_validate(result.structured_output)
         return external_patch(activity_variables(graph, node), answer.output, path=f"{node.id}.output")
     if isinstance(inference.request, DecisionInferenceRequest):
         answer = DecisionResult.model_validate(result.structured_output)

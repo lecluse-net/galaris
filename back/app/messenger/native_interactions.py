@@ -245,7 +245,7 @@ async def answer_internal_interaction(
     *,
     option_id: str,
 ) -> NativeMessengerInteraction:
-    """Resolve an exact persisted option without admitting a conversation or a Task."""
+    """Resolve an exact persisted option without admitting a conversation or a work item."""
 
     record, connection, room, human = await _scoped_interaction(
         user_id,

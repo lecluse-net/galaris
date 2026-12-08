@@ -7,8 +7,8 @@ from typing import Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from app.topic import TopicDetectionLabInput
-from app.dream.contracts import MemoryExtractionInput, TaskOutcomeEvidenceItem
-from app.agent.contracts import TaskMessage
+from app.dream.contracts import MemoryExtractionInput, WorkOutcomeEvidenceItem
+from app.agent.contracts import WorkMessage
 
 
 class LabInput(BaseModel):
@@ -67,13 +67,13 @@ class TopicParameters(Parameters):
     pass
 
 
-class TaskMemorySource(Parameters):
-    task_trace: dict[str, JsonValue]
+class WorkMemorySource(Parameters):
+    work_trace: dict[str, JsonValue]
     messages: list[str] = Field(min_length=1, max_length=20)
 
 
 class MemoryParameters(Parameters):
-    source_kind: Literal["conversation_round", "task"] = "conversation_round"
+    source_kind: Literal["conversation_round", "work"] = "conversation_round"
     existing_memories: list[dict[str, JsonValue]] = Field(
         default_factory=list[dict[str, JsonValue]], max_length=10
     )
@@ -83,8 +83,8 @@ class OutcomeVariable(Parameters):
     terminal_status: str = Field(min_length=1, max_length=40)
     final_result: str = Field(default="", max_length=4000)
     normalized_error: str = Field(default="", max_length=2000)
-    observations: list[TaskOutcomeEvidenceItem] = Field(
-        default_factory=list[TaskOutcomeEvidenceItem], max_length=48
+    observations: list[WorkOutcomeEvidenceItem] = Field(
+        default_factory=list[WorkOutcomeEvidenceItem], max_length=48
     )
 
 
@@ -109,7 +109,7 @@ class GoalParameters(Parameters):
     title: str = ""
     description: str = ""
     sequence: int = Field(default=1, ge=1)
-    latest_task_objective: str = ""
+    latest_work_objective: str = ""
     referrer: dict[str, JsonValue] = Field(default_factory=dict[str, JsonValue])
     referrer_max_reminders: int = Field(default=3, ge=0)
 
@@ -133,7 +133,7 @@ class ExecutorParameters(Parameters):
     context_projection: str = ""
     linked_work: str = ""
     available_tools: list[str] = Field(default_factory=list[str])
-    task_only_services: list[dict[str, str]] = Field(default_factory=list[dict[str, str]])
+    work_only_services: list[dict[str, str]] = Field(default_factory=list[dict[str, str]])
     tool_catalog: list[dict[str, JsonValue]] = Field(default_factory=list[dict[str, JsonValue]])
     available_processes: list[dict[str, JsonValue]] = Field(
         default_factory=list[dict[str, JsonValue]]
@@ -154,7 +154,7 @@ class DiagnosisParameters(Parameters):
     agent_configuration: dict[str, JsonValue] = Field(default_factory=dict[str, JsonValue])
     available_tools: list[JsonValue] = Field(default_factory=list[JsonValue])
     active_skills: list[JsonValue] = Field(default_factory=list[JsonValue])
-    current_task_runtime_settings: dict[str, JsonValue] = Field(
+    current_work_runtime_settings: dict[str, JsonValue] = Field(
         default_factory=dict[str, JsonValue]
     )
 
@@ -198,7 +198,7 @@ class GoalContext(ItemContext):
 class ExecutorContext(ItemContext):
     history: list[dict[str, JsonValue]] = Field(default_factory=list[dict[str, JsonValue]])
     available_tools: list[str] | None = None
-    task_only_services: list[dict[str, str]] | None = None
+    work_only_services: list[dict[str, str]] | None = None
     available_processes: list[dict[str, JsonValue]] | None = None
     resources: list[JsonValue] | None = None
     goal_referrer_type: Literal["AGENT", "MESSENGER"] | None = None
@@ -225,7 +225,7 @@ class LabContract:
             else {
                 "oneOf": [
                     {"type": "array", "items": {"type": "string"}},
-                    TaskMemorySource.model_json_schema(),
+                    WorkMemorySource.model_json_schema(),
                 ]
             }
             if self.variable_type == "source"
@@ -301,12 +301,12 @@ CONTRACTS = {
             GoalContext,
         ),
         LabContract(
-            "task_executor",
+            "work_executor",
             "request",
             "string",
             ExecutorParameters,
             "response_and_tool_calls",
-            "task_executor_with_simulated_tools",
+            "work_executor_with_simulated_tools",
             ExecutorContext,
         ),
         LabContract(
@@ -328,12 +328,12 @@ CONTRACTS = {
             ExecutorContext,
         ),
         LabContract(
-            "task_analysis",
+            "work_analysis",
             "execution_dossier",
             "object",
             DiagnosisParameters,
             "diagnosis",
-            "task_analysis",
+            "work_analysis",
         ),
     )
 }
@@ -361,7 +361,7 @@ def resolve_input(mechanism: str, value: object, shared: dict[str, Any]) -> tupl
     native_fields = {**parameters, **context}
     if mechanism.endswith("_executor"):
         for field in ("tool_responses", "tool_response_arguments", "available_tools",
-                      "task_only_services", "available_processes", "resources"):
+                      "work_only_services", "available_processes", "resources"):
             if context.get(field) is None:
                 native_fields[field] = parameters[field]
     variable = item.variable_value
@@ -382,7 +382,7 @@ def resolve_input(mechanism: str, value: object, shared: dict[str, Any]) -> tupl
             raise ValueError("Provide one message context per message, or an empty context list")
         for message_context in metadata:
             if set(message_context) - (
-                set(TaskMessage.model_fields) - {"text"} | {"time", "id", "sender", "role"}
+                set(WorkMessage.model_fields) - {"text"} | {"time", "id", "sender", "role"}
             ):
                 raise ValueError("Unknown message context field")
         messages = [
@@ -400,11 +400,11 @@ def resolve_input(mechanism: str, value: object, shared: dict[str, Any]) -> tupl
             current = [
                 {**(speakers[i] if speakers else {}), "text": text} for i, text in enumerate(texts)
             ]
-            native = {**native_fields, "current": current, "task_trace": None}
+            native = {**native_fields, "current": current, "work_trace": None}
         else:
             if not isinstance(variable, dict):
-                raise ValueError("A Task source must be an execution report object")
-            source = TaskMemorySource.model_validate(variable)
+                raise ValueError("A work item source must be an execution report object")
+            source = WorkMemorySource.model_validate(variable)
             if speakers and len(speakers) != len(source.messages):
                 raise ValueError("Provide one speaker context per source message")
             native = {
@@ -413,7 +413,7 @@ def resolve_input(mechanism: str, value: object, shared: dict[str, Any]) -> tupl
                     {**(speakers[i] if speakers else {}), "text": text}
                     for i, text in enumerate(source.messages)
                 ],
-                "task_trace": source.task_trace,
+                "work_trace": source.work_trace,
             }
         native = MemoryExtractionInput.model_validate(native).model_dump(mode="json")
         if not native["topic"]:
@@ -426,10 +426,10 @@ def resolve_input(mechanism: str, value: object, shared: dict[str, Any]) -> tupl
         native = {**native_fields, "cycle_result": cycle.model_dump(mode="json")}
     elif mechanism.endswith("_executor"):
         native = {**native_fields, "message": variable}
-    elif mechanism == "task_analysis":
+    elif mechanism == "work_analysis":
         allowed = {
-            "selected_task",
-            "related_tasks",
+            "selected_work",
+            "related_work_items",
             "attempts",
             "llm_calls",
             "process_runs",
@@ -437,7 +437,7 @@ def resolve_input(mechanism: str, value: object, shared: dict[str, Any]) -> tupl
             "evidence_notes",
         }
         if not isinstance(variable, dict) or not variable or set(variable) - allowed:
-            raise ValueError("Execution dossier contains only Task evidence")
+            raise ValueError("Execution dossier contains only Work evidence")
         native = {**native_fields, "dossier": variable}
     else:
         native = {**native_fields, "objective": variable}
@@ -458,9 +458,9 @@ def split_capture(mechanism: str, native: Any, *, objective: str | None = None) 
             {key: value for key, value in message.items() if key != "text"} for message in messages
         ]
     elif mechanism == "memory_extraction":
-        if mapping.get("source_kind") == "task":
+        if mapping.get("source_kind") == "work":
             variable = {
-                "task_trace": mapping.get("task_trace", {}),
+                "work_trace": mapping.get("work_trace", {}),
                 "messages": [message.get("text", "") for message in mapping.get("current", [])],
             }
             context["speaker_context"] = [
@@ -480,7 +480,7 @@ def split_capture(mechanism: str, native: Any, *, objective: str | None = None) 
         }
     elif mechanism == "goal_tracking":
         variable = mapping.get("cycle_result", {"status": "", "result": ""})
-    elif mechanism == "task_analysis":
+    elif mechanism == "work_analysis":
         parameters["agent_configuration"] = parameters.get("agent_configuration") or {}
         variable = {key: val for key, val in mapping.items() if key not in fields}
     else:

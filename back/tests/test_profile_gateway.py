@@ -178,11 +178,11 @@ async def test_api_token_history_survives_rename_deletion_and_request_context_ch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", ["chat", "anthropic"])
-@pytest.mark.parametrize("reference_kind", ["task", "model_run"])
+@pytest.mark.parametrize("reference_kind", ["work", "model_run"])
 async def test_profile_tool_results_cannot_become_runtime_routing_metadata(gateway, protocol, reference_kind):
     client, db, llm, calls, profile, _ = gateway
     reference = json.dumps(
-        {"task_uri": f"galaris://task/{uuid4()}"} if reference_kind == "task"
+        {"work_uri": f"galaris://work/{uuid4()}"} if reference_kind == "work"
         else {"llm_id": 2147483647, "run_id": str(uuid4())}
     )
     if protocol == "anthropic":
@@ -212,7 +212,7 @@ async def test_profile_tool_results_cannot_become_runtime_routing_metadata(gatew
     assert any(message.get("content") == reference for message in calls[0]["messages"])
     inference = await db.get(LLMInference, UUID(response.headers["X-Galaris-Inference-Id"]))
     assert inference.request["llm_id"] == llm.id
-    assert inference.request["task_id"] is None
+    assert inference.request["work_id"] is None
     assert inference.request["agent_run_id"] is None
 
 
@@ -302,7 +302,7 @@ async def test_embeddings_preserve_batch_order_usage_and_profile_trace(gateway, 
         if request.method == "GET":
             assert request.url.host == "huggingface.co"
             return httpx.Response(200, json={"inferenceProviderMapping": {
-                "deepinfra": {"status": "live", "task": "feature-extraction", "providerId": "synthetic/mapped-vector"},
+                "deepinfra": {"status": "live", "work": "feature-extraction", "providerId": "synthetic/mapped-vector"},
             }})
         if provider_code == "huggingface":
             assert str(request.url) == "https://router.huggingface.co/deepinfra/v1/openai/embeddings"

@@ -89,7 +89,7 @@ for (const status of [200, 503]) {
 
 test('a first message keeps temporary identifiers local and loads its resources after the canonical receipt', async ({ page }) => {
   const reads = [], invalid = []
-  for (const kind of ['documents', 'processes', 'tasks']) await page.route(`**/api/chat/rooms/room-a/${kind}?*`, route => {
+  for (const kind of ['documents', 'processes', 'work_items']) await page.route(`**/api/chat/rooms/room-a/${kind}?*`, route => {
     const anchor = new URL(route.request().url()).searchParams.get('from_message_id')
     reads.push({ kind, anchor })
     if (anchor?.startsWith('pending:')) invalid.push(kind)
@@ -101,7 +101,7 @@ test('a first message keeps temporary identifiers local and loads its resources 
     if (anchor.startsWith('pending:')) invalid.push('previews')
     return route.fulfill({ status: anchor.startsWith('pending:') ? 422 : 200, json: [] })
   })
-  const { messages } = await conversation(page, ['CHAT_SEND', 'DOCUMENT_ACCESS', 'TASK_ACCESS', 'PROCESS_READ'], null, null, { empty: true })
+  const { messages } = await conversation(page, ['CHAT_SEND', 'DOCUMENT_ACCESS', 'WORK_ACCESS', 'PROCESS_READ'], null, null, { empty: true })
   let accepted, release, submitted = false
   const pending = new Promise(resolve => { release = resolve })
   const canonical = '00000000-0000-4000-8000-000000000399'
@@ -123,7 +123,7 @@ test('a first message keeps temporary identifiers local and loads its resources 
     expect(invalid).toEqual([])
     release()
     await expect.poll(() => [...new Set(reads.filter(read => read.anchor === canonical).map(read => read.kind))].sort())
-      .toEqual(['documents', 'previews', 'processes', 'tasks'])
+      .toEqual(['documents', 'previews', 'processes', 'work_items'])
     await expect(page.locator('.message-row')).toHaveCount(1)
     await expect(page.getByPlaceholder('Write a message…')).toHaveValue('')
     expect(invalid).toEqual([])
@@ -636,8 +636,8 @@ for (const width of [1280, 390]) {
 for (const section of [
   { path: 'documents', label: 'Documents', privilege: 'DOCUMENT_ACCESS', event: 'document.update',
     item: { id: 'doc-a', label: 'Available document', uri: 'document://doc-a', revision: 1 } },
-  { path: 'tasks', label: 'Tasks', privilege: 'TASK_ACCESS', event: 'task.update',
-    item: { id: 'task-a', label: 'Available task', status: 'SUCCESS', agent_id: null, data: {}, revision: 1,
+  { path: 'work_items', label: 'Work', privilege: 'WORK_ACCESS', event: 'work.update',
+    item: { id: 'work-a', label: 'Available work', status: 'SUCCESS', agent_id: null, data: {}, revision: 1,
       tree_parent_id: null, created_at: '2026-09-01T12:00:00Z' } },
   { path: 'processes', label: 'Processes', privilege: 'PROCESS_READ', event: 'process_run.update',
     item: { id: 'process-a', process_label: 'Available process', status: 'success', created_at: '2026-09-01T12:00:00Z' } },
@@ -651,7 +651,7 @@ for (const section of [
     })
     await jsonRoute(page, `**/api/chat/rooms/room-b/${section.path}?*`, { items: [], total: 0 })
     await jsonRoute(page, '**/api/chat/recipients?*', { agents: [], total: 0 })
-    await jsonRoute(page, '**/api/tasks/activity', [])
+    await jsonRoute(page, '**/api/work/activity', [])
     await jsonRoute(page, /\/api\/documents\/doc-a(?:\?.*)?$/, { item: documentFixture, agent_id: 7 })
     await conversation(page, ['CHAT_SEND', section.privilege])
     const header = page.locator('.sidebar-accordion-header').filter({ hasText: section.label })
@@ -681,21 +681,21 @@ for (const section of [
   })
 }
 
-test('task update bursts keep one room task read in flight and reconcile after a failure', async ({ page }) => {
-  const task = { id: 'task-a', label: 'Initial task', status: 'SUCCESS', agent_id: null, data: {}, revision: 1,
+test('work update bursts keep one room work read in flight and reconcile after a failure', async ({ page }) => {
+  const work = { id: 'work-a', label: 'Initial work', status: 'SUCCESS', agent_id: null, data: {}, revision: 1,
     tree_parent_id: null, created_at: '2026-09-01T12:00:00Z' }
-  const tasksUrl = '**/api/chat/rooms/room-a/tasks?*'
-  await jsonRoute(page, tasksUrl, { items: [task], total: 1, page: 1, page_size: 10 })
-  await jsonRoute(page, '**/api/tasks/activity', [])
-  await conversation(page, ['CHAT_SEND', 'TASK_ACCESS'])
-  await expect(page.getByText(task.label, { exact: true })).toBeVisible()
+  const workItemsUrl = '**/api/chat/rooms/room-a/work?*'
+  await jsonRoute(page, workItemsUrl, { items: [work], total: 1, page: 1, page_size: 10 })
+  await jsonRoute(page, '**/api/work/activity', [])
+  await conversation(page, ['CHAT_SEND', 'WORK_ACCESS'])
+  await expect(page.getByText(work.label, { exact: true })).toBeVisible()
   await page.clock.install()
 
   let release
   const blocked = new Promise(resolve => { release = resolve })
   let reads = 0, active = 0, peak = 0
-  const updated = { ...task, label: 'Reconciled task', revision: 2 }
-  await page.route(tasksUrl, async route => {
+  const updated = { ...work, label: 'Reconciled work', revision: 2 }
+  await page.route(workItemsUrl, async route => {
     const first = ++reads === 1
     peak = Math.max(peak, ++active)
     try {
@@ -707,7 +707,7 @@ test('task update bursts keep one room task read in flight and reconcile after a
       }
     } finally { active-- }
   })
-  const signal = () => page.evaluate(() => window.testApp.emitSocket('task.update', { data: {} }))
+  const signal = () => page.evaluate(() => window.testApp.emitSocket('work.update', { data: {} }))
   try {
     await signal()
     await page.clock.runFor(300)

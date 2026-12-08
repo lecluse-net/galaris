@@ -287,9 +287,9 @@ class DocumentRevision(Base):
         index=True,
     )
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
-    task_id: Mapped[UUID | None] = mapped_column(
+    work_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("tasks.id", ondelete="SET NULL"),
+        ForeignKey("work.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
@@ -347,10 +347,10 @@ class DocumentRevision(Base):
 class DocumentSource(Base):
     """Provenance edge linking a memory to one canonical observed source.
 
-    The typed foreign keys make Task and conversation-round provenance genuine
+    The typed foreign keys make Work and conversation-round provenance genuine
     many-to-many relations.  ``source_kind``/``source_ref`` remain the
     stable, extensible identity for source kinds that do not own a canonical
-    table and for detailed evidence such as one Task outcome fingerprint.
+    table and for detailed evidence such as one work item outcome fingerprint.
     """
 
     __tablename__ = "document_sources"
@@ -364,9 +364,9 @@ class DocumentSource(Base):
         nullable=False,
         index=True,
     )
-    task_id: Mapped[UUID | None] = mapped_column(
+    work_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("tasks.id", ondelete="CASCADE"),
+        ForeignKey("work.id", ondelete="CASCADE"),
         nullable=True,
         index=True,
     )
@@ -395,7 +395,7 @@ class DocumentSource(Base):
 
 
 class DocumentAutomationJob(Base):
-    """Durable idempotent work item for post-task capture and maintenance."""
+    """Durable idempotent work item for post-work capture and maintenance."""
 
     __tablename__ = "document_automation_jobs"
 

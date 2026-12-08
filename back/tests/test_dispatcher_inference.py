@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.agent.dispatcher import Dispatcher
 from app.connection import Connection
-from app.conversation import ConversationRound, ConversationTaskLink
+from app.conversation import ConversationRound, ConversationWorkLink
 from app.llm.facade import (
     llm_call_accounting,
     read_inference,
@@ -18,7 +18,7 @@ from app.llm.facade import (
 )
 from app.llm.models import LLMCall, LLMInference
 from app.messenger import Room
-from app.task.models import Task, TaskAttempt, TaskStatus
+from app.work.models import Work, WorkAttempt, WorkStatus
 from tests import test_inference_lifecycle as lifecycle
 from tests.test_conversation_concurrency import seed_round
 from tests.test_text_inference import request_for
@@ -27,33 +27,33 @@ runtime = lifecycle.runtime
 
 
 @pytest.mark.asyncio
-async def test_single_choice_task_persists_dispatch_without_inference(runtime, monkeypatch):
+async def test_single_choice_work_persists_dispatch_without_inference(runtime, monkeypatch):
     from dataclasses import replace
     from unittest.mock import AsyncMock
     from app.agent import dispatcher as dispatcher_module, dispatcher_service
     from app.agent.contracts import DriverPipelinePolicy
     from app.agent.registry import INTERNAL_HARNESS
-    from app.task import task_service
+    from app.work import work_service
 
     db, _llm, requests, _mode = runtime
-    _context, _options, task_id, _attempt = await dispatch_context(db, "task")
-    task = await task_service.get_by_id(task_id)
-    task.objective = "Écris à Nina, nina@example.org."
+    _context, _options, work_id, _attempt = await dispatch_context(db, "work")
+    work = await work_service.get_by_id(work_id)
+    work.objective = "Écris à Nina, nina@example.org."
     spec = replace(INTERNAL_HARNESS, pipeline_policy=DriverPipelinePolicy(
         use_planner=False, execution_efforts=frozenset({"standard", "high"}),
         uses_llm_calls=False,
     ))
-    monkeypatch.setattr(Dispatcher, "_task_executor_driver", staticmethod(lambda task: spec))
+    monkeypatch.setattr(Dispatcher, "_work_executor_driver", staticmethod(lambda work: spec))
     model_check = AsyncMock(side_effect=AssertionError("No choice to infer"))
     monkeypatch.setattr(dispatcher_module, "has_agent_profile_model", model_check)
 
-    result = await dispatcher_service.run(task)
+    result = await dispatcher_service.run(work)
 
-    await db.refresh(task)
-    assert task.get_dispatch_result() == result
-    assert [item.normalized_value for item in task.get_dispatch_result().contact_infos] == ["nina@example.org"]
-    assert task.status == TaskStatus.DISPATCH
-    assert task.effort == "standard"
+    await db.refresh(work)
+    assert work.get_dispatch_result() == result
+    assert [item.normalized_value for item in work.get_dispatch_result().contact_infos] == ["nina@example.org"]
+    assert work.status == WorkStatus.DISPATCH
+    assert work.effort == "standard"
     assert requests == []
     assert await db.scalar(select(LLMInference.id)) is None
     assert await db.scalar(select(LLMCall.id)) is None
@@ -68,55 +68,55 @@ async def dispatch_context(db, kind):
         .join(ConversationRound, ConversationRound.room_id == Room.id)
         .where(ConversationRound.id == round_id)
     )
-    task_id, attempt_id = None, None
-    if kind == "task":
+    work_id, attempt_id = None, None
+    if kind == "work":
         token = uuid4()
-        task = Task(
+        work = Work(
             label="Dispatcher",
             objective="Répondre à Alice.",
             agent_id=agent_id,
-            status=TaskStatus.DISPATCH,
+            status=WorkStatus.DISPATCH,
             lease_token=token,
         )
-        db.add(task)
+        db.add(work)
         await db.flush()
-        attempt = TaskAttempt(
-            task_id=task.id, attempt_number=1, phase="DISPATCH", worker_id="test", lease_token=token
+        attempt = WorkAttempt(
+            work_id=work.id, attempt_number=1, phase="DISPATCH", worker_id="test", lease_token=token
         )
         db.add_all(
-            [attempt, ConversationTaskLink(round_id=round_id, task_id=task.id, action_key="test")]
+            [attempt, ConversationWorkLink(round_id=round_id, work_id=work.id, action_key="test")]
         )
         await db.flush()
-        task_id, attempt_id = task.id, attempt.id
+        work_id, attempt_id = work.id, attempt.id
         await db.commit()
     context = SimpleNamespace(
-        id=task_id or round_id,
+        id=work_id or round_id,
         agent_id=agent_id,
         data={"language": "fr"},
         reasoning_effort_override="low",
     )
     options = dict(
-        record_task_trace=kind == "task",
+        record_work_trace=kind == "work",
         allow_end=kind == "ai",
         conversation_round_id=round_id,
         agent_run_id=uuid4(),
     )
-    return context, options, task_id, attempt_id
+    return context, options, work_id, attempt_id
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("language", ["fr", "en"])
 @pytest.mark.parametrize("protocol", ["chat", "responses"])
 @pytest.mark.parametrize("kind, scenario", [
-    ("task", "valid"), ("task", "malformed"), ("task", "partial_then_valid"),
-    ("task", "missing_optional"), ("ai", "valid"), ("ai", "malformed"),
+    ("work", "valid"), ("work", "malformed"), ("work", "partial_then_valid"),
+    ("work", "missing_optional"), ("ai", "valid"), ("ai", "malformed"),
     ("ai", "partial_then_valid"), ("ai", "missing_optional"), ("human", "valid"),
 ])
 async def test_production_dispatch_preserves_protocol_fallback_and_durable_lineage(
     runtime, kind, scenario, protocol, language
 ):
     db, llm, requests, mode = runtime
-    context, options, task_id, attempt_id = await dispatch_context(db, kind)
+    context, options, work_id, attempt_id = await dispatch_context(db, kind)
     context.data["language"] = language
     if protocol == "responses":
         llm.provider.base_url = "https://api.openai.com/v1"
@@ -141,9 +141,9 @@ async def test_production_dispatch_preserves_protocol_fallback_and_durable_linea
         assert await db.scalar(select(LLMCall.id)) is None
         return
     route = "END" if kind == "ai" else "EXEC"
-    effort = "high" if kind == "task" else "standard"
+    effort = "high" if kind == "work" else "standard"
     complete = {"route": route, "effort": effort, "language": language.upper()}
-    if kind == "task":
+    if kind == "work":
         complete["organization"] = "tracked"
     outputs = [json.dumps(complete)]
     if scenario == "malformed":
@@ -167,28 +167,28 @@ async def test_production_dispatch_preserves_protocol_fallback_and_durable_linea
     assert result.decision.effort == expected_effort
     assert result.decision.language == expected_language
     assert bool(result.decision.reasoning) == failed
-    request_count = 2 if kind == "task" and scenario in {"malformed", "partial_then_valid"} else 1
+    request_count = 2 if kind == "work" and scenario in {"malformed", "partial_then_valid"} else 1
     assert len(requests) == request_count
     assert all(request["stream"] is True for request in requests)
-    assert all(bool(request.get("tools")) == (kind == "task") for request in requests)
+    assert all(bool(request.get("tools")) == (kind == "work") for request in requests)
     key = await db.scalar(select(LLMInference.id))
     snapshot = await read_inference(key)
     assert snapshot.status == ("failed" if failed else "completed")
-    assert snapshot.request.task_id == task_id
+    assert snapshot.request.work_id == work_id
     assert snapshot.request.agent_id == context.agent_id
     assert snapshot.request.agent_run_id == options["agent_run_id"]
     assert snapshot.request.conversation_round_id == options["conversation_round_id"]
     assert snapshot.request.reasoning_effort == "low"
     assert snapshot.request.parameters == {"temperature": 0.0, "max_tokens": 256}
-    assert snapshot.request.output.mode == ("tool" if kind == "task" else "prompted")
-    assert snapshot.request.output_retries == (None if kind == "task" else 0)
+    assert snapshot.request.output.mode == ("tool" if kind == "work" else "prompted")
+    assert snapshot.request.output_retries == (None if kind == "work" else 0)
     calls = list(await db.scalars(select(LLMCall)))
     assert accounting.cost == snapshot.cost == pytest.approx(sum(call.cost for call in calls))
     if not failed:
         assert result.cost == accounting.cost
     for call in calls:
-        assert call.task_id == task_id
-        assert call.task_attempt_id == attempt_id
+        assert call.work_id == work_id
+        assert call.work_attempt_id == attempt_id
         assert call.agent_id == context.agent_id
         assert call.agent_run_id == options["agent_run_id"]
         assert call.conversation_round_id == options["conversation_round_id"]
@@ -200,7 +200,7 @@ async def test_production_dispatch_preserves_protocol_fallback_and_durable_linea
     assert (terminal.structured_output is None) == failed
     if not failed:
         expected_output = {"route": route, "effort": expected_effort, "language": expected_language}
-        if kind == "task":
+        if kind == "work":
             expected_output.update({
                 "organization": "direct" if scenario == "missing_optional" else "tracked",
                 "clarification_questions": [],
@@ -208,7 +208,7 @@ async def test_production_dispatch_preserves_protocol_fallback_and_durable_linea
             assert result.decision.organization == expected_output["organization"]
         assert terminal.structured_output == expected_output
         assert json.loads(terminal.result) == expected_output
-    if kind == "task" and scenario == "partial_then_valid":
+    if kind == "work" and scenario == "partial_then_valid":
         tools = [message for message in terminal.messages if message.tool_call_external_id]
         assert [message.tool_arguments for message in tools] == [json.loads(output) for output in outputs]
     assert (await read_inference(key)).attempts[-1].result == terminal
@@ -218,7 +218,7 @@ async def test_production_dispatch_preserves_protocol_fallback_and_durable_linea
 @pytest.mark.asyncio
 async def test_production_dispatch_keeps_forced_choices_above_inference(runtime):
     db, llm, _, mode = runtime
-    context, options, _, _ = await dispatch_context(db, "task")
+    context, options, _, _ = await dispatch_context(db, "work")
     mode.update(structured=True, outputs=['{"route":"PLAN","effort":"standard"}'])
     result = await Dispatcher()._infer_dispatch(
         context,

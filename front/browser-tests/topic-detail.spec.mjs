@@ -2,7 +2,7 @@ import { test, expect, mount, jsonRoute, dataDocumentRoutes } from './fixtures.m
 import { document, result } from './data.mjs'
 
 const at = '2026-09-01T12:00:00Z'
-const task = { id: 'topic-task', label: 'Synthetic task', objective: '<p>Synthetic task objective</p>',
+const work = { id: 'topic-work', label: 'Synthetic work', objective: '<p>Synthetic work objective</p>',
   status: 'SUCCESS', paused: false, agent_id: null, parent_id: null, topic_id: null, data: {},
   execution_result: result, revision: 1, created_at: at, updated_at: null, effort: 'standard', ai: true,
   cost: 0, messages: [] }
@@ -18,8 +18,8 @@ const room = { id: 'topic-room', agent_id: 7, agent_name: 'Synthetic agent', lab
   external_id: 'synthetic-space', kind: 'chat', conversation_type: 'text', members: [] }
 const content = {
   topic: { id: 'topic-a', title: 'Synthetic dossier', description: '', keywords: [], created_at: at },
-  summary: { tasks: 1, conversation_rounds: 1, voice_turns: 1, rooms: 1, memories: 1, documents: 1, datasets: 1 },
-  tasks: [task], conversation_rounds: [{ ...round, room_label: 'Synthetic text round', preview: 'Text summary' }],
+  summary: { work_items: 1, conversation_rounds: 1, voice_turns: 1, rooms: 1, memories: 1, documents: 1, datasets: 1 },
+  work_items: [work], conversation_rounds: [{ ...round, room_label: 'Synthetic text round', preview: 'Text summary' }],
   voice_turns: [{ ...turn, room_label: 'Synthetic audio round', preview: 'Audio summary' }], rooms: [room],
   memories: [{ id: 'topic-memory', title: 'Synthetic memory', excerpt: 'Memory summary', owner_agent_id: null }],
   documents: [{ id: 'doc-a', title: 'Synthetic document', filename: null }],
@@ -30,7 +30,7 @@ async function openTopic(page, width = 1440) {
   await page.setViewportSize({ width, height: 900 })
   await jsonRoute(page, '**/api/topics/topic-a/content?*', content)
   await jsonRoute(page, '**/api/topics/refs?*', [])
-  await mount(page, 'app/topic/pages/[id].vue', { privileges: ['TOPIC_ACCESS', 'TASK_ACCESS', 'MEMORY_ACCESS', 'DATASET_READ'] })
+  await mount(page, 'app/topic/pages/[id].vue', { privileges: ['TOPIC_ACCESS', 'WORK_ACCESS', 'MEMORY_ACCESS', 'DATASET_READ'] })
   await page.evaluate(async () => {
     window.testApp.router.addRoute({ path: '/topic/:id', component: { render: () => null } })
     await window.testApp.navigate('/topic/topic-a')
@@ -39,11 +39,11 @@ async function openTopic(page, width = 1440) {
 }
 
 for (const width of [1440, 390]) test(`topic rows open their target dialogs without leaving the dossier at ${width}px`, async ({ page }, testInfo) => {
-  await jsonRoute(page, '**/api/tasks/topic-task/full', task)
-  await jsonRoute(page, '**/api/tasks/topic-task', task)
-  await jsonRoute(page, '**/api/tasks/topic-task/children?summary=true', [])
-  await jsonRoute(page, '**/api/tasks/activity', [])
-  await jsonRoute(page, '**/api/tasks/topic-task/budget', { enabled: false })
+  await jsonRoute(page, '**/api/work/topic-work/full', work)
+  await jsonRoute(page, '**/api/work/topic-work', work)
+  await jsonRoute(page, '**/api/work/topic-work/children?summary=true', [])
+  await jsonRoute(page, '**/api/work/activity', [])
+  await jsonRoute(page, '**/api/work/topic-work/budget', { enabled: false })
   await jsonRoute(page, '**/api/chat/rooms/topic-room', room)
   await jsonRoute(page, '**/api/chat/rooms/topic-room/speech/status', { available_agent_ids: [] })
   await jsonRoute(page, '**/api/chat/rooms/topic-room/messages?*', { items: [{ id: 'topic-message',
@@ -68,10 +68,10 @@ for (const width of [1440, 390]) test(`topic rows open their target dialogs with
     level: 'private', grants: [], options: [], owner: null, owner_groups: [] })
   await openTopic(page, width)
   const dialog = page.getByRole('dialog')
-  await page.getByRole('tab', { name: 'Tasks', exact: true }).click()
-  await page.getByText('Synthetic task objective', { exact: true }).click()
-  await expect(dialog.locator('.task-detail').getByText('Synthetic task', { exact: true })).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('topic-task-dialog.png') })
+  await page.getByRole('tab', { name: 'Work', exact: true }).click()
+  await page.getByText('Synthetic work objective', { exact: true }).click()
+  await expect(dialog.locator('.work-detail').getByText('Synthetic work', { exact: true })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('topic-work-dialog.png') })
   await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
   for (const [tab, line, expected] of [
     ['Linked content', 'Synthetic space', 'Synthetic space message'],

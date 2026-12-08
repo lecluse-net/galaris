@@ -15,13 +15,15 @@ from typing import Literal, cast
 from uuid import UUID, uuid4
 
 from loguru import logger
-from sqlalchemy import Select, and_, case, func, or_, select, tuple_, true, update
+from sqlalchemy import ColumnElement, Select, String, and_, case, cast as sql_cast, func, or_, select, tuple_, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import aliased
 
 from core.database import get_db, get_db_session
 from core.storage import rename_stored_file
 from core.i18n import normalize_language
 from core.user import UserModel as User
+from core.util import visible_text
 
 from app.agent import Agent
 from app.connection import Connection
@@ -41,6 +43,7 @@ from ._observations import (
 )
 from .contracts import (
     CHAT_SCREEN_SOURCE_KEY,
+    ChatParticipant,
     ChatViewerAgent,
     NativeInteractionAnswer,
     NativeMessengerAgent,
@@ -63,9 +66,9 @@ from .contracts import (
 from .interface import HistoryPage
 from .models import (
     CONVERSATION_OUTPUT_PENDING_METADATA_KEY,
-    TASK_REQUESTED_METADATA_KEY,
+    WORK_REQUESTED_METADATA_KEY,
     DISPLAYED_DOCUMENT_METADATA_KEY,
-    TASK_REASONING_EFFORT_METADATA_KEY,
+    WORK_REASONING_EFFORT_METADATA_KEY,
     Attachment,
     Capability,
     File,
@@ -86,8 +89,8 @@ CHAT_TOOL_CODE = "chat"
 INTERNAL_PLATFORM = "internal"
 MAIL_TOOL_CODE = "mail"
 _nextcloud_history_sync_locks: dict[UUID, asyncio.Lock] = {}
-_VISIBLE_TASK_CONTROL_DIRECTIVE_RE = re.compile(
-    r"(?<!\w)@(?:task|eff(?:ort)?)\b(?:[ \t]+)?",
+_VISIBLE_WORK_CONTROL_DIRECTIVE_RE = re.compile(
+    r"(?<!\w)@(?:work|eff(?:ort)?)\b(?:[ \t]+)?",
     re.IGNORECASE,
 )
 
@@ -101,9 +104,9 @@ def agent_external_id(agent_id: int) -> str:
 
 
 def _visible_message_text(value: str) -> str:
-    """Hide persisted Task controls only when projecting a message to Chat."""
+    """Hide persisted Work controls only when projecting a message to Chat."""
 
-    return _VISIBLE_TASK_CONTROL_DIRECTIVE_RE.sub("", value).strip()
+    return _VISIBLE_WORK_CONTROL_DIRECTIVE_RE.sub("", value).strip()
 
 
 async def _internal_tool() -> Service | None:
@@ -289,6 +292,8 @@ async def list_internal_agent_page(
                 ).strip()
                 or agent.code
             ),
+            job_title=agent.job_title,
+            personality_preview=_personality_preview(agent.personality),
             active=bool(active),
         )
         for connection, agent, active in rows
@@ -301,6 +306,13 @@ async def list_internal_agent_page(
             agent.display_name, labels.get(agent.connection_id, set())
         )
     return agents, total
+
+
+def _personality_preview(personality: str | None) -> str:
+    if not personality:
+        return ""
+    text = " ".join(visible_text(personality).split())
+    return text if len(text) <= 240 else text[:239].rstrip() + "…"
 
 
 def _tool_source(tool: Service) -> str:
@@ -742,6 +754,18 @@ async def chat_member_agent_id(user_id: int, room_id: UUID) -> int | None:
     """Return the owning connection's agent for an existing personal text membership."""
     query = _chat_membership_query(user_id).where(Room.id == room_id).with_only_columns(Connection.agent_id)
     return (await get_db().execute(query.select_from(Room))).scalar_one_or_none()
+
+
+async def chat_agents_with_active_rooms(
+    user_id: int, agent_ids: Collection[int] | None, active_rooms: Select[tuple[UUID]],
+) -> list[int]:
+    """Keep activity in the same personal membership and dialogue scope as live Chat."""
+    query = _chat_membership_query(user_id).with_only_columns(Connection.agent_id).where(
+        Service.code != MAIL_TOOL_CODE, Room.id.in_(active_rooms),
+    )
+    if agent_ids is not None:
+        query = query.where(Connection.agent_id.in_(agent_ids))
+    return list(await get_db().scalars(query.distinct().order_by(Connection.agent_id)))
 
 
 async def chat_member_candidates(room_id: UUID, users: set[int]) -> set[int]:
@@ -1215,21 +1239,9 @@ async def get_internal_room(user_id: int, room_id: UUID) -> NativeMessengerRoom 
     )
 
 
-async def list_chat_rooms(
-    user_id: int,
-    *,
-    agent_id: int | None = None,
-    agent_ids: Collection[int] | None = None,
-    page: int = 1,
-    page_size: int = 50,
-    search: str = "",
-    include_external: bool = True,
-    include_archived: bool = False,
-    recent_days: int | None = None,
-    unread_only: bool = False,
-) -> NativeMessengerRoomPage:
-    """List canonical rooms belonging to one linked Galaris identity."""
-
+def _chat_room_rows(
+    user_id: int, agent_id: int | None, agent_ids: Collection[int] | None,
+) -> Select[tuple[Room, RoomUser, Connection, Service, Agent, bool]]:
     identity_filter = (
         and_(
             MessengerUser.agent_id == agent_id,
@@ -1258,11 +1270,83 @@ async def list_chat_rooms(
         )
     )
     if agent_ids is not None:
-        if not agent_ids:
-            return NativeMessengerRoomPage(
-                items=[], total=0, page=page, page_size=page_size
-            )
         base = base.where(Agent.id.in_(agent_ids))
+    return base
+
+
+def _chat_participant_value() -> ColumnElement[str]:
+    return sql_cast(case(
+        (MessengerUser.agent_id.is_not(None), func.concat("agent:", MessengerUser.agent_id)),
+        (MessengerUser.galaris_user_id.is_not(None), func.concat("user:", MessengerUser.galaris_user_id)),
+        else_=func.concat("member:", MessengerUser.id),
+    ), String)
+
+
+async def search_chat_participants(
+    user_id: int, *, agent_id: int | None, agent_ids: Collection[int] | None, search: str,
+) -> list[ChatParticipant]:
+    """Suggest counterparties across authorized history, independently of room pagination."""
+    rooms = _chat_room_rows(user_id, agent_id, agent_ids).with_only_columns(
+        Room.id.label("room_id"), RoomUser.user_id.label("viewer"), Agent.id.label("agent_id"),
+        func.coalesce(
+            func.nullif(func.trim(func.concat_ws(" ", Agent.first_name, Agent.last_name)), ""), Agent.code,
+        ).label("agent_name"),
+    ).subquery()
+    members = select(
+        _chat_participant_value().label("value"),
+        MessengerUser.display_name.label("label"),
+    ).select_from(rooms).join(RoomUser, RoomUser.room_id == rooms.c.room_id).join(
+        MessengerUser, MessengerUser.id == RoomUser.user_id,
+    ).where(RoomUser.user_id != rooms.c.viewer, MessengerUser.display_name != "")
+    owners = select(
+        func.concat("agent:", rooms.c.agent_id).label("value"), rooms.c.agent_name.label("label"),
+    )
+    if agent_id is not None:
+        owners = owners.where(rooms.c.agent_id != agent_id)
+        members = members.where(MessengerUser.agent_id.is_distinct_from(agent_id))
+    else:
+        members = members.where(MessengerUser.galaris_user_id.is_distinct_from(user_id))
+    candidates = owners.union_all(members).subquery()
+    label = func.min(candidates.c.label).label("label")
+    query = select(candidates.c.value, label).group_by(candidates.c.value)
+    if search.strip():
+        query = query.where(func.lower(candidates.c.label).contains(search.strip().lower(), autoescape=True))
+    rows = await get_db().execute(query.order_by(func.lower(label), candidates.c.value).limit(50))
+    return [ChatParticipant(value=str(value), label=str(name)) for value, name in rows]
+
+
+async def list_chat_rooms(
+    user_id: int,
+    *,
+    agent_id: int | None = None,
+    agent_ids: Collection[int] | None = None,
+    page: int = 1,
+    page_size: int = 50,
+    search: str = "",
+    include_external: bool = True,
+    include_archived: bool = False,
+    recent_days: int | None = None,
+    unread_only: bool = False,
+    participant: str | None = None,
+) -> NativeMessengerRoomPage:
+    """List canonical rooms belonging to one linked Galaris identity."""
+    base = _chat_room_rows(user_id, agent_id, agent_ids)
+    if participant is not None:
+        member = aliased(RoomUser)
+        counterpart = select(member.user_id).join(
+            MessengerUser, MessengerUser.id == member.user_id,
+        ).where(
+            member.room_id == Room.id, member.user_id != RoomUser.user_id,
+            _chat_participant_value() == participant,
+        ).correlate(Room, RoomUser)
+        if agent_id is not None:
+            counterpart = counterpart.where(MessengerUser.agent_id.is_distinct_from(agent_id))
+        else:
+            counterpart = counterpart.where(MessengerUser.galaris_user_id.is_distinct_from(user_id))
+        owner_matches = func.concat("agent:", sql_cast(Agent.id, String)) == participant
+        if agent_id is not None:
+            owner_matches = and_(Agent.id != agent_id, owner_matches)
+        base = base.where(or_(owner_matches, counterpart.exists()))
     if search.strip():
         base = base.where(
             func.coalesce(RoomUser.custom_label, Room.label).ilike(
@@ -2085,7 +2169,7 @@ async def publish_internal_message(
     attachments: list[ObservedMessengerFile] | None = None,
     resource_uris: list[str] | None = None,
     reasoning_effort_override: str | None = None,
-    task_requested: bool = False,
+    work_requested: bool = False,
     displayed_document_id: UUID | None = None,
     repository_context: dict[str, str | None] | None = None,
     document_focus: DocumentFocus | None = None,
@@ -2173,7 +2257,7 @@ async def publish_internal_message(
     )
     from .inbound import dispatch_incoming
 
-    direct_task_requested = task_requested or reasoning_effort_override is not None
+    direct_work_requested = work_requested or reasoning_effort_override is not None
     metadata: dict[str, object] = {}
     if text_format is not None:
         metadata[COMPOSER_TEXT_FORMAT_KEY] = text_format
@@ -2196,10 +2280,10 @@ async def publish_internal_message(
     if (editor_tool_surface == "document" and displayed_document_id is not None
             or editor_tool_surface == "process" and process_editor_context is not None):
         metadata[EDITOR_TOOL_SURFACE_KEY] = editor_tool_surface
-    if direct_task_requested:
-        metadata[TASK_REQUESTED_METADATA_KEY] = True
+    if direct_work_requested:
+        metadata[WORK_REQUESTED_METADATA_KEY] = True
     if reasoning_effort_override is not None:
-        metadata[TASK_REASONING_EFFORT_METADATA_KEY] = reasoning_effort_override
+        metadata[WORK_REASONING_EFFORT_METADATA_KEY] = reasoning_effort_override
     connection_id, sender_external_id = connection.id, human.external_id
     if release_request_transaction:
         # The HTTP caller owns this preparation transaction. The journal and each

@@ -86,7 +86,7 @@ async def read_topic_keywords() -> list[str]:
 
 @router.get("/refs", response_model=list[TopicRef])
 @authorize(
-    privileges=[Privileges.TASK_ACCESS, Privileges.TASK_EDIT, Privileges.TOPIC_ACCESS, Privileges.TOPIC_EDIT,
+    privileges=[Privileges.WORK_ACCESS, Privileges.WORK_EDIT, Privileges.TOPIC_ACCESS, Privileges.TOPIC_EDIT,
         Privileges.CONVERSATION_ACCESS, Privileges.CONVERSATION_CONTROL,
         Privileges.VOICE_HISTORY_ACCESS, Privileges.VOICE_HISTORY_CONTROL,
         Privileges.CHAT_ACCESS, Privileges.DOCUMENT_ACCESS, Privileges.DOCUMENT_EDIT, Privileges.DOCUMENT_ADMIN,
@@ -206,7 +206,7 @@ async def read_topic_content(
         scope = await current_management_scope()
         user = await get_user_record(scope.user_id)
         domains = {
-            "tasks": [Privileges.TASK_ACCESS, Privileges.TASK_EDIT],
+            "work_items": [Privileges.WORK_ACCESS, Privileges.WORK_EDIT],
             "text": [Privileges.CONVERSATION_ACCESS, Privileges.CONVERSATION_CONTROL],
             "voice": [Privileges.VOICE_HISTORY_ACCESS, Privileges.VOICE_HISTORY_CONTROL],
             "memories": [Privileges.MEMORY_ACCESS, Privileges.MEMORY_EDIT, Privileges.MEMORY_ADMIN],

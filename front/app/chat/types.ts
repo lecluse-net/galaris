@@ -1,4 +1,4 @@
-import type { AIMessage, AIResult, Task } from '@/app/task'
+import type { AIMessage, AIResult, Work } from '@/app/work'
 import type { ProcessEditorContext } from '@/core/util'
 
 export type ChatEditorContext = { document_editor: true } | { process_editor_context: ProcessEditorContext }
@@ -35,7 +35,6 @@ export type ChatCommandCode =
   | 'deep'
   | 'steer'
   | 'work'
-  | 'task' // Legacy Python Chat only.
   | 'exec'
   | 'plan'
   | 'standard'
@@ -44,7 +43,7 @@ export type ChatCommandCode =
   | 'approve'
 export interface ChatCommandCatalog { commands: ChatCommandCode[] }
 export interface DeepFailureInfo {
-  code: 'skills' | 'skills_task_required' | 'access' | 'http' | 'configuration' | 'unavailable' | 'protocol' | 'quota'
+  code: 'skills' | 'skills_work_required' | 'access' | 'http' | 'configuration' | 'unavailable' | 'protocol' | 'quota'
     | 'authorization_expired' | 'timeout' | 'cancelled' | 'effect_unknown' | 'runtime' | 'unrecorded'
   http_status: number | null
 }
@@ -78,11 +77,12 @@ export interface MessageTopicChange {
   topic_id: string
   scope: MessageTopicChangeScope
 }
-export type MessageResourcePreviewKind = 'calendar' | 'code' | 'document' | 'memory' | 'task' | 'text' | 'voice' | 'goal' | 'goal_cycle' | 'process' | 'skill' | 'file' | 'resource' | 'web' | 'youtube'
+export type MessageResourcePreviewKind = 'calendar' | 'code' | 'document' | 'memory' | 'work' | 'text' | 'voice' | 'goal' | 'goal_cycle' | 'process' | 'skill' | 'file' | 'resource' | 'web' | 'youtube'
 export type MessageResourceContentFormat = 'html' | 'markdown' | 'text' | 'json' | 'none'
 export interface MessageResourcePreview { uri: string; deleted: boolean; kind: MessageResourcePreviewKind; title: string; subtitle: string; description: string; media_type: string; content: string | null; content_format: MessageResourceContentFormat; truncated: boolean; image_available: boolean; download_available: boolean; open_mode: 'inline' | 'external'; external_url: string | null; embed_url: string | null; metadata: Record<string, unknown> }
 export interface MessengerRoom { id: string; external_id: string; label: string; kind: string; conversation_type: 'text' | 'audio'; topic_id: string | null; connection_id: number; agent_id: number; agent_name: string; agent_active: boolean; source: string | null; messenger_label: string; messenger_active: boolean; writable: boolean; role: string; muted: boolean; unread_count: number; pending_question_until?: string | null; pending_question_without_deadline?: boolean; show_last_message: boolean; archived: boolean; last_message: MessengerMessage | null; members: MessengerMember[] }
 export interface ChatViewerAgent { agent_id: number; code: string; display_name: string }
+export interface ChatParticipant { value: string; label: string }
 export interface ChatIdentityMapping { service_id: number; service_code: string; service_label: string; source: string; external_id: string | null; display_name: string | null }
 export interface Page<T> { items: T[]; total: number; page: number; page_size: number }
 export interface MessagePage<T> extends Page<T> { provider_history: boolean; history_has_more: boolean; history_next_cursor: string | null }
@@ -92,14 +92,14 @@ export interface ConversationActivity { id: string; response_message_id: string 
 export type ConversationInteractionKind = 'thinking' | 'tool_call' | 'ai_message' | 'error'
 export interface ConversationActivityInteraction { sequence: number; kind: ConversationInteractionKind; content: string; tool_name: string | null; arguments: Record<string, unknown>; result: Record<string, unknown>; success: boolean; execution_time: number; cost: number }
 export interface ConversationActivityDetail { id: string; status: string; success: boolean; execution_time: number; cost: number; result: string; tools_used: string[]; interactions: ConversationActivityInteraction[]; created_at: string; finished_at: string | null }
-export interface ConversationTask extends Task { tree_parent_id: string | null; directly_linked: boolean }
-export interface ConversationTaskTree extends Page<ConversationTask> {}
-export interface ConversationDocumentReference { id: string; uri: string; label: string; revision: number | null; source_task_id: string | null; updated_at: string | null }
+export interface ConversationWork extends Work { tree_parent_id: string | null; directly_linked: boolean }
+export interface ConversationWorkTree extends Page<ConversationWork> {}
+export interface ConversationDocumentReference { id: string; uri: string; label: string; revision: number | null; source_work_id: string | null; updated_at: string | null }
 export interface ConversationDocumentList extends Page<ConversationDocumentReference> {}
 export interface ConversationDocumentDetail { id: string; revision: number; title: string; node_kind: 'memory' | 'document'; read_only: boolean; updated_at: string | null; access: { can_read: boolean; can_write: boolean }; payload: { text?: string | null; base64?: string | null } }
 export interface ConversationDocumentUpdate { expected_revision: number; title: string; payload: { text: string }; reason: string }
 export type ConversationProcessStatus = 'queued' | 'running' | 'waiting' | 'success' | 'error' | 'cancelling' | 'cancelled' | 'unknown'
-export interface ConversationProcess { id: string; process_id: number; workflow_id: string | null; process_label: string | null; launcher_agent_id: number; launcher_agent_code: string | null; task_id: string | null; await_task_id: string | null; service_code: string; engine_run_id: string | null; correlation_id: string; status: ConversationProcessStatus; input: Record<string, unknown>; output: Record<string, unknown> | null; engine_metadata: Record<string, unknown>; error_code: string | null; error_message: string | null; started_at: string | null; finished_at: string | null; created_at: string; updated_at: string | null; fresh: boolean; summary: string }
+export interface ConversationProcess { id: string; process_id: number; workflow_id: string | null; process_label: string | null; launcher_agent_id: number; launcher_agent_code: string | null; work_id: string | null; await_work_id: string | null; service_code: string; engine_run_id: string | null; correlation_id: string; status: ConversationProcessStatus; input: Record<string, unknown>; output: Record<string, unknown> | null; engine_metadata: Record<string, unknown>; error_code: string | null; error_message: string | null; started_at: string | null; finished_at: string | null; created_at: string; updated_at: string | null; fresh: boolean; summary: string }
 export interface ConversationProcessList extends Page<ConversationProcess> {}
 export interface RealtimeMessageEvent { data?: { room_id?: string; message_id?: string; is_new?: boolean; personal_room?: boolean } }
 export type RealtimeCallStatus = 'active' | 'stopping' | 'ended'

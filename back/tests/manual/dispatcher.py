@@ -8,52 +8,52 @@ import asyncio
 from uuid import UUID
 from sqlalchemy.orm import joinedload
 from core.database import AsyncSessionLocal
-from app.task import Task
+from app.work import Work
 from app.agent import dispatcher_service
 
 
 async def main():
-    task_id = UUID("99767858-07b9-4d5e-afd6-d93df6518e07")
+    work_id = UUID("99767858-07b9-4d5e-afd6-d93df6518e07")
 
     print("=" * 60)
-    print(f"📋 Task: {task_id}")
+    print(f"📋 Work: {work_id}")
     print("=" * 60)
 
     async with AsyncSessionLocal() as db:
-        # Load the task and its agent eagerly to avoid asynchronous lazy loading.
+        # Load the work item and its agent eagerly to avoid asynchronous lazy loading.
         from sqlalchemy import select
-        from app.task.models import Task as TaskModel
+        from app.work.models import Work as WorkModel
 
         result = await db.execute(
-            select(TaskModel)
-            .options(joinedload(TaskModel.agent))
-            .where(TaskModel.id == task_id)
+            select(WorkModel)
+            .options(joinedload(WorkModel.agent))
+            .where(WorkModel.id == work_id)
         )
-        task: Task | None = result.scalar_one_or_none()
+        work: Work | None = result.scalar_one_or_none()
 
-        if task is None:
-            print(f"✗ Task {task_id} not found!")
+        if work is None:
+            print(f"✗ Work {work_id} not found!")
             return
 
-        # task.objective = "Write a note about Louis X of France"
-        # task.objective = "Grade Emile's homework"
-        # task.objective = "How is Filibert?"
-        task.objective = (
+        # work.objective = "Write a note about Louis X of France"
+        # work.objective = "Grade Emile's homework"
+        # work.objective = "How is Filibert?"
+        work.objective = (
             "Do you have information about the Six-Day War? I want a complete report "
             "written by a specialist."
         )
 
-        print(f"  - ID: {task.id}")
-        print(f"  - Label: {task.label}")
-        if task.objective:
-            print(f"  - Objective: {task.objective.strip()}")  # type: ignore
+        print(f"  - ID: {work.id}")
+        print(f"  - Label: {work.label}")
+        if work.objective:
+            print(f"  - Objective: {work.objective.strip()}")  # type: ignore
             
-        print(f"  - Status: {task.status}")
-        print(f"  - AI: {task.ai}")
+        print(f"  - Status: {work.status}")
+        print(f"  - AI: {work.ai}")
 
         try:
             result = await dispatcher_service.run(
-                task, use_default_params=True, use_memory=False
+                work, use_default_params=True, use_memory=False
             )
 
             print("\n" + "=" * 60)

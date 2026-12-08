@@ -110,6 +110,6 @@ window compatible with all models used by this configuration; see the
 | Service or reasoning failure | Assigned model capabilities and options requested by the client |
 
 This connection supplies inference to your local client. It does not create a
-Galaris Task or Agent, or configure an MCP server. To call a concrete model
+Galaris Work or Agent, or configure an MCP server. To call a concrete model
 directly, the existing `/api/llm/anthropic` base remains available with its LLM code.
 For OpenAI Codex, see the [Codex guide](codex.md).

@@ -55,7 +55,7 @@ class RuntimeTopicCatalog:
 
 async def runtime_topic_detection_dependencies(
     *,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_id: int | None,
 ) -> TopicDetectionDependencies:
     """Resolve the configured Dream model for one checkpointed detection call."""
@@ -69,7 +69,7 @@ async def runtime_topic_detection_dependencies(
         catalog=RuntimeTopicCatalog(),
         model=PromptedTopicDetectionModel(
             llm,
-            task_id=task_id,
+            work_id=work_id,
             agent_id=agent_id,
             use_decision_profile=True,
         ),

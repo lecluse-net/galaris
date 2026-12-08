@@ -115,7 +115,7 @@ test('the agent form creates and reopens the default Claude selection', async ({
   const created = await creation
   expect(created.status(), await created.text()).toBe(201)
   const saved = await created.json()
-  expect(saved).toMatchObject({ agent_driver: 'claude_embedded', task_harness_id: null })
+  expect(saved).toMatchObject({ agent_driver: 'claude_embedded', work_harness_id: null })
   await expect(dialog).toHaveCount(0)
 
   const card = page.locator('.agent-card').filter({ has: page.getByText(name, { exact: true }) })

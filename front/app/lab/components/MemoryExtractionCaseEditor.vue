@@ -32,19 +32,19 @@
       </q-card-section>
     </q-card>
 
-    <q-card v-if="model.source_kind === 'task'" flat bordered>
+    <q-card v-if="model.source_kind === 'work'" flat bordered>
       <q-card-section>
-        <div class="text-subtitle1 text-weight-medium">{{ t('evaluation.memoryEditor.taskTrace') }}</div>
-        <div class="text-caption text-grey-7">{{ t('evaluation.memoryEditor.taskTraceHelp') }}</div>
+        <div class="text-subtitle1 text-weight-medium">{{ t('evaluation.memoryEditor.workTrace') }}</div>
+        <div class="text-caption text-grey-7">{{ t('evaluation.memoryEditor.workTraceHelp') }}</div>
       </q-card-section>
       <q-separator />
-      <div class="task-trace-editor">
+      <div class="work-trace-editor">
         <JsonEditor
-          v-model="taskTraceJson"
+          v-model="workTraceJson"
           language="json"
           fill-height
           :readonly="readonly"
-          :label="t('evaluation.memoryEditor.taskTrace')"
+          :label="t('evaluation.memoryEditor.workTrace')"
         />
       </div>
     </q-card>
@@ -203,10 +203,10 @@ const emit = defineEmits<{ 'generate-expected': [] }>()
 const model = defineModel<MemoryExtractionInput>({ required: true })
 const expected = defineModel<MemoryExtractionOutput>('expected', { required: true })
 const { t } = useI18n()
-const taskTraceJson = ref(JSON.stringify(model.value.task_trace ?? {}, null, 2))
+const workTraceJson = ref(JSON.stringify(model.value.work_trace ?? {}, null, 2))
 
 const sourceOptions = computed(() => [
-  { label: t('evaluation.memoryEditor.sources.task'), value: 'task' },
+  { label: t('evaluation.memoryEditor.sources.work'), value: 'work' },
   { label: t('evaluation.memoryEditor.sources.conversation'), value: 'conversation_round' },
   { label: t('evaluation.memoryEditor.sources.voice'), value: 'voice_turn' },
 ])
@@ -229,12 +229,12 @@ const memoryOptions = computed(() => model.value.existing_memories.map(item => (
 })))
 const topicTitle = computed(() => typeof model.value.topic.title === 'string' ? model.value.topic.title : '')
 
-watch(taskTraceJson, value => {
-  if (readonly || model.value.source_kind !== 'task') return
+watch(workTraceJson, value => {
+  if (readonly || model.value.source_kind !== 'work') return
   try {
     const parsed = JSON.parse(value) as unknown
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      model.value.task_trace = parsed as Record<string, unknown>
+      model.value.work_trace = parsed as Record<string, unknown>
     }
   } catch {
     // The parent save action reports invalid JSON through its normal validation path.
@@ -242,34 +242,34 @@ watch(taskTraceJson, value => {
 })
 
 watch(
-  () => model.value.task_trace,
+  () => model.value.work_trace,
   value => {
     const serialized = JSON.stringify(value ?? {}, null, 2)
     try {
-      if (JSON.stringify(JSON.parse(taskTraceJson.value), null, 2) === serialized) return
+      if (JSON.stringify(JSON.parse(workTraceJson.value), null, 2) === serialized) return
     } catch {
       // Replacing the edited case must replace an invalid draft from the previous case.
     }
-    taskTraceJson.value = serialized
+    workTraceJson.value = serialized
   },
   { deep: true },
 )
 
-function commitTaskTrace(): void {
-  if (model.value.source_kind !== 'task') return
+function commitWorkTrace(): void {
+  if (model.value.source_kind !== 'work') return
   let parsed: unknown
   try {
-    parsed = JSON.parse(taskTraceJson.value)
+    parsed = JSON.parse(workTraceJson.value)
   } catch {
-    throw new Error(t('evaluation.memoryEditor.invalidTaskTrace'))
+    throw new Error(t('evaluation.memoryEditor.invalidWorkTrace'))
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error(t('evaluation.memoryEditor.invalidTaskTrace'))
+    throw new Error(t('evaluation.memoryEditor.invalidWorkTrace'))
   }
-  model.value.task_trace = parsed as Record<string, unknown>
+  model.value.work_trace = parsed as Record<string, unknown>
 }
 
-defineExpose({ commitTaskTrace })
+defineExpose({ commitWorkTrace })
 
 function setTopicTitle(value: string): void {
   model.value.topic = { ...model.value.topic, title: value }
@@ -325,7 +325,7 @@ function addLink(): void {
 </script>
 
 <style scoped>
-.task-trace-editor { height: 360px; }
+.work-trace-editor { height: 360px; }
 .message-row, .operation-row { align-items: flex-start; }
 .role-select { width: 150px; }
 </style>

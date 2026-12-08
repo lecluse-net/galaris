@@ -58,9 +58,9 @@ async def test_text_round_projects_only_bounded_live_goals_of_its_agent(db: Asyn
 
     profile = AgentSnapshot(id=owner.id, code=owner.code, first_name="Synthetic", last_name="Agent",
         driver_code="internal")
-    plain = await conversation_goal_context(AgentContextRequest(task_id=None, agent=profile, objective="Synthetic"))
+    plain = await conversation_goal_context(AgentContextRequest(work_id=None, agent=profile, objective="Synthetic"))
     assert not plain.turn_data
-    turn = AgentContextRequest(task_id=None, agent=profile, objective="Synthetic", conversation_round_id=uuid4())
+    turn = AgentContextRequest(work_id=None, agent=profile, objective="Synthetic", conversation_round_id=uuid4())
     contribution = await conversation_goal_context(turn)
     assert contribution.turn_data["active_goals"] == {"items": [
         {"uri": f"galaris://goal/{goal.id}", "title": goal.title, "status": "ACTIVE",

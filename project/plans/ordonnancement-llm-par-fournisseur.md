@@ -35,7 +35,7 @@ de les intégrer. La couverture des racines ne prouve pas celle de chaque demand
 
 L'admission ne donne aucun droit et ne contourne ni budget, ni annulation, ni refus de
 contenu, ni politique de rejeu. Une attente vivante ne doit pas être déclarée bloquée
-par le watchdog Task. Un transport actif n'est pas préempté par une priorité plus haute.
+par le watchdog Work. Un transport actif n'est pas préempté par une priorité plus haute.
 Une réponse perdue après effet reste à réconcilier. Une baisse de concurrence n'atteste
 pas à elle seule un gain de débit ; une priorité candidate ne remplace pas le contrat livré.
 

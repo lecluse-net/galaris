@@ -19,7 +19,7 @@ from app.memory.models import MemoryFinding, MemoryItem, MemoryURL, MemoryUsage
 from app.document import DocumentAttachment
 from app.memory.schemas import MemoryItemUpdate, MemoryPayload
 from core.params import runtime_settings
-from .conftest import create_memory_task
+from .conftest import create_memory_work
 from .test_file_catalogue import console_catalogue as console_catalogue, acquire_fingerprints, maintain_file_duplicates
 
 
@@ -38,9 +38,9 @@ async def test_sha_is_exact_evidence_and_dream_owns_the_merge(console_catalogue,
     assert first.file_size_bytes == len(b"Identical synthetic bytes")
     assert first.size_bytes == 0 and first.media_type == "text/html"
     await service.update_item(second.id, MemoryItemUpdate(payload=MemoryPayload(text="<p>Personal synthetic note</p>")), actor_agent_id=ctx.agent_id)
-    task_id = await create_memory_task(db, ctx.agent_id)
+    work_id = await create_memory_work(db, ctx.agent_id)
     for node in (first, second):
-        await service.get_item(node.id, agent_id=ctx.agent_id, task_id=task_id, record_llm_access=True)
+        await service.get_item(node.id, agent_id=ctx.agent_id, work_id=work_id, record_llm_access=True)
     await db.commit()
 
     async def unavailable():
@@ -74,7 +74,7 @@ async def test_sha_is_exact_evidence_and_dream_owns_the_merge(console_catalogue,
 
 
 @pytest.mark.asyncio
-async def test_url_uniqueness_primary_membership_and_task_history(console_catalogue, db):
+async def test_url_uniqueness_primary_membership_and_work_history(console_catalogue, db):
     ctx, _transport, _connection, _peer = console_catalogue
     await resource_service.resource_write_text(ctx, "console://linked.txt", "Synthetic reference")
     entry = await db.scalar(select(FileCatalogEntry).where(FileCatalogEntry.uri == "console://linked.txt"))
@@ -91,17 +91,17 @@ async def test_url_uniqueness_primary_membership_and_task_history(console_catalo
         async with db.begin_nested():
             db.add(MemoryURL(memory_node_id=node_id, url="  "))
             await db.flush()
-    task_id = await create_memory_task(db, ctx.agent_id)
-    await service.get_item(node_id, agent_id=ctx.agent_id, task_id=task_id, record_llm_access=True)
+    work_id = await create_memory_work(db, ctx.agent_id)
+    await service.get_item(node_id, agent_id=ctx.agent_id, work_id=work_id, record_llm_access=True)
     await db.flush()
     usage = await db.scalar(select(MemoryUsage).where(MemoryUsage.item_id == node_id))
-    assert usage.task_id == task_id
-    await db.execute(text("DELETE FROM tasks WHERE id=:task"), {"task": task_id})
+    assert usage.work_id == work_id
+    await db.execute(text("DELETE FROM work WHERE id=:work"), {"work": work_id})
     await db.refresh(usage)
-    assert usage.task_id is None and usage.item_id == node_id
+    assert usage.work_id is None and usage.item_id == node_id
     with pytest.raises(IntegrityError):
         async with db.begin_nested():
-            db.add(MemoryUsage(item_id=node_id, agent_id=ctx.agent_id, task_id=uuid4(), access_kind="read"))
+            db.add(MemoryUsage(item_id=node_id, agent_id=ctx.agent_id, work_id=uuid4(), access_kind="read"))
             await db.flush()
 
 
@@ -154,7 +154,8 @@ async def test_equal_attachments_merge_within_parent_and_preserve_live_access(db
 
 
 @pytest.mark.asyncio
-async def test_reference_upgrade_preserves_locations_and_orphan_audit(console_catalogue, db):
+@pytest.mark.parametrize("legacy_task_names", [False, True])
+async def test_reference_upgrade_preserves_locations_and_orphan_audit(console_catalogue, db, legacy_task_names):
     from core.dbadmin import SchemaTransitionSet, SchemaObjectTransition
     from app.memory.file_attributes_migration import (
         needs_reference_preparation, prepare_references, references_prepared,
@@ -172,21 +173,24 @@ async def test_reference_upgrade_preserves_locations_and_orphan_audit(console_ca
     assert needs_reference_preparation(transition) and needs_file_attributes(transition)
     assert not needs_reference_preparation(SchemaTransitionSet())
     assert not needs_file_attributes(SchemaTransitionSet())
-    valid_task = await create_memory_task(db, ctx.agent_id)
-    orphan_task, usage_id, duplicate_url_id = uuid4(), uuid4(), uuid4()
+    valid_work = await create_memory_work(db, ctx.agent_id)
+    orphan_work, usage_id, duplicate_url_id = uuid4(), uuid4(), uuid4()
     async with db.begin_nested() as schema_savepoint:
         await db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
         await db.execute(text("ALTER TABLE memory_items DROP CONSTRAINT fk_memory_items_primary_url"))
         await db.execute(text("DROP INDEX uq_memory_urls_node_url"))
-        await db.execute(text("ALTER TABLE memory_usages DROP CONSTRAINT memory_usages_task_id_fkey"))
+        await db.execute(text("ALTER TABLE memory_usages DROP CONSTRAINT memory_usages_work_id_fkey"))
         await db.execute(text("INSERT INTO memory_urls(id,memory_node_id,url) VALUES (:id,:node,:url)"),
                          {"id": duplicate_url_id, "node": node_id, "url": entry.uri})
         await db.execute(text("UPDATE file_catalog_entries SET memory_url_id=:url WHERE id=:entry"),
                          {"url": duplicate_url_id, "entry": entry_id})
-        await db.execute(text("INSERT INTO memory_usages(id,item_id,agent_id,task_id,access_kind) VALUES (:id,:node,:agent,:task,'read')"),
-                         {"id": usage_id, "node": node_id, "agent": ctx.agent_id, "task": orphan_task})
-        db.add(MemoryUsage(item_id=node_id, agent_id=ctx.agent_id, task_id=valid_task, access_kind="search"))
+        await db.execute(text("INSERT INTO memory_usages(id,item_id,agent_id,work_id,access_kind) VALUES (:id,:node,:agent,:work,'read')"),
+                         {"id": usage_id, "node": node_id, "agent": ctx.agent_id, "work": orphan_work})
+        db.add(MemoryUsage(item_id=node_id, agent_id=ctx.agent_id, work_id=valid_work, access_kind="search"))
         await db.flush()
+        if legacy_task_names:
+            await db.execute(text("ALTER TABLE work RENAME TO tasks"))
+            await db.execute(text("ALTER TABLE memory_usages RENAME COLUMN work_id TO task_id"))
         await db.execute(text("UPDATE memory_items SET file_media_type=NULL,file_size_bytes=NULL,metadata=metadata || jsonb_build_object('resource_media_type','text/plain','resource_size_bytes',14) WHERE id=:node"), {"node": node_id})
         assert not await references_prepared(db, transition)
         assert not await attributes_backfilled(db, transition)
@@ -200,14 +204,17 @@ async def test_reference_upgrade_preserves_locations_and_orphan_audit(console_ca
             await prepare_references(db, transition)
             await backfill_file_attributes(db, transition)
             assert await references_prepared(db, transition) and await attributes_backfilled(db, transition)
-        assert await db.scalar(text("SELECT task_ref FROM galaris_migration.memory_usage_orphan_tasks WHERE id=:usage"), {"usage": usage_id}) == orphan_task
-        await db.execute(text("ALTER TABLE galaris_migration.memory_usage_orphan_tasks RENAME COLUMN id TO usage_id"))
+        assert await db.scalar(text("SELECT work_ref FROM galaris_migration.memory_usage_orphan_work_items WHERE id=:usage"), {"usage": usage_id}) == orphan_work
+        await db.execute(text("ALTER TABLE galaris_migration.memory_usage_orphan_work_items RENAME COLUMN id TO usage_id"))
         assert not await references_prepared(db, transition)
         await prepare_references(db, transition)
         assert await references_prepared(db, transition)
-        assert await db.scalar(text("SELECT task_ref FROM galaris_migration.memory_usage_orphan_tasks WHERE id=:usage"), {"usage": usage_id}) == orphan_task
-        assert await db.scalar(text("SELECT task_id FROM memory_usages WHERE id=:usage"), {"usage": usage_id}) is None
-        assert await db.scalar(select(MemoryUsage.task_id).where(MemoryUsage.access_kind == "search")) == valid_task
+        assert await db.scalar(text("SELECT work_ref FROM galaris_migration.memory_usage_orphan_work_items WHERE id=:usage"), {"usage": usage_id}) == orphan_work
+        if legacy_task_names:
+            await db.execute(text("ALTER TABLE tasks RENAME TO work"))
+            await db.execute(text("ALTER TABLE memory_usages RENAME COLUMN task_id TO work_id"))
+        assert await db.scalar(text("SELECT work_id FROM memory_usages WHERE id=:usage"), {"usage": usage_id}) is None
+        assert await db.scalar(select(MemoryUsage.work_id).where(MemoryUsage.access_kind == "search")) == valid_work
         assert len(await memory_urls(node_id)) == 1
         assert await db.scalar(text("SELECT location.memory_node_id FROM file_catalog_entries entry JOIN memory_urls location ON location.id=entry.memory_url_id WHERE entry.id=:entry"), {"entry": entry_id}) == node_id
         await schema_savepoint.rollback()

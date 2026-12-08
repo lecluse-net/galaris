@@ -13,7 +13,7 @@ from app.process.message_dispatch import deliver_process_messages
 from app.process.models import ProcessMessageDispatch, ProcessNodeAttempt, ProcessNodeRun, ProcessRun, ProcessRunEvent
 from app.process.native_definitions import create, update
 from app.process.native_runs import inspect_run
-from app.task import task_service
+from app.work import work_service
 
 from .test_bpmn_multi_instance import integer
 from .test_native_bpmn import finish_run, native as native, tick_run
@@ -498,14 +498,14 @@ def compensation_data_xml(*, consumes, local, wrapped):
         <sequenceFlow id="Undo{key}End" sourceRef="Undo{key}Wait" targetRef="EndUndo{key}"/></subProcess>'''
         for key, delay in [('B', 5), ('C', 8), ('D', 25)])
     def activity(key, prompt, bindings):
-        task_key = f'{key}Task' if wrapped else key
-        task = (f'<task id="{task_key}"><extensionElements><g:config>{{"prompt":"{prompt}"}}</g:config>'
+        work_key = f'{key}Work' if wrapped else key
+        work = (f'<task id="{work_key}"><extensionElements><g:config>{{"prompt":"{prompt}"}}</g:config>'
             f'{bindings}</extensionElements></task>')
         if not wrapped:
-            return task
-        return f'''<subProcess id="{key}">{typed_body}<startEvent id="Start{key}"/>{task}<endEvent id="End{key}"/>
-          <sequenceFlow id="Begin{key}" sourceRef="Start{key}" targetRef="{task_key}"/>
-          <sequenceFlow id="Finish{key}" sourceRef="{task_key}" targetRef="End{key}"/></subProcess>'''
+            return work
+        return f'''<subProcess id="{key}">{typed_body}<startEvent id="Start{key}"/>{work}<endEvent id="End{key}"/>
+          <sequenceFlow id="Begin{key}" sourceRef="Start{key}" targetRef="{work_key}"/>
+          <sequenceFlow id="Finish{key}" sourceRef="{work_key}" targetRef="End{key}"/></subProcess>'''
 
     writer = activity('B', 'Produce a synthetic receipt', '<g:variables>{"outputs":["receipt"]}</g:variables>')
     reader = activity('C', 'Verify the synthetic receipt', '<g:variables>{"inputs":["receipt"]}</g:variables>' if consumes else '')
@@ -551,7 +551,7 @@ async def test_compensation_follows_the_consumed_value_and_allows_unrelated_hand
     for _ in range(20):
         await tick_run(db, launch.run_id)
         attempts = list(await db.scalars(select(ProcessNodeAttempt).join(ProcessNodeRun).where(
-            ProcessNodeRun.run_id == launch.run_id, ProcessNodeRun.node_key == ('BTask' if wrapped else 'B'))))
+            ProcessNodeRun.run_id == launch.run_id, ProcessNodeRun.node_key == ('BWork' if wrapped else 'B'))))
         if attempts:
             break
     assert attempts
@@ -570,7 +570,7 @@ async def test_compensation_follows_the_consumed_value_and_allows_unrelated_hand
     assert during.get('UndoBWait') == (None if consumes else 'waiting')
     if consumes:
         receipt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(
-            ProcessNodeRun.run_id == launch.run_id, ProcessNodeRun.node_key == ('CTask' if wrapped else 'C')))
+            ProcessNodeRun.run_id == launch.run_id, ProcessNodeRun.node_key == ('CWork' if wrapped else 'C')))
         assert receipt.input['receipt'] == integer(7)
     clock += timedelta(seconds=9)
     for _ in range(12):
@@ -825,9 +825,9 @@ async def test_modeled_error_waits_for_stops_then_compensates_unwound_scopes_bef
             break
     else:
         pytest.fail('Both activities must be admitted before the modeled Error')
-    held_task = active['Active'].task_id
+    held_work = active['Active'].work_id
     trigger = active['Trigger'].id
-    held = await task_service.get_by_id(held_task)
+    held = await work_service.get_by_id(held_work)
     held.lease_token = uuid4()
     await db.commit()
     for _ in range(12):
@@ -837,7 +837,7 @@ async def test_modeled_error_waits_for_stops_then_compensates_unwound_scopes_bef
             break
     assert statuses['Active'] == 'cancelling' and statuses['Raise'] == 'waiting'
     assert {'UndoSecond', 'UndoFirst', 'Caught', 'Custom'}.isdisjoint(statuses)
-    held = await task_service.get_by_id(held_task)
+    held = await work_service.get_by_id(held_work)
     held.lease_token = None
     await db.commit()
     if expected:
@@ -904,7 +904,7 @@ async def test_call_activity_receives_the_original_error_after_the_called_proces
     for _ in range(25):
         await process_service.refresh_run(child_id)
         trigger = await db.scalar(select(ProcessNodeAttempt.id).join(ProcessNodeRun)
-            .where(ProcessNodeRun.run_id == child_id, ProcessNodeRun.node_key == 'Trigger', ProcessNodeAttempt.task_id.is_not(None)))
+            .where(ProcessNodeRun.run_id == child_id, ProcessNodeRun.node_key == 'Trigger', ProcessNodeAttempt.work_id.is_not(None)))
         if trigger is not None:
             break
     else:

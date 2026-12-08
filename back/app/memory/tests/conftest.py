@@ -11,13 +11,13 @@ from app.agent.models import Agent, Title
 from core.storage import NativeFileStorage, register_storage, reset_storage_registry
 
 
-async def create_memory_task(db: AsyncSession, agent_id: int):
-    from app.task.models import Task
+async def create_memory_work(db: AsyncSession, agent_id: int):
+    from app.work.models import Work
 
-    task = Task(label="Synthetic memory retrieval", agent_id=agent_id)
-    db.add(task)
+    work = Work(label="Synthetic memory retrieval", agent_id=agent_id)
+    db.add(work)
     await db.flush()
-    return task.id
+    return work.id
 
 
 @pytest_asyncio.fixture

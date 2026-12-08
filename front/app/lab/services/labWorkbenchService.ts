@@ -7,7 +7,7 @@ export interface CostSummary {
   quality: 'exact' | 'estimated' | 'partial' | 'unknown'
 }
 
-export type LabKey = EvaluationMechanism | 'dispatcher' | 'task_analysis'
+export type LabKey = EvaluationMechanism | 'dispatcher' | 'work_analysis'
 export interface JsonSchema {
   type?: string; title?: string; description?: string; default?: unknown
   enum?: unknown[]; const?: unknown; minimum?: number; maximum?: number
@@ -23,7 +23,7 @@ export interface LabContract {
 export interface LabDescriptor {
   key: LabKey; contract: LabContract; configuration_schema: JsonSchema
   algorithm: Record<string, unknown>; source_import: boolean
-  executor: 'task' | 'conversation' | 'voice' | null
+  executor: 'work' | 'conversation' | 'voice' | null
 }
 export interface LabInput { variable_value: unknown; context?: Record<string, unknown> }
 export interface SyntheticDatasetRequest {
@@ -154,8 +154,8 @@ export const labWorkbenchService = {
   async resume(key: LabKey, id: string) { return (await api.post<LabRun>(`${base(key)}/runs/${id}/resume`)).data },
   async analyze(key: LabKey, id: string, language: string) { return (await api.post<LabRun>(`${base(key)}/runs/${id}/analyze`, { language })).data },
   async rejudge(key: LabKey, id: string, judge_llm_id: number) { return (await api.post<LabRun>(`${base(key)}/runs/${id}/rejudge`, { judge_llm_id })).data },
-  async captureTask(key: LabKey, dataset: string, task_id: string, confirmation_token?: string) {
-    return (await api.post<LabCase>(`${base(key)}/datasets/${dataset}/cases/from-task`, { task_id, confirmation_token })).data
+  async captureWork(key: LabKey, dataset: string, work_id: string, confirmation_token?: string) {
+    return (await api.post<LabCase>(`${base(key)}/datasets/${dataset}/cases/from-work`, { work_id, confirmation_token })).data
   },
   async candidates(key: LabKey, search: string) { return (await api.get<Array<Record<string, unknown>>>(`${base(key)}/candidates`, { params: { search, limit: 500 } })).data },
   async captureSource(key: LabKey, dataset: string, source_id: string, confirmation_token?: string) {

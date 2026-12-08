@@ -28,7 +28,7 @@ async def generate_image_native(
     width: int,
     height: int,
     agent_id: int | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
 ) -> tuple[bytes, str] | None:
     """Generate at a native size; None delegates providers without an adapter to their defaults."""
     if width < 1 or height < 1:
@@ -39,7 +39,7 @@ async def generate_image_native(
     provider = llm.provider
     if not provider.is_active:
         raise ValueError(f"Image provider {provider.name} is disabled")
-    requester_user_id = await enforce_subscription_access(provider, task_id=task_id)
+    requester_user_id = await enforce_subscription_access(provider, work_id=work_id)
     connection = provider_connection(
         provider, llm_provider_service.decrypt_api_key(provider.api_key)
     )
@@ -61,7 +61,7 @@ async def generate_image_native(
     for attempt in range(2):
         call = await llm_call_service.create_running_call(
             purpose=LLMCallPurpose.IMAGE_GENERATION,
-            task_id=task_id,
+            work_id=work_id,
             agent_run_id=None,
             agent_id=agent_id,
             requester_user_id=requester_user_id,

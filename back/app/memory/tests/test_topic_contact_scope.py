@@ -72,8 +72,8 @@ async def test_contact_acquisition_never_merges_private_provenance_into_a_docume
         target_item_id=target_id,
         title="Confirming source",
         content="The contact confirms this fact.",
-        source_kind="task",
-        source_ref="task:unloaded-target",
+        source_kind="work",
+        source_ref="work:unloaded-target",
         metadata={
             "deduplication_decision": "merge",
             "scope_mode": "contact",
@@ -140,16 +140,16 @@ async def test_conversation_memories_are_isolated_by_topic_and_exact_contact(
         topic_item_id=topic.memory_item_id,
         contact_item_id=alice_contact,
         memory_item_id=alice_memory.id,
-        source_kind="task",
-        source_ref="task:00000000-0000-0000-0000-000000000001",
+        source_kind="work",
+        source_ref="work:00000000-0000-0000-0000-000000000001",
     )
     await service.ensure_topic_contact_memory_scope(
         owner_agent_id=owner.id,
         topic_item_id=topic.memory_item_id,
         contact_item_id=bob_contact,
         memory_item_id=bob_memory.id,
-        source_kind="task",
-        source_ref="task:00000000-0000-0000-0000-000000000002",
+        source_kind="work",
+        source_ref="work:00000000-0000-0000-0000-000000000002",
     )
     await service.create_link(
         MemoryLinkCreate(
@@ -202,8 +202,8 @@ async def test_conversation_memories_are_isolated_by_topic_and_exact_contact(
             topic_item_id=topic.memory_item_id,
             contact_item_id=bob_contact,
             memory_item_id=alice_memory.id,
-            source_kind="task",
-            source_ref="task:00000000-0000-0000-0000-000000000003",
+            source_kind="work",
+            source_ref="work:00000000-0000-0000-0000-000000000003",
         )
 
     target = await topic_service.create_from_classification(
@@ -280,8 +280,8 @@ async def test_contact_scope_is_effective_before_topic_classification(
         owner_agent_id=owner.id,
         contact_item_id=alice_contact,
         memory_item_id=alice_memory.id,
-        source_kind="task",
-        source_ref=f"task:{uuid4()}",
+        source_kind="work",
+        source_ref=f"work:{uuid4()}",
     )
     await service.ensure_contact_memory_scope(
         owner_agent_id=owner.id,
@@ -359,7 +359,7 @@ async def test_identical_content_is_not_deduplicated_across_contacts(
                 agent_id=owner.id,
                 title="Préférence de livraison",
                 content="La livraison doit avoir lieu le mardi matin.",
-                source_kind="task",
+                source_kind="work",
                 source_ref=source_ref,
                 metadata={
                     "scope_mode": "topic_contact",
@@ -370,17 +370,17 @@ async def test_identical_content_is_not_deduplicated_across_contacts(
             )
         )
 
-    alice_result = await acquire_for(alice_contact, f"task:{uuid4()}")
+    alice_result = await acquire_for(alice_contact, f"work:{uuid4()}")
     assert alice_result.memory_id is not None
     await service.ensure_topic_contact_memory_scope(
         owner_agent_id=owner.id,
         topic_item_id=topic.memory_item_id,
         contact_item_id=alice_contact,
         memory_item_id=alice_result.memory_id,
-        source_kind="task",
-        source_ref=f"task:{uuid4()}",
+        source_kind="work",
+        source_ref=f"work:{uuid4()}",
     )
-    bob_result = await acquire_for(bob_contact, f"task:{uuid4()}")
+    bob_result = await acquire_for(bob_contact, f"work:{uuid4()}")
     assert bob_result.memory_id is not None
     assert bob_result.memory_id != alice_result.memory_id
     await service.ensure_topic_contact_memory_scope(
@@ -388,8 +388,8 @@ async def test_identical_content_is_not_deduplicated_across_contacts(
         topic_item_id=topic.memory_item_id,
         contact_item_id=bob_contact,
         memory_item_id=bob_result.memory_id,
-        source_kind="task",
-        source_ref=f"task:{uuid4()}",
+        source_kind="work",
+        source_ref=f"work:{uuid4()}",
     )
 
     with pytest.raises(
@@ -403,8 +403,8 @@ async def test_identical_content_is_not_deduplicated_across_contacts(
                 target_item_id=alice_result.memory_id,
                 title="Préférence de livraison modifiée",
                 content="La livraison doit avoir lieu le vendredi.",
-                source_kind="task",
-                source_ref=f"task:{uuid4()}",
+                source_kind="work",
+                source_ref=f"work:{uuid4()}",
                 metadata={
                     "scope_mode": "topic_contact",
                     "topic_item_id": str(topic.memory_item_id),
@@ -450,8 +450,8 @@ async def test_link_can_add_current_contact_and_topic_to_agent_owned_memory(
             target_item_id=existing.id,
             title="Source liée",
             content="Le gel intégral reste en vigueur.",
-            source_kind="task",
-            source_ref=f"task:{uuid4()}",
+            source_kind="work",
+            source_ref=f"work:{uuid4()}",
             metadata={
                 "deduplication_decision": "merge",
                 "scope_mode": "topic_contact",

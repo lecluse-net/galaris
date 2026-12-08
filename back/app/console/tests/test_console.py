@@ -132,8 +132,8 @@ async def test_idle_connection_cleanup_waits_for_every_active_command(monkeypatc
             assert (await second).status == "completed"
         await asyncio.wait_for(closed.wait(), 1)
     finally:
-        for task in (first, second):
-            task.cancel()
+        for work in (first, second):
+            work.cancel()
         await asyncio.gather(first, second, return_exceptions=True)
         await transport.close()
 
@@ -595,7 +595,7 @@ async def test_uninstall_requires_management_of_the_console_connection(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_task_cancellation_stops_tracked_enhanced_runs(
+async def test_work_cancellation_stops_tracked_enhanced_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     private_key, _public_key = generate_ed25519_keypair()
@@ -637,7 +637,7 @@ async def test_task_cancellation_stops_tracked_enhanced_runs(
     monkeypatch.setattr(transport, "_require_helper", require_helper)
     monkeypatch.setattr(transport, "resolve_path", resolve_path)
     monkeypatch.setattr(transport, "exec", execute)
-    started = await transport.start("sleep 60", task_id=uuid4())
+    started = await transport.start("sleep 60", work_id=uuid4())
     assert started.run_id == run_id
 
     monkeypatch.setattr(transport, "stop", stop)

@@ -8,7 +8,7 @@ from core.document import OFFICE_EXTENSIONS, PreparedDocument
 from core.util import DEFAULT_DOWNLOAD_BYTES
 from .document_retrieval import RetrievedDocument, retrieve_document
 from .resource_contracts import ResourceContext, ResourceDescriptor, ResourceSearchHit, ResourceSearchResult
-from .resource_uri import ResourceUri
+from .resource_uri import ResourceRevisionConflict, ResourceUri
 
 
 DOCUMENTARY_EXTENSIONS = OFFICE_EXTENSIONS | {'.pdf', '.md', '.html', '.htm', '.epub', '.txt', '.csv', '.tsv', '.json', '.xml'}
@@ -55,13 +55,12 @@ async def search_document(
     ctx: ResourceContext, info: ResourceDescriptor, query: str, *, mode: Literal['text', 'semantic'],
     cursor: str | None = None,
 ) -> ResourceSearchResult:
-    from .document_facade import prepared_resource
+    from .document_facade import document_source_version, prepared_resource
     from .document_rag_cache import document_rag_cache
     from .resource_service import resource_info
 
     query = _validate_query(query, cursor)
     _require_document_reader(info)
-    fields = {'name', 'media_type', 'size', 'revision', 'checksum', 'etag', 'modified_at'}
     async with prepared_resource(ctx, info.uri) as (document, _directory):
         # Lexical requests never replace an existing semantic generation or call
         # an embedding provider. Semantic requests share the source-owned cache.
@@ -69,8 +68,8 @@ async def search_document(
         selection = await retrieve_document(document, query, token_budget=1800,
             cache=cache, use_embeddings=mode == 'semantic')
         after = await resource_info(ctx, info.uri)
-        if after.model_dump(include=fields) != info.model_dump(include=fields):
-            raise ValueError('Document changed during search; read current metadata and retry')
+        if document_source_version(after) != document_source_version(info):
+            raise ResourceRevisionConflict('Document changed during search; read current metadata and retry')
         return _search_result(after, document, selection, query, mode)
 
 

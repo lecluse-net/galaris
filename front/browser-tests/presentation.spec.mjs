@@ -264,7 +264,7 @@ test('conversation plans preserve HTML structure alongside Markdown and filter a
   await expect(content.getByRole('link', { name: 'reference' })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('conversation-plan-mobile.png'), fullPage: true })
 
-  await page.evaluate(() => window.testApp.setProps({ content: '<execution_context>\nTask details\n</execution_context>\n\n<plan-shared-context>\nMission\n</plan-shared-context>\n\n```xml\n<p>Literal source</p>\n```' }))
+  await page.evaluate(() => window.testApp.setProps({ content: '<execution_context>\nWork details\n</execution_context>\n\n<plan-shared-context>\nMission\n</plan-shared-context>\n\n```xml\n<p>Literal source</p>\n```' }))
   await expect(content.getByRole('heading', { name: 'Execution_context', exact: true })).toBeVisible()
   await expect(content.getByRole('heading', { name: 'Plan shared context', exact: true })).toBeVisible()
   await expect(content.getByRole('textbox')).toHaveValue('<p>Literal source</p>')

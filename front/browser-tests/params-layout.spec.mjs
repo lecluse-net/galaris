@@ -7,7 +7,7 @@ function settingsPrivileges(section, editable = true) {
     system: ['PARAMS', 'LOG_CONFIG'], language: ['LANGUAGE_CONFIG'],
     messaging: ['MESSAGING_CONFIG'], memory: ['MEMORY_CONFIG'], dream: ['DREAM_CONFIG'],
     voice: ['VOICE_CONFIG'], process: ['PROCESS_CONFIG'],
-    tasks: ['TASK_CONFIG'], harnesses: ['HARNESS_CONFIG'], search: ['SEARCH_CONFIG'],
+    work_items: ['WORK_CONFIG'], harnesses: ['HARNESS_CONFIG'], search: ['SEARCH_CONFIG'],
     janus: ['JANUS_CONFIG'], instructions: ['INSTRUCTION_CONFIG', 'GOAL_CONFIG', 'AUDIO_CONFIG'], logs: ['LOG_CONFIG'],
   }[section]
   return domains.flatMap(domain => [`${domain}_ACCESS`, ...(editable
@@ -100,19 +100,19 @@ test('a catalogue refresh updates untouched fields and preserves a conflicting s
 for (const [section, name, label, initial, saved, rejected, tab = 'internal', scale = 1] of [
   ['messaging', 'MESSENGER_MAX_INLINE_MB', 'Maximum inline attachment size (MB)', '3.814697265625', '7.62939453125', '15.2587890625', 'internal', 1.048576],
   ['harnesses', 'PYDANTIC_AI_BINARY_INPUT_MAX_BYTES', 'Maximum binary file size sent to the model (MB)', '20000000', '40000000', '80000000', 'internal', 0.000001],
-  ['tasks', 'TASK_PLAN_MAX_DEPTH', 'Maximum plan depth', '3', '4', '5'],
+  ['work_items', 'WORK_PLAN_MAX_DEPTH', 'Maximum plan depth', '3', '4', '5'],
   ['memory', 'AGENDA_CONTEXT_DAYS', 'Agenda horizon (days)', '10', '14', '20'],
   ['memory', 'AGENDA_CONTEXT_MAX_EVENTS', 'Maximum events presented to agents', '10', '15', '25'],
-  ['tasks', 'TASK_PLAN_MAX_LEAVES', 'Maximum leaves in one plan', '12', '30', '40'],
-  ['tasks', 'TASK_AGENT_MAX_REQUESTS', 'Maximum model requests per execution', '120', '150', '200'],
-  ['tasks', 'LLM_CALL_TIMEOUT_MINUTES', 'Maximum LLM call duration (minutes)', '30', '45', '60'],
-  ['tasks', 'TASK_AGENT_MAX_TOOL_CALLS', 'Maximum tool calls per execution', '800', '1000', '1200'],
+  ['work_items', 'WORK_PLAN_MAX_LEAVES', 'Maximum leaves in one plan', '12', '30', '40'],
+  ['work_items', 'WORK_AGENT_MAX_REQUESTS', 'Maximum model requests per execution', '120', '150', '200'],
+  ['work_items', 'LLM_CALL_TIMEOUT_MINUTES', 'Maximum LLM call duration (minutes)', '30', '45', '60'],
+  ['work_items', 'WORK_AGENT_MAX_TOOL_CALLS', 'Maximum tool calls per execution', '800', '1000', '1200'],
   ['logs', 'INCIDENT_TRACE_RETENTION_DAYS', 'Incident trace retention (days)', '30', '60', '90'],
   ['logs', 'LLM_TRACE_RETENTION_DAYS', 'LLM trace retention (days)', '30', '60', '90'],
 ]) {
   test(`${name} saves, recovers errors and persists on reopen in ${section}`, async ({ page }) => {
     await fixtures(page)
-    if (name.startsWith('TASK_PLAN_')) {
+    if (name.startsWith('WORK_PLAN_')) {
       await jsonRoute(page, '**/api/harnesses/pipeline-options', [{
         provider_code: 'internal', label: 'Internal',
         pipeline_policy: { use_planner: true, uses_llm_calls: true, execution_efforts: ['standard', 'high'] },
@@ -157,7 +157,7 @@ const sectionCatalogs = {
   language: ['languageFields'], memory: ['memorySessionFields', 'memoryContextFields', 'memoryAutomationFields', 'memoryStorageFields'],
   dream: ['dreamFields', 'dreamAttachmentFields', 'dreamLinkReconciliationFields'], voice: ['voiceFields'],
   process: ['processGeneralFields', 'processAdvancedFields'],
-  tasks: ['taskSchedulerFields', 'taskRetryFields', 'taskCreationFields', 'taskBudgetFields', 'taskCollaborationFields'],
+  work_items: ['workSchedulerFields', 'workRetryFields', 'workCreationFields', 'workBudgetFields', 'workCollaborationFields'],
   search: ['searchFields'], instructions: ['executorInstructionFields', 'goalFields', 'audioMeetingSummaryFields', 'audioVideoSummaryFields'],
   messaging: ['commonMessagingFields'], harnesses: [], janus: [], logs: ['traceRetentionFields'],
 }
@@ -196,7 +196,7 @@ for (const [section, catalogs] of Object.entries(sectionCatalogs)) {
   test(`preferences ${section}: every existing setting remains available on desktop and mobile`, async ({ page }, testInfo) => {
     await fixtures(page)
     await mount(page, 'core/params/components/PreferencesSectionPage.vue', {
-      props: { section }, privileges: [...settingsPrivileges(section), 'TASK_PURGE', 'LLM_CALL_PURGE', 'INCIDENT_PURGE'],
+      props: { section }, privileges: [...settingsPrivileges(section), 'WORK_PURGE', 'LLM_CALL_PURGE', 'INCIDENT_PURGE'],
     })
     const settings = section === 'system' ? page.getByRole('region', { name: 'General settings', exact: true }) : page.locator('.settings-panel')
     await expect(settings).toBeVisible()
@@ -211,7 +211,7 @@ for (const [section, catalogs] of Object.entries(sectionCatalogs)) {
     if (section === 'process') await expect(page.getByLabel('n8n URL', { exact: true })).toBeVisible()
     if (section === 'janus') await expect(page.locator('input')).toHaveCount(1)
     if (section === 'logs') {
-      for (const label of ['Purge processed tasks', 'Archive LLM calls', 'Empty the error log']) {
+      for (const label of ['Purge processed work_items', 'Archive LLM calls', 'Empty the error log']) {
         await expect(page.getByRole('button', { name: label, exact: true })).toBeVisible()
       }
     }
@@ -226,15 +226,15 @@ for (const [section, catalogs] of Object.entries(sectionCatalogs)) {
   })
 }
 
-test('advanced task settings retain prompt drafts, save values, recover errors and enforce rights', async ({ page }) => {
+test('advanced work settings retain prompt drafts, save values, recover errors and enforce rights', async ({ page }) => {
   await fixtures(page)
-  const retry = { name: 'TASK_ACTION_MAX_ATTEMPTS', value: '3', configured: true, secret: false }
-  const prompt = { name: 'ai.task-objective-system-prompt', value: 'Existing custom objective', configured: true, secret: false,
+  const retry = { name: 'WORK_ACTION_MAX_ATTEMPTS', value: '3', configured: true, secret: false }
+  const prompt = { name: 'ai.work-objective-system-prompt', value: 'Existing custom objective', configured: true, secret: false,
     prompt: { default_value: 'Default objective', customized: true, default_changed: false } }
   await jsonRoute(page, '**/api/params', { params: [retry, prompt] })
   let fail = false
   const updates = []
-  await page.route('**/api/params/TASK_ACTION_MAX_ATTEMPTS', route => {
+  await page.route('**/api/params/WORK_ACTION_MAX_ATTEMPTS', route => {
     const body = route.request().postDataJSON()
     updates.push(body)
     if (fail) return route.fulfill({ status: 500, json: { detail: 'Unavailable' } })
@@ -242,7 +242,7 @@ test('advanced task settings retain prompt drafts, save values, recover errors a
     return route.fulfill({ json: { ...retry, status: 'ok' } })
   })
   await mount(page, 'core/params/components/PreferencesSectionPage.vue', {
-    props: { section: 'tasks' }, privileges: settingsPrivileges('tasks'),
+    props: { section: 'work_items' }, privileges: settingsPrivileges('work_items'),
   })
   const attempts = page.getByLabel('Application-error attempts', { exact: true })
   await expect(attempts).not.toBeVisible()
@@ -261,9 +261,9 @@ test('advanced task settings retain prompt drafts, save values, recover errors a
   await expect.poll(() => updates.at(-1)?.value).toBe('7')
   await expect(attempts).toHaveValue('5')
 
-  const planning = page.getByRole('button', { name: /Task creation/ })
+  const planning = page.getByRole('button', { name: /Work creation/ })
   await planning.click()
-  const planner = page.locator('.prompt-editor').filter({ hasText: 'Task-objective system prompt' }).locator('textarea')
+  const planner = page.locator('.prompt-editor').filter({ hasText: 'Work-objective system prompt' }).locator('textarea')
   await expect(planner).toHaveValue('Existing custom objective')
   await planner.fill('Unsaved objective draft')
   await planning.click()

@@ -73,7 +73,7 @@ def manifest():
 
 
 def test_success_states_cannot_approve_content_or_invent_collaboration():
-    result = assess(manifest(), {"termination": "completed", "tasks": [{"id": "root", "agent_id": 1, "status": "SUCCESS"}]})
+    result = assess(manifest(), {"termination": "completed", "work_items": [{"id": "root", "agent_id": 1, "status": "SUCCESS"}]})
     assert result["collaboration"] == "no_delegation_observed"
     assert result["content_acceptance"] == "pending_human_review"
     assert result["editorial_observations"]["target_observed"] is False
@@ -88,7 +88,7 @@ def test_success_states_cannot_approve_content_or_invent_collaboration():
 ])
 def test_editorial_observation_detects_adjacent_duplicate_headings_without_approving_content(html, duplicates):
     result = assess({**manifest(), "target_uri": "document://synthetic-target"}, {
-        "termination": "completed", "tasks": [],
+        "termination": "completed", "work_items": [],
         "documents": [{"item": {"id": "synthetic-target", "payload": {"text": html}}}],
     })
     assert result["editorial_observations"] == {"target_observed": True, "adjacent_duplicate_headings": duplicates}
@@ -96,42 +96,42 @@ def test_editorial_observation_detects_adjacent_duplicate_headings_without_appro
     assert all(item["verdict"] == "unreviewed" for item in result["criteria"])
 
 
-def test_delegation_requires_a_real_colleague_task_and_retains_its_identity():
-    tasks = [
+def test_delegation_requires_a_real_colleague_work_and_retains_its_identity():
+    work_items = [
         {"id": "leader-leaf", "agent_id": 1, "parent_id": "root", "status": "SUCCESS"},
         {"id": "wait", "agent_id": 2, "parent_id": "root", "status": "SUCCESS", "is_coordination": True},
-        {"id": "colleague-a", "agent_id": 2, "source_task_id": "root", "status": "SUCCESS"},
+        {"id": "colleague-a", "agent_id": 2, "source_work_id": "root", "status": "SUCCESS"},
         {"id": "colleague-b", "agent_id": 3, "parent_id": "root", "status": "EXEC"},
         {"id": "queued", "agent_id": 2, "parent_id": "root", "status": "DISPATCH"},
         {"id": "unrelated", "agent_id": 3, "status": "SUCCESS"},
     ]
-    result = delegation_observations(tasks, 1, {2, 3})
-    assert result["contribution_tasks"] == ["galaris://task/colleague-a", "galaris://task/colleague-b", "galaris://task/queued"]
+    result = delegation_observations(work_items, 1, {2, 3})
+    assert result["contribution_work_items"] == ["galaris://work/colleague-a", "galaris://work/colleague-b", "galaris://work/queued"]
     assert result["completed_contributions"] == 1
     assert result["active_contributor_agents"] == [3]
 
 
 def test_partial_collection_cannot_conclude_no_delegation():
-    assert assess(manifest(), {"termination": "timeout", "tasks": []})["collaboration"] == "not_established"
+    assert assess(manifest(), {"termination": "timeout", "work_items": []})["collaboration"] == "not_established"
 
 
 @pytest.mark.parametrize("case", ["amendment", "amendments", "peer_failure"])
 def test_untriggered_situation_is_not_a_qualified_scenario(case):
     config = {**manifest(), "case": case, "fault": {"agent_id": 3}}
-    assert assess(config, {"termination": "completed", "tasks": []})["scenario_exercised"] is False
+    assert assess(config, {"termination": "completed", "work_items": []})["scenario_exercised"] is False
     if case == "peer_failure":
-        leader_failed = {"termination": "completed", "tasks": [{"id": "root", "agent_id": 1, "status": "ERROR"}]}
+        leader_failed = {"termination": "completed", "work_items": [{"id": "root", "agent_id": 1, "status": "ERROR"}]}
         assert assess(config, leader_failed)["scenario_exercised"] is False
-        peer_failed = {"termination": "completed", "tasks": [{"id": "finance", "agent_id": 3, "status": "ERROR"}]}
+        peer_failed = {"termination": "completed", "work_items": [{"id": "finance", "agent_id": 3, "status": "ERROR"}]}
         assert assess(config, peer_failed)["scenario_exercised"] is True
 
 
 def test_terminated_round_does_not_hide_active_or_paused_children():
-    observed = {"rounds": [{"finished_at": "2040-01-01"}], "tasks": [{"status": "DISPATCH", "paused": True}]}
+    observed = {"rounds": [{"finished_at": "2040-01-01"}], "work_items": [{"status": "DISPATCH", "paused": True}]}
     assert not finished(observed)
-    observed["tasks"][0]["status"] = "SUCCESS"
+    observed["work_items"][0]["status"] = "SUCCESS"
     assert finished(observed)
-    assert not finished({"rounds": [], "tasks": []})
+    assert not finished({"rounds": [], "work_items": []})
     assert not deliveries_settled([{"notification_state": "PENDING"}])
     assert not deliveries_settled([{"notification_state": "UNKNOWN"}])
     assert deliveries_settled([{"notification_state": "DELIVERED"}, {"notification_state": "SKIPPED"}])
@@ -236,7 +236,7 @@ async def test_amendment_waits_for_two_executing_peers_and_never_resends_uncerta
         path = request.url.path
         if path == "/api/auth/login-json":
             return httpx.Response(200, json={"access_token": "synthetic-token"})
-        if path.endswith("/tasks"):
+        if path.endswith("/work"):
             polls += 1
             complete = polls >= 4
             return httpx.Response(200, json={"total": 3, "items": [
@@ -255,8 +255,8 @@ async def test_amendment_waits_for_two_executing_peers_and_never_resends_uncerta
             return httpx.Response(200, json={"total": 1, "items": [
                 {"id": "round", "finished_at": "2040-01-01" if polls >= 4 else None}]})
         if path.endswith("/dataset"):
-            return httpx.Response(200, json={"task_links": [{"notification_state": "DELIVERED"}],
-                "task_amendments": [{"id": "admitted-first"}] if submissions else []})
+            return httpx.Response(200, json={"work_links": [{"notification_state": "DELIVERED"}],
+                "work_amendments": [{"id": "admitted-first"}] if submissions else []})
         if path.endswith(("/documents", "/history")):
             return httpx.Response(200, json={"items": [], "total": 0})
         if path.endswith(("/full", "/budget", "/activity/round")):
@@ -290,10 +290,10 @@ async def test_paginated_evidence_is_complete_and_http_failures_are_not_empty_re
         page = int(request.url.params["page"])
         return httpx.Response(200, json={"items": [{"id": page}], "total": 2})
     async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(endpoint)) as client:
-        assert await page_items(client, "/tasks") == [{"id": 1}, {"id": 2}]
+        assert await page_items(client, "/work") == [{"id": 1}, {"id": 2}]
     async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(lambda _: httpx.Response(403))) as client:
         with pytest.raises(httpx.HTTPStatusError):
-            await page_items(client, "/tasks")
+            await page_items(client, "/work")
 
 
 @pytest.mark.asyncio
@@ -306,15 +306,15 @@ async def test_observer_retains_actual_results_and_collection_errors(tmp_path, m
     (tmp_path / "manifest.json").write_text(json.dumps(config))
     (tmp_path / "_session.json").write_text(json.dumps({"email": "synthetic@example.com", "password": "synthetic-secret"}))
     (tmp_path / "submission.json").write_text(json.dumps({"channel": "browser", "message": {"id": "sent"}}))
-    task = {"id": "root", "agent_id": 1, "status": "SUCCESS"}
+    work = {"id": "root", "agent_id": 1, "status": "SUCCESS"}
     requests = []
     def endpoint(request):
         requests.append((request.method, request.url.path))
         path = request.url.path
         if path == "/api/auth/login-json":
             return httpx.Response(200, json={"access_token": "synthetic-bearer"})
-        if path.endswith("/tasks"):
-            return httpx.Response(503) if broken_collection else httpx.Response(200, json={"items": [task], "total": 1})
+        if path.endswith("/work"):
+            return httpx.Response(503) if broken_collection else httpx.Response(200, json={"items": [work], "total": 1})
         if path.endswith("/activity"):
             return httpx.Response(200, json={"items": [{"id": "round", "finished_at": "2040-01-01"}], "total": 1})
         if path.endswith("/messages"):
@@ -327,7 +327,7 @@ async def test_observer_retains_actual_results_and_collection_errors(tmp_path, m
         if path.endswith("/history"):
             return httpx.Response(200, json={"items": [], "total": 0})
         if path.endswith("/dataset"):
-            return httpx.Response(200, json={"task_links": [{"task_id": "root", "notification_state": "DELIVERED"}]})
+            return httpx.Response(200, json={"work_links": [{"work_id": "root", "notification_state": "DELIVERED"}]})
         if path.startswith("/api/documents/"):
             return httpx.Response(200, json={"item": {"id": path.rsplit("/", 1)[1], "payload": {"text": "<p>Synthetic final content</p>"}}})
         if path.endswith(("/full", "/budget", "/activity/round")):

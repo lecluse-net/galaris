@@ -104,15 +104,15 @@ class MontyCodeRunner:
                 return CodeObservation(status="queued")
             frozen = CodeInvocation(invocation.id, invocation.run_id, invocation.occurrence_id, invocation.agent_id,
                 invocation.phase, invocation.source, json.loads(encoded)["values"])
-            task = asyncio.create_task(self._execute(frozen))
-            self._active[invocation.id] = digest, task
+            work = asyncio.create_task(self._execute(frozen))
+            self._active[invocation.id] = digest, work
             def completed(finished: asyncio.Task[CodeObservation]) -> None:
                 observation = CodeObservation(status="cancelled", stopped=True) if finished.cancelled() else finished.result()
                 self._active.pop(invocation.id, None)
                 self._cache[invocation.id] = digest, observation
                 while len(self._cache) > 16:
                     self._cache.popitem(last=False)
-            task.add_done_callback(completed)
+            work.add_done_callback(completed)
             return CodeObservation(status="queued")
         return CodeObservation(status="running")
 
