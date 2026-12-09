@@ -80,8 +80,11 @@ async fn postgres_mandatory_services_provision_all_eight_or_reject_without_parti
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO public.connection_params (connection_id,param_name,param_value)
-                 VALUES ($1,'chat.channel_enabled','true'), ($2,'services.management_scope','team')")
+                 VALUES ($1,'chat.channel_enabled','true'), ($2,'services.management_scope','team'),
+                        ($2,'services.work_delegation_scope','personal')")
         .bind(chat_explicit).bind(work_account).execute(&mut *tx).await?;
+    sqlx::query("UPDATE public.services SET connection_schema=connection_schema #- '{params,services.work_delegation_scope}' WHERE id=$1")
+        .bind(work_service).execute(&mut *tx).await?;
     sqlx::query(
         "INSERT INTO public.service_function_state (service_id,function_name,enabled,state)
                  VALUES ($1,'task_list',false,'disabled')",
@@ -106,6 +109,15 @@ async fn postgres_mandatory_services_provision_all_eight_or_reject_without_parti
             .fetch_one(&mut *tx)
             .await?;
     assert_eq!(retained_service, (work_service, "Work".into()));
+    let work_schema: Value = sqlx::query_scalar(
+        "SELECT connection_schema->'params' FROM public.services WHERE id=$1",
+    ).bind(work_service).fetch_one(&mut *tx).await?;
+    assert_eq!(work_schema[MANAGEMENT_SCOPE]["default"], "personal");
+    assert!(Scope::WorkDelegation.declared_by(&work_schema[WORK_DELEGATION_SCOPE]));
+    let delegation: String = sqlx::query_scalar(
+        "SELECT param_value FROM public.connection_params WHERE connection_id=$1 AND param_name=$2",
+    ).bind(work_account).bind(WORK_DELEGATION_SCOPE).fetch_one(&mut *tx).await?;
+    assert_eq!(delegation, "personal");
     let choices: (String, String, String, String, String) = sqlx::query_as(
         "SELECT global_policy.state, local_policy.state, work_scope.param_value, chat_legacy.param_value, chat_explicit.param_value
          FROM public.service_function_state global_policy, public.connection_function_state local_policy,

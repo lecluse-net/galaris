@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn work_run_is_enabled_in_policy_without_advertising_rust_execution() {
+    let work_run = for_configuration("work", false)
+        .find(|tool| tool.name == "work_run")
+        .expect("Work policy declaration");
+    assert_eq!(work_run.capability().default, State::Enabled);
+    assert!(work_run.conversation);
+    assert!(!for_service("work", false).any(|tool| tool.name == work_run.name));
+    assert!(!for_configuration("chat", false).any(|tool| tool.name == work_run.name));
+}
+
+#[test]
 fn native_directory_and_documentation_are_declared_on_their_exact_services() {
     let codes = ["agent", "galaris", "file_sharing", "synthetic"];
     for (name, owner) in [

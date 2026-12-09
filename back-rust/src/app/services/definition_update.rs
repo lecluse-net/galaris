@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::core::params::crypto::Encryption;
 use serde_json::{Map, Value, json};
 use sqlx::{Error, PgConnection, Postgres, Row, Transaction, query, query_scalar};
 
+use crate::{app::connection::parameters::is_local_scope, core::params::crypto::Encryption};
+
 use super::catalog_validation as validation;
-use super::parameter_schema::{MANAGEMENT, ParameterSources, effective_schema};
+use super::parameter_schema::{ParameterSources, effective_schema};
 use super::{configuration_fields as fields, management_read as read, protocol_catalogue};
 
 const CONFIG: &[(&str, &str, &[&str])] = &[
@@ -548,7 +549,7 @@ fn plan(
         globals.retain(|_, entry| entry.is_object());
         if let Some(parameters) = schema["params"].as_object() {
             for (name, definition) in parameters {
-                if name == MANAGEMENT || globals.contains_key(name) {
+                if is_local_scope(name) || globals.contains_key(name) {
                     continue;
                 }
                 let default = definition["default"]

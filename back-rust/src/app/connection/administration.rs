@@ -15,7 +15,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use super::{
     capabilities::lock_service,
     management_read as read,
-    parameters::{self, GlobalParams, LocalParams, MANAGEMENT_SCOPE},
+    parameters::{self, GlobalParams, LocalParams, MANAGEMENT_SCOPE, WORK_DELEGATION_SCOPE},
 };
 use crate::{
     app::{agent::dialogue, services::management_read as services},
@@ -67,6 +67,10 @@ pub(crate) fn routes() -> Router<AppState> {
             get(read_param).patch(patch_param).delete(remove_param),
         )
         .route("/api/connections/{id}/management-scope", put(delegation))
+        .route(
+            "/api/connections/{id}/work-delegation-scope",
+            put(work_delegation),
+        )
         .route(
             "/api/connections/{id}/voice-auto-answer",
             put(voice_auto_answer),
@@ -620,7 +624,7 @@ fn delegation_authorized(
     global: bool,
     headers: &HeaderMap,
 ) -> Result<bool, ApiError> {
-    if !names.contains_key(MANAGEMENT_SCOPE) {
+    if !names.keys().any(|name| parameters::is_local_scope(name)) {
         return Ok(false);
     }
     actor.require_web_session(headers)?;
@@ -750,8 +754,8 @@ async fn update(
         editable(&cfg, None, &headers)?;
     }
     if moved {
-        let scope:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.connection_params WHERE connection_id=$1 AND param_name=$2)")
-           .bind(id).bind(MANAGEMENT_SCOPE).fetch_one(&mut *tx).await?;
+        let scope:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.connection_params WHERE connection_id=$1 AND param_name=ANY($2))")
+           .bind(id).bind([MANAGEMENT_SCOPE, WORK_DELEGATION_SCOPE].as_slice()).fetch_one(&mut *tx).await?;
         if scope {
             actor.require_web_session(&headers)?;
             if !global {
@@ -951,20 +955,54 @@ async fn delegation(
     Path(id): Path<i32>,
     Json(body): Json<Delegation>,
 ) -> Result<StatusCode, ApiError> {
-    actor.require_web_session(&headers)?;
-    let (mut tx, global) = begin_write(&state, &actor, &headers).await?;
+    set_delegation_scope(&state, &actor, &headers, id, MANAGEMENT_SCOPE, body.value).await
+}
+
+async fn work_delegation(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<i32>,
+    Json(body): Json<Delegation>,
+) -> Result<StatusCode, ApiError> {
+    set_delegation_scope(
+        &state,
+        &actor,
+        &headers,
+        id,
+        WORK_DELEGATION_SCOPE,
+        body.value,
+    )
+    .await
+}
+
+async fn set_delegation_scope(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    id: i32,
+    parameter: &str,
+    value: Option<String>,
+) -> Result<StatusCode, ApiError> {
+    actor.require_web_session(headers)?;
+    let (mut tx, global) = begin_write(state, actor, headers).await?;
     if !global {
-        return Err(denied(&headers));
+        return Err(denied(headers));
     }
-    let account = lock_account(&mut tx, id, None, &actor, global, &headers).await?;
+    let account = lock_account(&mut tx, id, None, actor, global, headers).await?;
     if !account.active {
         return Err(invalid("An active connection is required"));
     }
     let cfg = services::connection_configuration(&mut tx, account.service_id)
         .await?
-        .ok_or_else(|| missing(&headers))?;
-    if body.value.as_deref() == Some("")
-        || cfg.schema["params"][MANAGEMENT_SCOPE]["options"]
+        .ok_or_else(|| missing(headers))?;
+    if parameter == WORK_DELEGATION_SCOPE && cfg.code != "work" {
+        return Err(invalid(
+            "Work delegation scope is only available on the Work Service",
+        ));
+    }
+    if value.as_deref() == Some("")
+        || cfg.schema["params"][parameter]["options"]
             .as_array()
             .is_none_or(Vec::is_empty)
     {
@@ -974,10 +1012,10 @@ async fn delegation(
     }
     store_params(
         &mut tx,
-        &state,
+        state,
         id,
         &cfg,
-        LocalParams::from([(MANAGEMENT_SCOPE.into(), body.value)]),
+        LocalParams::from([(parameter.into(), value)]),
         true,
     )
     .await?;

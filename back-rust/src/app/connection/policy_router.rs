@@ -119,7 +119,7 @@ async fn functions(
         .await?
         .ok_or_else(|| missing(&headers))?;
     let mut items = Vec::new();
-    for tool in native_capabilities::for_service(&service.code, service.calendar) {
+    for tool in native_capabilities::for_configuration(&service.code, service.calendar) {
         let policy = capabilities::resolve(&mut tx, id, account.service_id, tool.capability())
             .await
             .map_err(|error| failed(&headers, error))?;
@@ -136,7 +136,10 @@ async fn functions(
                 .as_array()
                 .is_some_and(|tools| tools.iter().any(|name| name.as_str() == Some(tool.name)))
         } else {
-            service.code == "calendar" && matches!(tool.name, "calendar_list" | "calendar_events")
+            matches!(
+                (service.code.as_str(), tool.name),
+                ("calendar", "calendar_list" | "calendar_events") | ("work", "work_run")
+            )
         };
         item["conversation_enabled"] = json!(tool.conversation && conversation);
         items.push(item);
@@ -273,7 +276,7 @@ async fn save(
         .ok_or_else(|| missing(&headers))?;
     let native = (change.capability_kind == Kind::Tool)
         .then(|| {
-            native_capabilities::for_service(&service.code, service.calendar)
+            native_capabilities::for_configuration(&service.code, service.calendar)
                 .find(|tool| tool.name == name)
         })
         .flatten();

@@ -13,8 +13,10 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::{Error, PgConnection, Row, postgres::PgRow, query, query_scalar};
 
+use crate::app::connection::parameters::is_local_scope;
+
 use super::configuration_fields as rest_catalogue;
-use super::parameter_schema::{MANAGEMENT, ParameterSources, effective_schema};
+use super::parameter_schema::{ParameterSources, effective_schema};
 use super::protocol_catalogue::{catalogue, truthy};
 
 pub const READ_PRIVILEGES: &[&str] = &["SERVICE_ACCESS", "SERVICE_EDIT"];
@@ -228,7 +230,7 @@ pub(super) fn global_params(schema: &Value, saved: &Value) -> Value {
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(name, _)| *name != MANAGEMENT);
+        .filter(|(name, _)| !is_local_scope(name));
     Value::Object(
         entries
             .map(|(name, definition)| {

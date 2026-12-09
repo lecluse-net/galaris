@@ -232,6 +232,22 @@ const fn action(name: &'static str, description: &'static str, conversation: boo
     }
 }
 
+// Administration shares the policy of the Python-owned Work tool without
+// advertising execution of that tool from the Rust MCP runtime.
+const WORK_RUN: Tool = Tool {
+    name: "work_run",
+    description: "Admit background work in Chat or delegate work within the caller's Work scope.",
+    default: State::Enabled,
+    conversation: true,
+};
+
+pub(crate) fn for_configuration(
+    code: &str,
+    calendar_configured: bool,
+) -> impl Iterator<Item = &'static Tool> {
+    for_service(code, calendar_configured).chain((code == "work").then_some(&WORK_RUN))
+}
+
 pub(crate) fn for_service(
     code: &str,
     calendar_configured: bool,

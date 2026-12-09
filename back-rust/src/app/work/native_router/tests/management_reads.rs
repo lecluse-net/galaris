@@ -161,6 +161,24 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     assert_eq!(activity[0]["work_id"], json!(parent));
     assert_eq!(activity[0]["latest_attempt"]["status"], "SUCCESS");
     assert_eq!(activity[0]["operational"]["operational_state"], "TERMINAL");
+    let hold = format!("agent:{}", agents[1]);
+    sqlx::query("UPDATE public.work SET paused=true,lease_token=$2,
+                 data=data || jsonb_build_object('pause_reasons',$3::jsonb) WHERE id=$1")
+        .bind(private).bind(Uuid::new_v4()).bind(json!([hold, "await"]))
+        .execute(&pool).await.unwrap();
+    let activity: Vec<Value> = client
+        .post(format!("{base}/activity"))
+        .bearer_auth(&stranger_token)
+        .header(CONTENT_TYPE, "application/json")
+        .body(json!({"work_ids":[private]}).to_string())
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(activity[0]["operational"]["operational_state"], "PAUSED");
+    assert_eq!(activity[0]["pause_pending"], true);
+    let mut db = pool.acquire().await.unwrap();
+    let scheduled = crate::app::work::scheduled_status::inspect(&mut db, agents[1], &[private])
+        .await.unwrap();
+    assert_eq!(scheduled[&private].execution_state(), "paused");
+    drop(db);
     let budget = get(format!("/{parent}/budget"))
         .send()
         .await

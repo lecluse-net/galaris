@@ -8,8 +8,13 @@ use serde_json::Value;
 use crate::core::params::crypto::Encryption;
 
 pub(crate) const MANAGEMENT_SCOPE: &str = "services.management_scope";
+pub(crate) const WORK_DELEGATION_SCOPE: &str = "services.work_delegation_scope";
 const SECRET_MASK: &str = "********";
 const MAX_VALUE_BYTES: usize = 65_536;
+
+pub(crate) fn is_local_scope(name: &str) -> bool {
+    matches!(name, MANAGEMENT_SCOPE | WORK_DELEGATION_SCOPE)
+}
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(crate) struct GlobalParam {
@@ -158,8 +163,8 @@ pub(crate) fn update_globals(
 ) -> Result<GlobalParams, &'static str> {
     let mut result = existing.clone();
     for (name, update) in updates {
-        if name == MANAGEMENT_SCOPE {
-            return Err("Management scope is configured per connection only");
+        if is_local_scope(&name) {
+            return Err("Scope is configured per connection only");
         }
         let definition = definition(schema, &name).ok_or("Unknown connection parameter")?;
         let previous = existing.get(&name).and_then(|entry| entry.value.as_deref());
@@ -195,7 +200,7 @@ pub(crate) fn public_globals(
         .into_iter()
         .flatten()
         .filter_map(|(name, definition)| {
-            if name == MANAGEMENT_SCOPE {
+            if is_local_scope(name) {
                 return None;
             }
             let entry = values.get(name);
@@ -231,13 +236,13 @@ pub(crate) fn prepare_local_changes(
     updates
         .into_iter()
         .map(|(name, value)| {
-            if name == MANAGEMENT_SCOPE && !delegated {
-                return Err("Management scope requires explicit human global delegation");
+            if is_local_scope(&name) && !delegated {
+                return Err("Scope requires explicit human global delegation");
             }
             let definition = definition(schema, &name).ok_or("Unknown connection parameter")?;
             let value = match value {
                 Some(value) if !value.is_empty() => {
-                    if name != MANAGEMENT_SCOPE && forced_global(globals.get(&name)) {
+                    if !is_local_scope(&name) && forced_global(globals.get(&name)) {
                         return Err("Connection parameter is imposed globally");
                     }
                     validate(definition, &value)?;

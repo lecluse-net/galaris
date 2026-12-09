@@ -25,6 +25,13 @@ mod privileges;
 pub(crate) use native_retention::release_goal_judgement_for_terminal_work;
 pub(crate) use native_text::{LaunchError, chat_admission};
 
+// Match the durable Work representation shared with the Python scheduler.
+fn has_manual_hold(reasons: &[serde_json::Value]) -> bool {
+    reasons.iter().filter_map(serde_json::Value::as_str).any(|reason| {
+        reason == "user" || reason.starts_with("agent:")
+    })
+}
+
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,
     enums: models::ENUMS,

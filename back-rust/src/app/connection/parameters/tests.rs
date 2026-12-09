@@ -7,7 +7,8 @@ fn schema() -> Value {
         "label": {"type": "string"},
         "password": {"type": "password"},
         "interval": {"type": "integer"},
-        (MANAGEMENT_SCOPE): {"type": "string", "options": [{"value": "personal"}, {"value": "team"}, {"value": "all"}]}
+        (MANAGEMENT_SCOPE): {"type": "string", "options": [{"value": "personal"}, {"value": "team"}, {"value": "all"}]},
+        (WORK_DELEGATION_SCOPE): {"type": "string", "options": [{"value": "personal"}, {"value": "team"}, {"value": "all"}]}
     }})
 }
 
@@ -50,6 +51,15 @@ fn global_values_inherit_mask_clear_and_preserve_configured_secrets() {
     );
     assert_eq!(public["label"]["value"], "Shared name");
     assert!(public.get(MANAGEMENT_SCOPE).is_none());
+    assert!(public.get(WORK_DELEGATION_SCOPE).is_none());
+    assert!(update_globals(
+        &schema,
+        &configured,
+        BTreeMap::from([(WORK_DELEGATION_SCOPE.into(), GlobalUpdate {
+            value: Some("all".into()), forced: true, clear: false,
+        })]),
+        Some(&key),
+    ).is_err());
     let stored = effective(Some("local password"), configured.get("password")).unwrap();
     assert_ne!(stored, "synthetic-password");
     assert_eq!(
@@ -138,6 +148,7 @@ fn local_batches_reject_bad_inputs_before_persistence_and_redact_legacy_secrets(
         )
         .is_err()
     );
+    assert!(prepare(LocalParams::from([(WORK_DELEGATION_SCOPE.into(), None)]), false).is_err());
     assert!(
         prepare(
             LocalParams::from([("interval".into(), Some("8761".into()))]),
@@ -150,12 +161,14 @@ fn local_batches_reject_bad_inputs_before_persistence_and_redact_legacy_secrets(
             ("label".into(), None),
             ("password".into(), Some(SECRET_MASK.into())),
             (MANAGEMENT_SCOPE.into(), Some("team".into())),
+            (WORK_DELEGATION_SCOPE.into(), Some("personal".into())),
         ]),
         true,
     )
     .unwrap();
     assert_eq!(updates["password"], before["password"]);
     assert_eq!(updates[MANAGEMENT_SCOPE].as_deref(), Some("team"));
+    assert_eq!(updates[WORK_DELEGATION_SCOPE].as_deref(), Some("personal"));
     updates.insert(
         "removed_from_schema".into(),
         Some(key.encrypt("synthetic historical secret")),

@@ -294,7 +294,6 @@ pub(super) async fn activity(
           'run_id',w.data#>'{_agent_run_identity,request_run_id}',
           'streams_ai_messages',w.data#>'{_agent_run_identity,execution_target,metadata,streams_ai_messages}' IS DISTINCT FROM 'false'::jsonb,
           'delivery_policy',w.data->'delivery_policy',
-          'pause_pending',w.leased AND w.paused AND COALESCE(w.data->'pause_reasons' ? 'user',false),
           '_leased',w.leased,'_paused',w.paused,'_reasons',w.data->'pause_reasons',
           '_clarifications',w.data->'clarification_questions', '_own_wait',w.data->'awaiting_reply',
           '_timing',jsonb_build_object('label',w.label,'admission',w.data->'_startup_timing',
@@ -333,6 +332,7 @@ fn operational_activity(mut activity: Value) -> Value {
         .unwrap_or_default();
     let questions = object.remove("_clarifications");
     let own_wait = object.remove("_own_wait").filter(Value::is_object);
+    let manual_hold = super::has_manual_hold(&reasons);
     let phase = activity["phase"].as_str().unwrap_or_default();
     let mut waits = Vec::new();
     if !matches!(phase, "SUCCESS" | "ERROR") {
@@ -362,7 +362,7 @@ fn operational_activity(mut activity: Value) -> Value {
     }
     let state = if matches!(phase, "SUCCESS" | "ERROR") {
         "TERMINAL"
-    } else if paused && reasons.iter().any(|r| r == "user") {
+    } else if paused && manual_hold {
         "PAUSED"
     } else if paused || !waits.is_empty() {
         "WAITING"
@@ -373,6 +373,7 @@ fn operational_activity(mut activity: Value) -> Value {
     };
     activity["operational"] = json!({"operational_state":state,"resume_phase":phase,
         "pause_reasons":reasons,"waits":waits,"amendable":false,"amend_blocker":null});
+    activity["pause_pending"] = (leased && paused && manual_hold).into();
     activity["call_recovery_supported"] = false.into();
     activity
 }

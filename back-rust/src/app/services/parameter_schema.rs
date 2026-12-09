@@ -1,5 +1,7 @@
 //! Effective schema from the legacy Rust Service catalogue.
+use super::mandatory::Scope;
 use super::protocol_catalogue::{self, Object, reconcile_protocol_params, truthy};
+use crate::app::connection::parameters::WORK_DELEGATION_SCOPE;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -240,6 +242,11 @@ pub(super) fn effective_schema(
         .is_some_and(|param| param["description"] == PEER_DESC)
     {
         params.remove(MANAGEMENT);
+    }
+    if record.code == "work" {
+        params.insert(WORK_DELEGATION_SCOPE.into(), Scope::WorkDelegation.definition());
+    } else {
+        params.remove(WORK_DELEGATION_SCOPE);
     }
     let modes = file_indexing_modes(record.code, record.files, !record.mail.is_null())?;
     if modes.len() > 1 {

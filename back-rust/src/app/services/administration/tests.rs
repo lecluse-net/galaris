@@ -101,6 +101,71 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
             .request(method, format!("{host}{path}"))
             .bearer_auth(access)
     };
+    let work: i32 = sqlx::query_scalar(
+        "INSERT INTO public.connections (service_id,agent_id,singleton_key,active)
+         SELECT id,$1,0,true FROM public.services WHERE code='work' RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let work_scope = || {
+        call(Method::PUT, format!("/api/connections/{work}/management-scope"), &owner_token)
+            .json(&json!({"value":"team"}))
+    };
+    let work_delegation = |value: Option<&str>| {
+        call(Method::PUT, format!("/api/connections/{work}/work-delegation-scope"), &owner_token)
+            .json(&json!({"value":value}))
+    };
+    assert_eq!(work_scope().send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(work_delegation(Some("all")).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id)
+                 SELECT $1,id FROM public.privileges WHERE code IN ('AGENT_MANAGE_ALL','PERMISSION_DECIDE','PERMISSION_REVOKE')")
+        .bind(role).execute(&pool).await.unwrap();
+    assert_eq!(work_scope().send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(work_delegation(Some("personal")).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(work_delegation(Some("none")).send().await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let contact: i32 = sqlx::query_scalar(
+        "INSERT INTO public.connections (service_id,agent_id,singleton_key,active)
+         SELECT id,$1,0,true FROM public.services WHERE code='contact' RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(call(Method::PUT, format!("/api/connections/{contact}/work-delegation-scope"), &owner_token)
+        .json(&json!({"value":"all"})).send().await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let choices: Value = call(Method::GET, "/api/connections/service-options".into(), &owner_token)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let work_schema = &choices.as_array().unwrap().iter()
+        .find(|service| service["code"] == "work").expect("Work Service")["connection_schema"]["params"];
+    assert_eq!(work_schema["services.management_scope"]["default"], "personal");
+    assert_eq!(work_schema["services.work_delegation_scope"]["default"], "team");
+    let params: Value = call(Method::GET, format!("/api/connections/{work}/params"), &owner_token)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(params["params"]["services.management_scope"], "team");
+    assert_eq!(params["params"]["services.work_delegation_scope"], "personal");
+    assert_eq!(work_delegation(Some("all")).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(work_delegation(None).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    let reset: Value = call(Method::GET, format!("/api/connections/{work}/params"), &owner_token)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(reset["params"]["services.management_scope"], "team");
+    assert_eq!(reset["params"]["services.work_delegation_scope"], Value::Null);
+    let functions: Value = call(Method::GET, format!("/api/connections/{work}/functions"), &owner_token)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let work_run = functions["functions"].as_array().unwrap().iter()
+        .find(|function| function["name"] == "work_run").expect("Work policy in the native API");
+    assert_eq!(work_run["default_state"], "enabled");
+    assert_eq!(work_run["effective_state"], "enabled");
+    assert_eq!(work_run["state_source"], "native_default");
+    let override_policy: Value = call(Method::PUT, format!("/api/connections/{work}/capabilities"), &owner_token)
+        .json(&json!({"function_name":"work_run","capability_kind":"tool","state":"ask"}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(override_policy["default_state"], "enabled");
+    assert_eq!(override_policy["effective_state"], "ask");
+    sqlx::query("DELETE FROM public.role_privileges r USING public.privileges p
+                 WHERE r.role_id=$1 AND r.privilege_id=p.id AND p.code IN ('AGENT_MANAGE_ALL','PERMISSION_DECIDE','PERMISSION_REVOKE')")
+        .bind(role).execute(&pool).await.unwrap();
     let response = call(Method::POST, "/api/services".into(), &owner_token)
         .json(&json!({
             "code":code, "label":"Synthetic calendar", "description":"",

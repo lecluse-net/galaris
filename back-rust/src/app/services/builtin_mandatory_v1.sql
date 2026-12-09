@@ -6,7 +6,7 @@ USING (
                 AND (previous.connection_schema->'params' IS NULL
                     OR jsonb_typeof(previous.connection_schema->'params') = 'object')
             THEN jsonb_set(previous.connection_schema, '{params}',
-                ($4::jsonb->'params') || coalesce(previous.connection_schema->'params', '{}'))
+                ($4::jsonb->'params') || (coalesce(previous.connection_schema->'params', '{}') - 'services.work_delegation_scope'))
             ELSE previous.connection_schema
         END AS connection_schema,
         CASE WHEN $6::jsonb IS NOT NULL AND

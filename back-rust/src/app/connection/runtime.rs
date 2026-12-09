@@ -36,7 +36,7 @@ impl ConnectionValues {
         name: &str,
         encryption: Option<&Encryption>,
     ) -> Result<Option<String>, &'static str> {
-        if name == MANAGEMENT_SCOPE {
+        if parameters::is_local_scope(name) {
             return Ok(None);
         }
         let Some(definition) = parameters::definition(&self.schema, name) else {

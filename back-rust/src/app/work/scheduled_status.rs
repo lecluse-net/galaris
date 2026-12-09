@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
@@ -10,17 +11,22 @@ pub(crate) struct Status {
     pub(crate) id: Uuid,
     pub(crate) phase: String,
     paused: bool,
-    user_paused: bool,
+    pause_reasons: Option<Value>,
     has_wait: bool,
     has_lease: bool,
 }
 
 impl Status {
     pub(crate) fn execution_state(&self) -> &'static str {
+        let manual_hold = self
+            .pause_reasons
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|reasons| super::has_manual_hold(reasons));
         match self.phase.as_str() {
             "SUCCESS" => "done",
             "ERROR" | "CANCELLED" => "error",
-            _ if self.paused && self.user_paused => "paused",
+            _ if self.paused && manual_hold => "paused",
             _ if self.paused || self.has_wait => "waiting",
             _ if self.has_lease => "running",
             _ => "queued",
@@ -38,7 +44,7 @@ pub(crate) async fn inspect(
     }
     let rows = sqlx::query_as::<_, Status>(
         "SELECT w.id,w.status::text AS phase,w.paused,
-            COALESCE(w.data->'pause_reasons' ? 'user',false) AS user_paused,
+            w.data->'pause_reasons' AS pause_reasons,
             (COALESCE(jsonb_typeof(w.data->'awaiting_reply')='object',false)
              OR COALESCE(w.data->'pause_reasons' ?| ARRAY['clarify','plan'],false)
              OR EXISTS(SELECT FROM public.work child

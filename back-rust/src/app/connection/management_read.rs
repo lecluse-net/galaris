@@ -8,7 +8,7 @@ use crate::app::services::management_read::{
 use serde::Serialize;
 use sqlx::{Error, PgConnection, Row, postgres::PgRow, query};
 
-use super::parameters::{self, GlobalParam, MANAGEMENT_SCOPE};
+use super::parameters::{self, GlobalParam};
 
 pub const READ_PRIVILEGES: &[&str] = &["CONNECTION_ACCESS", "CONNECTION_EDIT"];
 pub const DEFAULT_LIMIT: i64 = 50;
@@ -120,7 +120,7 @@ pub(super) async fn matching_agent_ids(
     if definition.is_some_and(parameters::is_password) {
         return Ok(Vec::new());
     }
-    let entry = if definition.is_some() && name != MANAGEMENT_SCOPE {
+    let entry = if definition.is_some() && !parameters::is_local_scope(name) {
         configuration
             .globals
             .get(name)

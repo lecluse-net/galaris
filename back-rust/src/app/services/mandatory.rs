@@ -3,7 +3,10 @@
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-use crate::{app::connection::runtime, core::dbadmin::DbAdminError};
+use crate::{
+    app::connection::{parameters::WORK_DELEGATION_SCOPE, runtime},
+    core::dbadmin::DbAdminError,
+};
 
 use super::{builtin_calendar, builtin_documentation};
 
@@ -32,6 +35,7 @@ const CODES: &[&str] = &[
 pub(super) enum Scope {
     Personal,
     Peers,
+    WorkDelegation,
 }
 
 impl Scope {
@@ -39,6 +43,7 @@ impl Scope {
         match self {
             Self::Personal => ("managementScope", "personal", ["personal", "team", "all"]),
             Self::Peers => ("peerCommunication", "team", ["none", "team", "all"]),
+            Self::WorkDelegation => ("workDelegationScope", "team", ["personal", "team", "all"]),
         }
     }
 
@@ -127,6 +132,9 @@ pub(super) async fn synchronize(db: &mut PgConnection) -> Result<(), DbAdminErro
         if let Some(scope) = scope {
             schema["params"][MANAGEMENT_SCOPE] = scope.definition();
         }
+        if *code == WORK {
+            schema["params"][WORK_DELEGATION_SCOPE] = Scope::WorkDelegation.definition();
+        }
         let (globals, messenger, capabilities) = if *code == CHAT {
             schema["params"][CHAT_CHANNEL] = json!({
                 "type":"boolean", "required":false, "default":"true", "order":0, "builtin":true,
@@ -214,6 +222,12 @@ pub(super) async fn ensure_connections(
             return Err(DbAdminError::Plan(format!(
                 "Missing or invalid account scope on mandatory Service {code}"
             )));
+        }
+        if code == WORK && !Scope::WorkDelegation.declared_by(&schema["params"][WORK_DELEGATION_SCOPE])
+        {
+            return Err(DbAdminError::Message(
+                "The mandatory Work delegation scope declaration is invalid",
+            ));
         }
         if code == CHAT
             && (schema["params"][CHAT_CHANNEL]["type"] != "boolean"
