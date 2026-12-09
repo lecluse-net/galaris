@@ -11,6 +11,34 @@ async fn prepare_cleanup_fixture(
     tx.commit().await?;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_memory_cleanup_grace_starts_at_enqueue_not_transaction_start()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::super::cleanup_journal::{LEGACY, acknowledge, claim, enqueue};
+
+    let settings = Settings::from_env()?;
+    assert_eq!((&*settings.app_env, &*settings.database.name), ("test", "rust_test"));
+    let pool = database::pool(&settings.database);
+    prepare_cleanup_fixture(&pool).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_sleep(2.2)").execute(&mut *tx).await?;
+    let jobs = enqueue(&mut tx, LEGACY, &[Uuid::new_v4()]).await?;
+    let id = jobs[0];
+    sqlx::query(
+        "UPDATE galaris_memory_runtime.storage_cleanup SET available_at='2000-01-01' WHERE id=$1",
+    )
+    .bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let mut probe = pool.begin().await?;
+    let background = claim(&mut *probe, LEGACY, None).await?;
+    assert!(background.is_none_or(|job| job.id != id));
+    probe.rollback().await?;
+    let request = claim(&pool, LEGACY, Some(id)).await?.expect("request-specific claim");
+    acknowledge(&pool, request, "retained", None).await?;
+    Ok(())
+}
 use crate::{
     app::memory::{
         contact_projection::{ContactProjection, sync_contact_projection},

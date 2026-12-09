@@ -11,6 +11,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::core::{
@@ -19,9 +20,10 @@ use crate::core::{
     user::Actor,
 };
 
-use super::recall::{MemorySearchItem, owned_reference};
-
-const READ: &[&str] = &["MEMORY_ACCESS", "MEMORY_EDIT", "MEMORY_ADMIN"];
+use super::{
+    privileges::READ,
+    recall::{MemorySearchItem, owned_reference},
+};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/api/memory/search", post(search))
@@ -97,19 +99,7 @@ async fn search(
     Json(request): Json<SearchRequest>,
 ) -> Result<Json<Vec<MemorySearchItem>>, ApiError> {
     let mut db = state.pool.begin().await?;
-    if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, READ).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            localized(
-                &headers,
-                [
-                    "Memory access denied.",
-                    "Accès à la mémoire refusé.",
-                    "无权访问记忆。",
-                ],
-            ),
-        ));
-    }
+    require_read(&mut db, &actor, &headers).await?;
     if request.agent_id <= 0
         || request.query.chars().count() > 4_000
         || request
@@ -128,33 +118,64 @@ async fn search(
             ),
         ));
     }
-    let manage_all =
-        authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let agent_visible = sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.agents
-         WHERE id = $1 AND deleted_at IS NULL AND (user_id = $2 OR $3)
-         FOR SHARE",
-    )
-    .bind(request.agent_id)
-    .bind(actor.user.id)
-    .bind(manage_all)
-    .fetch_optional(&mut *db)
-    .await?;
-    if agent_visible.is_none() {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            localized(
-                &headers,
-                ["Agent not found.", "Agent introuvable.", "未找到智能体。"],
-            ),
-        ));
-    }
+    require_agent_scope(&mut db, &actor, request.agent_id, &headers).await?;
     let id = request.identity().ok_or_else(|| unported(&headers))?;
     let hit = owned_reference(&mut db, request.agent_id, id)
         .await?
         .ok_or_else(|| unported(&headers))?;
     db.commit().await?;
     Ok(Json(vec![hit.into()]))
+}
+
+pub(super) async fn require_read(
+    db: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
+    if !authorize::lock_any(db, actor.user.id, actor.role_id, READ).await? {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            localized(
+                headers,
+                [
+                    "Memory access denied.",
+                    "Accès à la mémoire refusé.",
+                    "无权访问记忆。",
+                ],
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn require_agent_scope(
+    db: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    agent_id: i32,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
+    let manage_all =
+        authorize::lock_any(db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let agent_visible = sqlx::query_scalar::<_, i32>(
+        "SELECT id FROM public.agents
+         WHERE id = $1 AND deleted_at IS NULL AND (user_id = $2 OR $3)
+         FOR SHARE",
+    )
+    .bind(agent_id)
+    .bind(actor.user.id)
+    .bind(manage_all)
+    .fetch_optional(&mut **db)
+    .await?;
+    if agent_visible.is_none() {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            localized(
+                headers,
+                ["Agent not found.", "Agent introuvable.", "未找到智能体。"],
+            ),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

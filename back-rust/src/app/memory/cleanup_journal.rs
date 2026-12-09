@@ -44,13 +44,13 @@ pub(super) async fn enqueue(
     let mut jobs = Vec::new();
     for resource in resources {
         let job = sqlx::query_scalar(
-            "INSERT INTO galaris_memory_runtime.storage_cleanup AS previous (id,kind,resource_ref)
-             VALUES(gen_random_uuid(),$1,$2)
+            "INSERT INTO galaris_memory_runtime.storage_cleanup AS previous (id,kind,resource_ref,updated_at)
+             VALUES(gen_random_uuid(),$1,$2,clock_timestamp())
              ON CONFLICT(kind,resource_ref) DO UPDATE SET
                status=CASE WHEN previous.outcome='retained' THEN 'pending' ELSE previous.status END,
                outcome=CASE WHEN previous.outcome='retained' THEN NULL ELSE previous.outcome END,
                attempts=CASE WHEN previous.outcome='retained' THEN 0 ELSE previous.attempts END,
-               updated_at=statement_timestamp()
+               updated_at=clock_timestamp()
              WHERE previous.status IN ('pending','running') OR previous.outcome='retained'
              RETURNING id",
         )
@@ -82,7 +82,8 @@ pub(super) async fn claim<'c>(
         "WITH next AS (
              SELECT id FROM galaris_memory_runtime.storage_cleanup WHERE kind=$1
              AND ($2::uuid IS NULL OR id=$2)
-             AND ((status='pending' AND available_at<=statement_timestamp())
+             AND ((status='pending' AND available_at<=statement_timestamp()
+                   AND ($2::uuid IS NOT NULL OR attempts>0 OR updated_at<=statement_timestamp()-interval '2 seconds'))
               OR (status='running' AND locked_at<=statement_timestamp()-interval '5 minutes'))
              ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
          )

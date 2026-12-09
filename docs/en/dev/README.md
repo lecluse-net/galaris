@@ -150,6 +150,30 @@ Rust DbAdmin converges before the backend and frontend start. The readiness prob
 then checks PostgreSQL connectivity. To return to Python, first restore the
 pre-cutover backup and matching settings. See the [Rust update path](dbadmin.md#dbadmin-rust).
 
+The coexistence Compose setup under `pilot-rust/` is a separate pilot with an
+isolated database. With a compatible `serve-pilot` image, Nginx sends
+`GET /api/onboarding/overview` to Rust by default. This is Onboarding's only
+backend route. Login, settings, and Welcome dismissal remain with their existing
+modules on Python. Rust also serves Dashboard's only HTTP route. Live activity
+still uses Python's realtime transport. The standard startup (`BACK_MODE=python`)
+is unchanged.
+
+On the native Rust server, `GALARIS_RUST_MEMORY_STORE` enables Contact forgetting
+and resumes interrupted cleanup. Set it to the existing `data/memory` path and
+also set `GALARIS_RUST_FILE_STORE`. The two mounts must be separate and writable
+by the backend. The standalone media mount remains read-only. This option does
+not change the coexistence pilot's routes. Keep the `.memory-store-uuid` marker
+with the legacy volume and restore that volume with its database. An empty
+replacement directory does not prove that earlier files have been erased.
+The same pilot uses Rust for all six HTTP routes of the incident journal.
+MCP tools, incident capture by Python, and retention stay on their existing
+paths. Test journal cleanup only against a disposable synthetic journal.
+The two n8n setup and diagnostic routes also use Rust in this pilot. Saving
+settings and running workflows still go through Python.
+Rust also serves the pilot’s three public HTTP health probes. Public readiness
+fails if either Rust or Python is not ready. Each backend keeps its local
+Docker health check.
+
 `make tests-rust-console-admin` exercises the Console routes through the Rust
 backend, PostgreSQL, the manager socket and a disposable OpenSSH executor.
 Console administration reuses the saved Connection and its encrypted SSH key.

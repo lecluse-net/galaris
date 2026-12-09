@@ -266,6 +266,19 @@ async fn postgres_onboarding_overview_http_uses_current_privileges_and_managemen
         status(false, true)
     );
 
+    // A scoped manager loses the archived Agent without deleting its setup rows.
+    sqlx::query("UPDATE public.agents SET deleted_at=now() WHERE id=$1")
+        .bind(actor_agent)
+        .execute(&pool)
+        .await?;
+    let archived = get(&owner_token).await?;
+    assert_eq!(archived["agents"], status(true, false));
+    assert_eq!(archived["connections"], status(true, false));
+    assert_eq!(archived["processes"], status(true, false));
+    let global_archived = get(&manager_token).await?;
+    assert_eq!(global_archived["connections"], status(false, true));
+    assert_eq!(global_archived["processes"], status(false, true));
+
     let mut fixture = pool.begin().await?;
     sqlx::query("UPDATE public.assignments SET deleted_at=now() WHERE user_id=$1")
         .bind(manager.id)

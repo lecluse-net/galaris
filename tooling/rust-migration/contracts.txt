@@ -72,6 +72,9 @@ contract|app.memory|exact-owned-reference|wired|-|back-rust/src/app/memory/route
 contract|app.memory|owned-recall|candidate|-|back-rust/src/app/memory/recall.rs|Exercer le rappel classé général avec isolation par agent et droits vivants sur les sources
 contract|app.memory|mutations-and-revisions|wired|-|back-rust/src/app/memory/item_router.rs|Créer, modifier et relire les souvenirs et leurs révisions persistées sous les droits courants
 contract|app.memory|index-and-projections|candidate|-|back-rust/src/app/memory/models.rs|Maintenir index, classement, projections et données existantes
+contract|app.memory|library-findings-and-defaults|wired|-|back-rust/src/app/memory/library_state.rs|Lire les constats et les paramètres calendaires sous les droits actuels
+contract|app.memory|library-filter-options|wired|-|back-rust/src/app/memory/library_state/filter_options.sql|Lister les filtres Sujet et Contact avec les droits documentaires vivants de l’agent sélectionné
+contract|app.memory|library-point-browse|wired|-|back-rust/src/app/memory/browse.rs|Paginer la bibliothèque sans texte avec l’union calendaire ponctuelle et les droits des sources natives
 contract|app.memory|library-and-tools|absent|-|-|Servir la bibliothèque, le graphe, l’agenda et les outils MCP de Memory
 contract|app.document|format-data-migration|wired|-|back-rust/src/app/document/format_migration.rs|Appliquer la migration des formats enregistrée dans le candidat
 contract|app.document|read-existing-source|wired|document|back-rust/src/app/document/source.rs|Lire un document existant, ses révisions scellées et la source avec droits directs, hérités et révocation
@@ -156,6 +159,7 @@ contract|app.topic|topic-write-commands|wired|-|back-rust/src/app/topic/edit.rs|
 contract|app.topic|resource-classification|wired|-|back-rust/src/app/topic/router/assignment.rs|Classer un Document ou un Jeu de données par version et reclasser un lot de documents atomiquement
 contract|app.topic|mcp-and-dream|candidate|-|back-rust/src/app/topic/tools.rs|Exercer la lecture et les écritures MCP gouvernées, les reclassements agentiques et la détection séquentielle du Dream au Lab
 contract|app.contact|private-address-book|candidate|-|back-rust/src/app/contact/router.rs|Créer, lire, mettre à jour, scinder, fusionner et oublier dans le carnet privé avec références vivantes
+contract|app.contact|native-forget-with-storage-recovery|wired|-|back-rust/src/app/contact/forget_http.rs|Oublier un contact sous droits actifs dans le serveur natif équipé des deux volumes, reprendre les nettoyages et actualiser les vues Mémoire autorisées
 contract|app.incident|journal-and-review|wired|-|back-rust/src/app/incident/router.rs|Lire, annoter et purger le journal en séparant les droits de consultation et d’effacement
 contract|app.incident|deep-terminal-capture|wired|-|back-rust/src/app/conversation/execution.rs|Journaliser un échec Deep terminal une seule fois sans exposer de secrets ni changer le résultat
 contract|app.incident|automatic-capture|candidate|-|back-rust/src/app/incident/mod.rs|Capturer et classer les erreurs sous quotas sans modifier le résultat métier

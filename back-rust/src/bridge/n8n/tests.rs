@@ -551,7 +551,8 @@ async fn postgres_n8n_diagnostics_and_process_catalogue_enforce_rights_and_do_no
 
     let base = "PROCESS_N8N_BASE_URL";
     let api_key = "PROCESS_N8N_API_TOKEN";
-    let original = params::stored_values_in(&pool, &[base, api_key])
+    let language = "DEFAULT_LANGUAGE";
+    let original = params::stored_values_in(&pool, &[base, api_key, language])
         .await
         .unwrap();
     set_param(&pool, base, Some("")).await;
@@ -564,7 +565,11 @@ async fn postgres_n8n_diagnostics_and_process_catalogue_enforce_rights_and_do_no
     );
     assert!(remote.lock().await.requests.is_empty());
     set_param(&pool, api_key, Some(&encryption.encrypt(KEY))).await;
-    assert_eq!(probe(&client, &test, &editor).await["ok"], true);
+    set_param(&pool, language, Some("fr")).await;
+    assert_eq!(
+        probe(&client, &test, &editor).await,
+        json!({"ok":true,"code":"healthy","message":"API n8n disponible ; 2 workflow(s) découvert(s)."})
+    );
     let request_count = remote.lock().await.requests.len();
     for token in [&editor, &process_admin] {
         assert_eq!(
@@ -608,6 +613,11 @@ async fn postgres_n8n_diagnostics_and_process_catalogue_enforce_rights_and_do_no
         probe(&client, &test, &editor).await,
         json!({"ok":false,"code":"unauthorized","message":""})
     );
+    remote.lock().await.definition_status = Some(StatusCode::FOUND);
+    assert_eq!(
+        probe(&client, &test, &editor).await,
+        json!({"ok":false,"code":"invalid_response","message":""})
+    );
     assert!(
         remote
             .lock()
@@ -617,7 +627,7 @@ async fn postgres_n8n_diagnostics_and_process_catalogue_enforce_rights_and_do_no
             .all(|(method, uri, _, _)| *method == Method::GET
                 && uri.starts_with("/n8n/api/v1/workflows"))
     );
-    for name in [base, api_key] {
+    for name in [base, api_key, language] {
         if let Some(value) = original.get(name) {
             set_param(&pool, name, value.as_deref()).await;
         } else {

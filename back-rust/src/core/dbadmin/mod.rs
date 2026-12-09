@@ -157,6 +157,7 @@ impl ResultSummary {
 }
 
 struct Catalogue {
+    python_coexist: bool,
     models: Vec<&'static Model>,
     enums: Vec<&'static Enum>,
     objects: Vec<ModuleObject>,
@@ -311,6 +312,7 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
     let datasets = DatasetSchedule::prepare(datasets, &models)?;
     let reconcilers = module_actions::ordered_reconcilers(reconcilers, datasets.keys())?;
     Ok(Catalogue {
+        python_coexist: false,
         models,
         enums,
         objects,
@@ -365,6 +367,18 @@ pub async fn synchronize(
     dry_run: bool,
 ) -> Result<ResultSummary, DbAdminError> {
     synchronize_modules(pool, settings, mode, dry_run, ACTIVE).await
+}
+
+pub(crate) async fn synchronize_coexist(
+    pool: &PgPool,
+    settings: &Settings,
+    mode: &'static str,
+    dry_run: bool,
+    modules: impl IntoIterator<Item = &'static Module>,
+) -> Result<ResultSummary, DbAdminError> {
+    let mut catalogue = catalogue(modules)?;
+    catalogue.python_coexist = true;
+    synchronize_catalogue(pool, settings, mode, dry_run, &catalogue).await
 }
 
 async fn synchronize_modules(
@@ -733,8 +747,14 @@ async fn converge(
         }
         result.required_columns = required_columns(&pending);
     }
+    let verdict = verdict(result, &remaining);
+    if catalogue.python_coexist && verdict == "converged" {
+        params::web_push::prepare_python_startup(connection, encryption)
+            .await
+            .map_err(|error| DbAdminError::Plan(format!("Python Web Push startup: {error}")))?;
+    }
     transaction.commit().await?;
-    result.verdict = verdict(result, &remaining);
+    result.verdict = verdict;
     Ok(())
 }
 

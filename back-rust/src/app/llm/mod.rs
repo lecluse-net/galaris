@@ -46,3 +46,8 @@ pub(crate) const MODULE: Module = Module {
     actions: &[&provider_seed::INITIAL_CONFIGURATION, &provider_seed::PROFILE_CODES],
     ..Module::new("app.llm")
 };
+
+pub(crate) const PYTHON_COEXIST_MODULE: Module = Module {
+    models: models::PYTHON_COEXIST_MODELS,
+    ..MODULE
+};

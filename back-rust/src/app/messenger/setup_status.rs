@@ -24,7 +24,7 @@ pub(crate) async fn has_configured_messaging(
                SELECT FROM public.connections connection
                JOIN public.agents agent ON agent.id = connection.agent_id
                WHERE connection.service_id = service.id AND connection.active
-                 AND ($1::integer IS NULL OR agent.user_id = $1)
+                 AND ($1::integer IS NULL OR (agent.user_id = $1 AND agent.deleted_at IS NULL))
            )",
     )
     .bind(owner)

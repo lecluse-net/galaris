@@ -4,7 +4,7 @@ use super::{legacy_native::Scratch, *};
 use crate::{
     app::memory::{ManagedCleanup, process_managed_cleanup, protect_storage_orphan},
     core::storage::{
-        PurgeOutcome, file_key, purge_orphaned_file, purge_retired_file, retire_file_reference,
+        PurgeOutcome, file_key, purge_orphaned_file, retire_file_reference,
     },
 };
 
@@ -71,12 +71,15 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
             source_ref: &format!("managed-fixture:{contact}"),
             title: "Contact synthétique".into(),
             metadata: json!({}),
-            search_text: "Contact synthétique".into(),
+            search_text: CONTENT.into(),
             keywords: Vec::new(),
         },
         true,
     )
     .await?;
+    let generated: String = sqlx::query_scalar("SELECT resource_id FROM public.memory_items WHERE id=$1")
+        .bind(contact).fetch_one(&mut *tx).await?;
+    let generated = Uuid::parse_str(&generated)?;
     let note = items::create(
         &mut tx,
         agent,
@@ -89,11 +92,20 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
     let live = Uuid::new_v4();
     let retired = Uuid::new_v4();
     let interrupted = Uuid::new_v4();
+    let archived_after = Uuid::new_v4();
+    let body = Uuid::new_v4();
+    let revision = Uuid::new_v4();
+    let shared_revision = Uuid::new_v4();
     let unrelated = Uuid::new_v4();
     for (id, should_retire) in [
         (live, false),
         (retired, true),
         (interrupted, true),
+        (archived_after, true),
+        (body, true),
+        (revision, true),
+        (shared_revision, true),
+        (generated, true),
         (unrelated, true),
     ] {
         let alias = format!("document://{}/attachments/{id}", Uuid::new_v4());
@@ -110,8 +122,21 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
 
     let manifest = json!({
         "document_attachments":[{"id":live},{"id":retired}],
-        "retained_document_attachments":[{"id":interrupted}],
+        "retained_document_attachments":[{"id":interrupted},{"id":archived_after}],
     });
+    let shared_note = items::create(&mut tx, agent, owner, &draft("Partage de test"), false).await?;
+    let survivor = items::create(&mut tx, agent, owner, &draft("Survivant de test"), false).await?;
+    seal(&mut tx, agent, contact, shared_note, "fixture:shared-revision").await?;
+    for (item, file) in [(note, revision), (shared_note, shared_revision)] {
+        sqlx::query("UPDATE public.memory_revisions SET resource_id=$2,content_hash=$3,content=NULL WHERE item_id=$1")
+            .bind(item).bind(file.to_string()).bind(digest(CONTENT))
+            .execute(&mut *tx).await?;
+    }
+    for (item, file) in [(note, body), (survivor, shared_revision)] {
+        sqlx::query("UPDATE public.memory_items SET resource_id=$2,content_hash=$3,content=NULL WHERE id=$1")
+            .bind(item).bind(file.to_string()).bind(digest(CONTENT))
+            .execute(&mut *tx).await?;
+    }
     sqlx::query("UPDATE public.memory_items SET metadata=$2 WHERE id=$1")
         .bind(note)
         .bind(json!({"document_attachments":[{"id":Uuid::new_v4()}]}))
@@ -126,12 +151,21 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
         .bind(&manifest)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("UPDATE public.memory_items SET content_hash=$2 WHERE id=$1")
+        .bind(note).bind(digest("Different synthetic payload"))
+        .execute(&mut *tx).await?;
+    assert!(matches!(
+        forget_contact_memories(&mut tx, &editor, contact, must_not_clear).await,
+        Err(ContactForgetError::UnsupportedStorage)
+    ));
+    sqlx::query("UPDATE public.memory_items SET content_hash=$2 WHERE id=$1")
+        .bind(note).bind(digest(CONTENT)).execute(&mut *tx).await?;
     tx.commit().await?;
 
     let mut trial = pool.begin().await?;
     let preview =
         forget_contact_memories(&mut trial, &editor, contact, no_external_references).await?;
-    assert_eq!(preview.managed_cleanup_jobs.len(), 2);
+    assert_eq!(preview.managed_cleanup_jobs.len(), 6);
     for job in &preview.managed_cleanup_jobs {
         assert_eq!(
             process_managed_cleanup(&pool, root, Some(*job)).await?,
@@ -144,9 +178,9 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
     let result = forget_contact_memories(&mut tx, &editor, contact, no_external_references).await?;
     assert_eq!(
         (result.forgotten_memories, result.resources_deleted),
-        (1, 1)
+        (2, 1)
     );
-    assert_eq!(result.managed_cleanup_jobs.len(), 2);
+    assert_eq!(result.managed_cleanup_jobs.len(), 6);
     tx.commit().await?;
     let jobs: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT id,resource_ref FROM galaris_memory_runtime.storage_cleanup WHERE id=ANY($1)",
@@ -155,6 +189,62 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
     .fetch_all(&pool)
     .await?;
     let job_for = |id: Uuid| jobs.iter().find(|(_, value)| *value == id).unwrap().0;
+    assert!(!jobs.iter().any(|(_, file)| *file == generated));
+    assert_eq!(fs::read_to_string(root.join(file_key(generated)))?, CONTENT);
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM galaris_memory_runtime.storage_cleanup
+          WHERE kind='legacy_memory_forget' AND resource_ref=ANY($1))",
+    )
+    .bind([body, revision, shared_revision])
+    .fetch_one(&pool).await?);
+    for file in [body, revision] {
+        assert_eq!(
+            process_managed_cleanup(&pool, root, Some(job_for(file))).await?,
+            ManagedCleanup::Removed
+        );
+        assert!(!root.join(file_key(file)).exists());
+    }
+    assert_eq!(
+        process_managed_cleanup(&pool, root, Some(job_for(shared_revision))).await?,
+        ManagedCleanup::Retained
+    );
+    assert_eq!(
+        purge_orphaned_file(&pool, root, shared_revision, protect_storage_orphan)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(fs::read_to_string(root.join(file_key(shared_revision)))?, CONTENT);
+    sqlx::query("CREATE SCHEMA IF NOT EXISTS galaris_migration")
+        .execute(&pool).await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS galaris_migration.typed_document_sources (
+            source text NOT NULL,identity uuid NOT NULL,snapshot jsonb NOT NULL,
+            digest text NOT NULL,PRIMARY KEY(source,identity))",
+    )
+    .execute(&pool).await?;
+    let mut archive_writer = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO galaris_migration.typed_document_sources(source,identity,snapshot,digest)
+         VALUES ('dataset_attachments',$1,$2,$3)",
+    )
+    .bind(archived_after)
+    .bind(json!({"file_id": archived_after}))
+    .bind(digest(CONTENT))
+    .execute(&mut *archive_writer).await?;
+    let archive_job = job_for(archived_after);
+    assert_eq!(
+        process_managed_cleanup(&pool, root, Some(archive_job)).await?,
+        ManagedCleanup::Deferred
+    );
+    archive_writer.commit().await?;
+    sqlx::query("UPDATE galaris_memory_runtime.storage_cleanup SET available_at=now() WHERE id=$1")
+        .bind(archive_job).execute(&pool).await?;
+    assert_eq!(
+        process_managed_cleanup(&pool, root, Some(archive_job)).await?,
+        ManagedCleanup::Retained
+    );
+    assert_eq!(fs::read_to_string(root.join(file_key(archived_after)))?, CONTENT);
     assert_eq!(
         purge_orphaned_file(&pool, root, retired, protect_storage_orphan)
             .await
@@ -181,14 +271,43 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
             SELECT FROM public.file_aliases a WHERE a.file_id=f.id) FROM public.files f WHERE f.id=$1",
     ).bind(live).fetch_one(&pool).await?);
 
-    // Simulate process loss after Core committed and before Memory acknowledged.
-    sqlx::query("UPDATE galaris_memory_runtime.storage_cleanup SET status='running',locked_at=now()-interval '6 minutes' WHERE id=$1")
+    // Fail acknowledgement after Core commits. The confirmed unlink must
+    // count for this call and replay must not count it a second time.
+    sqlx::query(&format!(
+        "CREATE FUNCTION galaris_memory_runtime.test_reject_cleanup_ack()
+         RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NEW.resource_ref='{interrupted}'::uuid AND NEW.status='success' THEN
+               RAISE EXCEPTION 'synthetic acknowledgement failure';
+           END IF;
+           RETURN NEW;
+         END $$"
+    ))
+    .execute(&pool).await?;
+    sqlx::query(
+        "CREATE TRIGGER test_reject_cleanup_ack BEFORE UPDATE ON galaris_memory_runtime.storage_cleanup
+         FOR EACH ROW EXECUTE FUNCTION galaris_memory_runtime.test_reject_cleanup_ack()",
+    )
+    .execute(&pool).await?;
+    assert_eq!(
+        process_managed_cleanup(&pool, root, Some(job_for(interrupted))).await?,
+        ManagedCleanup::Removed,
+    );
+    assert!(!root.join(file_key(interrupted)).exists());
+    sqlx::query("DROP TRIGGER test_reject_cleanup_ack ON galaris_memory_runtime.storage_cleanup")
+        .execute(&pool).await?;
+    sqlx::query("DROP FUNCTION galaris_memory_runtime.test_reject_cleanup_ack()")
+        .execute(&pool).await?;
+    assert_eq!(
+        sqlx::query(
+            "UPDATE galaris_memory_runtime.storage_cleanup
+             SET locked_at=now()-interval '6 minutes' WHERE id=$1 AND status='running'"
+        )
         .bind(job_for(interrupted))
         .execute(&pool)
-        .await?;
-    assert_eq!(
-        purge_retired_file(&pool, root, interrupted).await.unwrap(),
-        PurgeOutcome::Removed,
+        .await?
+        .rows_affected(),
+        1
     );
     assert_eq!(
         process_managed_cleanup(&pool, root, Some(job_for(interrupted))).await?,

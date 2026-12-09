@@ -80,6 +80,9 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         .init();
 
     let pool = database::pool(&settings.database);
+    if arguments == ["serve-pilot"] {
+        return serve_pilot(pool, &settings).await;
+    }
     if !arguments.is_empty() {
         return command(&pool, &settings, &arguments)
             .await
@@ -104,6 +107,21 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     };
     let shutdown = CancellationToken::new();
     let (runtime, runtime_monitor) = health::Runtime::start(shutdown.clone());
+    #[cfg(target_os = "linux")]
+    let (contact_forget, memory_cleanup) = match settings.memory_cleanup_root.clone() {
+        Some(legacy) => {
+            let roots = app::memory::CleanupRoots::open(&pool, legacy).await?;
+            let routes = app::contact::forget_routes(roots.clone());
+            let cleanup_pool = pool.clone();
+            let worker = runtime.supervise("memory_storage_cleanup", false, move |shutdown| {
+                roots.clone().serve(cleanup_pool.clone(), shutdown)
+            });
+            (routes, Some(worker))
+        }
+        None => (axum::Router::new(), None),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let contact_forget = axum::Router::new();
     let maintenance_pool = pool.clone();
     let session_retention = runtime.supervise("session_retention", false, move |shutdown| {
         user::serve_session_retention(maintenance_pool.clone(), shutdown)
@@ -249,6 +267,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::services::routes())
             .merge(app::connection::routes())
             .merge(app::contact::routes())
+            .merge(contact_forget)
             .merge(app::console::routes())
             .merge(app::file_share::routes())
             .merge(app::code::routes())
@@ -318,6 +337,10 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     shutdown.cancel();
     runtime_monitor.await?;
     session_retention.await?;
+    #[cfg(target_os = "linux")]
+    if let Some(worker) = memory_cleanup {
+        worker.await?;
+    }
     incident_retention.await?;
     data_revisions.await?;
     documentation_index.await?;
@@ -337,6 +360,47 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     if let Some(worker) = claude_worker {
         worker.await?;
     }
+    pool.close().await;
+    outcome?;
+    Ok(ExitCode::SUCCESS)
+}
+
+// The coexistence process exposes only qualified HTTP routes. It does not
+// attach realtime handlers, start domain workers, or converge the database.
+async fn serve_pilot(pool: PgPool, settings: &Settings) -> Result<ExitCode, Box<dyn Error>> {
+    let encryption = Arc::new(Encryption::from_master_key(
+        settings.encryption_master_key.as_deref().filter(|key| !key.is_empty()),
+        false,
+    )?);
+    params::auth_key(&pool, &encryption).await?;
+    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 8000)).await?;
+    let mut stop = signal::unix::signal(signal::unix::SignalKind::terminate())?;
+    let shutdown = CancellationToken::new();
+    let (runtime, monitor) = health::Runtime::start(shutdown.clone());
+    let app = health::coexist::routes(pool.clone(), runtime)?.merge(
+        app::dashboard::routes()
+            .merge(app::incident::routes())
+            .merge(app::onboarding::routes())
+            .merge(bridge::n8n::routes(settings.app_host.clone()))
+            .with_state(AppState {
+                pool: pool.clone(),
+                encryption: Some(encryption),
+                secure_cookies: settings.app_host.to_ascii_lowercase().starts_with("https://"),
+                shutdown: shutdown.clone(),
+            }),
+    );
+    let signal_shutdown = shutdown.clone();
+    let outcome = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = signal::ctrl_c() => {},
+                _ = stop.recv() => {},
+            }
+            signal_shutdown.cancel();
+        })
+        .await;
+    shutdown.cancel();
+    monitor.await?;
     pool.close().await;
     outcome?;
     Ok(ExitCode::SUCCESS)
@@ -861,10 +925,12 @@ async fn command(
         ["dbadmin", "synchronize", args @ ..] => {
             let mut mode = if settings.is_dev() { "development" } else { "production" };
             let mut dry_run = false;
+            let mut python_coexist = false;
             let mut args = args.iter();
             while let Some(&arg) = args.next() {
                 match arg {
                     "--dry-run" => dry_run = true,
+                    "--python-coexist" => python_coexist = true,
                     "--mode" => mode = match args.next() {
                         Some(&"development") => "development", Some(&"test") => "test", Some(&"production") => "production",
                         _ => return Err("DbAdmin mode must be development, test or production".into()),
@@ -872,12 +938,16 @@ async fn command(
                     _ => return Err("Unknown DbAdmin option".into()),
                 }
             }
-            let result = dbadmin::synchronize(pool, settings, mode, dry_run).await.map_err(|error| error.to_string())?;
+            let result = if python_coexist {
+                dbadmin::synchronize_coexist(pool, settings, mode, dry_run, modules::python_coexist()).await
+            } else {
+                dbadmin::synchronize(pool, settings, mode, dry_run).await
+            }.map_err(|error| error.to_string())?;
             println!("{}", serde_json::to_string(&result).map_err(|error| error.to_string())?);
             Ok(if result.verdict == "converged" { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         _ => Err(concat!(
-            "Usage: galaris-backend dbadmin [synchronize [--dry-run] [--mode MODE] | status --latest",
+            "Usage: galaris-backend dbadmin [synchronize [--dry-run] [--mode MODE] [--python-coexist] | status --latest",
             " | ddl models | ddl (filters|positions) FILE|DIRECTORY|- | ddl reorder DDL POSITIONS",
             " | ddl filter FILE|DIRECTORY|- FILTERS|-",
             " | ddl split FILE|- DIRECTORY [--update] | ddl assemble DIRECTORY",

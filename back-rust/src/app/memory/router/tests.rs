@@ -13,6 +13,10 @@ use crate::core::{
     settings::Settings,
 };
 
+mod library_state;
+mod filter_options;
+mod browse;
+
 #[test]
 fn exact_recall_does_not_intercept_federated_or_filtered_requests() {
     let id = Uuid::new_v4();

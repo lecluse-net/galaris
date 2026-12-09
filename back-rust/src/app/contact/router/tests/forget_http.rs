@@ -2,18 +2,14 @@ use std::{fs, path::PathBuf, time::Duration};
 
 use super::*;
 use crate::app::contact::forget_http as handler;
+use crate::core::storage::file_key;
+use sha2::{Digest, Sha256};
 
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> std::io::Result<Self> {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .ok_or_else(|| std::io::Error::other("An absolute test HOME is required"))?;
-        let parent = home.join(".codex/tmp/assistant");
-        fs::create_dir_all(&parent)?;
-        let root = parent.join(format!("contact-forget-http-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("contact-forget-http-{}", Uuid::new_v4()));
         fs::create_dir(&root)?;
         Ok(Self(root))
     }
@@ -74,6 +70,7 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
     );
     let pool = database::pool(&settings.database);
     let scratch = Scratch::new()?;
+    let managed = Scratch::new()?;
     let mut setup = pool.begin().await?;
     let editor = account(&mut setup, "CONTACT_EDIT").await?;
     let outsider = account(&mut setup, "CONTACT_EDIT").await?;
@@ -90,14 +87,21 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
     let memory_token = token(&memory_only, &key)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}/api/contacts", listener.local_addr()?);
+    let state = AppState {
+        pool: pool.clone(),
+        encryption: Some(encryption),
+        secure_cookies: false,
+        shutdown: CancellationToken::new(),
+    };
+    let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await?;
+    notices.listen("galaris_realtime").await?;
     let bench = routes()
-        .merge(handler::routes(scratch.0.clone()))
-        .with_state(AppState {
-            pool: pool.clone(),
-            encryption: Some(encryption),
-            secure_cookies: false,
-            shutdown: CancellationToken::new(),
-        });
+        .merge(handler::routes(crate::app::memory::CleanupRoots {
+            legacy: scratch.0.clone(),
+            managed: managed.0.clone(),
+            legacy_binding: None,
+        }))
+        .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, bench).await });
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -183,6 +187,25 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         attachment_file,
     ] = [own, old, shared, archived, retained_attachment].map(|id| scratch.file(id).unwrap());
     let mut tx = pool.begin().await?;
+    let managed_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO public.file_stores(id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO NOTHING")
+        .execute(&mut *tx).await?;
+    let disk_id: Uuid = sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='disk'")
+        .fetch_one(&mut *tx).await?;
+    fs::write(managed.0.join(".store-uuid"), disk_id.to_string())?;
+    let managed_file = managed.0.join(file_key(managed_id));
+    fs::create_dir_all(managed_file.parent().unwrap())?;
+    let managed_bytes = b"Synthetic registered attachment";
+    fs::write(&managed_file, managed_bytes)?;
+    sqlx::query(
+        "INSERT INTO public.files (id,name,media_type,size_bytes,sha256,backend,storage_key,deleted_at)
+         VALUES($1,'Synthetic file','text/plain',$2,$3,'disk',$4,now())",
+    )
+    .bind(managed_id)
+    .bind(managed_bytes.len() as i64)
+    .bind(hex::encode(Sha256::digest(managed_bytes)))
+    .bind(file_key(managed_id))
+    .execute(&mut *tx).await?;
     let legacy = sealed_note(
         &mut tx,
         editor.agent,
@@ -221,7 +244,7 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         inline,
         inline,
         Some("Synthetic inline"),
-        json!({}),
+        json!({"retained_document_attachments":[{"id":managed_id}]}),
     )
     .await?;
     let pending = Uuid::new_v4();
@@ -288,11 +311,6 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         )
     );
     assert!(attachment_file.is_file());
-    let jobs_before: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.memory_automation_jobs WHERE kind='legacy_memory_forget'",
-    )
-    .fetch_one(&pool)
-    .await?;
     sqlx::query(
         "DELETE FROM public.role_privileges WHERE role_id=$1
                  AND privilege_id IN (SELECT id FROM public.privileges WHERE code='MEMORY_EDIT')",
@@ -320,8 +338,41 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
     let result = json_body(success, StatusCode::OK).await?;
     assert_eq!(result["forgotten_contact_item_id"], json!(contact));
     assert_eq!(result["forgotten_memories"], 3);
-    assert_eq!(result["resources_deleted"], 3);
-    assert_eq!(result["cleared"]["tasks"], 1);
+    assert_eq!(result["resources_deleted"], 4);
+    assert_eq!(result["cleared"]["work_items"], 1);
+    assert!(result["cleared"].get("tasks").is_none());
+    let notice = tokio::time::timeout(Duration::from_secs(3), notices.recv()).await??;
+    let notice: Value = serde_json::from_str(notice.payload())?;
+    assert_eq!(notice, json!({
+        "name": "memory.invalidate", "room": null, "data": {"agent_id": editor.agent}
+    }));
+    assert!(tokio::time::timeout(Duration::from_millis(150), notices.recv()).await.is_err());
+    let policy = crate::app::realtime::POLICIES.events.iter()
+        .find(|policy| policy.subject == "memory")
+        .expect("Memory delivery registered");
+    let owner = Actor::authenticate(&state, &HeaderMap::new(), &edit_token)
+        .await
+        .expect("synthetic owner token");
+    let foreign = Actor::authenticate(&state, &HeaderMap::new(), &outside_token)
+        .await
+        .expect("synthetic foreign token");
+    assert_eq!(
+        (policy.allow)(&pool, &owner, "invalidate", None, &notice["data"]).await?,
+        Some(json!({}))
+    );
+    assert_eq!(
+        (policy.allow)(&pool, &foreign, "invalidate", None, &notice["data"]).await?,
+        None
+    );
+    assert!(!managed_file.exists());
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT outcome FROM galaris_memory_runtime.storage_cleanup
+             WHERE kind='retired_memory_file_purge' AND resource_ref=$1 AND status='success'"
+        )
+        .bind(managed_id).fetch_one(&pool).await?,
+        "removed"
+    );
     {
         let mut connection = pool.acquire().await?;
         assert!(
@@ -370,29 +421,65 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         0
     );
     let successes: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.memory_automation_jobs WHERE kind='legacy_memory_forget' AND status='success'
-         AND ((payload->>'resource_id'=ANY($1) AND payload->>'outcome'='removed')
-         OR (payload->>'resource_id'=ANY($2) AND payload->>'outcome'='retained'))",
-    ).bind([own.to_string(), old.to_string()]).bind([shared.to_string(), archived.to_string()]).fetch_one(&pool).await?;
+        "SELECT count(*) FROM galaris_memory_runtime.storage_cleanup
+         WHERE kind='legacy_memory_forget' AND status='success'
+         AND ((resource_ref=ANY($1) AND outcome='removed')
+         OR (resource_ref=ANY($2) AND outcome='retained'))",
+    ).bind([own, old]).bind([shared, archived]).fetch_one(&pool).await?;
     assert_eq!(successes, 4);
-    let receipts: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.memory_automation_jobs WHERE kind='legacy_memory_forget'",
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert!(receipts >= jobs_before + 4);
     assert_eq!(
         forget(&edit_token).send().await?.status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM public.memory_automation_jobs WHERE kind='legacy_memory_forget'"
+            "SELECT count(*) FROM galaris_memory_runtime.storage_cleanup
+             WHERE kind='legacy_memory_forget' AND resource_ref=ANY($1)"
         )
+        .bind([own, old, shared, archived])
         .fetch_one(&pool)
         .await?,
-        receipts
+        4
     );
+
+    // A competing Document writer blocks the legacy reference fence, but
+    // the already committed Contact deletion remains a successful request.
+    let response = json_body(
+        make_contact("Synthetic deferred contact").send().await?,
+        StatusCode::CREATED,
+    )
+    .await?;
+    let deferred_contact: Uuid = serde_json::from_value(response["memory_item_id"].clone())?;
+    let deferred_ref = Uuid::new_v4();
+    let deferred_file = scratch.file(deferred_ref)?;
+    let mut tx = pool.begin().await?;
+    sealed_note(
+        &mut tx, editor.agent, Some(deferred_contact), deferred_ref, deferred_ref, None, json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    let mut writer = pool.begin().await?;
+    sqlx::query("LOCK TABLE public.documents IN ROW EXCLUSIVE MODE")
+        .execute(&mut *writer).await?;
+    let deferred_url = format!("{endpoint}/{deferred_contact}");
+    let response = json_body(
+        http.delete(&deferred_url).bearer_auth(&edit_token).send().await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(response["resources_deleted"], 0);
+    assert!(deferred_file.exists());
+    let job: Uuid = sqlx::query_scalar(
+        "SELECT id FROM galaris_memory_runtime.storage_cleanup
+         WHERE kind='legacy_memory_forget' AND resource_ref=$1 AND status='pending'",
+    )
+    .bind(deferred_ref).fetch_one(&pool).await?;
+    writer.rollback().await?;
+    assert_eq!(
+        crate::app::memory::process_legacy_cleanup(&pool, &scratch.0, Some(job)).await?,
+        crate::app::memory::LegacyCleanup::Removed
+    );
+    assert!(!deferred_file.exists());
     server.abort();
     Ok(())
 }

@@ -1,6 +1,6 @@
-//! Memory selects manifest entries. Only Storage can purge a retired file.
+//! Classify Memory payloads and manifests. Only Storage purges managed bytes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -39,14 +39,19 @@ fn attachments(metadata: &Value) -> Option<BTreeSet<Uuid>> {
     Some(ids)
 }
 
-/// Do not invent a FileStore identity for an unregistered legacy pointer.
-/// Only current and explicitly retained manifest entries are purge candidates,
-/// as in Python. Historical metadata is validated but cannot claim ownership.
+pub(super) struct Files {
+    pub(super) legacy: Vec<Uuid>,
+    pub(super) managed: Vec<Uuid>,
+}
+
+/// Validate historical manifests without treating them as ownership. A
+/// registered body locator must match the immutable hash of its payload.
 pub(super) async fn inventory(
     db: &mut PgConnection,
     contact: Uuid,
     items: &[Uuid],
-) -> Result<Option<Vec<Uuid>>, sqlx::Error> {
+    pointers: Vec<(Uuid, Option<String>)>,
+) -> Result<Option<Files>, sqlx::Error> {
     let rows: Vec<(bool, Value)> = sqlx::query_as(
         "SELECT true AS current,metadata FROM public.memory_items WHERE id=$1 OR id=ANY($2)
          UNION ALL SELECT false AS current,metadata FROM public.memory_revisions WHERE item_id=$1 OR item_id=ANY($2)",
@@ -66,27 +71,36 @@ pub(super) async fn inventory(
         }
         all_manifest.extend(ids);
     }
-    if all_manifest.is_empty() {
-        return Ok(Some(Vec::new()));
+    let mut bodies = BTreeMap::<Uuid, Vec<String>>::new();
+    for (id, hash) in pointers {
+        bodies.entry(id).or_default().extend(hash);
     }
-    let ids: Vec<_> = all_manifest.into_iter().collect();
-    let registered: Vec<(Uuid, bool)> = sqlx::query_as(
-        "SELECT id,deleted_at IS NOT NULL AND purged_at IS NULL
+    let ids: Vec<_> = all_manifest.iter().copied().chain(bodies.keys().copied()).collect();
+    let registered: Vec<(Uuid, bool, String)> = sqlx::query_as(
+        "SELECT id,deleted_at IS NOT NULL AND purged_at IS NULL,sha256
          FROM public.files WHERE id=ANY($1) ORDER BY id FOR SHARE",
     )
     .bind(&ids)
     .fetch_all(&mut *db)
     .await?;
-    if registered.len() != ids.len() {
-        return Ok(None);
-    }
-    let mut eligible = Vec::new();
-    for (id, pending_purge) in registered {
-        if pending_purge && live_manifest.contains(&id) && !archive_retains(db, id, false).await? {
-            eligible.push(id);
+    let mut managed = Vec::new();
+    for (id, pending_purge, sha256) in registered {
+        all_manifest.remove(&id);
+        let hashes = bodies.remove(&id).unwrap_or_default();
+        if hashes.iter().any(|hash| hash != &sha256) {
+            return Ok(None);
+        }
+        if pending_purge
+            && (!hashes.is_empty() || live_manifest.contains(&id))
+            && !archive_retains(db, id, false).await?
+        {
+            managed.push(id);
         }
     }
-    Ok(Some(eligible))
+    Ok(all_manifest.is_empty().then(|| Files {
+        legacy: bodies.into_keys().collect(),
+        managed,
+    }))
 }
 
 pub(super) async fn enqueue(
@@ -103,7 +117,7 @@ mod worker {
     use sqlx::PgPool;
 
     use super::*;
-    use crate::core::storage::{PurgeError, PurgeOutcome, purge_retired_file};
+    use crate::core::storage::{PurgeError, PurgeOutcome, purge_orphaned_file};
 
     #[derive(Debug, PartialEq, Eq)]
     pub(crate) enum ManagedCleanup {
@@ -113,6 +127,13 @@ mod worker {
         Retained,
         Deferred,
         Invalid,
+    }
+
+    fn protect_payload(
+        db: &mut PgConnection,
+        file: Uuid,
+    ) -> futures_util::future::BoxFuture<'_, Result<bool, sqlx::Error>> {
+        Box::pin(super::super::storage_retention::payload_retained(db, file))
     }
 
     /// Run one committed Memory intent. Do not retain a pool connection
@@ -129,23 +150,17 @@ mod worker {
             return Ok(ManagedCleanup::Deferred);
         }
         let file = claimed.resource_ref;
-        let preserved = {
-            let mut db = pool.acquire().await?;
-            archive_retains(&mut db, file, false).await?
-        };
-        let outcome = if preserved {
-            ManagedCleanup::Retained
-        } else {
-            match purge_retired_file(pool, root, file).await {
-                Ok(PurgeOutcome::Removed) => ManagedCleanup::Removed,
-                Ok(PurgeOutcome::AlreadyAbsent | PurgeOutcome::AlreadyPurged) => {
-                    ManagedCleanup::Absent
-                }
-                Ok(PurgeOutcome::NotRetired) | Err(PurgeError::Referenced) => {
-                    ManagedCleanup::Retained
-                }
-                Err(_) => ManagedCleanup::Deferred,
+        // Inspect and fence the archive inside Storage's transaction so a
+        // concurrent archive write cannot slip between the check and unlink.
+        let outcome = match purge_orphaned_file(pool, root, file, protect_payload).await {
+            Ok(Some(PurgeOutcome::Removed)) => ManagedCleanup::Removed,
+            Ok(Some(PurgeOutcome::AlreadyAbsent | PurgeOutcome::AlreadyPurged)) => {
+                ManagedCleanup::Absent
             }
+            Ok(None | Some(PurgeOutcome::NotRetired)) | Err(PurgeError::Referenced) => {
+                ManagedCleanup::Retained
+            }
+            Err(_) => ManagedCleanup::Deferred,
         };
         let (evidence, error) = match outcome {
             ManagedCleanup::Removed => ("removed", None),
@@ -158,7 +173,15 @@ mod worker {
         };
         // A crash between the Storage commit and this acknowledgement is
         // safe: the durable lease expires and Storage observes AlreadyPurged.
-        cleanup_journal::acknowledge(pool, claimed, evidence, error).await?;
+        let job = claimed.id;
+        if let Err(acknowledgement) = cleanup_journal::acknowledge(pool, claimed, evidence, error).await {
+            if outcome != ManagedCleanup::Removed {
+                return Err(acknowledgement);
+            }
+            // Storage already committed the removal. Report that confirmed
+            // effect even if the journal needs to recover the expired lease.
+            tracing::warn!(%job, "Managed removal committed but cleanup acknowledgement failed");
+        }
         Ok(outcome)
     }
 }

@@ -4,7 +4,7 @@ mod coordinates;
 mod directory;
 mod discovery;
 mod edits;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod forget_http;
 pub(crate) mod forgetting;
 mod keys;
@@ -18,6 +18,8 @@ pub(crate) mod reference;
 pub(crate) mod resources;
 mod router;
 pub(crate) use router::routes;
+#[cfg(target_os = "linux")]
+pub(crate) use forget_http::routes as forget_routes;
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

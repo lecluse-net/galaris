@@ -5,7 +5,7 @@ use std::{
 };
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tokio::{
     task::{AbortHandle, JoinHandle},
@@ -13,6 +13,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+pub(crate) mod coexist;
 mod restart;
 
 const MONITOR_INTERVAL: Duration = Duration::from_secs(2);
@@ -164,10 +165,10 @@ impl Runtime {
             .read()
             .expect("runtime workers")
             .iter()
-            .map(|(&name, worker)| (name, worker.check()))
+            .map(|(&name, worker)| (name.to_owned(), worker.check()))
             .collect();
         checks.insert(
-            "runtime_supervisor",
+            "runtime_supervisor".into(),
             Check::new(
                 !self.observed.shutdown.is_cancelled()
                     && !self.monitor.is_finished()
@@ -175,7 +176,7 @@ impl Runtime {
                 true,
             ),
         );
-        checks.insert("database", Check::new(database_healthy, true));
+        checks.insert("database".into(), Check::new(database_healthy, true));
         let status = if checks.values().any(|check| check.critical && !check.ok()) {
             Status::NotReady
         } else if checks.values().any(|check| !check.ok()) {
@@ -222,7 +223,7 @@ async fn observe(observed: Arc<Observed>) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Status {
     Ready,
@@ -230,14 +231,14 @@ enum Status {
     NotReady,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum CheckStatus {
     Ok,
     Error,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Check {
     status: CheckStatus,
     critical: bool,
@@ -262,10 +263,10 @@ impl Check {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Readiness {
     status: Status,
-    checks: BTreeMap<&'static str, Check>,
+    checks: BTreeMap<String, Check>,
     loop_lag_seconds: f64,
     monitor_age_seconds: f64,
 }

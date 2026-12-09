@@ -142,11 +142,8 @@ async fn forget<T>(
     .await?
     .ok_or(ContactForgetError::NotFound)?;
     let sealed = lock_sealed(&mut **tx, agent, contact).await?;
-    let (resources_deleted, legacy_ids) = inventory_storage(&mut **tx, contact, &sealed).await?;
     let ids: Vec<_> = sealed.iter().map(|(item, _)| *item).collect();
-    let managed_files = managed_cleanup::inventory(&mut **tx, contact, &ids)
-        .await?
-        .ok_or(ContactForgetError::UnsupportedStorage)?;
+    let (resources_deleted, files) = inventory_storage(&mut **tx, contact, &ids).await?;
 
     let cleared = clear(&mut **tx, agent, contact).await?;
     let hashes: Vec<_> = sealed.iter().map(|(_, hash)| hash.as_str()).collect();
@@ -170,8 +167,9 @@ async fn forget<T>(
     if removed != 1 {
         return Err(ContactForgetError::Conflict);
     }
-    let legacy_cleanup_jobs = enqueue(&mut **tx, &legacy_ids).await?;
-    let managed_cleanup_jobs = managed_cleanup::enqueue(&mut **tx, &managed_files).await?;
+    let legacy_cleanup_jobs = enqueue(&mut **tx, &files.legacy).await?;
+    let managed_cleanup_jobs = managed_cleanup::enqueue(&mut **tx, &files.managed).await?;
+    super::realtime::invalidate_agent(&mut **tx, agent).await?;
 
     Ok(ContactForgetOutcome {
         forgotten_memories: ids.len(),
@@ -262,12 +260,11 @@ async fn lock_sealed(
 async fn inventory_storage(
     db: &mut PgConnection,
     contact: Uuid,
-    sealed: &[(Uuid, String)],
-) -> Result<(i64, Vec<Uuid>), ContactForgetError> {
-    let ids: Vec<_> = sealed.iter().map(|(id, _)| *id).collect();
+    ids: &[Uuid],
+) -> Result<(i64, managed_cleanup::Files), ContactForgetError> {
     let supported: bool = sqlx::query_scalar(include_str!("forgetting/storage.sql"))
         .bind(contact)
-        .bind(&ids)
+        .bind(ids)
         .fetch_one(&mut *db)
         .await?;
     if !supported {
@@ -284,29 +281,33 @@ async fn inventory_storage(
                 WHERE (item_id=$2 OR item_id=ANY($1)) AND resource_id<>'' AND content IS NOT NULL
          ) inline",
     )
-    .bind(&ids)
+    .bind(ids)
     .bind(contact)
     .fetch_one(&mut *db)
     .await?;
-    // A live Contact's current JSON is generated, not a stored body. Its
-    // historical native locators may still have files; exact absence is safe.
-    let external: Vec<String> = sqlx::query_scalar(
-        "SELECT resource_id FROM public.memory_items
+    // Contact snapshots copy generated locators and projection hashes. Neither
+    // the head nor its snapshots can establish ownership of a managed file.
+    let external: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT resource_id, CASE WHEN id<>$2 THEN content_hash END FROM public.memory_items
             WHERE (id=$2 OR id=ANY($1)) AND content IS NULL AND resource_id<>''
          UNION
-         SELECT resource_id FROM public.memory_revisions
+         SELECT resource_id,CASE WHEN item_id<>$2 THEN content_hash END FROM public.memory_revisions
             WHERE (item_id=$2 OR item_id=ANY($1)) AND content IS NULL AND resource_id<>''",
     )
-    .bind(&ids)
+    .bind(ids)
     .bind(contact)
-    .fetch_all(db)
+    .fetch_all(&mut *db)
     .await?;
-    let mut legacy: Vec<_> = external
-        .iter()
-        .map(|value| canonical_ref(value).ok_or(ContactForgetError::UnsupportedStorage))
-        .collect::<Result<_, _>>()?;
-    legacy.sort_unstable();
-    Ok((inline, legacy))
+    let pointers = external
+        .into_iter()
+        .map(|(value, hash)| {
+            Ok((canonical_ref(&value).ok_or(ContactForgetError::UnsupportedStorage)?, hash))
+        })
+        .collect::<Result<_, ContactForgetError>>()?;
+    let files = managed_cleanup::inventory(db, contact, ids, pointers)
+        .await?
+        .ok_or(ContactForgetError::UnsupportedStorage)?;
+    Ok((inline, files))
 }
 
 async fn retain_forget_receipts(

@@ -1,5 +1,5 @@
 //! Contact-owned cancellation and reference effects, composed with Memory's
-//! authorized transactional port. No HTTP deletion or storage worker is wired.
+//! authorized transactional port.
 
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

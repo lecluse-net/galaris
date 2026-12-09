@@ -76,6 +76,11 @@ COMPOSE_FILES += -f compose.rust-media.yaml
 COMPOSE_STOP_FILES += -f compose.rust-media.yaml
 export GALARIS_RUST_FILE_STORE GALARIS_RUST_FILE_UID GALARIS_RUST_FILE_GID
 endif
+ifneq ($(strip $(GALARIS_RUST_MEMORY_STORE)),)
+COMPOSE_FILES += -f compose.rust-memory.yaml
+COMPOSE_STOP_FILES += -f compose.rust-memory.yaml
+export GALARIS_RUST_MEMORY_STORE
+endif
 BACKEND_START_PATH := /api/health/ready
 else ifneq ($(BACK_MODE),python)
 $(error BACK_MODE must be 'python' or 'rust')

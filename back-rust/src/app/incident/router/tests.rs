@@ -31,8 +31,23 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
     let fingerprint = pattern.simple().to_string();
     let older = Uuid::new_v4();
     let newer = Uuid::new_v4();
+    let work = Uuid::new_v4();
+    let attempt = Uuid::new_v4();
     let title = format!("Synthetic journal {fingerprint}");
     let message = format!("Synthetic timeout {fingerprint}");
+    sqlx::query("INSERT INTO public.work(id,label,ai,status,data,cost) VALUES($1,$2,false,'SUCCESS','{}',0)")
+        .bind(work)
+        .bind(&title)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public.work_attempts(id,work_id,attempt_number,phase,status,worker_id,lease_token)
+        VALUES($1,$2,1,'execution','FAILED','synthetic',gen_random_uuid())")
+        .bind(attempt)
+        .bind(work)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO public.failure_patterns
         (id, fingerprint, kind, category, title, first_seen_at, last_seen_at, occurrence_count)
@@ -47,10 +62,11 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
     for (id, recovered) in [(older, true), (newer, false)] {
         sqlx::query("INSERT INTO public.failure_incidents
             (id, pattern_id, idempotency_key, kind, category, phase, severity, error_type,
-             error_message, recovered_at, occurred_at)
+             error_message, recovered_at, occurred_at, work_id, work_attempt_id)
             VALUES ($1,$2,$3,'llm','timeout','execution','error','TimeoutError',$4,
-             CASE WHEN $5 THEN now() END, CASE WHEN $5 THEN now()-interval '1 minute' ELSE now() END)")
+             CASE WHEN $5 THEN now() END, CASE WHEN $5 THEN now()-interval '1 minute' ELSE now() END,$6,$7)")
             .bind(id).bind(pattern).bind(format!("synthetic:{id}")).bind(&message).bind(recovered)
+            .bind(work).bind(attempt)
             .execute(&pool).await.unwrap();
         sqlx::query(
             "INSERT INTO public.failure_incident_traces
@@ -155,6 +171,12 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
     assert_eq!(detail["trace"]["key"], "[REDACTED]");
     assert_eq!(detail["redacted_fields"], json!(["$.key"]));
     assert_eq!(detail["pattern"]["title"], title);
+    for row in [&first["items"][0], &detail] {
+        assert_eq!(row["work_id"], work.to_string());
+        assert_eq!(row["work_attempt_id"], attempt.to_string());
+        assert!(row.get("task_id").is_none());
+        assert!(row.get("task_attempt_id").is_none());
+    }
     assert_eq!(
         read(&format!("{base}/{}", Uuid::new_v4()), &reader)
             .send()
@@ -250,6 +272,15 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
     .await
     .unwrap();
     assert_eq!(counts, (0, 0, 0));
+    let linked_work_preserved: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.work_attempts WHERE id = $1 AND work_id = $2)",
+    )
+    .bind(attempt)
+    .bind(work)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(linked_work_preserved);
     assert_eq!(
         client
             .request(Method::DELETE, format!("{base}/cleanup"))

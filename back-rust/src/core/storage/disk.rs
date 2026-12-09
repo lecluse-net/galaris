@@ -15,6 +15,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 const BENEATH: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_XDEV;
+const LEGACY_MARKER: &[u8] = b".memory-store-uuid";
 
 #[derive(Debug)]
 pub(crate) enum DiskError {
@@ -209,6 +210,62 @@ pub(super) fn open_root(path: &Path) -> Result<File, DiskError> {
     )
 }
 
+pub(crate) fn bind_writable_legacy_root(
+    path: &Path,
+    expected: Option<Uuid>,
+    evidence: &[Uuid],
+) -> Result<Uuid, DiskError> {
+    let dir = open_root(path)?;
+    match open_file(&dir, b".store-uuid") {
+        Err(DiskError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+        _ => return Err(DiskError::Unavailable),
+    }
+    // The fd is a live directory handle. Check as the backend user.
+    let writable = unsafe {
+        libc::faccessat(dir.as_raw_fd(), c".".as_ptr(), libc::W_OK | libc::X_OK, libc::AT_EACCESS)
+    };
+    if writable != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let existing = legacy_marker(&dir)?;
+    if let Some(expected) = expected {
+        return (existing == Some(expected)).then_some(expected).ok_or(DiskError::Mismatch);
+    }
+    // On first use, verify all known legacy locators. A partial backup is
+    // not evidence that the files missing from it are already erased.
+    if !evidence.iter().all(|id| {
+        let id = id.to_string();
+        open_file(&dir, format!("{}/{id}", &id[..2]).as_bytes()).is_ok()
+    }) {
+        return Err(DiskError::Mismatch);
+    }
+    let id = existing.unwrap_or_else(Uuid::new_v4);
+    if existing.is_none() {
+        let mut marker = anonymous_stage(&dir)?;
+        marker.write_all(id.to_string().as_bytes())?;
+        marker.sync_all()?;
+        let name = CString::new(LEGACY_MARKER).expect("marker name is ASCII");
+        link_anonymous(&marker, &dir, &name)?;
+    }
+    dir.sync_all()?;
+    Ok(id)
+}
+
+fn legacy_marker(dir: &File) -> Result<Option<Uuid>, DiskError> {
+    let marker = match open_file(dir, LEGACY_MARKER) {
+        Ok(file) => file,
+        Err(DiskError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut value = String::new();
+    marker.take(65).read_to_string(&mut value)?;
+    let id = Uuid::parse_str(&value).map_err(|_| DiskError::Mismatch)?;
+    if id.to_string() != value {
+        return Err(DiskError::Mismatch);
+    }
+    Ok(Some(id))
+}
+
 fn matches_file(file: &File, size: u64, digest: [u8; 32]) -> Result<bool, DiskError> {
     if file.metadata()?.len() != size {
         return Ok(false);
@@ -316,21 +373,7 @@ fn publish(root: &File, id: Uuid, bytes: &[u8], digest: [u8; 32]) -> Result<(), 
     let mut source = anonymous_stage(&shard)?;
     source.write_all(bytes)?;
     source.sync_all()?;
-    let fd_path = CString::new(format!("/proc/self/fd/{}", source.as_raw_fd()))
-        .expect("descriptor path is ASCII");
-    // source owns this descriptor throughout linkat. Following the kernel fd symlink
-    // permits unprivileged linking of an O_TMPFILE inode, and linkat never replaces.
-    let result = unsafe {
-        libc::linkat(
-            libc::AT_FDCWD,
-            fd_path.as_ptr(),
-            shard.as_raw_fd(),
-            name.as_ptr(),
-            libc::AT_SYMLINK_FOLLOW,
-        )
-    };
-    if result < 0 {
-        let error = io::Error::last_os_error();
+    if let Err(error) = link_anonymous(&source, &shard, &name) {
         if error.kind() != io::ErrorKind::AlreadyExists {
             return Err(error.into());
         }
@@ -344,6 +387,18 @@ fn publish(root: &File, id: Uuid, bytes: &[u8], digest: [u8; 32]) -> Result<(), 
     }
     shard.sync_all()?;
     Ok(())
+}
+
+fn link_anonymous(source: &File, directory: &File, name: &std::ffi::CStr) -> io::Result<()> {
+    let fd_path = CString::new(format!("/proc/self/fd/{}", source.as_raw_fd()))
+        .expect("descriptor path is ASCII");
+    // Follow this owned kernel descriptor to publish without replacement.
+    let result = unsafe {
+        libc::linkat(
+            libc::AT_FDCWD, fd_path.as_ptr(), directory.as_raw_fd(), name.as_ptr(), libc::AT_SYMLINK_FOLLOW,
+        )
+    };
+    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 pub(super) fn open_file(root: &File, name: &[u8]) -> Result<File, DiskError> {
@@ -391,17 +446,17 @@ pub(super) fn open_path(
 /// Remove one UUID from an already-authorized legacy single-shard store.
 /// A missing root is an error, not proof that storage has been purged. Only
 /// the committed deletion consumer should call this with its trusted root.
-pub(crate) fn unlink_legacy_uuid(path: &Path, id: Uuid) -> Result<bool, DiskError> {
-    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-        return Err(DiskError::Unavailable);
+pub(crate) fn unlink_legacy_uuid(
+    path: &Path,
+    id: Uuid,
+    expected: Option<Uuid>,
+) -> Result<bool, DiskError> {
+    let root = open_root(path)?;
+    if let Some(expected) = expected
+        && legacy_marker(&root)? != Some(expected)
+    {
+        return Err(DiskError::Mismatch);
     }
-    let root = open_path(
-        libc::AT_FDCWD,
-        path.as_os_str().as_bytes(),
-        libc::O_RDONLY | libc::O_DIRECTORY,
-        0,
-        0,
-    )?;
     let id = id.to_string();
     let shard = match open_path(
         root.as_raw_fd(),

@@ -38,7 +38,8 @@ pub(super) async fn replace_links(
     for (name, query) in [
         (
             "messages",
-            "UPDATE public.messenger_messages SET contact_memory_item_id=$2 WHERE contact_memory_item_id=$1 AND deleted_at IS NULL",
+            "UPDATE public.messenger_messages SET contact_memory_item_id=$2
+             WHERE contact_memory_item_id=$1 AND ($2::uuid IS NULL OR deleted_at IS NULL)",
         ),
         (
             "conversation_rounds",
@@ -46,7 +47,8 @@ pub(super) async fn replace_links(
         ),
         (
             "tasks",
-            "UPDATE public.work SET contact_memory_item_id=$2 WHERE contact_memory_item_id=$1 AND deleted_at IS NULL",
+            "UPDATE public.work SET contact_memory_item_id=$2
+             WHERE contact_memory_item_id=$1 AND ($2::uuid IS NULL OR deleted_at IS NULL)",
         ),
         (
             "calendar_events",

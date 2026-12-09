@@ -12,7 +12,7 @@ use crate::{
     app::process::external_discovery::{Definition, DiscoveryError},
     core::{
         authorize,
-        http::{ApiError, AppState, localized},
+        http::{ApiError, AppState},
         params::{reveal_managed_secret, stored_values_in},
         user::Actor,
     },
@@ -31,7 +31,9 @@ const WEBHOOK_TOKEN: &str = "PROCESS_N8N_WEBHOOK_AUTH_TOKEN";
 const CALLBACK_BASE: &str = "PROCESS_GALARIS_BASE_URL";
 const CALLBACK_HEADER: &str = "PROCESS_N8N_CALLBACK_AUTH_HEADER";
 const START_TIMEOUT: &str = "PROCESS_START_TIMEOUT_SECONDS";
+const LANGUAGE: &str = "DEFAULT_LANGUAGE";
 const API_SETTINGS: &[&str] = &[BASE, API_KEY, START_TIMEOUT];
+const DIAGNOSTIC_SETTINGS: &[&str] = &[BASE, API_KEY, START_TIMEOUT, LANGUAGE];
 const ENGINE_SETTINGS: &[&str] = &[
     BASE,
     API_KEY,
@@ -90,7 +92,7 @@ async fn probe(
 ) -> Result<Json<ConnectionTest>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &["PROCESS_CONFIG_EDIT"]).await?;
     // The setup probe should not depend on callback or webhook credentials.
-    let rows = stored_values_in(&state.pool, API_SETTINGS).await?;
+    let rows = stored_values_in(&state.pool, DIAGNOSTIC_SETTINGS).await?;
     let status = match configuration(&state, &rows, "").and_then(Engine::new) {
         Ok(engine) => engine.health().await,
         Err(error) => Err(error),
@@ -99,19 +101,21 @@ async fn probe(
         Ok(count) => ConnectionTest {
             ok: true,
             code: "healthy",
-            message: localized(
-                &headers,
-                [
-                    "n8n API available; discovered {count} workflow(s).",
-                    "API n8n disponible ; {count} workflow(s) découvert(s).",
-                    "n8n API 可用，发现 {count} 个工作流。",
-                ],
-            )
-            .replace("{count}", &count.to_string()),
+            // Setup reports use the instance language, as on the Python API.
+            message: match rows.get(LANGUAGE).and_then(Option::as_deref) {
+                Some("fr") => format!("API n8n disponible ; {count} workflow(s) découvert(s)."),
+                Some("zh") => format!("n8n API 可用，发现 {count} 个工作流。"),
+                _ => format!("n8n API available; discovered {count} workflow(s)."),
+            },
         },
         Err(error) => ConnectionTest {
             ok: false,
-            code: error.code,
+            // Keep the setup UI's proxy/invalid-response explanation. The
+            // transport still rejects redirects and never follows them.
+            code: match error.code {
+                "unexpected_redirect" => "invalid_response",
+                code => code,
+            },
             message: String::new(),
         },
     };
