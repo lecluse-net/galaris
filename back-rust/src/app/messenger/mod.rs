@@ -28,6 +28,14 @@ pub(crate) fn conversation_evidence_part_sql() -> &'static str {
     include_str!("conversation_evidence.sql")
 }
 
+/// Resolve one selected Agent's live Chat attachment from `source.uri`. The
+/// caller binds the Agent as `$1`. A confirmed row carries its registered file
+/// identity and size (decision 1). A legacy history locator in a live room has
+/// no stable file proof (decision 2). No row denies the source.
+pub(crate) fn agent_chat_attachment_sql() -> &'static str {
+    include_str!("agent_chat_attachment.sql")
+}
+
 pub(crate) async fn notify_message(
     db: &mut Transaction<'_, Postgres>,
     room: Uuid,

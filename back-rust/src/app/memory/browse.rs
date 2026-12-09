@@ -1,5 +1,6 @@
-//! Native first-page and point-calendar reads of the Memory library.
+//! Native library reads with point and ranged calendar matches.
 
+mod calendar_match;
 mod request;
 
 use std::collections::BTreeMap;
@@ -10,14 +11,18 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use chrono::Utc;
-use serde::Deserialize;
+use chrono::{DateTime, Utc};
+use futures_util::TryStreamExt;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, types::Json as DbJson};
 use uuid::Uuid;
 
 use crate::{
-    app::{document, dream, file_share::{self, CatalogueEntry, CatalogueProbeError}},
+    app::{
+        document, dream,
+        file_share::{self, CatalogueEntry, CatalogueProbeError, ConsoleMediaCheck, ConsoleMediaObservation},
+    },
     core::{
         authorize,
         http::{ApiError, AppState, localized},
@@ -27,7 +32,7 @@ use crate::{
 };
 
 use super::{projection::strip, router::{require_agent_scope, require_read}};
-use request::BrowseRequest;
+use request::{BrowseRequest, TemporalWindow};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/api/memory/browse", post(browse))
@@ -49,7 +54,7 @@ fn unported(headers: &HeaderMap) -> ApiError {
     ]))
 }
 
-fn statement(input: &BrowseRequest) -> String {
+fn statement(input: &BrowseRequest, scan: bool) -> String {
     let order = match input.sort_by.as_ref().map(|sort| sort.as_str()) {
         Some("title") => "lower(f.item->>'title')",
         Some("owner") => "owner.name",
@@ -65,17 +70,25 @@ fn statement(input: &BrowseRequest) -> String {
     } else {
         ""
     };
-    let calendar_first = if input.sort_by.is_none() { "(f.match_at IS NULL)," } else { "" };
+    let calendar_first = match (input.sort_by.is_none(), scan) {
+        (true, true) => "(NOT f.calendar_candidate),",
+        (true, false) => "(f.match_at IS NULL),",
+        _ => "",
+    };
     let ordering = format!("{calendar_first} {order} {direction} {nulls_last},
                            (f.item->>'created_at')::timestamptz DESC, f.id");
     let evidence = dream::evidence_source_sql();
     let memory = include_str!("browse/memory_candidates.sql")
         .replace("/* source admission */", &evidence);
-    include_str!("browse/read.sql")
+    let statement = if scan { include_str!("browse/scan.sql") } else { include_str!("browse/read.sql") };
+    statement
+        .replace("/* browse selection */", include_str!("browse/selection.sql"))
         .replace("/* live Document graph references */", &document::agent_browse_graph_references_sql(&evidence))
         .replace("/* Document candidates */", &document::agent_browse_documents_sql())
         .replace("/* Memory candidates */", &memory)
         .replace("/* current file catalogue */", file_share::catalogue_entries_sql())
+        .replace("/* media analysis admission */", &file_share::media_analysis_admission_sql())
+        .replace("/* owner order join */", include_str!("browse/owner_order.sql"))
         .replace("/* page order */", &ordering)
 }
 
@@ -85,12 +98,14 @@ struct Page {
     needs_provider: bool,
     hits: DbJson<Vec<PageHit>>,
     catalogue: DbJson<Vec<CatalogueEntry>>,
+    console_media: DbJson<Vec<ConsoleMediaCheck>>,
 }
 
 #[derive(Deserialize)]
 struct PageHit {
     id: Uuid,
     fingerprint: Option<String>,
+    media_decision: i32,
     hit: Value,
 }
 
@@ -104,7 +119,76 @@ impl PageHit {
                 .iter()
                 .all(|key| before[*key] == after[*key])
             && before["metadata"]["document_summary_hash"] == after["metadata"]["document_summary_hash"]
+            && (before["managed_source_kind"] != "media_analysis"
+                || ["runtime", "sources"].iter().all(|key|
+                    before["metadata"][*key] == after["metadata"][*key]))
     }
+}
+
+struct CheckedPage<'a> {
+    ids: &'a [Uuid],
+    catalogue: &'a [CatalogueEntry],
+    media: &'a [ConsoleMediaObservation],
+}
+
+#[derive(sqlx::FromRow)]
+struct CalendarCandidate {
+    id: Uuid,
+    anchor: Option<DbJson<Value>>,
+    requires_source_check: bool,
+}
+
+#[derive(Serialize)]
+struct CalendarSlot {
+    id: Uuid,
+    anchor: Option<Value>,
+    match_at: Option<DateTime<Utc>>,
+}
+
+struct CalendarPage {
+    total: i64,
+    needs_provider: bool,
+    slots: Vec<CalendarSlot>,
+}
+
+/// Stream just selection metadata in the same PostgreSQL snapshot as hydration.
+/// Hold at most one page of witnesses. No transaction spans external I/O.
+async fn scan_calendar(
+    db: &mut PgConnection,
+    input: &BrowseRequest,
+    criteria: &Value,
+    mail: bool,
+    window: &TemporalWindow,
+) -> Result<CalendarPage, sqlx::Error> {
+    let sql = statement(input, true);
+    let mut candidates = sqlx::query_as::<_, CalendarCandidate>(&sql)
+        .bind(input.agent_id)
+        .bind(criteria)
+        .bind(input.offset)
+        .bind(input.limit)
+        .bind(mail)
+        .bind(None::<&[Uuid]>)
+        .bind(json!([]))
+        .fetch(db);
+    let mut page = CalendarPage { total: 0, needs_provider: false, slots: Vec::new() };
+    while let Some(candidate) = candidates.try_next().await? {
+        let anchor = candidate.anchor.map(|value| value.0).filter(|value| !value.is_null());
+        let match_at = match anchor.as_ref() {
+            Some(anchor) => {
+                let Some(instant) = calendar_match::next_match(anchor, window.start, window.end, window.zone) else {
+                    continue;
+                };
+                Some(instant)
+            }
+            None => None,
+        };
+        if page.total >= input.offset && page.slots.len() < input.limit as usize {
+            page.slots.push(CalendarSlot { id: candidate.id, anchor, match_at });
+        }
+        page.total += 1;
+        page.needs_provider |= candidate.requires_source_check;
+    }
+    Ok(page)
 }
 
 async fn select_page(
@@ -113,18 +197,39 @@ async fn select_page(
     input: &BrowseRequest,
     criteria: &Value,
     mail: bool,
-    checked: Option<(&[Uuid], &[CatalogueEntry])>,
+    checked: Option<CheckedPage<'_>>,
+    calendar: Option<&[CalendarSlot]>,
 ) -> Result<Page, sqlx::Error> {
     sqlx::query_as::<_, Page>(sql)
         .bind(input.agent_id)
         .bind(criteria)
-        .bind(if checked.is_some() { 0 } else { input.offset })
+        .bind(if checked.is_some() || calendar.is_some() { 0 } else { input.offset })
         .bind(input.limit)
         .bind(mail)
-        .bind(checked.map(|(ids, _)| ids))
-        .bind(json!(checked.map(|(_, entries)| entries).unwrap_or_default()))
+        .bind(checked.as_ref().map(|proof| proof.ids))
+        .bind(json!(checked.as_ref().map(|proof| proof.catalogue).unwrap_or_default()))
+        .bind(json!(checked.map(|proof| proof.media).unwrap_or_default()))
+        .bind(calendar.map(DbJson))
         .fetch_one(db)
         .await
+}
+
+fn provider_unavailable(headers: &HeaderMap) -> ApiError {
+    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, localized(headers, [
+        "A Memory file provider is unavailable.",
+        "Un fournisseur de fichiers de la Mémoire est indisponible.",
+        "记忆文件提供方暂时不可用。",
+    ]))
+}
+
+fn admitted_hits(hits: Vec<PageHit>, headers: &HeaderMap) -> Result<Vec<Value>, ApiError> {
+    if hits.iter().any(|hit| hit.media_decision == 3) {
+        return Err(provider_unavailable(headers));
+    }
+    if hits.iter().any(|hit| matches!(hit.media_decision, 2 | 4)) {
+        return Err(unported(headers));
+    }
+    Ok(hits.into_iter().filter(|hit| hit.media_decision == 1).map(|hit| hit.hit).collect())
 }
 
 async fn browse(
@@ -133,7 +238,14 @@ async fn browse(
     headers: HeaderMap,
     input: Result<Json<BrowseRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = state.pool.begin().await?;
+    let may_scan = input.as_ref().is_ok_and(|value| {
+        value.temporal.as_ref().is_some_and(|filter| filter.lookahead_hours != Some(0))
+    });
+    let mut db = if may_scan {
+        state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?
+    } else {
+        state.pool.begin().await?
+    };
     require_read(&mut db, &actor, &headers).await?;
     let Json(input) = input.map_err(|_| invalid(&headers))?;
     if !input.validate() {
@@ -146,9 +258,7 @@ async fn browse(
         .ok_or_else(ApiError::internal)?;
     let now = Utc::now();
     let window = input.temporal_window(now, hours).map_err(|_| invalid(&headers))?;
-    if !strip(&input.query).is_empty() || input.recall_query.as_deref().is_some_and(|q| !strip(q).is_empty())
-        || window.as_ref().is_some_and(|window| window.start != window.end)
-    {
+    if !strip(&input.query).is_empty() || input.recall_query.as_deref().is_some_and(|q| !strip(q).is_empty()) {
         return Err(unported(&headers));
     }
     let mut criteria = json!({
@@ -170,27 +280,37 @@ async fn browse(
         "exclude_managed": input.exclude_source_managed,
     });
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    let sql = statement(&input);
+    let sql = statement(&input, false);
     let mail = authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["MAIL_ACCESS", "MAIL_EDIT"]).await?;
-    let page = select_page(&mut db, &sql, &input, &criteria, mail, None).await?;
+    let calendar = match window.as_ref().filter(|window| window.start != window.end) {
+        Some(window) => Some(scan_calendar(&mut db, &input, &criteria, mail, window).await?),
+        None => None,
+    };
+    if calendar.as_ref().is_some_and(|page| page.needs_provider) {
+        return Err(unported(&headers));
+    }
+    let calendar_slots = calendar.as_ref().map(|page| page.slots.as_slice());
+    let page = select_page(&mut db, &sql, &input, &criteria, mail, None, calendar_slots).await?;
     if page.needs_provider {
         return Err(unported(&headers));
     }
     db.commit().await?;
-    let total = page.total;
-    let hits: Vec<_> = if page.catalogue.is_empty() {
-        page.hits.0.into_iter().map(|candidate| candidate.hit).collect()
+    let total = calendar.as_ref().map_or(page.total, |scan| scan.total);
+    let candidates = if page.catalogue.is_empty() && page.console_media.is_empty() {
+        page.hits.0
     } else {
-        let confirmed = file_share::probe_catalogue(&state.pool, state.encryption.as_deref(),
-            input.agent_id, mail, &page.catalogue).await.map_err(|error| match error {
+        let confirmed = if page.catalogue.is_empty() { Vec::new() } else {
+            file_share::probe_catalogue(&state.pool, state.encryption.as_deref(),
+                input.agent_id, mail, &page.catalogue).await.map_err(|error| match error {
                 CatalogueProbeError::Database(error) => error.into(),
                 CatalogueProbeError::Unsupported => unported(&headers),
-                CatalogueProbeError::Unavailable => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, localized(&headers, [
-                    "A Memory file provider is unavailable.",
-                    "Un fournisseur de fichiers de la Mémoire est indisponible.",
-                    "记忆文件提供方暂时不可用。",
-                ])),
-            })?;
+                CatalogueProbeError::Unavailable => provider_unavailable(&headers),
+            })?
+        };
+        let media = if page.console_media.is_empty() { Vec::new() } else {
+            file_share::probe_console_media(&state.pool, state.encryption.as_deref(),
+                input.agent_id, &page.console_media).await?
+        };
         // Never hold the earlier locks or a PostgreSQL snapshot over network I/O.
         // Admit the original slots in a new statement against fresh rights and bindings.
         let mut current = state.pool.begin().await?;
@@ -201,14 +321,14 @@ async fn browse(
         let ids: Vec<_> = page.hits.iter().map(|candidate| candidate.id).collect();
         sqlx::query("SET LOCAL jit = off").execute(&mut *current).await?;
         let fresh = select_page(&mut current, &sql, &input, &criteria, mail,
-            Some((&ids, &confirmed))).await?;
+            Some(CheckedPage { ids: &ids, catalogue: &confirmed, media: &media }), calendar_slots).await?;
         current.commit().await?;
-        let fresh: BTreeMap<_, _> = fresh.hits.0.into_iter().map(|candidate| (candidate.id, candidate)).collect();
+        let mut fresh: BTreeMap<_, _> = fresh.hits.0.into_iter().map(|candidate| (candidate.id, candidate)).collect();
         page.hits.0.into_iter().filter_map(|initial| {
-            fresh.get(&initial.id).filter(|candidate| initial.same_source_as(candidate))
-                .map(|candidate| candidate.hit.clone())
+            fresh.remove(&initial.id).filter(|candidate| initial.same_source_as(candidate))
         }).collect()
     };
+    let hits = admitted_hits(candidates, &headers)?;
     Ok(Json(json!({
         "query": "",
         "temporal_window": window,

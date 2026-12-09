@@ -9,6 +9,17 @@ pub(crate) mod console_proof;
 pub(crate) mod documentation_navigation;
 pub(crate) mod documentation_read;
 mod documentation_uri;
+mod media_admission;
+mod media_console;
+pub(crate) use media_admission::media_analysis_admission_sql;
+pub(crate) use media_console::{ConsoleMediaCheck, ConsoleMediaObservation, probe_console_media};
+
+/// Determine whether the exact attached Service named by `live.service_id`
+/// could resolve through a File Share or Messenger provider. Configuration is
+/// only a prerequisite for an external proof, never a successful proof.
+pub(crate) fn configured_document_provider_sql() -> &'static str {
+    include_str!("configured_document_provider.sql")
+}
 #[cfg(target_os = "linux")]
 mod downloads;
 #[cfg(target_os = "linux")]

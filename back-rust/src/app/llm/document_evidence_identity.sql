@@ -1,5 +1,4 @@
-EXISTS (
-    SELECT 1
+    SELECT stored.version
     FROM public.llm_document_analyses analysis
     CROSS JOIN LATERAL (
         SELECT coalesce(nullif(analysis.input->'source_version', 'null'::jsonb), '{}'::jsonb) AS version
@@ -25,4 +24,3 @@ EXISTS (
           'attestation', CASE WHEN stored.version ?| ARRAY['revision', 'etag', 'checksum', 'modified_at']
                               THEN 'provider_version' ELSE 'unknown' END
       ))
-)

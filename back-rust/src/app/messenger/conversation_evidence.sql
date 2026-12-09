@@ -11,7 +11,10 @@ SELECT
             ''
         ), 'UTF8')), 'hex')
     END AS transcript_hash,
-    coalesce(locator.matches, false) AS attached
+    coalesce(locator.matches, false) AS attached,
+    service.id AS service_id,
+    (message.platform = 'internal'
+        AND message.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb) AS native_published
 FROM LATERAL (
     SELECT part.value->>'kind' AS kind,
            part.value->>'message_id' AS message_ref,

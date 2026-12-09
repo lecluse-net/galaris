@@ -50,6 +50,13 @@ pub(crate) use topic_assignment::{
     change_topic_assignment,
 };
 
+/// Verify one Document or Data resource from `source.uri` and `source.digest`.
+/// The caller supplies `document_refs` for the selected Agent's current ACLs.
+/// Decisions distinguish denied (0), verified (1), and pending provider (2).
+pub(crate) fn agent_media_source_sql() -> &'static str {
+    include_str!("agent_media_source.sql")
+}
+
 pub(crate) fn routes() -> Router<AppState> {
     let routes = source::routes()
         .merge(create::routes())

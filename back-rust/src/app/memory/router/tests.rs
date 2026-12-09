@@ -14,8 +14,12 @@ use crate::core::{
 };
 
 mod library_state;
+mod media_sources;
 mod filter_options;
 mod browse;
+mod calendar_browse;
+mod chat_media_sources;
+mod dream_chat_document_sources;
 mod dream_sources;
 
 #[test]

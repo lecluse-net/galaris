@@ -111,6 +111,8 @@ pub(super) struct TemporalWindow {
     pub(super) start: DateTime<Utc>,
     pub(super) end: DateTime<Utc>,
     pub(super) timezone: String,
+    #[serde(skip)]
+    pub(super) zone: Tz,
 }
 
 impl BrowseRequest {
@@ -170,6 +172,7 @@ impl TemporalFilter {
             start,
             end,
             timezone,
+            zone,
         })
     }
 }

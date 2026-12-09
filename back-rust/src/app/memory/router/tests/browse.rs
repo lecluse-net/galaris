@@ -166,6 +166,8 @@ async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
         .bind(doc_id).execute(&pool).await?;
     let mut evidence_tx = pool.begin().await?;
     let proof = super::dream_sources::seed_external_analysis_evidence(&mut evidence_tx, agent).await?;
+    let external_service = proof["source_evidence"][0]["uri"].as_str().unwrap()
+        .split_once("://").unwrap().0.to_owned();
     sqlx::query(
         "INSERT INTO public.document_sources(id,document_id,source_kind,source_ref,metadata)
          VALUES(gen_random_uuid(),$1,'synthetic','synthetic:provider-analysis',$2)",
@@ -189,6 +191,13 @@ async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
     attach(doc_id).await?;
     let attachments = json!({"agent_id":agent,"node_kinds":["attachment"]});
     assert_eq!(send(attachments.clone()).await?.status(), StatusCode::NOT_IMPLEMENTED);
+    sqlx::query("UPDATE public.services SET messenger_config=NULL WHERE code=$1")
+        .bind(&external_service).execute(&pool).await?;
+    let retired_source: Value = send(attachments.clone()).await?.error_for_status()?.json().await?;
+    assert_eq!(retired_source["total"], 0);
+    assert_eq!(retired_source["hits"], json!([]));
+    sqlx::query(r#"UPDATE public.services SET messenger_config='{"service":"telegram","settings":{},"param_map":{}}'
+         WHERE code=$1"#).bind(&external_service).execute(&pool).await?;
 
     let supporting: Value = client.post(&documents).bearer_auth(&token)
         .json(&json!({"owner_kind":"agent","owner_id":agent,"actor_agent_id":agent,
@@ -201,13 +210,19 @@ async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
 
     sqlx::query(
         "INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,source_managed,
-          managed_source_kind,managed_source_ref,read_only,content_hash)
+          managed_source_kind,managed_source_ref,read_only,content_hash,metadata)
          VALUES(gen_random_uuid(),$1,'fixture-provider','Z needs live evidence',true,
-          'media_analysis','synthetic:provider',true,repeat('0',64))",
+          'media_analysis','synthetic:provider',true,repeat('0',64),
+          jsonb_build_object('runtime','internal','sources',
+            jsonb_build_object('unported-media://fixture.mp3',repeat('0',64))))",
     ).bind(agent).execute(&pool).await?;
     let mut first_only = request.clone();
     first_only["limit"] = json!(1);
-    assert_eq!(send(first_only).await?.status(), StatusCode::NOT_IMPLEMENTED);
+    first_only["node_kinds"] = json!(["memory"]);
+    assert_eq!(send(first_only).await?.status(), StatusCode::OK);
+    let only_managed = json!({"agent_id":agent,"query":"","node_kinds":["memory"],
+        "sort_by":"title","sort_desc":true,"limit":1});
+    assert_eq!(send(only_managed).await?.status(), StatusCode::NOT_IMPLEMENTED);
     let mut explicit_plain = request;
     explicit_plain["node_kinds"] = json!(["memory"]);
     explicit_plain["exclude_source_managed"] = json!(true);

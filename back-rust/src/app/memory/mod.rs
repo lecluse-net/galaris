@@ -37,8 +37,14 @@ pub(crate) use storage_retention::protect_storage_orphan;
 pub(crate) fn routes() -> Router<AppState> {
     router::routes()
         .merge(item_router::routes())
-        .merge(library_state::routes())
+        .merge(coexist_routes())
         .merge(browse::routes())
+}
+
+/// Only fully ported library reads belong in the path-based coexistence proxy.
+/// Browse still shares one path with search features that require Python.
+pub(crate) fn coexist_routes() -> Router<AppState> {
+    library_state::routes()
 }
 
 pub(crate) const MODULE: Module = Module {

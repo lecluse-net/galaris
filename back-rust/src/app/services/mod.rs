@@ -38,6 +38,12 @@ pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     administration::routes().merge(authorization_read_router::routes())
 }
 
+/// A scalar query checking the selected Agent's ($1) live Document delegation.
+/// The caller still checks Agent access and any source-specific authorization.
+pub(crate) fn document_administration_sql() -> &'static str {
+    include_str!("document_administration.sql")
+}
+
 /// Provision the complete mandatory account set inside the caller's Agent transaction.
 pub(crate) async fn ensure_mandatory_connections(
     db: &mut sqlx::PgConnection,

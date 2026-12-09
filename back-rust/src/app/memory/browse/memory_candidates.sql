@@ -25,7 +25,6 @@ SELECT m.id,
            )
        ) AS item,
        (coalesce(structure.requires_source_check, false)
-        OR coalesce(m.managed_source_kind = 'media_analysis', false)
         OR (evidence.required
             AND NOT sources.admitted AND sources.needs_provider)) AS requires_source_check
 FROM public.memory_items m

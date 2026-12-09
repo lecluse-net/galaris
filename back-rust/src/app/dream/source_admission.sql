@@ -32,13 +32,30 @@ SELECT CASE
                   AND jsonb_typeof(part.value->'version'->'text_sha256') = 'string'
                   AND live.transcript_hash = part.value->'version'->>'text_sha256' THEN 1
                 WHEN part.value->>'kind' IN ('document_extraction', 'document_interpretation')
-                  AND live.attached AND (/* local analysis identity */ false) THEN 2
+                    THEN coalesce(document.decision, 0)
                 ELSE 0
             END AS decision
             FROM jsonb_array_elements(CASE
                 WHEN jsonb_typeof(source.metadata->'source_evidence') = 'array'
                 THEN source.metadata->'source_evidence' ELSE '[]'::jsonb END) part(value)
             LEFT JOIN LATERAL (/* canonical conversation part */) live ON true
+            LEFT JOIN LATERAL (/* retained document analysis */) analysis ON live.attached
+                AND part.value->>'kind' IN ('document_extraction', 'document_interpretation')
+            LEFT JOIN LATERAL (
+                SELECT CASE
+                    WHEN source.uri COLLATE "C" NOT LIKE 'chat://%' THEN
+                        CASE WHEN (/* configured external provider */ false) THEN 2 ELSE 0 END
+                    WHEN NOT live.native_published THEN 0
+                    WHEN chat.decision = 2 THEN 2
+                    WHEN chat.decision = 1 AND (analysis.version = '{}'::jsonb
+                        OR analysis.version = jsonb_strip_nulls(jsonb_build_object('size', chat.size_bytes)))
+                    THEN 1 ELSE 0
+                END AS decision
+                FROM (SELECT part.value->>'uri' AS uri) source
+                LEFT JOIN LATERAL (/* live Chat attachment */) chat
+                    ON source.uri COLLATE "C" LIKE 'chat://%'
+                WHERE analysis.version IS NOT NULL AND (/* live Document delegation */ false)
+            ) document ON true
         ) parts
     )
     ELSE 0

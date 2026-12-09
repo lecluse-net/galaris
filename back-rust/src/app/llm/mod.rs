@@ -39,11 +39,10 @@ pub(crate) mod rig;
 pub(crate) mod store;
 pub(crate) mod worker;
 
-/// Match a retained analysis and its local evidence version. The caller must
-/// still recheck provider access and source version before granting admission.
+/// Select the raw stored source version for an exact retained analysis. The
+/// caller must still check provider access and the current source version.
 ///
-/// The SQL expression reads the evidence JSON in `part.value` and uses `$1`
-/// as the authorized Agent.
+/// The lateral SQL reads `part.value` and binds the authorized Agent as `$1`.
 pub(crate) fn document_evidence_identity_sql() -> &'static str {
     include_str!("document_evidence_identity.sql")
 }

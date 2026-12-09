@@ -380,6 +380,7 @@ async fn serve_pilot(pool: PgPool, settings: &Settings) -> Result<ExitCode, Box<
     let app = health::coexist::routes(pool.clone(), runtime)?.merge(
         app::dashboard::routes()
             .merge(app::incident::routes())
+            .merge(app::memory::coexist_routes())
             .merge(app::onboarding::routes())
             .merge(bridge::n8n::routes(settings.app_host.clone()))
             .with_state(AppState {

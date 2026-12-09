@@ -79,31 +79,57 @@ pub(super) async fn seed_external_analysis_evidence(
     agent: i32,
 ) -> TestResult<Value> {
     let conversation = seed_conversation(db, agent).await?;
+    sqlx::query(r#"UPDATE public.services SET messenger_config='{"service":"telegram","settings":{},"param_map":{}}'
+         WHERE code=$1"#)
+        .bind(&conversation.service_code).execute(&mut *db).await?;
+    seed_document_account(db, agent).await?;
+    let evidence = seed_document_evidence(db, agent, conversation.message, &conversation.file_uri(),
+        "document_extraction", json!({})).await?;
+    Ok(json!({"evidence_validator":"conversation","source_evidence":[evidence]}))
+}
+
+pub(super) async fn seed_document_account(db: &mut PgConnection, agent: i32) -> TestResult<i32> {
+    Ok(sqlx::query_scalar(
+        "INSERT INTO public.connections(service_id,agent_id,active)
+         SELECT id,$1,true FROM public.services WHERE code='document'
+         ON CONFLICT(service_id,agent_id,singleton_key) DO UPDATE SET active=true RETURNING id",
+    ).bind(agent).fetch_one(db).await?)
+}
+
+pub(super) async fn seed_document_evidence(
+    db: &mut PgConnection,
+    agent: i32,
+    message: Uuid,
+    uri: &str,
+    kind: &str,
+    mut version: Value,
+) -> TestResult<Value> {
     let work = Uuid::new_v4();
     let analysis = Uuid::new_v4();
-    let uri = conversation.file_uri();
     sqlx::query(
         "WITH fixture_work AS (
              INSERT INTO public.work(id,label,agent_id,ai,cost)
              VALUES($1,'Synthetic analysis work',$2,false,0) RETURNING id
          )
          INSERT INTO public.llm_document_analyses(id,agent_id,work_id,input,status,output,created_at,updated_at)
-         SELECT $3,$2,id,jsonb_build_object('uri',$4::text),'success','{}',now(),now() FROM fixture_work",
+         SELECT $3,$2,id,jsonb_strip_nulls(jsonb_build_object('uri',$4::text,'source_version',$5::jsonb)),
+           'success','{}',now(),now() FROM fixture_work",
     )
     .bind(work)
     .bind(agent)
     .bind(analysis)
-    .bind(&uri)
+    .bind(uri)
+    .bind(&version)
     .execute(db)
     .await?;
-    Ok(json!({
-        "evidence_validator":"conversation",
-        "source_evidence":[{
-            "ref":"fixture-document", "kind":"document_extraction",
-            "message_id":conversation.message, "uri":uri,
-            "version":{"analysis_ref":analysis,"work_ref":work,"sha256":null,"attestation":"unknown"},
-        }],
-    }))
+    if version.is_null() {
+        version = json!({});
+    }
+    version["analysis_ref"] = json!(analysis);
+    version["work_ref"] = json!(work);
+    version["sha256"] = Value::Null;
+    version["attestation"] = json!("unknown");
+    Ok(json!({"ref":"fixture-document","kind":kind,"message_id":message,"uri":uri,"version":version}))
 }
 
 fn part(conversation: &Conversation, kind: &str, body: &str) -> Value {
@@ -115,7 +141,7 @@ fn part(conversation: &Conversation, kind: &str, body: &str) -> Value {
     })
 }
 
-async fn note(
+pub(super) async fn note(
     db: &mut PgConnection,
     agent: i32,
     parts: Value,

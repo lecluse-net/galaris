@@ -19,6 +19,9 @@ mod rename;
 const MAX_TREE_ENTRIES: usize = 10_000;
 const MAX_TREE_DEPTH: usize = 64;
 const MAX_CATALOGUE_METADATA_PATHS: usize = 1_000;
+const MAX_MEDIA_CHECKSUM_PATHS: usize = 1_000;
+// Matches the upper bound for a persisted harness attachment analysis.
+const MEDIA_CHECKSUM_BYTE_BUDGET: u64 = 1_000 * 1024 * 1024;
 const OPERATION_TIME: Duration = Duration::from_secs(60);
 const CHUNK: usize = 64 * 1024;
 const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
@@ -26,6 +29,7 @@ const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FileError {
     Missing,
+    PermissionDenied,
     Exists,
     WrongKind,
     AtomicReplaceUnavailable,
@@ -44,6 +48,8 @@ impl From<ssh2::Error> for FileError {
     fn from(error: ssh2::Error) -> Self {
         if sftp::missing(&error) {
             Self::Missing
+        } else if error.code() == ErrorCode::SFTP(3) {
+            Self::PermissionDenied
         } else {
             sftp::transport_error(&error).into()
         }
@@ -239,6 +245,32 @@ impl ConsoleFiles {
         }
         self.operate(move |files| Ok(paths.iter().map(|path| files.metadata(path)).collect()))
             .await
+    }
+
+    /// Hash files in one pinned session. The deadline and byte budget belong to
+    /// the whole batch, including incomplete reads. Results are in input order.
+    pub(crate) async fn media_file_checksums(
+        &self,
+        paths: Vec<String>,
+    ) -> Result<Vec<Result<String, FileError>>, FileError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.operate(move |files| {
+            let mut remaining = MEDIA_CHECKSUM_BYTE_BUDGET;
+            Ok(paths
+                .iter()
+                .enumerate()
+                .map(|(index, path)| {
+                    if index < MAX_MEDIA_CHECKSUM_PATHS {
+                        files.media_checksum(path, &mut remaining)
+                    } else {
+                        Err(ReadError::TooLarge.into())
+                    }
+                })
+                .collect())
+        })
+        .await
     }
 
     pub(crate) async fn file_read_text(
@@ -526,6 +558,51 @@ impl Files<'_> {
         Ok(file)
     }
 
+    fn media_checksum(&self, path: &str, remaining: &mut u64) -> Result<String, FileError> {
+        let (resolved, initial) = self.resolve(path, false)?;
+        if !initial.is_file() {
+            return Err(FileError::WrongKind);
+        }
+        let size = initial.size.ok_or(ReadError::Changed)?;
+        // Reserve even if the transfer fails. Read at most one extra byte to
+        // detect growth without allowing one path to use the next one's budget.
+        *remaining = remaining.checked_sub(size).ok_or(ReadError::TooLarge)?;
+        self.tick()?;
+        let mut source = self.client.open(&resolved)?;
+        let same_version = |stat: &FileStat| {
+            stat.is_file()
+                && stat.size == initial.size
+                && stat.mtime == initial.mtime
+                && stat.perm == initial.perm
+                && stat.uid == initial.uid
+                && stat.gid == initial.gid
+        };
+        self.tick()?;
+        if !same_version(&source.stat()?) {
+            return Err(ReadError::Changed.into());
+        }
+        self.tick()?;
+        if self.client.realpath(&resolved)? != resolved {
+            return Err(ReadError::UnsafePath.into());
+        }
+        let mut hash = Sha256::new();
+        let copied = match self.copy(&mut (&mut source).take(size + 1), &mut hash, size) {
+            Err(FileError::Ssh(ReadError::TooLarge)) => return Err(ReadError::Changed.into()),
+            result => result?,
+        };
+        self.tick()?;
+        let finished = source.stat()?;
+        let (current_path, current) = self.resolve(path, false)?;
+        if copied != size
+            || current_path != resolved
+            || !same_version(&finished)
+            || !same_version(&current)
+        {
+            return Err(ReadError::Changed.into());
+        }
+        Ok(hex::encode(hash.finalize()))
+    }
+
     fn copy(
         &self,
         input: &mut impl Read,
@@ -536,7 +613,10 @@ impl Files<'_> {
         let mut total = 0_u64;
         loop {
             self.tick()?;
-            let count = input.read(&mut scratch).map_err(|_| ReadError::Transport)?;
+            let count = input.read(&mut scratch).map_err(|error| match error.kind() {
+                std::io::ErrorKind::PermissionDenied => FileError::PermissionDenied,
+                _ => ReadError::Transport.into(),
+            })?;
             if count == 0 {
                 return Ok(total);
             }
