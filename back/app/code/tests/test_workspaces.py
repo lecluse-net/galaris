@@ -603,22 +603,41 @@ async def test_http_launch_tickets_sharing_and_heartbeat_have_durable_effects(re
         assert heartbeat.status_code == 200, heartbeat.text
         persisted = await db.get(CodeSession, identifier, populate_existing=True)
         assert persisted.expires_at > service.now() + timedelta(minutes=9)
-        # Explicit recovery renews the same IDE and cookie, without a new frame
-        # or profile. An expired heartbeat alone must never renew authorization.
+        # A check from another tab must not overwrite recovery or shutdown.
+        for transition in ("opening", "closing"):
+            persisted.state = transition
+            await db.commit()
+            check = await http.post(f"/api/code/sessions/{identifier}/heartbeat", headers=headers)
+            assert check.status_code == 503
+            await db.refresh(persisted)
+            assert persisted.state == transition
+        # Idle recovery renews access in place but cannot extend the hard deadline.
         old_cookie = http.cookies.get('galaris_code')
+        persisted.state = "ready"
         persisted.expires_at = service.now() - timedelta(seconds=1)
         await db.commit()
         assert (await http.post(f"/api/code/sessions/{identifier}/heartbeat", headers=headers)).status_code == 410
-        resumed = await http.post(f"/api/code/sessions/{identifier}/resume", headers=headers)
+        original_creation = persisted.created_at
+        resumed = await http.post(f"/api/code/sessions/{identifier}/resume?automatic=true", headers=headers)
         assert resumed.status_code == 200, resumed.text
         assert resumed.json()['restart_required'] is False
         persisted = await db.get(CodeSession, identifier, populate_existing=True)
         assert persisted.state == 'ready'
+        assert persisted.created_at == original_creation
         assert persisted.expires_at > service.now() + timedelta(minutes=9)
         assert http.cookies.get('galaris_code') != old_cookie
         assert runtime.open.await_args.args[2] == persisted.id
         assert 'HttpOnly' in resumed.headers['set-cookie']
         assert f'Path=/api/code/gateway/{identifier}/' in resumed.headers['set-cookie']
+        persisted.created_at = service.now() - timedelta(days=1, seconds=1)
+        await db.commit()
+        assert (await http.post(f"/api/code/sessions/{identifier}/heartbeat", headers=headers)).status_code == 410
+        automatic = await http.post(f"/api/code/sessions/{identifier}/resume?automatic=true", headers=headers)
+        assert automatic.status_code == 403
+        assert "Set-Cookie" not in automatic.headers
+        explicit = await http.post(f"/api/code/sessions/{identifier}/resume", headers=headers)
+        assert explicit.status_code == 200
+        assert "Set-Cookie" in explicit.headers
         # A stopped runtime is recoverable, whereas a network outage stays a 503.
         from app.code.contracts import CodeSessionUnavailableError
         runtime.touch.side_effect = RuntimeError('Synthetic network interruption')

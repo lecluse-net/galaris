@@ -53,17 +53,18 @@ async function setup(page, { directory = false, codeAccess = true, workspaceLabe
 }
 
 for (const width of [1280, 390]) {
-test(`a restarted runtime preserves both drafts and confirms recovery replacement (${width})`, async ({ page }) => {
+test(`a restarted runtime retains the only editor until reload is confirmed (${width})`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   await page.clock.install()
   const state = await setup(page)
   let stopped = false
-  let resumes = 0
-  await page.route('**/api/code/sessions/session-code-a/heartbeat', route => route.fulfill(stopped
-    ? { status: 410, json: { detail: 'Synthetic stopped runtime' } }
+  let denied = false
+  const resumes = []
+  await page.route('**/api/code/sessions/session-code-a/heartbeat', route => route.fulfill(stopped || denied
+    ? { status: denied ? 403 : 410, json: { detail: 'Synthetic unavailable runtime' } }
     : { json: { state: 'ready' } }))
-  await page.route('**/api/code/sessions/session-code-a/resume', route => {
-    resumes += 1
+  await page.route(/\/api\/code\/sessions\/session-code-a\/resume(?:\?|$)/, route => {
+    resumes.push(new URL(route.request().url()).searchParams.get('automatic'))
     stopped = false
     return route.fulfill({ json: { restart_required: true, url: 'http://localhost:8000/code-fixture/recovered' } })
   })
@@ -71,34 +72,31 @@ test(`a restarted runtime preserves both drafts and confirms recovery replacemen
     body: '<textarea aria-label="Synthetic recovered source"></textarea><script>parent.postMessage({type:"galaris.code.ready",session:"session-code-a"},location.origin)</script>',
   }))
   await show(page)
-  const original = page.frameLocator('iframe.code-editor-frame:not(.code-recovery-frame)').getByRole('textbox')
+  const original = page.frameLocator('iframe.code-editor-frame').getByRole('textbox', { name: 'Synthetic unsaved source' })
   await original.fill('Synthetic original draft')
   stopped = true
   await page.clock.fastForward(30_000)
-  await page.getByRole('button', { name: 'Retry', exact: true }).click()
-  const fresh = page.frameLocator('iframe.code-recovery-frame').getByRole('textbox')
-  await fresh.fill('Synthetic second draft')
-  await expect(page.locator('iframe.code-editor-frame')).toHaveCount(2)
-  await page.getByRole('button', { name: 'Show previous window' }).click()
-  await expect(original).toHaveValue('Synthetic original draft')
-  await page.getByRole('button', { name: 'Show recovered editor' }).click()
-  await expect(fresh).toHaveValue('Synthetic second draft')
-  stopped = true
-  await page.clock.fastForward(30_000)
-  await page.getByRole('button', { name: 'Retry', exact: true }).click()
-  const confirmation = page.getByRole('dialog', { name: 'Reload the recovery editor', exact: true })
-  await expect(confirmation).toContainText('Save or copy changes')
-  await page.locator('.q-dialog__backdrop').last().click({ position: { x: 2, y: 2 } })
+  await page.getByRole('button', { name: 'Reload VS Code', exact: true }).click()
+  const confirmation = page.getByRole('dialog', { name: 'Reload VS Code', exact: true })
+  await expect(confirmation).toContainText('Save or copy any unsaved changes')
+  await page.keyboard.press('Escape')
   await expect(confirmation).toHaveCount(0)
-  await expect(page.locator('iframe.code-recovery-frame')).toBeVisible()
-  await expect(fresh).toHaveValue('Synthetic second draft')
-  await page.getByRole('button', { name: 'Retry', exact: true }).click()
-  await page.getByRole('button', { name: 'Reload after saving' }).click()
-  await expect(fresh).toHaveValue('')
-  await expect(page.locator('iframe.code-editor-frame')).toHaveCount(2)
-  await page.getByRole('button', { name: 'Show previous window' }).click()
   await expect(original).toHaveValue('Synthetic original draft')
-  expect(resumes).toBe(2)
+  await expect(page.locator('iframe.code-editor-frame')).toHaveCount(1)
+  denied = true
+  await page.getByRole('button', { name: 'Reload VS Code', exact: true }).click()
+  const refusal = page.waitForResponse(response => response.url().endsWith('/heartbeat') && response.status() === 403)
+  await page.getByRole('button', { name: 'Reload after saving' }).click()
+  await refusal
+  await expect(original).toHaveValue('Synthetic original draft')
+  denied = false
+  await page.getByRole('button', { name: 'Reload VS Code', exact: true }).click()
+  await page.getByRole('button', { name: 'Reload after saving' }).click()
+  const fresh = page.frameLocator('iframe.code-editor-frame').getByRole('textbox', { name: 'Synthetic recovered source' })
+  await expect(fresh).toHaveValue('')
+  await expect(page.locator('iframe.code-editor-frame')).toHaveCount(1)
+  await expect(page.getByRole('button', { name: 'Show previous window' })).toHaveCount(0)
+  expect(resumes).toEqual(['true'])
   expect(state.opens).toEqual(['code-a'])
   expect(state.closes).toEqual([])
 })
@@ -431,7 +429,67 @@ test('a late repository open cannot take focus from a newer request', async ({ p
   await expect(page.locator('.code-workspace-pane')).toContainText('Second repository')
 })
 
-for (const status of [503, 410, 403]) {
+test('a transient heartbeat failure recovers silently without replacing the editor', async ({ page }) => {
+  await page.clock.install()
+  await setup(page)
+  let attempts = 0
+  let release
+  const holdRetry = new Promise(resolve => { release = resolve })
+  await page.route('**/api/code/sessions/session-code-a/heartbeat', async route => {
+    if (++attempts === 1) return route.fulfill({ status: 500, json: { detail: 'Synthetic temporary failure' } })
+    await holdRetry
+    return route.fulfill({ json: { state: 'ready' } })
+  })
+  await show(page)
+  const source = page.frameLocator('iframe.code-editor-frame').getByRole('textbox')
+  await source.fill('Synthetic unsaved change')
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 100)))
+  const first = page.waitForResponse(response => response.url().endsWith('/heartbeat') && response.status() === 500)
+  await page.clock.fastForward(30_000)
+  await first
+  await page.clock.runFor(5_000)
+  await expect.poll(() => attempts, { timeout: 3_000 }).toBe(2)
+  const retried = page.waitForResponse(response => response.url().endsWith('/heartbeat') && response.ok())
+  try { await expect(page.locator('.code-workspace-pane [role="alert"]')).toHaveCount(0) }
+  finally { release() }
+  await retried
+  await expect(page.locator('.code-workspace-pane [role="alert"]')).toHaveCount(0)
+  await expect(source).toHaveValue('Synthetic unsaved change')
+})
+
+test('a lost recovery reply keeps Retry available even after the heartbeat succeeds', async ({ page }) => {
+  await page.clock.install()
+  await setup(page)
+  let resumed = false
+  await page.route('**/api/code/sessions/session-code-a/heartbeat', route => route.fulfill(resumed
+    ? { json: { state: 'ready' } }
+    : { status: 410, json: { detail: 'Synthetic expired lease' } }))
+  const resumes = []
+  await page.route(/\/api\/code\/sessions\/session-code-a\/resume(?:\?|$)/, route => {
+    resumes.push(new URL(route.request().url()).searchParams.get('automatic'))
+    if (!resumed) {
+      resumed = true
+      return route.abort('connectionreset')
+    }
+    return route.fulfill({ json: { restart_required: false, url: 'http://localhost:8000/code-fixture/recovered' } })
+  })
+  await show(page)
+  const source = page.frameLocator('iframe.code-editor-frame').getByRole('textbox')
+  await source.fill('Synthetic draft after a lost reply')
+  await page.clock.fastForward(30_000)
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await expect(retry).toBeVisible()
+  const healthy = page.waitForResponse(response => response.url().endsWith('/heartbeat') && response.ok())
+  await page.clock.fastForward(30_000)
+  await healthy
+  await retry.click()
+  await expect(page.getByRole('dialog', { name: 'Reload VS Code', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(source).toHaveValue('Synthetic draft after a lost reply')
+  expect(resumes).toEqual(['true', null])
+})
+
+for (const status of [503, 403, 410]) {
 test(`a lost heartbeat (${status}) retains the loaded buffer and retry respects session recovery and access`, async ({ page }) => {
   await page.clock.install()
   const state = await setup(page)
@@ -440,22 +498,29 @@ test(`a lost heartbeat (${status}) retains the loaded buffer and retry respects 
     ? { status, json: { detail: 'Synthetic session interruption' } }
     : { json: { state: 'ready' } }))
   const resumes = []
-  await page.route('**/api/code/sessions/session-code-a/resume', route => {
-    resumes.push(route.request().method())
-    unavailable = false
-    return route.fulfill({ json: { state: 'ready' } })
+  await page.route(/\/api\/code\/sessions\/session-code-a\/resume(?:\?|$)/, route => {
+    resumes.push(new URL(route.request().url()).searchParams.get('automatic'))
+    return route.fulfill({ status: 403, json: { detail: 'Synthetic denied recovery' } })
   })
   await show(page)
   const source = page.frameLocator('iframe.code-editor-frame').getByRole('textbox', { name: 'Synthetic unsaved source' })
   await source.fill('Synthetic disconnected draft')
+  const first = page.waitForResponse(response => response.url().endsWith('/heartbeat') && response.status() === status)
   await page.clock.fastForward(30_000)
+  await first
+  if (status === 503) await page.clock.runFor(5_000)
   await expect(page.locator('.code-workspace-pane [role="alert"]')).toBeVisible()
   await expect(source).toHaveValue('Synthetic disconnected draft')
-  if (status === 503) unavailable = false
-  await page.getByRole('button', { name: 'Retry', exact: true }).click()
-  await expect(page.locator('.code-workspace-pane [role="alert"]')).toHaveCount(status === 403 ? 1 : 0)
+  if (status === 503) {
+    unavailable = false
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  } else {
+    await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  }
+  await expect(page.locator('.code-workspace-pane [role="alert"]')).toHaveCount(status === 503 ? 0 : 1)
   await expect(source).toHaveValue('Synthetic disconnected draft')
   expect(state.opens).toEqual(['code-a'])
-  expect(resumes).toEqual(status === 410 ? ['POST'] : [])
+  if (status === 410) await expect.poll(() => resumes).toEqual(['true', null])
+  else expect(resumes).toEqual([])
 })
 }

@@ -9,7 +9,7 @@ from asyncssh import SFTPPermissionDenied
 from pydantic import SecretStr
 import pytest
 
-from app.console import repository, SshConnectionConfig
+from app.console import ConsoleResult, repository, SshConnectionConfig
 
 
 @pytest.mark.asyncio
@@ -65,6 +65,23 @@ def transport_for(monkeypatch, tree, *, realpaths=None):
     config = SshConnectionConfig(connection_id=1, host="synthetic.test", username="synthetic",
         private_key=SecretStr("synthetic key"), known_host_key="synthetic pinned key")
     return config, transport, sftp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["git", "stat"])
+async def test_interrupted_checkout_probe_is_not_an_invalid_repository(monkeypatch, probe):
+    config, transport, _ = transport_for(monkeypatch, {})
+    transport.resolve_path.side_effect = lambda path: (
+        path if path.startswith("/") else "/home/synthetic/project", path,
+    )
+    interrupted = ConsoleResult(status="outcome_unknown", cwd=".")
+    git = ConsoleResult(status="completed", exit_code=0, cwd=".",
+        stdout="/home/synthetic/project\n/home/synthetic/project/.git\n/home/synthetic/project/.git\n")
+    transport.exec = AsyncMock(side_effect=[interrupted] if probe == "git" else [git, interrupted])
+
+    with pytest.raises(TimeoutError):
+        await repository.discover_repository(config, "project")
+    transport.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio

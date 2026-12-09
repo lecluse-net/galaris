@@ -2163,8 +2163,9 @@ séparément code-server réel et ses montages.
 `make tests-code` vérifie également ce contrat de `docker top` avec Docker réel sur un
 conteneur jetable suspendu, pour ne pas qualifier le seul comportement d’un double de test.
 `front/browser-tests/chat-code-workspace.spec.mjs` exerce les composants du panneau partagé,
-la conservation de l’iframe non enregistrée et l’isolation des séquences/rooms ; son contenu
-IDE est une fixture explicite. La suite documentaire existante protège ses propres parcours.
+la reprise silencieuse et la conservation du brouillon jusqu’au rechargement confirmé.
+Il vérifie aussi le refus d’accès et l’isolation des séquences/rooms. Son contenu IDE est une
+fixture explicite. La suite documentaire existante protège ses propres parcours.
 `make tests-code` utilise Bubblewrap, un Git réel et une forge SSH synthétique pour les
 montages, les worktrees, l’identité partagée, pull/push et un rebase en conflit.
 `make tests-code-browser` utilise code-server réel pour les changements externes et le

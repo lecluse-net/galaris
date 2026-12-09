@@ -92,6 +92,8 @@ async def discover_repository(config: SshConnectionConfig, path: str) -> Reposit
             f"git -C {quoted} rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir",
             timeout_s=10,
         )
+        if result.status == "outcome_unknown":
+            raise TimeoutError("Git checkout verification was interrupted")
         paths = result.stdout.splitlines()
         if result.exit_code != 0 or len(paths) != 3:
             raise ValueError("A non-bare Git checkout is required")
@@ -104,6 +106,8 @@ async def discover_repository(config: SshConnectionConfig, path: str) -> Reposit
             f"(git -C {shlex.quote(root)} rev-parse --verify HEAD 2>/dev/null || true)",
             timeout_s=10,
         )
+        if observation.status == "outcome_unknown":
+            raise TimeoutError("Git checkout identity verification was interrupted")
         lines = observation.stdout.splitlines()
         if observation.exit_code != 0 or not lines or ":" not in lines[0]:
             raise ValueError("Unable to identify the checkout directory")

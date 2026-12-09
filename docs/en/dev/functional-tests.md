@@ -1974,7 +1974,8 @@ and its mounts.
 `make tests-code` also checks this `docker top` contract with real Docker on a disposable
 paused container, rather than qualifying only the behavior of a test double.
 `front/browser-tests/chat-code-workspace.spec.mjs` exercises the shared pane components,
-retained unsaved iframe contents and sequence/room isolation with explicit IDE fixtures.
+silent recovery, draft preservation until a confirmed reload, access denial and sequence/room
+isolation with explicit IDE fixtures.
 Existing Document scenarios protect their own journeys. `make tests-code` uses real
 Bubblewrap mounts, Git and a synthetic SSH forge for worktrees, consultation, shared
 identity, pull/push and a conflicting rebase. `make tests-code-browser` exercises actual

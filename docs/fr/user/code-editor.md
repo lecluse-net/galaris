@@ -70,16 +70,15 @@ un rebase ou un commit, examinez les changements courants et coordonnez-vous dan
 ses onglets dans la session du navigateur. Le navigateur peut demander confirmation avant de quitter tant qu’un éditeur
 modifiable est ouvert. Galaris ne promet pas une sauvegarde automatique de ses buffers.
 
-Une perte de connexion ou de droits affiche une erreur et conserve la fenêtre. Le serveur
-interrompt les accès retirés ; les sauvegardes peuvent alors échouer. Les profils conservés
+Galaris retente une vérification en cas de coupure brève, sans recharger l’éditeur. Si la
+coupure persiste, **Réessayer** revérifie les droits et le dépôt. Le serveur interrompt
+les accès retirés et les sauvegardes peuvent alors échouer. Les profils conservés
 permettent la récupération native après réouverture autorisée, dans les limites de VS Code.
-Après expiration, **Réessayer** renouvelle l'accès au même profil ; les droits et le dépôt
-sont revérifiés. Si le processus IDE a été arrêté, une fenêtre de récupération s'ouvre dans
-le panneau. **Voir la fenêtre précédente** conserve l'accès aux brouillons de l'ancienne
-fenêtre : copiez les modifications nécessaires vers l'éditeur repris, puis enregistrez-les.
-Une nouvelle panne demande confirmation avant de recharger la seule fenêtre de récupération ;
-enregistrez ou copiez d'abord son contenu. La fenêtre d'origine reste conservée. La durée maximale d’une
-session est de 24 heures avant reprise explicite et son bail inactif de 10 minutes.
+Si le processus d’édition doit redémarrer, **Recharger VS Code** demande confirmation
+avant de remplacer la seule fenêtre d’édition. Enregistrez ou copiez vos modifications
+non enregistrées d’abord. Annuler laisse la fenêtre et vos modifications en place.
+La durée maximale d’une session reste de 24 heures avant reprise explicite et son bail
+inactif de 10 minutes.
 Le runtime accepte huit IDE actifs et conserve jusqu'à 64 profils. Les profils arrêtés
 ne consomment pas le quota des IDE actifs. La maintenance administrateur permet d'archiver
 les profils devenus inutiles, puis de les restaurer si nécessaire.

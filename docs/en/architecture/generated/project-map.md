@@ -1489,7 +1489,7 @@ No cyclic component detected.
 | GET | `/code/rooms/{room_id}` | `app.code` | `room_workspaces` | yes | `back/app/code/router.py:52` |
 | POST | `/code/sessions/{identifier}/heartbeat` | `app.code` | `heartbeat` | yes | `back/app/code/router.py:101` |
 | POST | `/code/sessions/{identifier}/navigate` | `app.code` | `navigate_session` | yes | `back/app/code/router.py:85` |
-| POST | `/code/sessions/{identifier}/resume` | `app.code` | `resume` | yes | `back/app/code/router.py:125` |
+| POST | `/code/sessions/{identifier}/resume` | `app.code` | `resume` | yes | `back/app/code/router.py:143` |
 | GET | `/code/workspaces/{identifier}` | `app.code` | `get_workspace` | yes | `back/app/code/router.py:41` |
 | POST | `/code/workspaces/{identifier}/sessions` | `app.code` | `create_session` | yes | `back/app/code/router.py:68` |
 | GET | `/codex/runtime-credential` | `bridge.codex` | `runtime_credential` | no | `back/bridge/codex/router.py:31` |

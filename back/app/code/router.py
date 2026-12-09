@@ -103,17 +103,35 @@ async def heartbeat(identifier: UUID) -> HeartbeatInfo:
     if (session is None or session.user_id != await current_user_id()
             or session.session_family != current_web_session_family()):
         raise HTTPException(404, "Editor session unavailable")
+    lease_identity = (session.state, session.cookie_digest, session.created_at, session.session_family)
+
+    async def lock_unchanged_lease() -> CodeSession:
+        with get_db().no_autoflush:
+            current = await get_db().get(CodeSession, identifier, populate_existing=True, with_for_update=True)
+        if (current is None
+                or (current.state, current.cookie_digest, current.created_at, current.session_family) != lease_identity
+                or current.state in ("opening", "closing")):
+            raise HTTPException(503, "Editor session transition in progress")
+        return current
+
     try:
-        session, workspace = await browser_session(identifier)
-        config, _ = await validate_target(workspace)
-        await runtime().touch(config, identifier)
+        with get_db().no_autoflush:
+            session, workspace = await browser_session(identifier)
+            config, _ = await validate_target(workspace)
+            await runtime().touch(config, identifier)
+        session = await lock_unchanged_lease()
         session.expires_at = now() + timedelta(minutes=10)
         await get_db().commit()
         return HeartbeatInfo(workspace=info(workspace, cast(Mode, session.mode)))
     except (PermissionError, ValueError, FileNotFoundError, CodeSessionUnavailableError):
-        session.state = "failed"
-        await get_db().commit()
+        # A late check cannot invalidate a lease another tab has already recovered.
+        session = await lock_unchanged_lease()
+        if session.state == "ready":
+            session.state = "failed"
+            await get_db().commit()
         raise HTTPException(410, "Editor access or target changed") from None
+    except HTTPException:
+        raise
     except CodeEditorError as exc:
         raise HTTPException(503, exc.reason) from None
     except Exception:
@@ -122,10 +140,10 @@ async def heartbeat(identifier: UUID) -> HeartbeatInfo:
 
 @router.post("/sessions/{identifier}/resume", response_model=RecoveryInfo, dependencies=[Depends(require_web_session)])
 @authorize("CODE_ACCESS")
-async def resume(identifier: UUID, response: Response) -> RecoveryInfo:
+async def resume(identifier: UUID, response: Response, automatic: bool = False) -> RecoveryInfo:
     try:
         origin = editor_origin()
-        session, workspace, cookie, restarted = await resume_session(identifier)
+        session, workspace, cookie, restarted = await resume_session(identifier, automatic=automatic)
     except (PermissionError, ValueError, FileNotFoundError):
         raise HTTPException(403, "Editor access or target changed") from None
     except CodeEditorError as exc:
@@ -136,4 +154,4 @@ async def resume(identifier: UUID, response: Response) -> RecoveryInfo:
         secure=origin.startswith("https://"), samesite="strict", max_age=86400)
     response.headers["Cache-Control"] = "no-store"
     return RecoveryInfo(workspace=info(workspace, cast(Mode, session.mode)), restart_required=restarted,
-        url=f"{origin}/api/code/gateway/{identifier}/editor/" if restarted else None)
+        url=f"{origin}/api/code/gateway/{identifier}/editor/")
