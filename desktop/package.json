@@ -29,7 +29,7 @@
     "smol-toml": "1.9.0"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.0",
+    "@playwright/test": "1.65.2",
     "@quasar/extras": "2.1.0",
     "@quasar/vite-plugin": "2.0.2",
     "@types/node": "^24.0.0",
