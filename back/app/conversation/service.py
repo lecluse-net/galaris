@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.agent.contracts import AIResult, AgentRunCheckpoint, ExecutionResult, ReasoningEffort, ResolvedModel, ScopedInferenceAdmission, WorkMessage, ToolAuthorizationPending
 from app.agent import assess_checkpoint, conversation_driver_for_agent, message_prompt
@@ -62,6 +63,7 @@ CONTEXT_SOFT_MAX_CHARS = 16_000
 CONTEXT_SOFT_OVERFLOW_CHARS = 2_000
 LEASE_SECONDS = 45
 VOICE_LEASE_PREFIX = "voice:"
+NATIVE_TEXT_LEASE_OWNER = "rust-native-chat"
 # Leave time in the notification lease for the required text dispatch.
 WORK_NOTIFICATION_ARTIFACT_TIMEOUT_SECONDS = 15
 MAX_FAILURES = 2
@@ -608,6 +610,7 @@ async def claim_next_round(worker_id: str) -> ConversationRound | None:
         .where(
             ConversationRound.status.in_(PROCESSING_ROUND_STATUSES),
             ConversationRound.lease_expires_at < now,
+            ConversationRound.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
         )
         .order_by(ConversationRound.lease_expires_at.asc())
         .limit(1)
@@ -642,6 +645,7 @@ async def claim_next_round(worker_id: str) -> ConversationRound | None:
         select(ConversationRound, input_exists)
         .where(
             ConversationRound.status == "FROZEN",
+            ConversationRound.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
             ~exists(
                 select(processing_round.id).where(
                     processing_round.room_id == ConversationRound.room_id,
@@ -1765,6 +1769,32 @@ async def claim_next_process_notification() -> UUID | None:
     return link.id
 
 
+def _native_work_notification() -> ColumnElement[bool]:
+    from app.work import Work, WorkStatus
+    from app.work.models import NATIVE_TEXT_LEASE_OWNER, WorkAttempt
+
+    # The current Work attempt owns delivery for the exact link it received
+    # when launched. A draft, or a marker on an older attempt, is insufficient.
+    work = Work.__table__  # Expired notifications can reference archived Works.
+    return (
+        select(WorkAttempt.id)
+        .join(work, and_(
+            work.c.id == WorkAttempt.work_id,
+            work.c.attempt_count == WorkAttempt.attempt_number,
+        ))
+        .where(
+            WorkAttempt.work_id == ConversationWorkLink.work_id,
+            WorkAttempt.worker_id == NATIVE_TEXT_LEASE_OWNER,
+            WorkAttempt.phase.in_((
+                WorkStatus.CREATE.value, WorkStatus.DISPATCH.value, WorkStatus.PLAN.value,
+            )),
+            WorkAttempt.data["native_chat_work_link"] == func.to_jsonb(ConversationWorkLink.id),
+        )
+        .correlate(ConversationWorkLink)
+        .exists()
+    )
+
+
 async def claim_next_work_notification() -> UUID | None:
     """Lease one terminal Work notification from its conversation link.
 
@@ -1779,11 +1809,13 @@ async def claim_next_work_notification() -> UUID | None:
     from app.work.models import WorkAttempt
 
     now = _now()
+    native_notification = _native_work_notification()
     expired = await get_db().scalar(
         select(ConversationWorkLink)
         .where(
             ConversationWorkLink.notification_state == "SENDING",
             ConversationWorkLink.notification_lease_expires_at < now,
+            ~native_notification,
         )
         .limit(1)
         .with_for_update(skip_locked=True)
@@ -1830,6 +1862,7 @@ async def claim_next_work_notification() -> UUID | None:
                     Work.attempt_count
                     > ConversationWorkLink.notification_work_attempt_count,
                     ConversationRound.room_id.is_not(None),
+                    ~native_notification,
                 )
                 .order_by(ConversationWorkLink.created_at.asc())
                 .limit(1)
@@ -1956,7 +1989,7 @@ async def deliver_work_notification(link_id: UUID) -> None:
             .join(Work, Work.id == ConversationWorkLink.work_id)
             .join(ConversationRound, ConversationRound.id == ConversationWorkLink.round_id)
             .join(Room, Room.id == ConversationRound.room_id)
-            .where(ConversationWorkLink.id == link_id)
+            .where(ConversationWorkLink.id == link_id, ~_native_work_notification())
             .with_for_update(of=ConversationWorkLink)
         )
     ).one_or_none()

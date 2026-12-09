@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.contracts import WorkMessage
 from app.work import work_service
-from app.work.models import Work, WorkAttempt, WorkAttemptStatus, WorkStatus
+from app.work.models import NATIVE_TEXT_LEASE_OWNER, Work, WorkAttempt, WorkAttemptStatus, WorkStatus
 from app.work.schemas import WorkCreate
 from app.topic import Topic
 
@@ -64,6 +64,222 @@ async def test_active_agent_ids_are_scoped_and_ignore_paused_and_finished_work(d
     second.status = WorkStatus.ERROR
     await db.flush()
     assert await work_service.active_agent_ids([active, paused]) == []
+
+
+async def _published_native_plan(db: AsyncSession) -> tuple[Work, Work, dict[str, str]]:
+    root = _work(
+        status=WorkStatus.PLAN, paused=True, lease_owner=NATIVE_TEXT_LEASE_OWNER, attempt_count=1,
+        plan={"cursor": 0, "steps": [{"label": "Synthetic leaf", "objective": "<p>Prepare text.</p>"}]},
+        data={"pause_reasons": ["native_plan_review"]},
+    )
+    leaf = _work(
+        parent_id=root.id, status=WorkStatus.DISPATCH, paused=True, lease_owner=NATIVE_TEXT_LEASE_OWNER,
+        data={"pause_reasons": ["plan"], "plan_step": 0},
+    )
+    attempt_id, lease, run, inference = uuid4(), uuid4(), uuid4(), uuid4()
+    evidence = {
+        "work_id": str(root.id), "attempt_id": str(attempt_id), "lease_token": str(lease),
+        "run_id": str(run), "inference_id": str(inference),
+    }
+    db.add(root)
+    await db.flush()
+    db.add_all([leaf, WorkAttempt(
+        id=attempt_id, work_id=root.id, attempt_number=1, phase="PLAN",
+        status=WorkAttemptStatus.SUCCESS.value, worker_id=NATIVE_TEXT_LEASE_OWNER,
+        lease_token=lease, finished_at=datetime.now(timezone.utc),
+        data={
+            "agent_run": {"work_step": "planning", "request_run_id": str(run), "planning_inference_id": str(inference)},
+            "native_plan_publication": {
+                "schema_version": "galaris.native-task-plan-publication/v1",
+                "evidence": evidence, "children": [str(leaf.id)],
+            },
+        },
+    )])
+    await db.flush()
+    return root, leaf, evidence
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [
+    "root", "held_leaf", "active_leaf", "unlisted_leaf", "standalone", "unsealed_graph",
+])
+async def test_force_termination_uses_native_plan_publication_to_preserve_owner(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, target: str,
+) -> None:
+    root, leaf, evidence = await _published_native_plan(db)
+    work = root if target == "root" else leaf
+    active_attempt = None
+    if target == "active_leaf":
+        lease = uuid4()
+        identity = {"native_plan_parent": {**evidence, "parent_revision": root.revision}}
+        work.status = WorkStatus.EXEC
+        work.paused = False
+        work.lease_token = lease
+        work.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+        work.attempt_count = 1
+        work.data = {"plan_step": 0, "_agent_run_identity": identity}
+        active_attempt = WorkAttempt(
+            work_id=work.id, attempt_number=1, phase="DISPATCH", worker_id=NATIVE_TEXT_LEASE_OWNER,
+            lease_token=lease, data={"agent_run": identity},
+        )
+        db.add(active_attempt)
+    elif target == "unlisted_leaf":
+        # A caller-controlled index cannot establish membership in the sealed plan.
+        work = _work(
+            parent_id=root.id, status=WorkStatus.DISPATCH, paused=True,
+            lease_owner=NATIVE_TEXT_LEASE_OWNER, data={"pause_reasons": ["plan"], "plan_step": 0},
+        )
+        db.add(work)
+    elif target == "standalone":
+        work = _work(status=WorkStatus.EXEC, lease_owner=NATIVE_TEXT_LEASE_OWNER, lease_token=uuid4())
+        db.add(work)
+    elif target == "unsealed_graph":
+        work = _work(
+            status=WorkStatus.PLAN, plan=root.plan, lease_owner=NATIVE_TEXT_LEASE_OWNER,
+            data={"native_plan_publication": {"evidence": evidence}},
+        )
+        db.add(work)
+    await db.commit()
+    monkeypatch.setattr(work_service.websocket, "emit", AsyncMock())
+
+    kept_owner = NATIVE_TEXT_LEASE_OWNER if target in {"root", "held_leaf", "active_leaf"} else None
+    for _ in range(2):
+        stopped = await work_service.force_terminate(work.id, notify_terminal=False)
+        assert stopped is not None and stopped.status == WorkStatus.ERROR
+        assert stopped.lease_token is None and stopped.lease_expires_at is None
+        assert stopped.lease_owner == kept_owner
+    if active_attempt is not None:
+        await db.refresh(active_attempt)
+        assert active_attempt.status == WorkAttemptStatus.CANCELLED.value
+        assert active_attempt.finished_at is not None
+    if kept_owner is not None:
+        with pytest.raises(work_service.WorkEditConflict):
+            await work_service.retry(work.id, work.revision)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("scenario", "keep_owner"), [
+    ("automatic", True),
+    ("forced", True),
+    ("expired_lease", True),
+    ("reconciled_expiry", True),
+    ("cancel_pending", True),
+    ("lookalike_marker", False),
+    ("invalid_identity", False),
+    ("wrong_lease", False),
+    ("wrong_worker", False),
+    ("stale_attempt", False),
+    ("legacy", False),
+])
+async def test_force_termination_preserves_unpublished_native_plan_ownership(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, scenario: str, keep_owner: bool,
+) -> None:
+    now = datetime.now(timezone.utc)
+    closed = scenario == "reconciled_expiry"
+    was_terminal = closed or scenario == "cancel_pending"
+    lease, attempt_id = uuid4(), uuid4()
+    work_lease = uuid4() if scenario == "wrong_lease" else lease
+    work = _work(
+        status=WorkStatus.ERROR if was_terminal else WorkStatus.PLAN,
+        lease_owner="python-worker" if scenario == "legacy" else NATIVE_TEXT_LEASE_OWNER,
+        lease_token=None if closed else work_lease,
+        lease_expires_at=None if closed else now + timedelta(
+            minutes=-5 if scenario == "expired_lease" else 5
+        ),
+        attempt_count=2, cancel_requested=scenario == "cancel_pending",
+        last_error="Original diagnostic" if was_terminal else None,
+        feedback="Original feedback" if was_terminal else None,
+        forced_route="PLAN" if scenario == "forced" else None,
+    )
+    identity = {
+        "schema_version": "galaris.agent-run-identity/v1",
+        "work_id": str(work.id), "attempt_id": str(attempt_id), "work_step": "planning",
+        "driver_code": "internal", "request_run_id": str(uuid4()),
+        "planning_inference_id": "invalid" if scenario == "invalid_identity" else str(uuid4()),
+    }
+    work.data = {} if closed else {"_agent_run_identity": identity}
+    marker = "true" if scenario == "lookalike_marker" else True
+    attempt = WorkAttempt(
+        id=attempt_id, work_id=work.id, attempt_number=2, phase="PLAN",
+        worker_id="python-worker" if scenario in {"legacy", "wrong_worker"} else NATIVE_TEXT_LEASE_OWNER,
+        lease_token=lease, finished_at=now if closed else None,
+        status=WorkAttemptStatus.ERROR.value if closed else WorkAttemptStatus.CLAIMED.value,
+        data={"native_plan_workflow": marker, "agent_run": identity},
+    )
+    if scenario == "forced":
+        attempt.data = {**(attempt.data or {}), "native_plan_forced": True}
+    db.add(work)
+    await db.flush()
+    db.add(attempt)
+    if scenario == "stale_attempt":
+        db.add(WorkAttempt(
+            work_id=work.id, attempt_number=3, phase="PLAN", worker_id="python-worker",
+            lease_token=uuid4(), status=WorkAttemptStatus.ERROR.value, finished_at=now,
+        ))
+    await db.commit()
+    monkeypatch.setattr(work_service.websocket, "emit", AsyncMock())
+
+    for _ in range(2):
+        stopped = await work_service.force_terminate(work.id, notify_terminal=False)
+        assert stopped is not None and stopped.status == WorkStatus.ERROR
+        assert stopped.plan is None and stopped.lease_token is None and stopped.lease_expires_at is None
+        assert stopped.lease_owner == (NATIVE_TEXT_LEASE_OWNER if keep_owner else None)
+        if was_terminal:
+            assert stopped.last_error == "Original diagnostic"
+            assert stopped.feedback == "Original feedback"
+        else:
+            assert stopped.last_error and stopped.feedback == stopped.last_error
+
+    await db.refresh(attempt)
+    if scenario == "wrong_lease":
+        assert attempt.status == WorkAttemptStatus.CLAIMED.value and attempt.finished_at is None
+    elif closed:
+        assert attempt.status == WorkAttemptStatus.ERROR.value and attempt.finished_at == now
+    else:
+        assert attempt.status == WorkAttemptStatus.CANCELLED.value and attempt.finished_at is not None
+        assert attempt.data and attempt.data["force_terminated"] is True
+    if keep_owner:
+        with pytest.raises(work_service.WorkEditConflict):
+            await work_service.retry(work.id, work.revision)
+        await db.refresh(work)
+        assert work.status == WorkStatus.ERROR and work.attempt_count == 2
+    elif scenario == "legacy":
+        retried = await work_service.retry(work.id, work.revision)
+        assert retried is not None and retried.status == WorkStatus.PLAN
+
+
+@pytest.mark.asyncio
+async def test_python_cannot_add_linked_work_or_replace_a_sealed_native_plan(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.work import replacement
+
+    root, leaf, _ = await _published_native_plan(db)
+    standalone = _work(lease_owner=NATIVE_TEXT_LEASE_OWNER)
+    db.add(standalone)
+    await db.commit()
+    monkeypatch.setattr(work_service.websocket, "emit", AsyncMock())
+
+    with pytest.raises(work_service.WorkEditConflict):
+        await work_service.create(WorkCreate(label="Synthetic child", objective="Continue", parent_id=root.id))
+    with pytest.raises(work_service.WorkEditConflict):
+        await work_service.create(WorkCreate(label="Synthetic continuation", objective="Continue", source_work_id=leaf.id))
+    with pytest.raises(work_service.WorkEditConflict):
+        await replacement.prepare_replacement(
+            _work(), predecessor_id=root.id, expected_revision=root.revision,
+            action_key="synthetic-native-replacement", coordinate_descendants=True,
+        )
+
+    await db.refresh(root)
+    assert root.status == WorkStatus.PLAN and root.paused
+    linked_ids = await db.scalars(
+        select(Work.id).where((Work.parent_id == root.id) | (Work.source_work_id.in_([root.id, leaf.id])))
+    )
+    assert linked_ids.all() == [leaf.id]
+    compatible = await work_service.create(
+        WorkCreate(label="Synthetic unsealed child", objective="Continue", parent_id=standalone.id),
+    )
+    assert compatible.parent_id == standalone.id and compatible.status == WorkStatus.CREATE
 
 
 @pytest.mark.asyncio
@@ -736,7 +952,48 @@ async def test_cleanup_preserves_retained_success_work(
 
 
 @pytest.mark.asyncio
-async def test_summarize_recent_counts_all_filtered_work_items(db: AsyncSession) -> None:
+@pytest.mark.parametrize("terminal", [WorkStatus.SUCCESS, WorkStatus.ERROR])
+async def test_cleanup_preserves_only_receipted_leaves_of_active_native_plans(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, terminal: WorkStatus,
+) -> None:
+    root, leaf, proof = await _published_native_plan(db)
+    leaf.status = WorkStatus.SUCCESS
+    leaf.paused = False
+    leaf.data = {"plan_step": 0}
+    lookalike = _work(
+        parent_id=root.id, status=WorkStatus.SUCCESS, lease_owner=NATIVE_TEXT_LEASE_OWNER,
+        data={"plan_step": 0},
+    )
+    old_plan = _work(status=WorkStatus.PLAN)
+    db.add_all([lookalike, old_plan])
+    await db.flush()
+    historical = _work(
+        parent_id=old_plan.id, status=WorkStatus.SUCCESS, data={"plan_step": 0},
+        deleted_at=datetime.now(timezone.utc),
+    )
+    db.add_all([historical, WorkAttempt(
+        work_id=lookalike.id, attempt_number=1, phase="DISPATCH", status=WorkAttemptStatus.SUCCESS.value,
+        worker_id=NATIVE_TEXT_LEASE_OWNER, lease_token=uuid4(), finished_at=datetime.now(timezone.utc),
+        data={"native_plan_parent": proof},
+    )])
+    work_ids = [leaf.id, lookalike.id, historical.id]
+    leaf_id = leaf.id
+    await db.commit()
+    monkeypatch.setattr(work_service.websocket, "emit", AsyncMock())
+
+    await work_service.cleanup_all()
+
+    remaining = select(Work.id).where(Work.id.in_(work_ids)).execution_options(include_historized=True)
+    assert (await db.scalars(remaining)).all() == [leaf_id]
+
+    root.status = terminal
+    await db.commit()
+    await work_service.cleanup_all()
+    assert not (await db.scalars(remaining)).all()
+
+
+@pytest.mark.asyncio
+async def test_summarize_recent_counts_all_filtered_tasks(db: AsyncSession) -> None:
     marker = f"overview-{uuid4()}"
     db.add_all([
         _work(label=marker, status=WorkStatus.CREATE),
@@ -1029,15 +1286,20 @@ async def test_resume_tree_restarts_paused_parent_when_current_child_is_done(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("native_owned", [False, True])
 async def test_pause_tree_interrupts_running_action_and_requeues_exec(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    native_owned: bool,
 ) -> None:
     # Pausing interrupts an EXEC work already running in the scheduler and returns it to
     # DISPATCH so it can be restarted after resumption.
     from app.work import scheduler
 
-    running = _work(status=WorkStatus.EXEC)
+    running = _work(
+        status=WorkStatus.EXEC,
+        lease_owner=NATIVE_TEXT_LEASE_OWNER if native_owned else None,
+    )
     idle_child = _work(parent_id=running.id, status=WorkStatus.CREATE)
     db.add_all([running, idle_child])
     await db.flush()
@@ -1050,6 +1312,15 @@ async def test_pause_tree_interrupts_running_action_and_requeues_exec(
 
     monkeypatch.setattr(work_service.websocket, "emit", emit)
     monkeypatch.setattr(scheduler, "cancel", _cancel)
+
+    if native_owned:
+        with pytest.raises(work_service.WorkEditConflict):
+            await work_service.pause_tree(running.id)
+        assert not running.paused and not idle_child.paused
+        assert running.status == WorkStatus.EXEC
+        assert cancelled == []
+        emit.assert_not_awaited()
+        return
 
     result = await work_service.pause_tree(running.id)
 
@@ -1066,12 +1337,15 @@ async def test_pause_tree_interrupts_running_action_and_requeues_exec(
 
 
 @pytest.mark.asyncio
-async def test_preempt_running_agent_work_items_requeues_exec(
+@pytest.mark.parametrize("native_owned", [False, True])
+async def test_preempt_running_agent_tasks_requeues_exec(
     monkeypatch: pytest.MonkeyPatch,
+    native_owned: bool,
 ) -> None:
     from app.work import scheduler
 
-    running = _work(status=WorkStatus.EXEC, agent_id=7)
+    running = _work(status=WorkStatus.EXEC, agent_id=7,
+                    lease_owner=NATIVE_TEXT_LEASE_OWNER if native_owned else None)
     requested = _work(agent_id=7)
     db = SimpleNamespace(
         commit=AsyncMock(),
@@ -1097,10 +1371,15 @@ async def test_preempt_running_agent_work_items_requeues_exec(
         exclude_work_id=requested.id,
     )
 
-    assert preempted == [running.id]
-    assert running.status == WorkStatus.DISPATCH
     db.commit.assert_awaited_once()
-    assert emit.await_args.args[2]["id"] == str(running.id)
+    if native_owned:
+        assert preempted == []
+        assert running.status == WorkStatus.EXEC
+        emit.assert_not_awaited()
+    else:
+        assert preempted == [running.id]
+        assert running.status == WorkStatus.DISPATCH
+        assert emit.await_args.args[2]["id"] == str(running.id)
 
 
 @pytest.mark.asyncio

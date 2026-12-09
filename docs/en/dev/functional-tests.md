@@ -32,7 +32,9 @@ The service catalog and self-contained YAML are covered by
 `app/services/tests/test_service_catalog.py`: SVG/PNG/GIF icons, legacy YAML, secret-free
 presets, compatibility and atomic refresh with offline fallback.
 `app/services/tests/test_naming_migration.py` checks identities, connections, secrets and
-permissions as well as Atlas convergence, interruption and recovery.
+permissions. `back-rust/tests/dbadmin/service-naming.sh` covers native convergence,
+failure and replay. Messenger configuration tests check that a driver change does not
+reconcile the Services catalogue.
 `front/browser-tests/service-catalog.spec.mjs` covers copying, retry after failed saves,
 parameter retention and permissions. For YAML imports it verifies the preview,
 replacement confirmation, retry with the same file and isolation from a late response
@@ -174,9 +176,10 @@ omission and genuinely different values.
 
 `app/goal/tests/test_autonomous_goal.py` exercises continuation without reviews or automatic
 pauses, unchanged tracking, retained Work results, stale decisions, leases, human pauses and
-obsolete pause recovery with PostgreSQL. `test_review_retirement.py` uses PostgreSQL and real
-Atlas to prove reference removal, idempotent metadata cleanup, rollback and preservation of
-every Work and its state. Review cancellation tests are retired because Goals no longer control
+obsolete pause recovery with PostgreSQL. `test_review_retirement.py` verifies idempotent
+metadata cleanup and preservation of Work and its state. Contraction of the reference is
+part of the [historical upgrader tests](../../../back/tests/dbadmin-cutover-coverage.md).
+Review cancellation tests are retired because Goals no longer control
 those work items. The unused generative Goal schema and its specific tests are removed; editable
 tracking and the generic JSON adapter retain their coverage.
 `test_decision_monitoring.py` requires one native
@@ -1233,19 +1236,15 @@ tests also cover idempotency, conflicts and the absence of a Document created to
 store synthetic inputs.
 `app/goal/tests/test_goal_runner.py` checks inline Goal descriptions, the sole tracking Document
 and stale judgements. `test_content_upgrade.py` checks current description transfer, replay and
-rollback without changing tracking. It also runs the real Atlas expansion/contraction, partial-batch
-rollback and recovery, including soft-deleted Goals, comparing tracking resources, revisions,
-permissions and personal filing before and after the upgrade. `e2e/specs/goal-content.spec.mjs`
+rollback without changing tracking. `e2e/specs/goal-content.spec.mjs`
 checks saving the description through the UI, reopening tracking and preserving personal filing
 after a Goal rename. `app/document/tests/test_goal_folders.py` replaces automatic
 filing contracts with unclassified-list visibility, absence from the tree, preserved manual
 placement and neutralized historical jobs.
-The deferred-contraction scenario creates a new Goal and edits an already transferred
-description, then verifies that recovery preserves these writes. Agent migration in
-`app/agent/tests/test_column_retirement.py` similarly protects HTML written by an Agent
-created during this period and precise diagnostics for rejected historical profiles.
-It also removes a transferred membership and checks that recovery and contraction
-preserve the revocation. `app/agent/tests/test_dbadmin.py` covers the initial import
+The deferred-contraction scenarios for Goals and Agents remain reproducible in the
+[historical upgrader tests](../../../back/tests/dbadmin-cutover-coverage.md), which check
+preservation of post-transfer writes, history, and revocations during recovery.
+`app/agent/tests/test_dbadmin.py` covers the initial import
 and one completed by a published binary, including after staging its journal again.
 `app/memory/tests/test_source_projection.py` also checks that linking or removing a derived
 Goal projection preserves its edit revision and history metadata: an already open edit can
@@ -1596,10 +1595,9 @@ their writes and PDF export. `front/browser-tests/file-browser.spec.mjs` also ch
 Back with invalid JSON: Cancel receives initial focus and preserves the draft, while discard
 allows reopening the last saved content on mobile and desktop.
 
-`app/share/tests/test_upgrade.py` checks Atlas interruption and recovery across more than
-one batch of historical Processes, retaining agent/user/team grants and tombstones.
-Document separation and Data conversion are covered by the two Document migration suites
-below; historical ACLs are also reconstructed in `app/share/tests/test_sharing.py`.
+`app/share/tests/test_sharing.py` reconstructs historical ACLs. Replaying a batch of
+historical Processes with their grants and tombstones is part of the
+[historical upgrader tests](../../../back/tests/dbadmin-cutover-coverage.md).
 `library-roots.spec.mjs` and `library-icons.spec.mjs` use the shared document library rather
 than the retired Dataset screen.
 
@@ -1610,20 +1608,12 @@ revisions, authors, sharing and descriptions; replay does not restore revoked ac
 obsolete projection placements cannot widen permissions. Collisions with an unrelated
 Text document are rejected without content loss.
 
-`test_typed_document_upgrade.py` reconstructs an old PostgreSQL schema and runs the real
-Atlas/DbAdmin pipeline, including interruption between expansion and finalization, resume
-and replay. All Text document source fields are compared before and after, except
-the explicit type change and new columns: Unicode and application HTML, revisions,
-manual summary, keywords, metadata, permissions, classification, provenance, URLs
-and attachments. Attached file and archive bytes remain identical.
-Columns added after 0.2.0 are actually absent before expansion; archival precedes copying
-and a failed journal with the published 0.3.0 checksum remains resumable.
 `make tests-upgrade` populates the previous binary with a Text document, permissions and
 an attachment, plus a Dataset and its revision. It checks APIs and access denials after
-convergence, repeated synchronization and restoration with the previous binary.
-`test_independence_upgrade.py` also combines the historical Memory separation with
-type unification. Restoration retains the original archive and current metadata.
-The test also verifies retention of binary files referenced by historical revisions.
+Rust convergence, repeated synchronization and restoration with the previous binary.
+The [historical upgrader tests](../../../back/tests/dbadmin-cutover-coverage.md) document
+qualification of intermediate schemas, Memory separation and interruption after expansion.
+`test_typed_document_upgrade.py` still checks retention of a binary file referenced by a revision.
 `front/browser-tests/typed-documents.spec.mjs` exercises the type menu and common JSON
 editor on mobile and desktop: no creation before confirmation, retained invalid drafts,
 JSON saving and reopening.
@@ -1658,17 +1648,13 @@ now use DocumentEditor with its Data contribution. HTML tests also read current 
 values under their own live permissions.
 
 `app/dataset/tests` covers the common codec, free JSON on every write, verified aliases,
-permissions, revisions and restoration. `test_schema_removal.py` checks DbAdmin contraction
-and replay on a populated synthetic database without losing content, history, ACLs or
-attachments. `e2e/specs/datasets.spec.mjs` exercises the assembled editor. Memory and Process
+permissions, revisions and restoration. `e2e/specs/datasets.spec.mjs` exercises the assembled editor.
+Contraction of old Dataset tables, Document references and interruption with a legacy Process
+cycle are part of the [historical upgrader tests](../../../back/tests/dbadmin-cutover-coverage.md).
+Memory and Process
 suites preserve consent, concurrent quotas, access revocation, historical profiles and
 engine integration. HTML input and
 collection remain covered by document application tests.
-`test_upgrade.py` reconstructs missing Dataset tables, historical document references and
-the Process cycle added in the same delta. The real Atlas/DbAdmin pipeline must preserve
-JSON, history, access, consents and quotas, then converge on replay, including after an
-interruption between expansion and transfer. The scenario reproduces `42P01` before the
-expansion policy fix.
 `test_management.py` checks atomic replacement of agent/user/group grants, rejection of editor
 and read-only resharing, stale versions, deletion and usage filtering before pagination.
 The Dataset E2E journey exercises the same sharing component as Documents, discovers a Document
@@ -2994,7 +2980,7 @@ are in `front/browser-tests/`.
 | Chat and document | Open and edit in the full editor; save before sending and pass the URL to the prompt only while the document is displayed; retain selection and cursor across composer focus, send a bounded visible excerpt and invalidate stale positions in HTML; preserve the draft on failure; reserve the integrated pane for desktop (≥ 1024 px), with controls in the document title bar; open a dialog on mobile; resize both desktop layouts with a mouse, touch and keyboard without losing edits; keep side-by-side documents at least 560 px wide, automatically stacking the panes when space is insufficient; keep the right sidebar visible on desktop and preserve content and conversation across reconnect | `front/browser-tests/chat-document-workspace.spec.mjs`, `back/app/conversation/tests/test_service.py`, `back/app/chat/tests/test_native_facade.py`, `back/app/memory/tests/test_document_library.py`, `back/app/memory/tests/test_document_grants.py` |
 | `voice` | Call setup/cancellation, correct channel and media cleanup | `test_session.py`, `test_multichannel_routing.py`, `test_realtime_engine.py`, `voice.spec.mjs` |
 | `memory` | Search, create and restore private memories and documents; share documents without losing content, revision or rights | `test_document_library.py`, `test_document_grants.py`, `test_editorial_html.py`, `test_semantic_search.py`, `memory.spec.mjs` |
-| Document/Memory separation | Archive before expansion, verify the immutable backup, transfer from it and remove columns only after validation; retain the archive and its resources after forget; preserve content, URIs, history and permissions after rollback and replay; separate document content and synthesis, their revisions and staleness; search both in one result and hide both after revocation; keep standalone memories private without an authored title; open, save, delete and capture thumbnails of full document content through its separate contract, even with an empty synthesis | `back/app/memory/tests/test_document_split.py` (real PostgreSQL and Atlas), `test_document_retrieval.py`, `front/browser-tests/memory.spec.mjs`, `document-deletion.spec.mjs`, `document-resources.spec.mjs`, `document-thumbnails.spec.mjs`, `execution.spec.mjs`, `e2e/specs/editorial-html.spec.mjs`, `file-indexing.spec.mjs`, `session-races.spec.mjs` |
+| Document/Memory separation | Protect historical archives, distinguish content and synthesis, their revisions and staleness, hide both after revocation, keep personal memories private and handle document content without a synthesis | `app/document/tests/test_migration_preservation.py`, `app/memory/tests/test_document_retrieval.py`, `front/browser-tests/memory.spec.mjs`, `document-deletion.spec.mjs`, `document-resources.spec.mjs`, `document-thumbnails.spec.mjs`, [historical contraction qualification](../../../back/tests/dbadmin-cutover-coverage.md) |
 | Retired memory types | Clean machine fields without changing keywords, JSON content, tested values or Lab experiments for other mechanisms; preserve rollback and idempotency | `back/tests/test_memory_snapshot_normalization.py` |
 | Dream actions on demand | Manual execution independent of the scheduler; ownership and permissions; preserved drafts and concurrent edits; regeneration of existing file, attachment and HTML document thumbnails; previous cache preserved on failure; toast results, retry and late responses on mobile/desktop | `back/app/memory/tests/test_manual_dream.py`, `test_file_catalogue.py`, `test_document_thumbnails.py`, `front/browser-tests/memory.spec.mjs`, `e2e/specs/memory-graph.spec.mjs` |
 | Unified memory search | List unites undated relevance matches and independent calendar matches; out-of-period dated memories cannot enter through ordinary recall; pagination and sorting after filtering; opening and forgetting results, explicit lexical fallback | `test_browse_filters.py`, `test_semantic_search.py`, `front/browser-tests/memory.spec.mjs` |
@@ -3168,7 +3154,7 @@ after its WebAPK updates.
 | Public registration | A single initial administrator even under concurrent signup; subsequent signup disabled by default and configurable without granting permissions; closed page, network errors and late responses | `back/core/user/tests/test_registration_policy.py`, `back/core/params/tests/test_runtime_preferences.py`, `front/browser-tests/registration.spec.mjs` |
 | `core.authorize` | Actual router and resource access denial; JSON, query and form data cannot replace server rules or path identities, including when creating MCP credentials | `back/core/authorize/tests/test_route_security.py`, `test_resource_rules.py`, `test_assertions.py`, `test_guard_policy_parameters.py` |
 | `core.params` | Retain custom values or explicitly adopt new defaults; keep every setting accessible after expanding sections, preserving drafts and permissions on desktop and mobile | `back/core/params/tests/test_services.py`, `test_dbadmin.py`, `front/browser-tests/preferences.spec.mjs`, `params-layout.spec.mjs` |
-| `core.dbadmin` | Lossless convergence, replay, dependency order and independent contributions; enum preflight before cleanup, defaults/ownership/grants preservation, whole-batch rollback and retry after interruption or lock timeout | `back/core/dbadmin/tests/test_postgresql_transitions.py`, `test_enum_safety.py`, `test_actions.py`, `test_registry.py`, `make tests-upgrade` |
+| Rust DbAdmin | Lossless convergence, dependency ordering, preservation of defaults, owners and grants, and retry after failure or lock contention | `make tests-rust-dbadmin`, `make tests-rust-deployment`, `make tests-upgrade` |
 | Initial titles | Seed a fresh database once; preserve later changes to labels and genders, additions and deletions, even when every row is removed | `back/app/agent/tests/test_dbadmin.py` |
 | Translated titles | Translate seeded keys in the frontend, preserve them when saving without renaming, and keep custom labels literal | `front/browser-tests/agents.spec.mjs` |
 | DB / runtime | Isolated sessions, concurrency, timeout and cleanup | `back/core/tests/test_database_context.py`, `test_runtime_timeouts.py`, `back/tests/test_durable_concurrency.py` |
@@ -3443,8 +3429,7 @@ their meaning without disclosing private diagnostics.
 - `e2e/specs/resource-sharing.spec.mjs`: Document/Process sharing across two sessions,
   a recipient without administrator privileges, reading then editing without resharing,
   mobile reload, reopening and revocation. `app/share/tests/test_concurrency.py`
-  checks conflicts across PostgreSQL connections and independent resource locks;
-  `test_upgrade.py` upgrades a populated historical schema, interrupts the transfer and verifies recovery.
+  checks conflicts across PostgreSQL connections and independent resource locks.
 - `front/browser-tests/document-deletion.spec.mjs`: confirmed deletion immediately removes
   the document from the desktop/mobile library during slow reads; responses captured before
   deletion cannot restore it, and notifications coalesce into one list refresh after deletion.
@@ -3772,8 +3757,9 @@ An invalid proposal explains which fields or evidence to correct without leaving
 canonical file, Harness capabilities and projection. It covers owner isolation, thresholds,
 weakening, distinct Work confirmations, replay, concurrent human edits, preserved deactivation
 and commit failure without orphaned files or evidence. `test_learning_upgrade.py` covers evidence
-and suspension transfer, name collisions, storage failure recovery and real DbAdmin/Atlas
-contraction. Former third-collection injection and DB-owned learned Markdown assertions are
+and suspension transfer, name collisions and storage failure recovery. Contraction of the old
+schema is part of the [historical upgrader tests](../../../back/tests/dbadmin-cutover-coverage.md).
+Former third-collection injection and DB-owned learned Markdown assertions are
 retired: personal package API reads and `front/browser-tests/skills.spec.mjs` now cover the same
 package's evidence and editing on mobile and desktop.
 
@@ -3801,11 +3787,12 @@ The desktop MCP journey discovers a synthetic Codex configuration, verifies expl
 sharing, calls a real `stdio` MCP, and pauses the relay when the configuration changes.
 `app/services/tests/test_desktop_relay.py` covers RBAC registration, credential isolation,
 dispatch across PostgreSQL connections, and revocation.
-Closing the main window, using the Quit menu, and closing the last tab exercise the
+Closing the main window and using the Quit menu exercise the
 confirmation for unsaved changes. Cancel preserves open drafts and confirming exits the
 process. A dirty editor can still interrupt a server switch or installation restart.
-Tabs retain drafts, share server cookies, open internal links and honor shortcuts and
-dirty-page close vetoes.
+Tabs retain drafts, share server cookies and open internal links. The close button and
+shortcut dismiss tabs even if the page vetoes unload. Closing the last tab exits the
+client without confirmation.
 `page-title.spec.mjs` verifies translated navigation titles, specific page headings,
 restoration and revoked access; Electron verifies background tab titles.
 Spellchecking coverage verifies fr/en-US configuration and native menus with synthetic

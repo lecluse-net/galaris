@@ -4,7 +4,7 @@ from app.document import resource_service as documents
 from app.memory.tests.document_fixtures import create_indexed_attachment
 from app.document.schemas import DocumentPayload
 from app.document.schemas import DocumentItemCreate
-from app.memory.tests.document_fixtures import create_document_reference, edit_document_reference
+from app.memory.tests.document_fixtures import create_document_reference
 
 from copy import deepcopy
 from uuid import UUID, uuid4
@@ -16,7 +16,6 @@ from app.file_share.resource_contracts import ResourceContext
 from app.file_share.resource_service import resource_info, resource_list, resource_search, resource_read, materialize_resource
 from app.memory import service
 from app.document import document_attachment_service as attachments
-from app.memory.schemas import MemoryItemCreate, MemoryPayload
 from app.document.schemas import DocumentGrantUpdate
 from core.settings import settings
 from core.storage import FileAlias, StoredFile, file_path
@@ -380,133 +379,3 @@ async def test_shared_document_bytes_do_not_consume_the_chat_quota(agents, memor
     await storage.store_upload(UploadFile(filename="Within.txt", file=BytesIO(b"x" * 750_000)), uuid4())
     with pytest.raises(storage.AttachmentStorageFullError):
         await storage.store_upload(UploadFile(filename="Beyond.txt", file=BytesIO(b"x" * 300_000)), uuid4())
-
-
-@pytest.mark.asyncio
-async def test_populated_upgrade_through_dbadmin_preserves_content_and_resumes_after_ddl(
-    inference_db, committed_database, memory_storage, monkeypatch, tmp_path,
-):
-    """Exercise the actual upgrade phases and real commits in a disposable clone."""
-    from sqlalchemy import text
-    from app.agent import Agent, Title
-    from app.connection import Connection
-    from app.services import ServiceModel
-    from app.messenger import create_internal_room, journal
-    from app.messenger._observations import ObservedMessengerFile, ObservedMessengerMessage, ObservedMessengerRoom
-    from app.memory.schemas import MemoryItemUpdate
-    from core.dbadmin import DbAdminRegistry, DbAdminVerdict, orchestrator
-    from core.dbadmin._internal import atlas
-    from core.storage.dbadmin import register_dbadmin as register_volume
-    from core.storage.migration import LegacyFile
-    from file_storage_composition import register_dbadmin as register_moves
-
-    db = inference_db
-    isolated_engine = committed_database.kw["bind"]
-    monkeypatch.setattr(settings, "POSTGRES_DB", isolated_engine.url.database)
-    monkeypatch.setattr(orchestrator, "engine", isolated_engine)
-    monkeypatch.setattr(atlas, "engine", isolated_engine)
-    monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
-    monkeypatch.setattr(type(settings), "GALARIS_MEMORY_ROOT", str(memory_storage))
-    monkeypatch.setattr(type(settings), "GALARIS_INTERNAL_MESSENGER_ROOT", str(tmp_path / "legacy-chat"))
-
-    title = Title(label="Synthetic upgrade", gender="X")
-    owner = Agent(title=title, code=f"upgrade-{uuid4().hex}", first_name="Synthetic", last_name="Owner", agent_driver="internal")
-    db.add(owner)
-    await db.flush()
-    document, _ = await create_document_reference(DocumentItemCreate(owner_agent_id=owner.id,
-        title="Synthetic upgrade document", node_kind="document", media_type="text/html",
-        payload=DocumentPayload(text="<p>Original document revision</p>")))
-    attachment = await create_indexed_attachment(document.id, actor_agent_id=owner.id,
-        name="Preserved appendix.txt", media_type="text/plain", content=b"preserved appendix")
-    await attachments.delete_document_attachment(document.id, attachment.id, actor_agent_id=owner.id)
-    await edit_document_reference(document.id, MemoryItemUpdate(payload=MemoryPayload(text="<p>Current document revision</p>")), actor_agent_id=owner.id)
-    memory, _ = await service.create_item(MemoryItemCreate(owner_agent_id=owner.id,
-        title="Synthetic independent memory", payload=MemoryPayload(text="<p>Original memory</p>")))
-    await service.update_item(memory.id, MemoryItemUpdate(payload=MemoryPayload(text="<p>Current memory</p>")), actor_agent_id=owner.id)
-    forgotten, _ = await create_document_reference(DocumentItemCreate(owner_agent_id=owner.id,
-        title="Synthetic previously deleted document", node_kind="document", media_type="text/html",
-        payload=DocumentPayload(text="<p>Already forgotten before upgrade</p>")))
-    forgotten_attachment = await create_indexed_attachment(forgotten.id, actor_agent_id=owner.id,
-        name="Already removed.txt", media_type="text/plain", content=b"already removed before upgrade")
-    await finish_document_deletion(forgotten.id, actor_agent_id=owner.id)
-    assert not file_path(forgotten_attachment.id).exists()
-
-    tool = await db.scalar(select(ServiceModel).where(ServiceModel.code == "chat"))
-    connection = Connection(service_id=tool.id, agent_id=owner.id, active=True)
-    db.add(connection)
-    await db.flush()
-    room = await create_internal_room(actor_user_id=owner.user_id, agent_id=owner.id)
-    chat_file = LegacyFile("chat", str(uuid4()), "Preserved chat.txt", "text/plain", ())
-    chat_file.source.parent.mkdir(parents=True, exist_ok=True)
-    chat_file.source.write_bytes(b"preserved chat bytes")
-    await journal.record(ObservedMessengerMessage(id=f"upgrade-{uuid4()}", service_id=tool.id,
-        room=ObservedMessengerRoom(id=room.external_id), text="Synthetic preserved conversation",
-        attachments=[ObservedMessengerFile(local_id=UUID(chat_file.uuid), name=chat_file.name, mime=chat_file.media_type, size=20)]),
-        connection_id=connection.id, platform="internal", direction="outbound", status="sent")
-    await db.commit()
-
-    old_attachment = memory_storage / str(attachment.id)[:2] / str(attachment.id)
-    old_attachment.parent.mkdir(parents=True, exist_ok=True)
-    file_path(attachment.id).replace(old_attachment)
-    # Reconstruct the schema immediately before the file registry was introduced.
-    async with isolated_engine.begin() as connection:
-        # Dataset and Process references did not exist in this historical schema.
-        # Keep its rows/tables; Atlas restores these constraints with the registry.
-        await connection.execute(text("ALTER TABLE dataset_attachments DROP CONSTRAINT dataset_attachments_file_id_fkey"))
-        await connection.execute(text("ALTER TABLE process_run_files DROP CONSTRAINT process_run_files_file_id_fkey"))
-        await connection.execute(text("ALTER TABLE documents DROP CONSTRAINT documents_file_id_fkey"))
-        await connection.execute(text("ALTER TABLE document_revisions DROP CONSTRAINT document_revisions_file_id_fkey"))
-        await connection.execute(text("ALTER TABLE file_derivatives DROP CONSTRAINT file_derivatives_file_id_fkey"))
-        await connection.execute(text("ALTER TABLE chat_draft_files DROP CONSTRAINT chat_draft_files_file_id_fkey"))
-        await connection.execute(text("DROP TABLE file_owners, file_aliases, files, file_stores"))
-        await connection.execute(text("DELETE FROM dbadmin_actions WHERE key LIKE 'core.storage.%'"))
-
-    async def business_snapshot():
-        snapshot = {}
-        for table in ("memory_items", "memory_revisions", "documents",
-                      "document_revisions", "document_attachments", "messenger_files",
-                      "messenger_messages", "messenger_message_files"):
-            rows = await db.scalars(text(f"SELECT to_jsonb(t)::text FROM {table} t ORDER BY to_jsonb(t)::text"))
-            snapshot[table] = list(rows)
-        await db.commit()
-        return snapshot
-
-    before = await business_snapshot()
-    preserved_bytes = {path.relative_to(memory_storage): path.read_bytes()
-                       for path in memory_storage.glob("*/*") if path.is_file() and path != old_attachment}
-    registry = DbAdminRegistry()
-    register_moves(registry)
-    register_volume(registry)
-    real_apply = atlas.apply_target
-    interrupted = False
-
-    async def interrupt_after_expansion(*args, **kwargs):
-        nonlocal interrupted
-        result = await real_apply(*args, **kwargs)
-        if not interrupted:
-            interrupted = True
-            raise RuntimeError("Synthetic process failure after committed file schema expansion")
-        return result
-
-    monkeypatch.setattr(orchestrator, "apply_target", interrupt_after_expansion)
-    first = await orchestrator.synchronize_database(target_registry=registry)
-    assert first.verdict is DbAdminVerdict.FATAL
-    assert old_attachment.read_bytes() == b"preserved appendix"
-    assert chat_file.source.read_bytes() == b"preserved chat bytes"
-    second = await orchestrator.synchronize_database(target_registry=registry)
-    assert second.verdict is DbAdminVerdict.CONVERGED, second.issues
-    assert not second.transitions.table_added("files")
-    assert not old_attachment.exists() and not chat_file.source.exists()
-    assert file_path(attachment.id).read_bytes() == b"preserved appendix"
-    assert file_path(UUID(chat_file.uuid)).read_bytes() == b"preserved chat bytes"
-    assert await db.get(StoredFile, forgotten_attachment.id) is None
-    assert await business_snapshot() == before
-    assert all((memory_storage / path).read_bytes() == content for path, content in preserved_bytes.items())
-    third = await orchestrator.synchronize_database(target_registry=registry)
-    assert third.verdict is DbAdminVerdict.CONVERGED, third.issues
-    assert await business_snapshot() == before
-    ctx = ResourceContext(agent_id=owner.id, runtime="internal")
-    assert (await resource_read(ctx, f"file://{attachment.id}")).content == "preserved appendix"
-    assert (await resource_read(ctx, f"chat://{room.external_id}/{chat_file.uuid}")).content == "preserved chat bytes"
-    assert (await service.get_item(document.id, agent_id=owner.id))[1] == b"<p>Current document revision</p>"
-    assert (await service.get_item(memory.id, agent_id=owner.id))[1] == b"<p>Current memory</p>"

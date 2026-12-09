@@ -44,7 +44,7 @@ export type ChatCommandCode =
 export interface ChatCommandCatalog { commands: ChatCommandCode[] }
 export interface DeepFailureInfo {
   code: 'skills' | 'skills_work_required' | 'access' | 'http' | 'configuration' | 'unavailable' | 'protocol' | 'quota'
-    | 'timeout' | 'cancelled' | 'effect_unknown' | 'runtime' | 'unrecorded'
+    | 'authorization_expired' | 'timeout' | 'cancelled' | 'effect_unknown' | 'runtime' | 'unrecorded'
   http_status: number | null
 }
 export interface DeepSubmission {

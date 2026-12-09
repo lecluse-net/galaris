@@ -54,9 +54,6 @@ WORKDIR /app
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:0.11@sha256:77280f2f771df71f90786c314fe1bbc1e023feac652969bbf139c280babf2eb7 /uv /bin/uv
 
-# Install Atlas
-COPY --from=arigaio/atlas:1.3.10@sha256:971adc207bd2ac243b3152d8b99190d206aa8f1660b4228a1d889a262568d670 /atlas /bin/atlas
-
 # Install system dependencies
 # Keep dump/restore tools on the server's PostgreSQL major version.
 RUN install -d /usr/share/keyrings \
@@ -91,13 +88,9 @@ RUN python /lock/package_editor_python.py /lock/uv.lock /editor-python.zip
 
 FROM base AS bpmn-schemas
 WORKDIR /opt/galaris-bpmn
+COPY bpmn-schemas/ ./
 COPY bpmn-schemas.sha256 ./
-RUN set -eu; \
-    while read -r checksum filename; do \
-        curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 30 \
-            "https://www.omg.org/spec/BPMN/20100501/${filename}" --output "${filename}"; \
-    done < bpmn-schemas.sha256; \
-    sha256sum --check bpmn-schemas.sha256
+RUN --network=none sha256sum --check --strict bpmn-schemas.sha256
 
 # Compilers stay in build stages, never in the production image.
 FROM base AS build-tools

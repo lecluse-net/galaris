@@ -1,0 +1,11 @@
+SELECT a.allowed, a.agent_id,
+       COALESCE($7::integer, a.revision) = a.revision AS current,
+       a.document_format,
+       COALESCE(d.provider_code, r.provider_code) AS provider_code,
+       COALESCE(d.resource_id, r.resource_id) AS resource_id,
+       COALESCE(d.content, r.content) AS content,
+       COALESCE(d.file_id, r.file_id) AS file_id,
+       COALESCE(d.content_hash, r.content_hash) AS content_hash,
+       COALESCE(d.media_type, r.media_type) AS media_type,
+       COALESCE(d.content_type, r.content_type) AS content_type,
+       CASE WHEN $8 THEN

@@ -718,6 +718,7 @@ Le suivi se fait dans **Superviser → Activité** (`/work`) :
 
 Ne cherchez pas un menu latéral « Conversations » ou « Travaux » séparé : ce sont des onglets
 d’**Activité**. **Discussion** sert à échanger ; **Activité** sert à suivre les exécutions.
+Le pictogramme de tête qui pense repère les **Travaux**, notamment dans **Activité** et **Discussion**.
 L’accès à cet écran ne donne pas accès à toutes les conversations ni à tous les agents.
 
 Les références à un travail, à un round de conversation ou à un tour vocal ouvrent leur

@@ -1,0 +1,1 @@
+pub(super) const DEFINITIONS: &[&str] = &["HARNESS_CONFIG_ACCESS", "HARNESS_CONFIG_EDIT"];

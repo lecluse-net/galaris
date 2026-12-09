@@ -1,0 +1,534 @@
+use std::sync::Mutex;
+
+use axum::http::StatusCode;
+use jsonwebtoken::{EncodingKey, Header, encode};
+use tokio::sync::Semaphore;
+
+use super::*;
+
+mod plain;
+mod queue;
+mod stop;
+
+use crate::{
+    app::{
+        chat::{history_router, message_router},
+        conversation::work_notifications,
+        llm::rig::provider_transport,
+    },
+    core::{
+        http::AppState,
+        params::{self, crypto::Encryption},
+    },
+};
+
+const VISIBLE: &str = "@exec @standard Write a summary of the synthetic café & the sign < 4.";
+const HIDDEN_HIGH: &str = "@exec @high Write a summary of the synthetic café & the sign < 4.";
+const HIGH_WITH_REASONING: &str =
+    "@effort @exec @high Write a summary of the synthetic café & the sign < 4.";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Stage {
+    Preparation,
+    PreparationCorrection,
+    Execution,
+}
+
+struct Provider {
+    started: Semaphore,
+    release: Semaphore,
+    calls: Mutex<Vec<Stage>>,
+    reasoning: Mutex<Vec<Option<String>>>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct Delivery {
+    work: Uuid,
+    acknowledgement: Uuid,
+    notification: Uuid,
+    round: Uuid,
+    action: String,
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_once() {
+    let pool = PgPoolOptions::new()
+        .max_connections(12)
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(std::env::var("APP_ENV").as_deref(), Ok("test"));
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let provider = Arc::new(Provider {
+        started: Semaphore::new(0),
+        release: Semaphore::new(0),
+        calls: Mutex::new(Vec::new()),
+        reasoning: Mutex::new(Vec::new()),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let upstream = Router::new()
+        .route("/v1/chat/completions", post(model))
+        .with_state(provider.clone());
+    let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let source = Source::seed(&pool, &upstream_url).await;
+    // The local Ollama-compatible mock accepts explicit reasoning effort.
+    // Rig correctly rejects it for the generic gateway used by other fixtures.
+    sqlx::query("UPDATE public.llm_providers SET provider_type='ollama' WHERE id=$1")
+        .bind(source.provider)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let read_role: i32 =
+        sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
+            .bind(format!("chat-work-viewer-{}", source.room.simple()))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='CHAT_ACCESS'")
+        .bind(read_role).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO public.assignments(user_id,role_id,is_default) VALUES($1,$2,false)")
+        .bind(source.requester)
+        .bind(read_role)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    let key = params::auth_key(&pool, &encryption).await.unwrap();
+    let sender = token(
+        source.requester,
+        source.role,
+        "requester",
+        source.room,
+        &key,
+    );
+    let outsider = token(source.other, source.role, "other", source.room, &key);
+    let viewer = token(source.requester, read_role, "requester", source.room, &key);
+    let shutdown = CancellationToken::new();
+    let state = AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: Some(encryption.clone()),
+        shutdown: shutdown.clone(),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "http://{}/api/chat/rooms/{}/messages",
+        listener.local_addr().unwrap(),
+        source.room
+    );
+    let app = message_router::routes()
+        .merge(history_router::routes())
+        .with_state(state);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let worker_handle = tokio::spawn(native_text::serve(
+        pool.clone(),
+        Some(encryption.clone()),
+        shutdown.clone(),
+    ));
+    let inference = tokio::spawn(worker::serve(
+        pool.clone(),
+        Some(encryption),
+        shutdown.clone(),
+    ));
+    let notifications = tokio::spawn(work_notifications::serve(pool.clone(), shutdown.clone()));
+    let transport = provider_transport().unwrap();
+    let client = transport.inner().unwrap();
+
+    let unsupported_plan = json!({
+        "client_message_id":Uuid::new_v4(),"text":format!("@work @plan {SOURCE_TEXT}"),
+        "text_format":"composer","expected_deep":false,"language":"en",
+    });
+    assert_eq!(
+        send(client, &endpoint, &sender, &unsupported_plan).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(messages(&pool, source.room).await.is_empty());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM public.llm_inferences WHERE requester_user_id=$1"
+        )
+        .bind(source.requester)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+
+    let mut previous_deliveries = Vec::new();
+    let cases = [
+        (
+            COMMAND,
+            VISIBLE,
+            "standard",
+            false,
+            None,
+            "direct-submit:5d5dcfb7cec7e712c6e2813065c39132",
+        ),
+        (
+            HIGH_WITH_REASONING,
+            HIDDEN_HIGH,
+            "high",
+            true,
+            Some("medium"),
+            "direct-submit:5e5e5cd3f7a0755fd73445a41c237804",
+        ),
+    ];
+    for (number, (text, visible, effort, hidden, reasoning, action)) in
+        cases.into_iter().enumerate()
+    {
+        let payload = json!({
+            "client_message_id":Uuid::new_v4(),"text":text,"text_format":"composer",
+            "work_requested":hidden,"expected_deep":false,"language":"en",
+            "reasoning_effort_override":reasoning,
+        });
+        let response = send(client, &endpoint, &outsider, &payload).await;
+        assert_eq!(response.0, StatusCode::FORBIDDEN, "{:?}", response.1);
+        assert_eq!(
+            send(client, &endpoint, &viewer, &payload).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, accepted) = send(client, &endpoint, &sender, &payload).await;
+        assert_eq!(status, StatusCode::CREATED, "{accepted}");
+        assert_eq!(accepted["direction"], "inbound");
+        assert_eq!(accepted["text"], visible);
+        assert_eq!(accepted["room_id"], json!(source.room));
+        let message: Uuid = serde_json::from_value(accepted["id"].clone()).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), provider.started.acquire())
+            .await
+            .expect("native HTTP Work preparation reached the provider")
+            .unwrap()
+            .forget();
+        let (metadata, seal, parameters): (Value, Value, Value) = sqlx::query_as(
+            "SELECT m.metadata, i.authority->'origin_claim', i.request->'parameters'
+             FROM public.messenger_messages m
+             JOIN public.llm_inferences i ON i.authority->'conversation_input_id'=to_jsonb(m.id)
+               AND i.request->>'purpose'='conversation.work_objective'
+             WHERE m.id=$1",
+        )
+        .bind(message)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(metadata["work_reasoning_effort"], json!(reasoning));
+        if hidden {
+            assert_eq!(metadata["work_requested"], true);
+        }
+        assert_eq!(seal["reasoning_effort_override"], json!(reasoning));
+        assert_eq!(seal["round"]["reasoning_effort"], json!(reasoning));
+        assert_eq!(parameters["reasoning_effort"], json!(reasoning));
+        let (status, repeated) = send(client, &endpoint, &sender, &payload).await;
+        assert_eq!(
+            (status, &repeated["id"]),
+            (StatusCode::CREATED, &accepted["id"])
+        );
+        let mut changed = payload.clone();
+        let changed_effort = if effort == "high" {
+            "@standard"
+        } else {
+            "@high"
+        };
+        changed["text"] = json!(text.replace(&format!("@{effort}"), changed_effort));
+        assert_eq!(
+            send(client, &endpoint, &sender, &changed).await.0,
+            StatusCode::CONFLICT
+        );
+        if hidden {
+            let mut changed_control = payload.clone();
+            changed_control["work_requested"] = json!(false);
+            changed_control["reasoning_effort_override"] = Value::Null;
+            assert_eq!(
+                send(client, &endpoint, &sender, &changed_control).await.0,
+                StatusCode::CONFLICT
+            );
+            let mut changed_reasoning = payload.clone();
+            changed_reasoning["reasoning_effort_override"] = json!("low");
+            assert_eq!(
+                send(client, &endpoint, &sender, &changed_reasoning).await.0,
+                StatusCode::CONFLICT
+            );
+        }
+        assert_eq!(messages(&pool, source.room).await.len(), number * 3 + 1);
+        provider.release.add_permits(1);
+
+        let delivery = tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                if let Some(delivered) = delivered(&pool, message).await {
+                    break delivered;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("native Chat command publishes its terminal Work text");
+        assert_eq!(delivery.action, action);
+        let outcome = work(&pool, delivery.work).await;
+        assert_eq!(outcome.status, "SUCCESS");
+        assert_eq!(
+            (&*outcome.forced_route, &*outcome.forced_effort),
+            ("EXEC", effort)
+        );
+        assert_eq!(
+            (outcome.agent_id, outcome.requester, outcome.source_message),
+            (source.agent, source.requester, message)
+        );
+        assert!(outcome.objective.contains("café &amp; the sign &lt; 4"));
+        assert!(outcome.objective.contains(PREPARED_CONTEXT));
+        let result = outcome.result.unwrap();
+        assert_eq!(result["result"], ANSWER);
+        assert_eq!(result["metadata"]["model_fallback_used"], effort == "high");
+        assert_eq!(result["metadata"]["model_id"], source.model);
+        let identity: Value = sqlx::query_scalar(
+            "SELECT data->'agent_run' FROM public.work_attempts WHERE work_id=$1 AND attempt_number=2",
+        ).bind(delivery.work).fetch_one(&pool).await.unwrap();
+        assert_eq!(identity["effort"], effort);
+        assert_eq!(identity["executor_profile_effort"], "standard");
+        let stored_reasoning: Option<String> =
+            sqlx::query_scalar("SELECT reasoning_effort_override FROM public.work WHERE id=$1")
+                .bind(delivery.work)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored_reasoning.as_deref(), reasoning);
+        if let Some(reasoning) = reasoning {
+            assert_eq!(identity["reasoning_effort"], reasoning);
+            let trace_reasoning: Value = sqlx::query_scalar(
+                "SELECT execution_result#>'{messages,0,tool_arguments,reasoning_effort_override}'
+                 FROM public.conversation_rounds WHERE id=$1",
+            )
+            .bind(delivery.round)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(trace_reasoning, reasoning);
+        }
+        assert!(close_cost(
+            outcome.cost,
+            if number == 0 { 0.039 } else { 0.026 }
+        ));
+        let (status, repeated) = send(client, &endpoint, &sender, &payload).await;
+        assert_eq!(
+            (status, &repeated["id"]),
+            (StatusCode::CREATED, &accepted["id"])
+        );
+        let rows = messages(&pool, source.room).await;
+        let [inbound, ack, notified] = &rows[number * 3..] else {
+            panic!("expected one input and two outputs: {rows:?}")
+        };
+        assert_eq!(
+            (inbound.id, ack.id, notified.id),
+            (message, delivery.acknowledgement, delivery.notification)
+        );
+        assert_eq!(inbound.text, text);
+        assert_eq!(
+            ack.text,
+            format!(
+                "I created and started the Work “{PREPARED_LABEL}”. I’ll post its result here when it finishes."
+            )
+        );
+        assert_eq!(notified.text, ANSWER);
+        let history = client
+            .get(&endpoint)
+            .bearer_auth(&viewer)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(history.status(), StatusCode::OK);
+        let history: Value = history.json().await.unwrap();
+        assert_eq!(history["total"], (number + 1) * 3);
+        let items = history["items"].as_array().unwrap();
+        for (id, expected) in [
+            (message, visible),
+            (ack.id, &ack.text),
+            (notified.id, ANSWER),
+        ] {
+            let item = items.iter().find(|item| item["id"] == json!(id)).unwrap();
+            assert_eq!(item["text"], expected);
+        }
+        let purpose: Vec<(String, i32, String)> = sqlx::query_as(
+            "SELECT c.purpose,c.llm_id,c.status::text FROM public.llm_calls c
+             WHERE c.conversation_round_id=$1 OR c.work_id=$2 ORDER BY c.started_at,c.id",
+        )
+        .bind(delivery.round)
+        .bind(delivery.work)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let mut expected: Vec<(String, i32, String)> = Vec::new();
+        if number == 0 {
+            expected.push((
+                "conversation.work_objective".into(),
+                source.model,
+                "failed".into(),
+            ));
+            let (rejected, predecessor): (Uuid, Value) = sqlx::query_as(
+                "SELECT rejected.id, event.payload#>'{request,output_retry_of}'
+                 FROM public.llm_calls accepted
+                 JOIN public.llm_calls rejected ON rejected.conversation_round_id=accepted.conversation_round_id
+                     AND rejected.purpose=accepted.purpose AND rejected.status='failed'
+                 JOIN public.llm_call_events event ON event.call_id=accepted.id AND event.sequence=1
+                 WHERE accepted.conversation_round_id=$1 AND accepted.purpose='conversation.work_objective'
+                   AND accepted.status='completed'",
+            )
+            .bind(delivery.round)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(predecessor, json!(rejected));
+        }
+        expected.extend([
+            (
+                "conversation.work_objective".into(),
+                source.model,
+                "completed".into(),
+            ),
+            ("agent.exec".into(), source.model, "completed".into()),
+        ]);
+        assert_eq!(purpose, expected);
+        previous_deliveries.push(delivery.work);
+    }
+    assert_ne!(previous_deliveries[0], previous_deliveries[1]);
+    assert_eq!(
+        *provider.calls.lock().unwrap(),
+        [
+            Stage::Preparation,
+            Stage::PreparationCorrection,
+            Stage::Execution,
+            Stage::Preparation,
+            Stage::Execution
+        ]
+    );
+    assert_eq!(
+        *provider.reasoning.lock().unwrap(),
+        [
+            None,
+            None,
+            None,
+            Some("medium".to_owned()),
+            Some("medium".to_owned()),
+        ]
+    );
+    shutdown.cancel();
+    notifications.await.unwrap();
+    inference.await.unwrap();
+    worker_handle.await.unwrap();
+    server.abort();
+    upstream.abort();
+}
+
+async fn delivered(pool: &PgPool, input: Uuid) -> Option<Delivery> {
+    sqlx::query_as(
+        "SELECT t.id AS work, o.message_id AS acknowledgement, l.notification_message_id AS notification,
+                l.round_id AS round,l.action_key AS action
+         FROM public.work t JOIN public.conversation_work_links l ON l.work_id=t.id
+         JOIN public.conversation_round_messages o ON o.round_id=l.round_id AND o.role='output' AND o.sequence=1
+         WHERE t.messenger_message_id=$1 AND t.status='SUCCESS' AND t.lease_token IS NULL
+           AND l.notification_state='DELIVERED' AND l.notification_message_id IS NOT NULL",
+    ).bind(input).fetch_optional(pool).await.unwrap()
+}
+
+fn token(user: i32, role: i32, prefix: &str, room: Uuid, key: &str) -> String {
+    encode(&Header::default(), &json!({
+        "user_id":user,"role_id":role,"sub":format!("{prefix}-{}@example.invalid",room.simple()),
+        "exp":chrono::Utc::now().timestamp()+120,
+    }), &EncodingKey::from_secret(key.as_bytes())).unwrap()
+}
+
+async fn send(
+    client: &reqwest::Client,
+    endpoint: &str,
+    bearer: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
+    let response = client
+        .post(endpoint)
+        .bearer_auth(bearer)
+        .header(CONTENT_TYPE, "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let code = response.status();
+    (code, response.json().await.unwrap())
+}
+
+async fn model(
+    State(provider): State<Arc<Provider>>,
+    Json(request): Json<Value>,
+) -> impl IntoResponse {
+    assert_eq!(request["model"], MODEL);
+    provider
+        .reasoning
+        .lock()
+        .unwrap()
+        .push(request["reasoning_effort"].as_str().map(str::to_owned));
+    let system_and_user = request["messages"].to_string();
+    assert!(system_and_user.contains(SOURCE_TEXT), "{system_and_user}");
+    let (delta, reason) = if request["tools"][0]["function"]["name"] == "final_result" {
+        assert_eq!(request["temperature"], 0.0);
+        assert_eq!(request["tools"].as_array().unwrap().len(), 1);
+        let feedback = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["role"] == "tool");
+        let first = {
+            let mut observed = provider.calls.lock().unwrap();
+            let first = observed.is_empty();
+            observed.push(if feedback.is_some() {
+                Stage::PreparationCorrection
+            } else {
+                Stage::Preparation
+            });
+            first
+        };
+        if let Some(feedback) = feedback {
+            assert_eq!(feedback["tool_call_id"], "chat_work_objective");
+            assert!(feedback["content"].to_string().contains("paragraph HTML"));
+        } else {
+            provider.started.add_permits(1);
+            provider.release.acquire().await.unwrap().forget();
+        }
+        // The first candidate matches the JSON schema but cannot be rendered
+        // by the native text Work. The model must receive a correction first.
+        let context = if first {
+            "<table><tr><td>Unsupported synthetic layout</td></tr></table>".into()
+        } else {
+            format!("<p>{PREPARED_CONTEXT}</p>")
+        };
+        let tool_call_id = if feedback.is_some() {
+            "chat_work_objective_corrected"
+        } else {
+            "chat_work_objective"
+        };
+        let fields = json!({"label":PREPARED_LABEL,"objective":context,"write_targets":[]});
+        (
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":tool_call_id,"type":"function",
+            "function":{"name":"final_result","arguments":fields.to_string()}}]}),
+            "tool_calls",
+        )
+    } else {
+        assert!(request["tools"].is_null() || request["tools"] == json!([]));
+        assert!(system_and_user.contains(PREPARED_CONTEXT));
+        provider.calls.lock().unwrap().push(Stage::Execution);
+        (json!({"role":"assistant","content":ANSWER}), "stop")
+    };
+    let chunk = json!({"id":"chat_http_work_fixture","object":"chat.completion.chunk","created":1,
+        "model":MODEL,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
+    let end = json!({"id":"chat_http_work_fixture","object":"chat.completion.chunk","created":1,
+        "model":MODEL,"choices":[{"index":0,"delta":{},"finish_reason":reason}],
+        "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}});
+    (
+        [(CONTENT_TYPE, "text/event-stream")],
+        format!("data: {chunk}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+    )
+}

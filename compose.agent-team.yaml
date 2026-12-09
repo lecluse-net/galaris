@@ -12,20 +12,40 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+  dbadmin:
+    extends: {file: compose.test-dbadmin.yaml, service: dbadmin}
+    environment: &pilot-db
+      APP_ENV: qualification
+      APP_HOST: http://localhost:8484
+      POSTGRES_HOST: db-team
+      POSTGRES_USER: pilot
+      POSTGRES_PASSWORD: isolated-team-pilot-only
+      POSTGRES_DB: agent_team_pilot
+      ENCRYPTION_MASTER_KEY: isolated-team-pilot-encryption-key-0001
+    depends_on:
+      db-team:
+        condition: service_healthy
+  rust-backend:
+    image: ${COMPOSE_PROJECT_NAME}-dbadmin
+    pull_policy: never
+    command: [serve-pilot]
+    environment: *pilot-db
+    depends_on:
+      dbadmin:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --max-time, "4", http://127.0.0.1:8000/api/health/ready]
+      interval: 3s
+      timeout: 5s
+      retries: 30
   backend:
     image: ${GALARIS_TEAM_BACKEND_IMAGE:-galaris-backend}
     user: ${TEAM_PILOT_UID:-1000}:${TEAM_PILOT_GID:-1000}
     entrypoint: []
     working_dir: /repo/back
     environment:
-      APP_ENV: qualification
-      APP_HOST: http://localhost:8484
+      <<: *pilot-db
       BACK_ALLOWED_HOSTS: backend,frontend,localhost,galaris-back
-      POSTGRES_HOST: db-team
-      POSTGRES_USER: pilot
-      POSTGRES_PASSWORD: isolated-team-pilot-only
-      POSTGRES_DB: agent_team_pilot
-      ENCRYPTION_MASTER_KEY: isolated-team-pilot-encryption-key-0001
       WEBRTC_TURN_MODE: disabled
       PYTHONPATH: /repo/back
       LOGFIRE_SEND_TO_LOGFIRE: 'false'
@@ -41,13 +61,13 @@ services:
       - ${TEAM_PILOT_CONFIG:-./back/tests/agent_team_pilot/provider.example.json}:/run/pilot/config.json:ro
       - ${TEAM_PILOT_KEY_FILE:-/dev/null}:/run/pilot/api-key:ro
       - data-team:/data
-    command: [bash, -c, "python -m core.dbadmin synchronize --mode test && python -m tests.agent_team_pilot.bootstrap && exec uvicorn main:app --host 0.0.0.0 --port 8000"]
+    command: [bash, -c, "python -m tests.agent_team_pilot.bootstrap && exec uvicorn main:app --host 0.0.0.0 --port 8000"]
     networks:
       default:
-        aliases: [galaris-back]
+        aliases: [galaris-back, python-back]
     depends_on:
-      db-team:
-        condition: service_healthy
+      dbadmin:
+        condition: service_completed_successfully
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health/ready')"]
       interval: 3s
@@ -61,6 +81,8 @@ services:
       APP_NAME: galaris
     depends_on:
       backend:
+        condition: service_healthy
+      rust-backend:
         condition: service_healthy
     healthcheck:
       test: [CMD, wget, -q, --spider, http://127.0.0.1:8484/]

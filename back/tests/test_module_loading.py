@@ -5,7 +5,6 @@ import importlib
 import subprocess
 import sys
 from unittest.mock import Mock
-from unittest.mock import AsyncMock
 
 from fastapi import APIRouter
 import pytest
@@ -124,20 +123,3 @@ def test_explicitly_composed_router_module_is_allowed(monkeypatch):
     monkeypatch.setattr(router_loader.importlib.util, "find_spec", lambda name: object())
     monkeypatch.setattr(router_loader.importlib, "import_module", lambda name: SimpleNamespace())
     router_loader.include_routers(APIRouter())
-
-
-@pytest.mark.asyncio
-async def test_broken_model_stops_orchestrator_before_database_or_atlas(monkeypatch):
-    from core.dbadmin import orchestrator, DbAdminRegistry
-
-    monkeypatch.setattr(modules, "MODULES", ["broken_model"])
-    monkeypatch.setattr(model_loader.importlib.util, "find_spec", lambda name: object())
-    monkeypatch.setattr(model_loader.importlib, "import_module", Mock(side_effect=ImportError("missing model dependency")))
-    atlas = AsyncMock()
-    wait_for_db = AsyncMock()
-    monkeypatch.setattr(orchestrator, "apply_target", atlas)
-    monkeypatch.setattr(orchestrator, "wait_for_db", wait_for_db)
-    with pytest.raises(ImportError, match="missing model dependency"):
-        await orchestrator.synchronize_database(target_registry=DbAdminRegistry())
-    atlas.assert_not_awaited()
-    wait_for_db.assert_not_awaited()

@@ -39,6 +39,96 @@ async def runtime(committed_database, monkeypatch, responses_sse):
 
 
 @pytest.mark.asyncio
+async def test_python_leaves_rust_inference_admission_and_recovery_to_rust(runtime, monkeypatch):
+    _, llm, requests, _ = runtime
+    native_queued, native_running = uuid4(), uuid4()
+    past = datetime.now(timezone.utc) - timedelta(minutes=5)
+    request = request_for(llm)
+    effective_model = llm.id + 1
+
+    async with get_db_session() as db:
+        for key, status in ((native_queued, "queued"), (native_running, "running")):
+            db.add(LLMInference(
+                id=key, status=status, created_at=past,
+                deadline_at=past if status == "queued" else None,
+                request={
+                    "schema_version": "galaris.rust-inference-request/v1",
+                    "run_id": str(key), "origin": {"kind": "standalone"},
+                    "llm_id": llm.id, "agent_id": 1, "prompt": "Synthetic Rust request", "purpose": "agent.exec",
+                    "parameters": {"max_output_tokens": 60},
+                    "output": {"kind": "text"},
+                    "api_request": {
+                        "parameters": {"max_tokens": 60}, "request_limit": 1,
+                        "profile_fallback_resolved": True,
+                        **({"llm_id": effective_model} if status == "queued" else {}),
+                    },
+                },
+            ))
+            await db.flush()
+            db.add(LLMInferenceAttempt(
+                inference_id=key, number=1, status=status,
+                lease_token=uuid4() if status == "running" else None,
+                lease_expires_at=past if status == "running" else None,
+            ))
+        legacy_queued = await store.create(request)
+        legacy_request = request.model_dump(mode="json", exclude={"schema_version"})
+        await db.execute(update(LLMInference).where(LLMInference.id == legacy_queued).values(request=legacy_request))
+
+    # A foreign row at the front of the queue must not occupy the admission page.
+    monkeypatch.setattr(store, "PENDING_BATCH_SIZE", 1)
+    assert await execution.transaction(store.pending) == [legacy_queued]
+    admissions = await execution.transaction(store.pending_admissions)
+    assert [admission.id for admission in admissions] == [legacy_queued]
+    assert await execution.transaction(lambda: store.queued_admissions((native_queued, legacy_queued))) == {legacy_queued}
+    assert await execution.transaction(lambda: store.claim(native_queued)) is None
+    assert await execution.transaction(lambda: store.claim(legacy_queued)) is not None
+    async with get_db_session() as db:
+        await db.execute(update(LLMInferenceAttempt).where(
+            LLMInferenceAttempt.inference_id == legacy_queued,
+        ).values(lease_expires_at=past))
+
+    native = await read_inference(native_queued)
+    assert native.request.parameters == {"max_tokens": 60}
+    assert native.request.profile_fallback_resolved
+    assert native.request.llm_id == effective_model
+    assert native.status == "queued"
+    with pytest.raises(ValueError, match="Rust backend"):
+        await control_inference(native_queued, "stop")
+    assert await read_inference(native_queued) == native
+
+    running = await read_inference(native_running)
+    assert running.status == "running"
+    assert running.request.llm_id == llm.id
+    assert await execution.transaction(store.recover_expired) == 1
+    assert await read_inference(native_running) == running
+    async with get_db_session() as db:
+        legacy = await db.get(LLMInference, legacy_queued)
+        assert legacy is not None and legacy.status == "interrupted"
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_python_releases_a_stale_detached_rust_provider_reservation(runtime):
+    from app.llm.models import LLMCallEvent, LLMProviderPermit
+
+    db, llm, _, _ = runtime
+    key = uuid4()
+    past = datetime.now(timezone.utc) - timedelta(minutes=10)
+    db.add(LLMCall(id=key, llm_id=llm.id, status="running", started_at=past, updated_at=past))
+    await db.flush()
+    db.add(LLMCallEvent(call_id=key, sequence=1, payload={
+        "kind": "request", "runtime": "rust", "request": {"prompt": "Synthetic detached call"},
+    }))
+    db.add(LLMProviderPermit(call_id=key, provider_id=llm.llm_provider_id, priority=2, expires_at=past))
+    await db.commit()
+
+    assert await llm_call_service.reconcile_stale_running_calls(stale_after=timedelta(seconds=1)) == 1
+    assert await db.get(LLMProviderPermit, key) is None
+    call = await db.get(LLMCall, key)
+    assert call is not None and call.status == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_protocol_can_omit_a_private_image_preview_without_altering_the_provider_request(runtime):
     from app.llm.facade import proxy_chat_completion
     from app.llm.models import LLMCallEvent

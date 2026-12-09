@@ -7,7 +7,7 @@ from uuid import UUID
 from typing import Literal
 
 from loguru import logger
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from app.llm import LLMCall
 from core.database import get_db
@@ -20,6 +20,89 @@ from .models import (
 
 class DeliveryResolutionConflict(ValueError):
     """Only an unresolved, unleased delivery may be resolved by an operator."""
+
+
+# Match the Rust queue receipt in app/work/native_control.rs. ERROR/IDLE also
+# covers a prior ordinary Python cancellation, which never claimed notification.
+_NATIVE_QUEUED_WORK_LINK = text("""
+    SELECT l.* FROM public.work t
+    JOIN public.conversation_work_links l ON l.work_id=t.id
+    JOIN public.conversation_rounds r ON r.id=l.round_id
+    JOIN public.conversation_round_attempts prepared ON prepared.round_id=r.id
+         AND prepared.attempt_number=r.attempt_count
+         AND prepared.worker_id='rust-native-chat-work-objective'
+         AND prepared.status='SUCCESS' AND prepared.finished_at IS NOT NULL
+    JOIN public.llm_inferences i ON i.id=prepared.id AND i.status='completed'
+         AND i.requester_user_id=r.requester_user_id
+    JOIN public.llm_inference_attempts settled ON settled.inference_id=i.id
+         AND settled.number=i.generation AND settled.status='completed'
+         AND settled.completed_at IS NOT NULL AND settled.result->'success'='true'::jsonb
+    JOIN public.messenger_rooms room ON room.id=r.room_id
+    JOIN public.connections c ON c.id=room.connection_id AND c.agent_id=t.agent_id
+    JOIN public.services service ON service.id=c.service_id AND service.code='chat'
+    JOIN public.conversation_round_messages source ON source.round_id=r.id
+         AND source.role='input' AND source.sequence=1 AND source.consumed_at IS NOT NULL
+         AND source.message_id=t.messenger_message_id
+    JOIN public.messenger_messages input ON input.id=source.message_id
+         AND input.messenger_room_id=room.id AND input.connection_id=c.id AND input.service_id=service.id
+         AND input.platform='internal' AND input.direction='inbound' AND input.status='admitted'
+         AND input.requester_user_id=t.requester_user_id AND input.created_by=t.requester_user_id
+    JOIN public.conversation_round_messages output ON output.round_id=r.id AND output.role='output'
+         AND output.sequence=1 AND output.response_sequence=1
+    JOIN public.messenger_messages ack ON ack.id=output.message_id
+         AND ack.messenger_room_id=room.id AND ack.connection_id=c.id AND ack.service_id=service.id
+         AND ack.platform='internal' AND ack.direction='outbound' AND ack.status='accepted'
+         AND ack.messenger_user_id=input.sender_messenger_user_id
+         AND ack.remote_message_id='standalone-round:' || r.id::text
+         AND ack.metadata->'conversation_round_id'=to_jsonb(r.id)
+         AND ack.text=r.execution_result->>'result'
+    WHERE t.id=:work_id AND l.action_key=t.data->>'conversation_action_key'
+      AND l.action_key ~ '^direct-submit:[0-9a-f]{32}$'
+      AND l.notification_message_id IS NULL AND l.notification_lease_token IS NULL
+      AND l.notification_lease_expires_at IS NULL AND l.notification_work_attempt_count=0
+      AND ((t.status='CREATE' AND l.notification_state='IDLE')
+           OR (t.status='ERROR' AND l.notification_state IN ('IDLE', 'SKIPPED')
+               AND t.last_error IS NOT NULL))
+      AND t.lease_owner='rust-task-text' AND t.attempt_count=0
+      AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND NOT t.cancel_requested
+      AND t.plan IS NULL AND t.execution_result IS NULL AND t.dispatch_result IS NULL
+      AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.goal_id IS NULL
+      AND t.requester_agent_id IS NULL AND t.requester_user_id=r.requester_user_id
+      AND NOT EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id)
+      AND t.messenger_connection_id=c.id AND t.message_platform='internal' AND t.message_group_id=room.id::text
+      AND t.data->>'origin'='conversation' AND t.data->'conversation_round_id'=to_jsonb(r.id)
+      AND t.data->'message_id'=to_jsonb(input.id)
+      AND room.kind='direct' AND room.conversation_type='text' AND r.voice_session_id IS NULL
+      AND r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
+      AND r.finished_at IS NOT NULL AND r.lease_token IS NULL AND r.lease_expires_at IS NULL
+      AND r.execution_result#>'{metadata,deterministic_control}'='true'::jsonb
+      AND i.request->>'purpose'='conversation.work_objective'
+      AND i.request->'run_id'=to_jsonb(r.id) AND i.request->'agent_id'=to_jsonb(t.agent_id)
+      AND i.authority->>'source_kind'='conversation'
+      AND i.authority->>'source_id'='round:' || r.id::text || ':attempt:' || prepared.id::text
+      AND i.authority->'conversation_input_id'=to_jsonb(input.id)
+      AND i.authority#>>'{origin_claim,kind}'='work_objective'
+      AND i.authority#>'{origin_claim,input_id}'=to_jsonb(input.id)
+      AND i.authority#>'{origin_claim,round,round_id}'=to_jsonb(r.id)
+      AND i.authority#>'{origin_claim,round,attempt_id}'=to_jsonb(prepared.id)
+      AND i.authority#>'{origin_claim,round,lease_token}'=to_jsonb(prepared.lease_token)
+      AND i.authority#>'{origin_claim,round,agent_id}'=to_jsonb(t.agent_id)
+      AND jsonb_typeof(i.authority#>'{origin_claim,role_id}') IN ('number','null')
+    FOR NO KEY UPDATE OF l
+""")
+
+
+async def skip_native_queued_work_notification(work_id: UUID) -> bool:
+    """Confirm native ownership and settle the unclaimed link in Work's transaction."""
+    link = await get_db().scalar(
+        select(ConversationWorkLink).from_statement(_NATIVE_QUEUED_WORK_LINK)
+        .execution_options(populate_existing=True),
+        {"work_id": work_id},
+    )
+    if link is None:
+        return False
+    link.notification_state = "SKIPPED"
+    return True
 
 
 async def resolve_unknown_delivery(

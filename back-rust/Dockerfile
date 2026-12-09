@@ -1,0 +1,117 @@
+FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS builder
+WORKDIR /build
+ENV TMPDIR=/build/scratch
+RUN mkdir -p "$TMPDIR" \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends libclang-dev libkrb5-dev libssl-dev pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src && touch src/main.rs && cargo fetch --locked
+COPY src ./src
+COPY assets/agent/galaris.jpg ./assets/agent/galaris.jpg
+
+FROM builder AS release
+RUN cargo build --release --locked --offline
+
+FROM debian:trixie-slim AS claude-package
+ARG TARGETARCH
+WORKDIR /package
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+    && rm -rf /var/lib/apt/lists/*
+# The hashes and wheel version match the Python backend's lock. Only the native
+# executable is copied to runtime.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+        amd64) wheel=https://files.pythonhosted.org/packages/a9/f5/5834c58cce005b75adf66a7fe655284b52969bf6da2fac3912b327d3c9a5/claude_agent_sdk-0.2.185-py3-none-manylinux_2_17_x86_64.whl; \
+            digest=6ec5b15eecb55d8756b1adb49e6aa9f056bbfb2df0c65ba65bab8e00144cdd52 ;; \
+        arm64) wheel=https://files.pythonhosted.org/packages/83/ec/f80ae8b206df46c6e5c9647b0122d4efb76d93ab95c0f875d20b9f359ce0/claude_agent_sdk-0.2.185-py3-none-manylinux_2_17_aarch64.whl; \
+            digest=282b115abed65be9e8b73d775308e554acf7c4278fa811eacbec08edca3b8c8d ;; \
+        *) echo "Unsupported Claude Agent architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl --fail --silent --show-error --location "$wheel" -o claude.whl; \
+    printf '%s  claude.whl\n' "$digest" | sha256sum --check -; \
+    unzip -p claude.whl claude_agent_sdk/_bundled/claude > claude; \
+    chmod 0755 claude; \
+    rm claude.whl
+
+FROM release AS tests
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=claude-package /package/claude /usr/local/bin/claude
+ENV GALARIS_TEST_CLAUDE_CLI=/usr/local/bin/claude
+COPY --from=skills_source . /opt/galaris/skills
+RUN cargo test --release --locked --offline --no-run
+CMD ["sh", "-ec", "cargo test --release --locked --offline && cargo test --release --locked --offline official_cli_ -- --ignored --test-threads=1"]
+
+# Same pinned remote packages as the Python backend. Rust never needs to
+# execute code-server or the remote helper inside its own runtime image.
+FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS console-bundle
+WORKDIR /work
+ENV TMPDIR=/work/scratch
+RUN mkdir -p "$TMPDIR" && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+COPY --from=galaris_exec_source Cargo.toml Cargo.lock build-linux.sh ./
+COPY --from=galaris_exec_source src/ src/
+RUN sh build-linux.sh /bundle
+
+FROM tests AS console-tests
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git openssh-server \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=console-bundle /bundle/ /opt/galaris-exec/
+COPY tests/console-sftp-fixture.sh /build/console-sftp-fixture.sh
+RUN --network=none sh /build/console-sftp-fixture.sh --disposable-docker-build --release --locked --offline
+
+FROM --platform=linux/amd64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS console-editor-amd64
+FROM --platform=linux/arm64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS console-editor-arm64
+FROM --platform=linux/amd64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS console-node-amd64
+FROM --platform=linux/arm64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS console-node-arm64
+FROM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS console-editor-deps
+WORKDIR /deps
+COPY --from=code_executor security-deps/package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
+FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS console-editor-pack
+COPY --from=console-editor-amd64 /usr/lib/code-server/ /vscode/amd64/
+COPY --from=console-editor-arm64 /usr/lib/code-server/ /vscode/arm64/
+COPY --from=console-node-amd64 /usr/local/bin/node /vscode/amd64/lib/node
+COPY --from=console-node-arm64 /usr/local/bin/node /vscode/arm64/lib/node
+COPY --from=console-editor-deps /deps/node_modules/undici /vscode/amd64/lib/node_modules/undici
+COPY --from=console-editor-deps /deps/node_modules/undici /vscode/arm64/lib/node_modules/undici
+COPY --from=code_executor extension/ /vscode/amd64/lib/code-server/lib/vscode/extensions/galaris-repository/
+COPY --from=code_executor extension/ /vscode/arm64/lib/code-server/lib/vscode/extensions/galaris-repository/
+RUN mkdir /vscode-archives && for architecture in amd64 arm64; do \
+      tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "/vscode-archives/$architecture.tar.gz" -C "/vscode/$architecture" . || exit; \
+    done
+
+# Package only the existing legacy removal adapter, not a Python backend.
+FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS console-legacy-removal
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends zip \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /legacy
+COPY --from=code_executor editor_native.py editor_support.py ./
+COPY assets/console-legacy-removal.py ./__main__.py
+RUN zip -q -X /console-legacy-removal.pyz __main__.py editor_native.py editor_support.py
+
+FROM debian:trixie-slim AS runtime
+ARG GALARIS_BUILD_VERSION=unknown
+ARG GALARIS_BUILD_REVISION=unknown
+LABEL org.opencontainers.image.revision=$GALARIS_BUILD_REVISION
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg libgssapi-krb5-2 libssl3t64 poppler-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && printf '%s\n' "$GALARIS_BUILD_VERSION" > /opt/galaris-version
+COPY --from=release /build/target/release/galaris-backend /usr/local/bin/galaris-backend
+COPY --from=claude-package /package/claude /usr/local/bin/claude
+COPY --from=skills_source . /opt/galaris/skills
+COPY --from=product_docs . /opt/galaris-documentation/docs/
+COPY --from=project_docs decisions/ /opt/galaris-documentation/project/decisions/
+COPY --from=project_docs plans/ /opt/galaris-documentation/project/plans/
+COPY --from=console-bundle /bundle/ /opt/galaris-exec/
+COPY --from=console-editor-pack /vscode-archives/ /opt/galaris-editor-runtime/
+COPY --from=console-legacy-removal /console-legacy-removal.pyz /opt/galaris-exec/legacy-removal.pyz
+USER 65534:65534
+EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/galaris-backend"]

@@ -1,0 +1,93 @@
+/// Apply the same live policy as the single-Document resolver to an outer
+/// `candidate` row. Bind parameters $2 through $6 exactly as for access.sql.
+pub(super) fn candidate_subquery() -> String {
+    candidate_projection(
+        "SELECT COALESCE(max(level) > 0, false) AS allowed,
+            NOT candidate.read_only AND COALESCE(max(level) >= 2, false) AS can_write,
+            (COALESCE(candidate.owner_user_id = $2, false) OR
+              EXISTS (SELECT FROM candidates WHERE agent_id = candidate.owner_agent_id)) AS can_manage_owner
+         FROM permissions",
+    )
+}
+
+/// Expose exact actors for a page of readable documents, using the same rules.
+pub(super) fn candidate_rights_subquery() -> String {
+    candidate_projection(
+        "SELECT COALESCE(max(level) > 0, false) AS allowed,
+            NOT candidate.read_only AND COALESCE(max(level) >= 2, false) AS can_write,
+            COALESCE(bool_or(agent_id IS NULL AND level > 0), false) AS human_read,
+            NOT candidate.read_only AND COALESCE(bool_or(agent_id IS NULL AND level >= 2), false) AS human_write,
+            COALESCE(array_agg(agent_id ORDER BY agent_id)
+              FILTER (WHERE agent_id IS NOT NULL AND level > 0), ARRAY[]::integer[]) AS agent_ids,
+            COALESCE(array_agg(agent_id ORDER BY agent_id)
+              FILTER (WHERE agent_id IS NOT NULL AND NOT candidate.read_only AND level >= 2), ARRAY[]::integer[]) AS writable_agent_ids
+         FROM permissions",
+    )
+}
+
+/// Choose the human writer first, otherwise the first writable managed Agent.
+pub(super) fn candidate_editor_subquery() -> String {
+    candidate_projection(
+        "SELECT agent_id FROM permissions
+         WHERE NOT candidate.read_only AND level >= 2 ORDER BY agent_id NULLS FIRST LIMIT 1",
+    )
+}
+
+/// Live rights and structural references, bound to just the selected Agent as $1.
+/// A caller must separately establish its authority to act on behalf of that Agent.
+pub(crate) fn agent_graph_references_sql() -> String {
+    graph_references_sql("1")
+}
+
+/// Browse also needs to check live parent provenance before exposing structure.
+/// The caller supplies the source owner's fixed SQL for `source.metadata`.
+pub(crate) fn agent_browse_graph_references_sql(evidence_sql: &str) -> String {
+    let provenance = include_str!("browse_provenance.sql")
+        .replace("/* source admission */", evidence_sql);
+    graph_references_sql(&provenance)
+}
+
+fn graph_references_sql(source_check: &str) -> String {
+    let (teams, rest) = candidate_helpers()
+        .split_once("), candidates AS (")
+        .expect("Document ACL must supply its candidate selectors");
+    let (_, permissions) = rest
+        .split_once("), permissions AS (")
+        .expect("Document ACL must supply its permission evaluator");
+    let exact_agent_helpers = format!(
+        "{teams}), candidates AS (
+            SELECT a.id AS agent_id, NULL::integer AS user_id, false AS orphan_admin
+            FROM public.agents a WHERE a.id = $1 AND a.deleted_at IS NULL
+        ), permissions AS ({permissions}"
+    );
+    let access = project_candidate(
+        &exact_agent_helpers,
+        "SELECT level > 0 AS allowed, NOT candidate.read_only AND level = 2 AS can_write
+         FROM permissions",
+    );
+    include_str!("agent_graph_references.sql")
+        .replace("/* exact agent ACL */", &access)
+        .replace("/* source decision */ 1", source_check)
+}
+
+fn candidate_helpers() -> &'static str {
+    include_str!("access.sql")
+        .split_once("), teams AS (")
+        .expect("Document ACL must supply its live-grant CTEs")
+        .1
+}
+
+fn candidate_projection(output: &str) -> String {
+    project_candidate(candidate_helpers(), output)
+}
+
+fn project_candidate(helpers: &str, output: &str) -> String {
+    format!(
+        "WITH document AS (
+           SELECT candidate.id, candidate.document_format, candidate.owner_user_id,
+                  candidate.owner_agent_id, candidate.share_id, candidate.read_only,
+                  candidate.global_access, candidate.group_access, candidate.orphan_process
+        ), teams AS ({helpers}
+        {output}"
+    )
+}

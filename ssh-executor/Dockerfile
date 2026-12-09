@@ -39,7 +39,7 @@ RUN chmod 0755 \
     && mkdir -p \
         /data/ssh-executor/home \
         /data/ssh-executor/run \
-        /data/ssh-executor/state/authorized_keys \
+        /data/ssh-executor/authorized_keys \
         /data/ssh-executor/state/host_keys
 
 EXPOSE 22

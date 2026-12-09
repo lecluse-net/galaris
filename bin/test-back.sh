@@ -34,12 +34,12 @@ trap 'exit 143' TERM
 
 # Each invocation owns its project; simultaneous suites must not stop one another.
 "${compose[@]}" up --detach --wait --build "${test_services[@]}"
+"${compose[@]}" run --rm --build --no-deps dbadmin
 runner_env=()
 if [[ "${QUALIFY_PROCESS_PYTHON:-0}" == 1 ]]; then
   runner_env=(-e QUALIFY_PROCESS_PYTHON -e PROCESS_PYTHON_RUNNER_URL -e PROCESS_PYTHON_RUNNER_TOKEN)
 fi
 "${compose[@]}" run --rm --no-deps "${run_options[@]}" "${runner_env[@]}" -e "PYTHONTRACEMALLOC=${PYTHONTRACEMALLOC:-0}" \
-  -e "DBADMIN_LOAD_TEST=${DBADMIN_LOAD_TEST:-0}" -e "DBADMIN_LOAD_ROWS=${DBADMIN_LOAD_ROWS:-100000}" \
   -e "MIXED_LOAD_SECONDS=${MIXED_LOAD_SECONDS:-0}" backend \
-  bash -c 'python -m core.dbadmin synchronize --mode test >/tmp/test-dbadmin.log && python tests/prepare_database_template.py && if [[ "${1:-}" == --mutations ]]; then exec python scripts/check_workflow_mutations.py; else exec pytest "$@"; fi' \
+  bash -c 'python tests/prepare_database_template.py && if [[ "${1:-}" == --mutations ]]; then exec python scripts/check_workflow_mutations.py; else exec pytest "$@"; fi' \
   bash "$@"

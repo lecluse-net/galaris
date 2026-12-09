@@ -166,7 +166,7 @@
           <q-card-section class="quick-actions">
             <q-btn v-if="canReadAgents" outline no-caps color="primary" icon="people" :label="t('index.actionCenter.quick.agents')" to="/agent" />
             <q-btn v-if="canReadChat" outline no-caps color="primary" icon="forum" :label="t('index.actionCenter.quick.chat')" to="/chat" />
-            <q-btn v-if="canReadWorkItems" outline no-caps color="primary" icon="monitor_heart" :label="t('index.actionCenter.quick.work_items')" to="/work" />
+            <q-btn v-if="canReadWorkItems" outline no-caps color="primary" icon="psychology" :label="t('index.actionCenter.quick.work_items')" to="/work" />
             <q-btn v-if="canSeeDashboard" outline no-caps color="primary" icon="dashboard" :label="t('index.actionCenter.quick.dashboard')" to="/dashboard" />
           </q-card-section>
         </q-card>
@@ -443,7 +443,7 @@ function apiCostDetail(billedCost: number, apiCost: number): string | undefined 
 
 function activityIcon(kind: ActivityKind): string {
   if (kind === 'message') return 'forum'
-  if (kind === 'work') return 'task_alt'
+  if (kind === 'work') return 'psychology'
   if (kind === 'process') return 'account_tree'
   return 'neurology'
 }

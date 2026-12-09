@@ -12,8 +12,9 @@ from uuid import UUID
 from sqlalchemy import func, select
 
 from core.database import get_db
+from core.i18n import tr
 
-from .models import Work, WorkAmendment, WorkStatus
+from .models import NATIVE_TEXT_LEASE_OWNER, Work, WorkAmendment, WorkStatus
 from .operational_state import has_active_delegations, operational_snapshot
 from .work_service import WorkEditConflict, WorkRevisionConflict
 from .workflow import WorkEvent, transition
@@ -176,6 +177,8 @@ async def amend_work(
     existing = await _existing_amendment(idempotency_key, work_id=work_id)
     if existing is not None:
         return existing
+    if work.lease_owner == NATIVE_TEXT_LEASE_OWNER:
+        raise WorkEditConflict(await tr("work_api.errors.action_running"))
     if work.revision != expected_revision and not (
         expected_revision < work.revision
         and expected_basis is not None

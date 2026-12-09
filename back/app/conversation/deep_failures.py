@@ -19,7 +19,7 @@ from .models import DeepEvent, DeepSubmission
 
 DeepFailureCode = Literal[
     "skills", "skills_work_required", "access", "http", "configuration", "unavailable", "protocol", "quota",
-    "timeout", "cancelled", "effect_unknown", "runtime", "unrecorded",
+    "authorization_expired", "timeout", "cancelled", "effect_unknown", "runtime", "unrecorded",
 ]
 _HARNESS_HTTP = re.compile(r"Harness HTTP request failed \(([45][0-9]{2})\)\.")
 

@@ -7,7 +7,7 @@ import { getWorkDisplayStatus, pauseBadge } from './services/workStatusService'
 const idFrom = (uri: string) => referenceId(uri, 'work', '/work', 'work_id')
 export default {
   schemes: ['galaris'],
-  linkIcon: 'task_alt',
+  linkIcon: 'psychology',
   canonical(value) { const id = idFrom(value); return id ? `galaris://work/${id}` : null },
   async search(query, formatting) {
     const { data } = await api.get<{ items: Work[] }>('/work/recent', { params: { limit: 50, q: query } })

@@ -4,8 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       previous_backend_image:
-        description: Previously deployed backend image digest (registry/name@sha256:...)
+        description: Previously deployed Python API image digest (registry/name@sha256:...)
         required: true
+        type: string
+      previous_rust_backend_image:
+        description: Previously deployed Rust companion digest, empty for an Atlas-era deployment
+        required: false
         type: string
       publish_to_ghcr:
         description: Publish the successfully qualified bundle to GitHub Container Registry
@@ -36,9 +40,13 @@ jobs:
       - name: Rehearse upgrade between exact production images
         env:
           UPGRADE_PREVIOUS_IMAGE: ${{ inputs.previous_backend_image }}
-          UPGRADE_CANDIDATE_IMAGE: galaris-release-back:${{ github.sha }}
+          UPGRADE_PREVIOUS_RUST_IMAGE: ${{ inputs.previous_rust_backend_image }}
           UPGRADE_EVIDENCE_DIR: artifacts/release
-        run: make tests-upgrade
+        run: |
+          set -euo pipefail
+          export UPGRADE_CANDIDATE_IMAGE="$(docker image inspect --format '{{.Id}}' "galaris-release-back:$GITHUB_SHA")"
+          export UPGRADE_CANDIDATE_RUST_IMAGE="$(docker image inspect --format '{{.Id}}' "galaris-release-rust-back:$GITHUB_SHA")"
+          make tests-upgrade
       - name: Test and scan the exact exported production images
         run: RELEASE_DIR=artifacts/release make tests-release
       - name: Preserve release for promotion without rebuilding

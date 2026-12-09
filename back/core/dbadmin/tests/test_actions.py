@@ -3,11 +3,11 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.dbadmin.actions import run_actions
+from tests.dbadmin_actions import run_actions
 from core.dbadmin.contracts import DbAdminActionStatus, DbAdminPhase, SchemaTransitionSet
 from core.dbadmin.models import DbAdminActionRecord
 from core.dbadmin.registry import DbAdminAction, DbAdminRegistry
-from core.dbadmin.actions import validate_open_actions
+from tests.dbadmin_actions import validate_open_actions
 from core.dbadmin.contracts import DbAdminFatalError
 from core.dbadmin.models import DbAdminActionRevision
 from unittest.mock import AsyncMock
@@ -167,7 +167,7 @@ async def test_unfinished_action_is_retried_after_schema_delta_disappears(
         )
     )
     if open_status == "before_ddl":
-        from core.dbadmin.actions import stage_actions
+        from tests.dbadmin_actions import stage_actions
 
         # Persist the obligation, then simulate DDL completing and the process
         # dying before AFTER_EXPAND ever gets a chance to run.

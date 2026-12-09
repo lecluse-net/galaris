@@ -1,0 +1,15 @@
+# Reused by disposable test stacks for the current Python application schema.
+# Consumers must supply the credentials of their own isolated PostgreSQL.
+services:
+  dbadmin:
+    build:
+      context: ./back-rust
+      target: runtime
+      additional_contexts:
+        galaris_exec_source: ./galaris-exec
+        code_executor: ./code-executor
+        skills_source: ./back/app/skill/system_skills
+        product_docs: ./docs
+        project_docs: ./project
+    command: [dbadmin, synchronize, --python-coexist, --mode, test]
+    restart: "no"

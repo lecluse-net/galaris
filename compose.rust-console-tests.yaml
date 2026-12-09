@@ -1,0 +1,32 @@
+services:
+    backend:
+        user: "1000:1000"
+        group_add: ["19999"]
+        tmpfs: !override
+            - /dataset-generated:mode=0700,uid=1000,gid=1000
+            - /run/galaris-claude/workspaces:size=256m,mode=0700,uid=1000,gid=1000,nosuid,nodev,noexec
+        environment:
+            GALARIS_EXECUTOR_CONTROL_SOCKET: /data/ssh-executor/run/control.sock
+        volumes:
+            - executor_data:/data/ssh-executor:ro
+
+    ssh-executor:
+        networks:
+            default:
+                aliases: [console-legacy]
+        build:
+            context: ./ssh-executor
+            additional_contexts:
+                console_assets: ./back/app/console/assets
+        security_opt:
+            - no-new-privileges:true
+        volumes:
+            - executor_data:/data/ssh-executor
+        healthcheck:
+            test: ["CMD", "python3", "/opt/galaris-executor/executord.py", "healthcheck"]
+            interval: 1s
+            timeout: 5s
+            retries: 20
+
+volumes:
+    executor_data:

@@ -1502,20 +1502,6 @@ async def stop_listeners() -> None:
 
 def register_messaging() -> None:
     """Inject the resolver and subscribe inbound handling to ``message_received``."""
-    from core.params import Params, params_service
-
-    async def refresh_messenger_tool(name: str, _value: str | None) -> None:
-        if name not in {
-            Params.MESSENGER_DRIVER,
-            Params.MESSENGER_ENABLED_CHANNELS,
-        }:
-            return
-        if name == Params.MESSENGER_DRIVER:
-            from app.services import sync_mandatory_services
-            from core.database import get_db
-
-            await sync_mandatory_services()
-            await get_db().commit()
     facade.set_resolver(AppMessengerResolver())
     message_received.connect(handle_incoming)
     from app.agent import register_context_provider
@@ -1526,7 +1512,6 @@ def register_messaging() -> None:
     register_context_provider(
         "messenger_session", session_context_provider, priority=10
     )
-    params_service.register_change_listener(refresh_messenger_tool)
     logger.info(
         "Application messaging registered (enabled kinds: {})",
         facade.enabled_kinds(),

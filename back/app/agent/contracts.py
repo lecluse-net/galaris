@@ -854,7 +854,7 @@ class DispatchDecision(_DispatchDecisionFields):
 
 
 class ActiveDispatchDecision(_DispatchDecisionFields):
-    """Structured decision emitted by the current work item dispatcher."""
+    """Structured decision emitted by the current Work dispatcher."""
 
     route: ActiveDispatchRoute = Field(
         description=(

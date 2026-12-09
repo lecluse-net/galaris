@@ -2093,6 +2093,44 @@ async def test_control_rejects_wrong_room_old_attempt_and_terminal_response(db):
 
 
 @pytest.mark.asyncio
+async def test_python_scheduler_leaves_native_text_pause_and_successor_to_rust(db):
+    _, native_connection, native_room = await _scope(db)
+    held_input = await _message(db, native_connection, native_room, 1, "Native successor input")
+    owner = conversation_service.NATIVE_TEXT_LEASE_OWNER
+    lease = uuid4()
+    draining = ConversationRound(
+        id=uuid4(), room_id=native_room.id, status="RUNNING", driver_code="internal",
+        lease_owner=owner, lease_token=lease, lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+        control_action="pause",
+    )
+    parked = ConversationRound(
+        id=uuid4(), room_id=native_room.id, source_round_id=draining.id,
+        status="FROZEN", driver_code="internal", lease_owner=owner,
+    )
+    db.add_all([draining, parked])
+    await db.flush()
+    db.add(ConversationRoundMessage(round_id=parked.id, message_id=held_input.id, role="input", sequence=1))
+    agent, connection, room = await _scope(db)
+    ordinary = await _message(db, connection, room, 1, "Python pending input")
+    assert await admit_message(ordinary, agent_id=agent.id, connection_id=connection.id)
+
+    claimed = await claim_next_round("python-test-worker")
+    assert claimed is not None
+    assert claimed.room_id == room.id
+    await db.refresh(draining)
+    assert draining.lease_token == lease
+    assert draining.control_action == "pause"
+
+    draining.status = "PAUSED"
+    draining.lease_token = draining.lease_expires_at = None
+    await db.flush()
+    assert await claim_next_round("python-test-worker") is None
+    await db.refresh(parked)
+    assert parked.status == "FROZEN"
+    assert parked.lease_token is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("post_while_pausing", [False, True])
 async def test_post_after_pause_automatically_continues_with_both_inputs(db, post_while_pausing):
     from app.conversation import control_round
@@ -2917,6 +2955,90 @@ async def test_terminal_work_failure_creates_message_with_redacted_cause(
     assert transaction_states == [False, False]
     assert len(sent) == 2
     assert "HTTP 503 provider unavailable" in sent[1][1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", [
+    "native_idle", "native_leased", "native_expired", "wrong_link", "wrong_worker", "historical",
+    "native_create", "legacy_create", "native_plan", "legacy_plan",
+])
+async def test_work_notification_uses_the_current_native_attempt_and_exact_link(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, scenario: str,
+) -> None:
+    from app.work.models import NATIVE_TEXT_LEASE_OWNER
+
+    agent, connection, room = await _scope(db)
+    now = datetime.now(timezone.utc)
+    round_ = ConversationRound(room_id=room.id, status="SUCCEEDED", language="en",
+                               delivery_state="DELIVERED", finished_at=now)
+    phase = WorkStatus.DISPATCH
+    if scenario in {"native_create", "legacy_create"}:
+        phase = WorkStatus.CREATE
+    elif scenario in {"native_plan", "legacy_plan"}:
+        phase = WorkStatus.PLAN
+    failed = phase != WorkStatus.DISPATCH
+    attempt_number = 1 if phase == WorkStatus.CREATE else 2
+    work = Work(
+        label="Synthetic work", status=WorkStatus.ERROR if failed else WorkStatus.SUCCESS,
+        agent_id=agent.id, attempt_count=attempt_number, feedback="Synthetic result",
+        lease_owner=NATIVE_TEXT_LEASE_OWNER,
+    )
+    db.add_all([round_, work])
+    await db.flush()
+    link_id = uuid4()
+    leased = scenario in {"native_leased", "native_expired"}
+    notification_lease = uuid4() if leased else None
+    expiry = now + timedelta(minutes=-1 if scenario == "native_expired" else 1) if leased else None
+    link = ConversationWorkLink(
+        id=link_id, round_id=round_.id, work_id=work.id,
+        action_key="direct-submit:0123456789abcdef0123456789abcdef",
+        notification_state="SENDING" if leased else "IDLE",
+        notification_lease_token=notification_lease, notification_lease_expires_at=expiry,
+        notification_work_attempt_count=2 if leased else 0,
+    )
+    worker = (
+        "python-work-worker" if scenario in {"wrong_worker", "historical"} or scenario.startswith("legacy_")
+        else NATIVE_TEXT_LEASE_OWNER
+    )
+    data = {"native_chat_work_link": str(uuid4() if scenario == "wrong_link" else link_id)}
+    attempt = WorkAttempt(
+        work_id=work.id, attempt_number=attempt_number, phase=phase.value,
+        status=WorkAttemptStatus.ERROR.value if failed else WorkAttemptStatus.SUCCESS.value,
+        worker_id=worker, lease_token=uuid4(), finished_at=now,
+        data=data if scenario != "historical" else {},
+    )
+    db.add_all([link, attempt])
+    if scenario == "historical":
+        db.add(WorkAttempt(
+            work_id=work.id, attempt_number=1, phase="DISPATCH", status=WorkAttemptStatus.SUCCESS.value,
+            worker_id=NATIVE_TEXT_LEASE_OWNER, lease_token=uuid4(), finished_at=now, data=data,
+        ))
+    await db.commit()
+    sent: list[tuple[UUID | str, str]] = []
+    _install_messenger(monkeypatch, db, connection, room, sent)
+
+    if scenario == "native_leased":
+        await deliver_work_notification(link_id)
+    elif scenario.startswith("native_"):
+        assert await claim_next_work_notification() is None
+    else:
+        assert await claim_next_work_notification() == link_id
+        await deliver_work_notification(link_id)
+    await db.refresh(link)
+
+    if scenario.startswith("native_"):
+        assert link.notification_state == ("SENDING" if leased else "IDLE")
+        assert link.notification_lease_token == notification_lease
+        assert link.notification_lease_expires_at == expiry
+        assert link.notification_message_id is None and not sent
+    else:
+        assert link.notification_state == "DELIVERED"
+        assert link.notification_message_id is not None
+        if failed:
+            [(recipient, text)] = sent
+            assert recipient == room.id and "Synthetic result" in text
+        else:
+            assert sent == [(room.id, "Synthetic result")]
 
 
 @pytest.mark.asyncio

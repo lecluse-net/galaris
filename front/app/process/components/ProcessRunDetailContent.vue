@@ -36,7 +36,7 @@
       <div class="text-subtitle2">{{ t('processes.linkedWorkItems') }}</div>
       <div class="linked-work-actions">
         <q-btn v-for="workId in canReadWorkItems ? run.work_ids : []" :key="workId" outline color="primary"
-          icon="task_alt" :label="workResourceUri(workId)" @click="selectedWorkId = workId" />
+          icon="psychology" :label="workResourceUri(workId)" @click="selectedWorkId = workId" />
       </div>
     </template>
     <template v-if="run.llm_calls?.length">

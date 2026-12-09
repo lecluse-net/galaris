@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import event, select
 
 from core.database import get_db_session
+from core.user import UserModel
 
 from app.agent.contracts import (
     AgentRunEventV1,
@@ -16,8 +17,9 @@ from app.agent.contracts import (
     AgentContextCapsule,
     WorkingResource,
 )
-from app.work.agent_adapter import SqlAlchemyAgentWorkAdapter
-from app.work.models import Work, WorkAttempt, WorkAttemptStatus, WorkStatus
+from app.agent.models import Agent, Title
+from app.work.agent_adapter import SqlAlchemyAgentWorkAdapter, authorize_work_tool_dispatch
+from app.work.models import NATIVE_TEXT_LEASE_OWNER, Work, WorkAttempt, WorkAttemptStatus, WorkStatus
 
 
 @pytest.mark.asyncio
@@ -423,6 +425,16 @@ async def test_checkpoint_is_archived_and_late_attempt_cannot_overwrite_it(db, m
 async def test_agent_run_identity_and_semantic_events_are_bound_to_attempt(db) -> None:
     work_id = uuid4()
     lease_token = uuid4()
+    title = Title(label="Synthetic trace", gender="X")
+    owner = UserModel(email=f"trace-{uuid4().hex}@example.test", hashed_password="unused")
+    db.add_all([title, owner])
+    await db.flush()
+    agent = Agent(
+        code=f"trace-{uuid4().hex}", first_name="Synthetic", last_name="Trace",
+        title_id=title.id, user_id=owner.id,
+    )
+    db.add(agent)
+    await db.flush()
     attempt = WorkAttempt(
         work_id=work_id,
         attempt_number=1,
@@ -436,9 +448,11 @@ async def test_agent_run_identity_and_semantic_events_are_bound_to_attempt(db) -
         id=work_id,
         label="trace",
         objective="Trace this run",
-        status=WorkStatus.DISPATCH,
+        status=WorkStatus.EXEC,
+        agent_id=agent.id,
         effort="standard",
         lease_token=lease_token,
+        lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         data={},
     )
     db.add_all([work, attempt])
@@ -483,6 +497,13 @@ async def test_agent_run_identity_and_semantic_events_are_bound_to_attempt(db) -
     assert terminal["result"] == "done"
     assert "prompt" not in terminal
     assert "messages" not in terminal
+
+    await authorize_work_tool_dispatch(work.id, attempt.id, agent.id, run_id=run_id)
+    work.lease_owner = NATIVE_TEXT_LEASE_OWNER
+    attempt.worker_id = NATIVE_TEXT_LEASE_OWNER
+    await db.flush()
+    with pytest.raises(PermissionError, match="attempt is no longer active"):
+        await authorize_work_tool_dispatch(work.id, attempt.id, agent.id, run_id=run_id)
 
 
 @pytest.mark.asyncio

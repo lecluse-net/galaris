@@ -55,7 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
 
         await restore_executable_plugins()
-        # DbAdmin has already reconciled persistent datasets in the entrypoint.
+        # The deployment has already reconciled persistent datasets with Rust DbAdmin.
         # Runtime startup only hydrates the process-local parameter cache.
         await params_service.load_params()
         from core.observability import configure_runtime_observability

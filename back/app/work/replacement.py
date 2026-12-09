@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Select, or_, select
 
 from core.database import get_db
+from core.i18n import tr
 from app.agent import cancel as cancel_agent_run
 from app.agent.contracts import HarnessCancellationReceipt
 
@@ -108,6 +109,8 @@ async def prepare_replacement(
         raise work_service.WorkEditConflict("This work item already has an explicit successor.")
     if predecessor.revision != expected_revision:
         raise work_service.WorkRevisionConflict("Replacement target revision changed.")
+    if await work_service.belongs_to_native_plan(predecessor):
+        raise work_service.WorkEditConflict(await tr("work_api.errors.action_running"))
     # Coordination must be resolved by its owner, never silently orphaned by a root stop.
     members = [predecessor]
     if coordinate_descendants:

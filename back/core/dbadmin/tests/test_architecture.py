@@ -1,30 +1,17 @@
 from __future__ import annotations
 
 import ast
+from importlib.util import find_spec
 from pathlib import Path
+from shutil import which
 
 
 BACK_ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_atlas_runtime_invocation_is_private_to_dbadmin() -> None:
-    offenders: list[str] = []
-    allowed_root = BACK_ROOT / "core" / "dbadmin" / "_internal"
-    for root_name in ("core", "app", "bridge", "scripts"):
-        for path in (BACK_ROOT / root_name).rglob("*.py"):
-            if path.is_relative_to(allowed_root) or "tests" in path.parts:
-                continue
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                if any(
-                    isinstance(argument, ast.Constant) and argument.value == "atlas"
-                    for argument in node.args
-                ):
-                    offenders.append(str(path.relative_to(BACK_ROOT)))
-
-    assert offenders == []
+def test_current_python_image_cannot_run_a_schema_update() -> None:
+    assert find_spec("core.dbadmin.__main__") is None
+    assert which("atlas") is None
 
 
 def test_core_dbadmin_has_no_app_or_bridge_import() -> None:

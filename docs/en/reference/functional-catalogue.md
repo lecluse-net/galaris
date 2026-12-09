@@ -1691,7 +1691,7 @@ Migration preserves existing document URIs, versions and recipients. Previously 
 become documents; private memories retain former titles within their content. A verified SQL
 backup precedes transfer and retains referenced resources; it does not replace file-storage backups.
 See the [independence decision](../../../project/decisions/0223-memory-document-independence.md) and
-[preservation guarantees](../../../back/app/document/tests/test_independence_upgrade.py).
+[historical preservation tests](../../../back/tests/dbadmin-cutover-coverage.md).
 Search uses full current document content and the synthesis alongside standalone memories, returns
 one result per document/synthesis pair and applies current document permissions to both contents.
 Direct Document search remains available without the optional Memory index. An agent may acquire

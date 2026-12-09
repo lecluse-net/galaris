@@ -28,7 +28,7 @@ from core.params import runtime_settings
 from core.database import get_db, get_db_session, watch_committed_changes
 from core.i18n import default_language, is_supported, render_prompt, t
 from app.agent.contracts import ReasoningDegenerationError, StaleAgentRunError
-from app.work.models import Work, WorkAttempt, WorkAttemptStatus, WorkStatus
+from app.work.models import NATIVE_TEXT_LEASE_OWNER, Work, WorkAttempt, WorkAttemptStatus, WorkStatus
 from app.work.agent_slot import try_lock_agent
 from .startup_timing import CLAIMED_AT_DATA_KEY, STARTUP_TIMING_DATA_KEY, startup_timing
 from app.work.workflow import (
@@ -355,6 +355,7 @@ async def _next_scan_delay() -> float:
             select(func.min(Work.next_attempt_at)).where(
                 Work.paused.is_(False), Work.next_attempt_at > now,
                 Work.status.in_((WorkStatus.CREATE, WorkStatus.DISPATCH, WorkStatus.PLAN)),
+                Work.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
             )
         ))
     if next_retry is None:
@@ -643,6 +644,7 @@ async def _next_work(
                 .where(Work.paused.is_(False))
                 .where(Work.data.contains({"workflow_operation": True}).is_not(True))
                 .where(Work.agent_id.is_not(None))
+                .where(Work.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER))
                 .where(or_(Work.lease_token.is_(None), Work.lease_expires_at <= now))
                 .where(or_(Work.next_attempt_at.is_(None), Work.next_attempt_at <= now))
                 .order_by(priority.asc(), Work.updated_at.asc(), Work.created_at.asc())
@@ -701,6 +703,7 @@ async def _next_fast_path(
                 )
                 .where(Work.paused.is_(False))
                 .where(Work.agent_id.is_not(None))
+                .where(Work.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER))
                 .limit(1)
             )
             row = (await db.execute(Work.histo_filter(query))).first()
@@ -737,6 +740,7 @@ async def _claim_specific(work_id: UUID, *, priority: int) -> ClaimedWork | None
             .where(Work.paused.is_(False))
             .where(Work.data.contains({"workflow_operation": True}).is_not(True))
             .where(Work.agent_id.is_not(None))
+            .where(Work.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER))
             .where(or_(Work.lease_token.is_(None), Work.lease_expires_at <= now))
             .where(or_(Work.next_attempt_at.is_(None), Work.next_attempt_at <= now))
             .limit(1)
@@ -791,7 +795,7 @@ async def _claim_locked_work(
             return None
 
     work = await db.get(Work, work_id)
-    if work is None:
+    if work is None or work.lease_owner == NATIVE_TEXT_LEASE_OWNER:
         return None
     from .replacement import replacement_pending
     if replacement_pending(work):
@@ -855,9 +859,12 @@ async def claim_inline_execution(work_id: UUID) -> UUID:
     now = datetime.now(timezone.utc)
     work = await db.scalar(
         select(Work).where(Work.id == work_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if work is None:
         raise InlineClaimUnavailable(f"Work {work_id} no longer exists.")
+    if work.lease_owner == NATIVE_TEXT_LEASE_OWNER:
+        raise InlineClaimUnavailable(f"Work {work_id} is already leased.")
     if work.status != WorkStatus.DISPATCH:
         raise InlineClaimUnavailable(
             f"Work {work_id} is in {work.status.value}, expected DISPATCH."
@@ -1164,9 +1171,15 @@ async def _fail_claim(
         work = await db.scalar(
             select(Work).where(Work.id == work_id).with_for_update(skip_locked=True)
         )
-        if work is None or work.lease_token != lease_token:
+        if (
+            work is None
+            or work.lease_token != lease_token
+            or work.lease_owner == NATIVE_TEXT_LEASE_OWNER
+        ):
             return
         attempt = await _attempt_for_token(db, lease_token)
+        if attempt is not None and attempt.worker_id == NATIVE_TEXT_LEASE_OWNER:
+            return
         if work.status == WorkStatus.SUCCESS:
             # The action committed its terminal result but the worker stopped before
             # finalizing the attempt. SUCCESS is immutable: recover the stale claim as
@@ -1302,6 +1315,7 @@ async def _recover_expired_leases() -> None:
                         Work.lease_token.is_(None),
                         Work.paused.is_(False),
                         Work.deleted_at.is_(None),
+                        Work.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
                     )
                     .with_for_update(skip_locked=True)
                 )
@@ -1331,6 +1345,8 @@ async def _recover_expired_leases() -> None:
                     Work.lease_token.is_not(None),
                     Work.lease_expires_at <= now,
                     Work.deleted_at.is_(None),
+                    Work.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
+                    WorkAttempt.worker_id.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
                 )
             )
         ).all()

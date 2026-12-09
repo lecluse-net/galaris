@@ -1,0 +1,199 @@
+//! Revision-checked edits must not change the contract of an admitted execution.
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use super::{
+    native_create,
+    native_read::Scope,
+    native_text::{self, LaunchError, WORKER},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Patch {
+    pub expected_revision: i32,
+    #[serde(default, deserialize_with = "present")]
+    label: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    objective: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    agent_id: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "present")]
+    topic_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "present")]
+    forced_route: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    forced_effort: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    reasoning_effort_override: Option<Option<String>>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    value: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(value).map(Some)
+}
+
+#[derive(sqlx::FromRow)]
+struct Current {
+    revision: i32,
+    label: String,
+    objective: Option<String>,
+    objective_media_type: String,
+    status: String,
+    agent_id: i32,
+    topic_id: Option<Uuid>,
+    forced_route: Option<String>,
+    forced_effort: Option<String>,
+    reasoning_effort_override: Option<String>,
+    data: Option<Value>,
+    leased: bool,
+    editable_draft: bool,
+}
+
+pub(super) async fn apply(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: Scope,
+    id: Uuid,
+    patch: Patch,
+) -> Result<(), LaunchError> {
+    // A Topic merge keeps its source and target locked while it updates Work.
+    // Take the target first too; a failed check must not bypass Work visibility
+    // or change which error a stale Work revision receives.
+    let topic_exists = match patch.topic_id.flatten() {
+        Some(topic) => crate::app::topic::lock_existing(tx, topic).await?,
+        None => true,
+    };
+    let row = sqlx::query_as::<_, Current>(
+        "SELECT w.revision,w.label,w.objective,w.objective_media_type,w.status::text,w.agent_id,w.topic_id,
+            w.forced_route,w.forced_effort,w.reasoning_effort_override,w.data,w.lease_token IS NOT NULL AS leased,
+            COALESCE(w.status='CREATE' AND w.attempt_count=0 AND w.lease_owner=$4
+                 AND w.parent_id IS NULL AND w.source_work_id IS NULL AND w.goal_id IS NULL
+                 AND w.messenger_connection_id IS NULL AND NOT w.cancel_requested,false) AS editable_draft
+          FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
+          WHERE w.id=$1 AND w.deleted_at IS NULL AND ($2 OR a.user_id=$3)
+          FOR NO KEY UPDATE OF w FOR SHARE OF a")
+        .bind(id).bind(scope.global).bind(scope.user).bind(WORKER)
+        .fetch_optional(&mut **tx).await?.ok_or(LaunchError::NotFound)?;
+    if row.revision != patch.expected_revision {
+        return Err(LaunchError::Conflict);
+    }
+    let label = match patch.label.as_ref() {
+        None => row.label.as_str(),
+        Some(Some(label))
+            if !label.trim().is_empty()
+                && label.trim().chars().count() <= 400
+                && !label.contains('\0') =>
+        {
+            label.trim()
+        }
+        _ => return Err(LaunchError::InvalidInput),
+    };
+    let agent = match patch.agent_id {
+        Some(agent) => agent.ok_or(LaunchError::NotFound)?,
+        None => row.agent_id,
+    };
+    let topic = patch.topic_id.unwrap_or(row.topic_id);
+    let route = patch
+        .forced_route
+        .unwrap_or_else(|| row.forced_route.clone());
+    let effort = patch
+        .forced_effort
+        .unwrap_or_else(|| row.forced_effort.clone());
+    let override_effort = patch
+        .reasoning_effort_override
+        .unwrap_or_else(|| row.reasoning_effort_override.clone());
+    let objective = match patch.objective {
+        Some(Some(value)) if Some(value.as_str()) != row.objective.as_deref() => Some(
+            native_create::editorial_html(&value)
+                .filter(|html| native_text::plain_objective(html, "text/html").is_some())
+                .ok_or(LaunchError::Unsupported)?,
+        ),
+        Some(value) => value,
+        None => row.objective.clone(),
+    };
+    let execution_changed = agent != row.agent_id
+        || objective != row.objective
+        || route != row.forced_route
+        || effort != row.forced_effort
+        || override_effort != row.reasoning_effort_override;
+    let label_changed = label != row.label;
+    if execution_changed && (!row.editable_draft || row.status != "CREATE" || row.leased)
+        || label_changed && row.leased
+    {
+        return Err(LaunchError::Conflict);
+    }
+    if !execution_changed && !label_changed && topic == row.topic_id {
+        return Ok(());
+    }
+    if topic.is_some() && topic != row.topic_id && !topic_exists {
+        return Err(LaunchError::NotFound);
+    }
+    if row.leased {
+        // Classification is execution-orthogonal, and does not invalidate the worker's revision.
+        sqlx::query("UPDATE public.work SET topic_id=$2 WHERE id=$1")
+            .bind(id)
+            .bind(topic)
+            .execute(&mut **tx)
+            .await?;
+        return Ok(());
+    }
+    let mut data = row.data;
+    if execution_changed {
+        if !row.editable_draft || !data.as_ref().is_some_and(native_text::text_metadata) {
+            return Err(LaunchError::Unsupported);
+        }
+        if (route.is_some() || effort.is_some())
+            && !native_text::is_explicit_plan(route.as_deref(), effort.as_deref())
+            && native_text::explicit_exec_effort(route.as_deref(), effort.as_deref()).is_none()
+        {
+            return Err(LaunchError::InvalidInput);
+        }
+        if override_effort
+            .as_deref()
+            .is_some_and(|value| native_text::catalog::normalized_effort(value) != Some(value))
+        {
+            return Err(LaunchError::InvalidInput);
+        }
+        if agent != row.agent_id {
+            let allowed = sqlx::query_scalar::<_, i32>(
+                "SELECT id FROM public.agents WHERE id=$1
+                AND deleted_at IS NULL AND ($2 OR user_id=$3) FOR SHARE",
+            )
+            .bind(agent)
+            .bind(scope.global)
+            .bind(scope.user)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if allowed.is_none() {
+                return Err(LaunchError::NotFound);
+            }
+        }
+        if objective != row.objective {
+            let edited = objective.as_deref().ok_or(LaunchError::Unsupported)?;
+            let data = data.as_mut().expect("validated standalone native metadata");
+            let revision = data["execution_scope"]["revision"]
+                .as_i64()
+                .unwrap_or(0)
+                .saturating_add(1);
+            data["_original_demand"] = edited.into();
+            data["execution_scope"] = native_create::draft_scope(id, edited, revision);
+        }
+    }
+    let media = if objective == row.objective {
+        &row.objective_media_type
+    } else {
+        "text/html"
+    };
+    sqlx::query("UPDATE public.work SET label=$2,objective=$3,objective_media_type=$4,agent_id=$5,topic_id=$6,
+        forced_route=$7,forced_effort=$8,reasoning_effort_override=$9,data=$10,
+        revision=revision+1,updated_by=$11,updated_at=clock_timestamp() WHERE id=$1")
+        .bind(id).bind(label).bind(objective).bind(media).bind(agent).bind(topic).bind(route).bind(effort)
+        .bind(override_effort).bind(data).bind(scope.user).execute(&mut **tx).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

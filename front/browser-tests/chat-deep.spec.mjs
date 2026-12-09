@@ -116,6 +116,19 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     return route.fulfill({ json: { text: transcript } })
   })
   const send = () => width >= 1024 ? composer.press('Enter') : page.getByRole('button', { name: 'Post', exact: true }).click()
+  if (exerciseBranching) {
+    await page.getByRole('button', { name: 'Show @ commands' }).click()
+    await page.getByText('@work', { exact: true }).click()
+    await expect(composer).toHaveValue(/^@work\s*$/)
+    await composer.fill('@work Summarize the synthetic report')
+    await send()
+    await expect(composer).toHaveValue('')
+    expect(postedBodies.at(-1)).toMatchObject({
+      text: '@work Summarize the synthetic report', work_requested: true, expected_deep: false,
+    })
+    expect(postedBodies.at(-1).reasoning_effort_override ?? null).toBeNull()
+    await expect(deepIndicator).toHaveCount(0)
+  }
   const conflictNotice = page.getByText('The conversation mode changed. Check the displayed mode, then send your message again.')
   const expectBlocked = async (previousMode, literal) => {
     const acceptedBefore = messages.length

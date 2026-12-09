@@ -15,7 +15,7 @@ default: dict[str, object] = {
         "delivery_resolution_conflict": "La livraison a changé ou la justification est insuffisante. Actualisez le détail avant de réessayer.",
         "round_not_found": "Tour de conversation introuvable.",
         "explicit_work_started": "C’est lancé en arrière-plan. Je te transmettrai le résultat ici dès qu’il sera prêt.",
-        "direct_work_started": "J’ai créé et lancé le travail « ${objective} ». Je publierai son résultat ici dès qu’elle sera terminée.",
+        "direct_work_started": "J’ai créé et lancé le travail « ${objective} ». Je publierai son résultat ici dès qu’il sera terminé.",
         "work_directive_missing_objective": "Ajoute un objectif après la commande pour créer le travail.",
         "work_directive_conflicting_route": "Choisis exactement un mode parmi @exec ou @plan pour ce travail.",
         "work_directive_conflicting_effort": "Choisis soit @standard, soit @high, et ne combine pas @standard avec @plan.",

@@ -17,7 +17,7 @@ These invariants reduce the ambiguities that are most costly during diagnosis or
 | INV-09 | Durable deduplication of a message includes the connection, remote identifier, and direction. | Messenger journal constraint |
 | INV-10 | Process transitions are monotonic; a terminal state does not reopen. | `process_service.TRANSITIONS` |
 | INV-11 | A temporary path materialized by the server is bounded, cleaned up, and never becomes a URI. `console://` is the only visible local filesystem, and only with an active console. | `app.file_share` transports |
-| INV-12 | `core.dbadmin` converges the entire PostgreSQL `public` schema from the models with encapsulated Atlas; no other schema or Alembic migration coexists within this scope. | `core.dbadmin`, `make update`, `make sync-db` |
+| INV-12 | Rust DbAdmin converges the coexistence catalogue, reference data and privileges before either API starts. The Python runtime does not converge the database. | `core.dbadmin`, `make update`, `make sync-db` |
 | INV-13 | The backend enforces RBAC; frontend navigation is only a representation. | Routers and access tests |
 | INV-14 | Every visible string maintains English/French parity. | `make typecheck` i18n checks |
 | INV-15 | Any tool that exchanges a file receives and returns an `app.file_share` URI; a local need is satisfied by bounded, cleaned-up temporary materialization, without imposing a persistent copy on the caller. | `resource_service.materialize_resource`, image/audio/Messenger tools |

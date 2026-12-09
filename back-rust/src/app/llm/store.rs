@@ -1,0 +1,1433 @@
+//! PostgreSQL ownership, attempts and commands for native inference.
+
+use std::{collections::HashSet, error::Error, fmt};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::app::agent::contracts::{AIMessage, AIResult};
+
+mod journal;
+mod projected_prompt;
+pub(crate) use journal::specialist;
+pub(crate) use journal::voice::cancel_voice_calls_in;
+pub(crate) use journal::{
+    CallAccounting, CallAdmission, DecisionTrace, DecisionUnavailableReason, DetachedCall,
+    OutputRetryDecision, OutputRetryTicket, ProfileFallbackReason, usage_for_calls,
+};
+#[cfg(test)]
+mod tests;
+
+const LEASE_SECONDS: i32 = 30;
+pub(crate) const REQUEST_VERSION: &str = "galaris.rust-inference-request/v1";
+pub(crate) const CHANGES_CHANNEL: &str = "galaris_inference_changed";
+
+#[derive(Debug)]
+pub(crate) enum StoreError {
+    Database(sqlx::Error),
+    Admission(super::model_admission::AdmissionError),
+    NotFound,
+    LostLease,
+    Conflict(&'static str),
+    InvalidRequest(&'static str),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Database(error) => {
+                let error = error.as_database_error().and_then(|error| error.code());
+                write!(
+                    out,
+                    "Inference storage failed (SQLSTATE {})",
+                    error.as_deref().unwrap_or("unknown")
+                )
+            }
+            Self::Admission(error) => fmt::Display::fmt(&error.inference_error(), out),
+            Self::NotFound => out.write_str("Inference or attempt not found"),
+            Self::LostLease => out.write_str("This inference attempt no longer owns execution"),
+            Self::Conflict(message) | Self::InvalidRequest(message) => out.write_str(message),
+        }
+    }
+}
+
+impl Error for StoreError {}
+
+impl From<sqlx::Error> for StoreError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub(crate) enum InferenceState {
+    Prepared,
+    Queued,
+    Running,
+    Pausing,
+    Stopping,
+    Paused,
+    Stopped,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+impl InferenceState {
+    pub(crate) fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Paused | Self::Stopped | Self::Completed | Self::Failed | Self::Interrupted
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub(crate) enum InferenceAction {
+    Start,
+    Pause,
+    Stop,
+    Resume,
+    Replay,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct InferenceAuthority {
+    pub requester_user_id: Option<i32>,
+    pub source_kind: Option<String>,
+    pub source_id: Option<String>,
+    pub messenger_origin: bool,
+    pub api_token_label: Option<String>,
+    /// Proof set by the authenticated standalone API, never by its request body.
+    #[serde(skip_serializing_if = "is_false")]
+    pub authenticated_direct: bool,
+    /// Opaque server-owned proof for revalidating a Work, round or Deep lease.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_claim: Option<Value>,
+    /// The authorized profile route frozen before queuing the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_fallback: Option<super::profile_selection::FallbackModel>,
+    /// Preparation resolved a personal subscription denial to its frozen paygo route.
+    #[serde(skip_serializing_if = "is_false")]
+    pub subscription_fallback_prepared: bool,
+    /// The exact Messenger input frozen for a source-owned conversation round.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_input_id: Option<Uuid>,
+    /// Ordered, distinct Messenger inputs of a continuation after a pause.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conversation_input_ids: Vec<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_image: Option<crate::app::messenger::native_input::ConversationImage>,
+    /// Source-owned drivers claim explicitly and publish their own trace.
+    #[serde(skip_serializing_if = "is_false")]
+    pub manual_driver: bool,
+    /// Only a worker for this server-selected driver may poll the manual queue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_worker: Option<String>,
+}
+
+impl InferenceAuthority {
+    pub(crate) fn matches_conversation_inputs(&self, inputs: &[Uuid]) -> bool {
+        match inputs {
+            [id] => {
+                self.conversation_input_id == Some(*id) && self.conversation_input_ids.is_empty()
+            }
+            _ => self.conversation_input_id.is_none() && self.conversation_input_ids == inputs,
+        }
+    }
+
+    pub(crate) fn has_conversation_inputs(&self) -> bool {
+        self.conversation_input_id.is_some() || !self.conversation_input_ids.is_empty()
+    }
+
+    pub(super) fn native_chat_claim(&self) -> Option<&Value> {
+        if self.authenticated_direct
+            || self.manual_driver
+            || self.scheduled_worker.is_some()
+            || !self.has_conversation_inputs()
+            || self.source_kind.as_deref() != Some("conversation")
+        {
+            return None;
+        }
+        self.origin_claim
+            .as_ref()
+            .filter(|claim| claim["kind"] == "round")
+    }
+
+    fn image_source_is_native(
+        &self,
+        image: &crate::app::messenger::native_input::ConversationImage,
+    ) -> bool {
+        if self.requester_user_id.is_none()
+            || image.message_id.is_nil()
+            || image.binding.file_id.is_nil()
+            || image.binding.role_id <= 0
+        {
+            return false;
+        }
+        if self.native_chat_claim().is_some() {
+            return self
+                .conversation_input_id
+                .into_iter()
+                .chain(self.conversation_input_ids.iter().copied())
+                .any(|id| id == image.message_id);
+        }
+        self.manual_driver
+            && self.scheduled_worker.as_deref() == Some("native-claude-deep")
+            && self.source_kind.as_deref() == Some("conversation")
+            && self.origin_claim.as_ref().is_some_and(|claim| {
+                claim["kind"] == "deep" && claim["driver"] == "claude_embedded"
+            })
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Lease {
+    pub inference_id: Uuid,
+    pub attempt_id: Uuid,
+    pub token: Uuid,
+}
+
+pub(crate) struct Claim {
+    pub lease: Lease,
+    pub request: Value,
+    pub authority: InferenceAuthority,
+    pub deadline_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExecutionControl {
+    Running,
+    Pause,
+    Stop,
+    Expired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRow)]
+pub(crate) struct PendingInference {
+    pub id: Uuid,
+    pub interactive: bool,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub(crate) struct AttemptSnapshot {
+    pub id: Uuid,
+    pub number: i32,
+    pub status: InferenceState,
+    pub call_ids: Vec<Uuid>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub result: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct InferenceSnapshot {
+    pub id: Uuid,
+    pub replay_of_id: Option<Uuid>,
+    pub status: InferenceState,
+    pub request: Value,
+    pub attempts: Vec<AttemptSnapshot>,
+    pub cost: f64,
+    pub revision: i32,
+    pub deadline_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub(crate) struct CommandReceipt {
+    pub id: Uuid,
+    pub inference_id: Uuid,
+    pub attempt_id: Uuid,
+    pub action: InferenceAction,
+    pub expected_revision: Option<i32>,
+    pub applied_at: Option<DateTime<Utc>>,
+    pub replay_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct InferenceEvent {
+    pub inference_id: Uuid,
+    pub attempt_id: Uuid,
+    pub sequence: i32,
+    #[serde(flatten)]
+    pub data: EventData,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum EventData {
+    Message { call_id: Uuid, message: Value },
+    Result { result: Value },
+}
+
+#[derive(Debug)]
+pub(crate) struct EventBatch {
+    pub state: InferenceState,
+    pub events: Vec<InferenceEvent>,
+}
+
+#[derive(Clone)]
+pub(crate) struct InferenceStore {
+    pool: PgPool,
+}
+
+#[derive(FromRow)]
+struct Operation {
+    id: Uuid,
+    replay_of_id: Option<Uuid>,
+    request: Value,
+    authority: Value,
+    requester_user_id: Option<i32>,
+    status: InferenceState,
+    revision: i32,
+    generation: i32,
+    deadline_at: Option<DateTime<Utc>>,
+}
+
+impl Operation {
+    fn authority(&self) -> Result<InferenceAuthority, StoreError> {
+        decode_authority(self.authority.clone(), self.requester_user_id)
+    }
+
+    fn deadline_expired(&self, now: DateTime<Utc>) -> bool {
+        self.deadline_at.is_some_and(|deadline| deadline <= now)
+    }
+
+    fn manually_driven(&self) -> bool {
+        self.authority["manual_driver"].as_bool().unwrap_or(false)
+    }
+}
+
+fn decode_authority(
+    value: Value,
+    requester: Option<i32>,
+) -> Result<InferenceAuthority, StoreError> {
+    let authority: InferenceAuthority = serde_json::from_value(value)
+        .map_err(|_| StoreError::InvalidRequest("Invalid stored inference authority"))?;
+    if requester != authority.requester_user_id {
+        return Err(StoreError::InvalidRequest(
+            "Stored inference owner is inconsistent",
+        ));
+    }
+    Ok(authority)
+}
+
+#[derive(FromRow)]
+struct Attempt {
+    id: Uuid,
+    status: InferenceState,
+    lease_token: Option<Uuid>,
+    lease_expires_at: Option<DateTime<Utc>>,
+}
+
+const OPERATION: &str = "SELECT id, replay_of_id, request, authority, requester_user_id, \
+    status::text, revision, generation, deadline_at FROM llm_inferences WHERE id = $1";
+const RECEIPT: &str = "SELECT id, inference_id, attempt_id, action::text, expected_revision, \
+    applied_at, replay_id FROM llm_inference_commands WHERE id = $1";
+
+impl InferenceStore {
+    pub(crate) fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    pub(crate) async fn create(
+        &self,
+        id: Uuid,
+        request: &Value,
+        authority: &InferenceAuthority,
+        prepared: bool,
+    ) -> Result<Uuid, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let id = self
+            .create_in(&mut transaction, id, request, authority, prepared)
+            .await?;
+        transaction.commit().await?;
+        Ok(id)
+    }
+
+    pub(crate) async fn create_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+        request: &Value,
+        authority: &InferenceAuthority,
+        prepared: bool,
+    ) -> Result<Uuid, StoreError> {
+        self.create_in_with_deadline(transaction, id, request, authority, prepared, None)
+            .await
+    }
+
+    /// A source-owned continuation retains its predecessor's absolute deadline.
+    pub(crate) async fn create_in_with_deadline(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+        request: &Value,
+        authority: &InferenceAuthority,
+        prepared: bool,
+        deadline_at: Option<DateTime<Utc>>,
+    ) -> Result<Uuid, StoreError> {
+        validate_authority(authority)?;
+        let mut request = request.clone();
+        let object = request.as_object_mut().ok_or(StoreError::InvalidRequest(
+            "Expected an inference request object",
+        ))?;
+        if object.get("prompt").and_then(Value::as_str).is_none()
+            || object
+                .get("llm_id")
+                .and_then(Value::as_i64)
+                .is_none_or(|id| id < 1 || id > i64::from(i32::MAX))
+            || object.get("agent_id").is_some_and(|agent| {
+                !agent.is_null()
+                    && agent
+                        .as_i64()
+                        .is_none_or(|id| id < 1 || id > i64::from(i32::MAX))
+            })
+        {
+            return Err(StoreError::InvalidRequest(
+                "Invalid inference prompt, model or agent",
+            ));
+        }
+        // The authority and provider credentials are supplied out of band by the server.
+        // Tool schemas and prompt text can legitimately mention words such as "token".
+        for field in [
+            "authority",
+            "origin_claim",
+            "requester_user_id",
+            "api_key",
+            "credential",
+            "oauth_credentials",
+            "authorization",
+            "headers",
+            "base_url",
+        ] {
+            if object.keys().any(|key| key.eq_ignore_ascii_case(field)) {
+                return Err(StoreError::InvalidRequest(
+                    "Inference request contains server-owned fields",
+                ));
+            }
+            if object
+                .get("parameters")
+                .and_then(Value::as_object)
+                .is_some_and(|params| {
+                    params.keys().any(|key| key.eq_ignore_ascii_case(field))
+                        || params
+                            .get("additional")
+                            .and_then(Value::as_object)
+                            .is_some_and(|additional| {
+                                additional.keys().any(|key| key.eq_ignore_ascii_case(field))
+                            })
+                })
+            {
+                return Err(StoreError::InvalidRequest(
+                    "Inference parameters contain server-owned fields",
+                ));
+            }
+        }
+        object.insert(
+            "schema_version".into(),
+            Value::String(REQUEST_VERSION.into()),
+        );
+        let deadline = deadline_seconds(&request)?;
+        let authority_json = serde_json::to_value(authority)
+            .map_err(|_| StoreError::InvalidRequest("Invalid inference authority"))?;
+
+        let state = if prepared {
+            InferenceState::Prepared
+        } else {
+            InferenceState::Queued
+        };
+        let added = insert_operation(
+            transaction,
+            id,
+            &request,
+            &authority_json,
+            authority.requester_user_id,
+            deadline,
+            deadline_at,
+            None,
+            state,
+        )
+        .await?;
+        if !added {
+            let existing = load_operation(transaction, id).await?;
+            if existing.request != request
+                || existing.authority != authority_json
+                || existing.requester_user_id != authority.requester_user_id
+                || deadline_at.is_some_and(|deadline| existing.deadline_at != Some(deadline))
+                || existing.replay_of_id.is_some()
+            {
+                return Err(StoreError::Conflict(
+                    "An inference identity cannot be reused for another request",
+                ));
+            }
+        }
+        Ok(id)
+    }
+
+    pub(crate) async fn can_access(
+        &self,
+        id: Uuid,
+        requester_user_id: Option<i32>,
+        agent_ids: Option<&[i32]>,
+    ) -> Result<bool, StoreError> {
+        let allowed_agents =
+            agent_ids.map(|ids| ids.iter().map(i32::to_string).collect::<Vec<_>>());
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM llm_inferences WHERE id=$1
+             AND (authority->>'source_kind') IS DISTINCT FROM $4 AND
+             ($3::text[] IS NULL OR requester_user_id=$2 OR request->>'agent_id'=ANY($3)))",
+        )
+        .bind(id)
+        .bind(requester_user_id)
+        .bind(allowed_agents)
+        .bind(crate::app::goal::TRACKING_SOURCE_KIND)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub(crate) async fn claim(&self, id: Uuid) -> Result<Option<Claim>, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let (operation, attempt) = lock_operation(&mut transaction, id).await?;
+        if operation.status != InferenceState::Queued
+            || attempt.status != InferenceState::Queued
+            || operation.request["schema_version"].as_str() != Some(REQUEST_VERSION)
+        {
+            return Ok(None);
+        }
+        let now = database_now(&mut transaction).await?;
+        if operation.deadline_expired(now) {
+            let mut result = partial_result(&operation.request, "Inference deadline exceeded");
+            result["metadata"]["deadline_exceeded"] = json!(true);
+            finish_attempt(
+                &mut transaction,
+                &operation,
+                &attempt,
+                result,
+                InferenceState::Failed,
+            )
+            .await?;
+            transaction.commit().await?;
+            return Ok(None);
+        }
+        let authority = operation.authority()?;
+        let token = Uuid::new_v4();
+        sqlx::query("UPDATE llm_inferences SET status='running', revision=revision+1 WHERE id=$1")
+            .bind(id)
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query(
+            "UPDATE llm_inference_attempts SET status='running', lease_token=$2, started_at=$3,
+             lease_expires_at=$3 + make_interval(secs => $4::integer) WHERE id=$1",
+        )
+        .bind(attempt.id)
+        .bind(token)
+        .bind(now)
+        .bind(LEASE_SECONDS)
+        .execute(&mut *transaction)
+        .await?;
+        notify_changed(&mut transaction, id).await?;
+        transaction.commit().await?;
+        Ok(Some(Claim {
+            lease: Lease {
+                inference_id: id,
+                attempt_id: attempt.id,
+                token,
+            },
+            request: operation.request,
+            authority,
+            deadline_at: operation.deadline_at,
+        }))
+    }
+
+    pub(crate) async fn heartbeat(&self, lease: &Lease) -> Result<ExecutionControl, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let (operation, _) = verify_lease(&mut transaction, lease).await?;
+        let control = match operation.status {
+            InferenceState::Pausing => ExecutionControl::Pause,
+            InferenceState::Stopping => ExecutionControl::Stop,
+            InferenceState::Running
+                if operation.deadline_expired(database_now(&mut transaction).await?) =>
+            {
+                ExecutionControl::Expired
+            }
+            InferenceState::Running => ExecutionControl::Running,
+            _ => return Err(StoreError::LostLease),
+        };
+        sqlx::query(
+            "UPDATE llm_inference_attempts SET lease_expires_at=clock_timestamp() +
+             make_interval(secs => $2::integer) WHERE id=$1",
+        )
+        .bind(lease.attempt_id)
+        .bind(LEASE_SECONDS)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "UPDATE llm_provider_permits p SET expires_at=clock_timestamp()+interval '3 minutes'
+             FROM llm_calls c WHERE c.id=p.call_id AND c.inference_attempt_id=$1 AND c.status='running'",
+        ).bind(lease.attempt_id).execute(&mut *transaction).await?;
+        transaction.commit().await?;
+        Ok(control)
+    }
+
+    pub(crate) async fn finish(
+        &self,
+        lease: &Lease,
+        result: &AIResult,
+        interrupted: bool,
+    ) -> Result<InferenceState, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let (operation, attempt) = verify_lease(&mut transaction, lease).await?;
+        let status =
+            finish_owned_attempt(&mut transaction, &operation, &attempt, result, interrupted)
+                .await?;
+        transaction.commit().await?;
+        Ok(status)
+    }
+
+    pub(crate) async fn command(
+        &self,
+        id: Uuid,
+        action: InferenceAction,
+        command_id: Uuid,
+        expected_revision: Option<i32>,
+    ) -> Result<CommandReceipt, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let (operation, attempt) = lock_operation(&mut transaction, id).await?;
+        if let Some(receipt) = sqlx::query_as::<_, CommandReceipt>(RECEIPT)
+            .bind(command_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+        {
+            if receipt.inference_id != id
+                || receipt.action != action
+                || receipt.expected_revision != expected_revision
+            {
+                return Err(StoreError::Conflict(
+                    "A command identity cannot be reused for another action",
+                ));
+            }
+            return Ok(receipt);
+        }
+        if expected_revision.is_some_and(|expected| expected != operation.revision) {
+            return Err(StoreError::Conflict("Inference revision changed"));
+        }
+        if operation.request["schema_version"].as_str() != Some(REQUEST_VERSION) {
+            return Err(StoreError::Conflict(
+                "This inference belongs to the Python runtime",
+            ));
+        }
+        let authority = operation.authority()?;
+        if authority.origin_claim.is_some()
+            || operation.request["origin"]["kind"]
+                .as_str()
+                .is_some_and(|kind| kind != "standalone")
+        {
+            return Err(StoreError::Conflict(
+                "This inference is controlled by its source execution",
+            ));
+        }
+        if action != InferenceAction::Stop
+            && (journal::is_external_responses_streaming(&operation.request, &authority)
+                || journal::is_external_compaction(&operation.request, &authority))
+        {
+            return Err(StoreError::Conflict(
+                "A public Responses stream or compaction cannot be resumed or replayed",
+            ));
+        }
+
+        let mut replay_id = None;
+        let mut applied = true;
+        let now = database_now(&mut transaction).await?;
+        match action {
+            InferenceAction::Replay => {
+                let new_id = Uuid::new_v4();
+                let mut request = operation.request.clone();
+                request["run_id"] = json!(new_id);
+                insert_operation(
+                    &mut transaction,
+                    new_id,
+                    &request,
+                    &operation.authority,
+                    operation.requester_user_id,
+                    deadline_seconds(&request)?,
+                    None,
+                    Some(id),
+                    InferenceState::Queued,
+                )
+                .await?;
+                replay_id = Some(new_id);
+            }
+            InferenceAction::Start if operation.status == InferenceState::Prepared => {
+                set_status(&mut transaction, id, InferenceState::Queued).await?;
+                sqlx::query("UPDATE llm_inference_attempts SET status='queued' WHERE id=$1")
+                    .bind(attempt.id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            InferenceAction::Start => {
+                return Err(StoreError::Conflict("Only a prepared inference can start"));
+            }
+            InferenceAction::Resume
+                if matches!(
+                    operation.status,
+                    InferenceState::Paused | InferenceState::Interrupted
+                ) =>
+            {
+                if operation.deadline_expired(now) {
+                    return Err(StoreError::Conflict("The inference deadline expired"));
+                }
+                let generation =
+                    operation
+                        .generation
+                        .checked_add(1)
+                        .ok_or(StoreError::Conflict(
+                            "The inference has reached its attempt limit",
+                        ))?;
+                insert_attempt(&mut transaction, id, generation, InferenceState::Queued).await?;
+                sqlx::query("UPDATE llm_inferences SET generation=$2, status='queued' WHERE id=$1")
+                    .bind(id)
+                    .bind(generation)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            InferenceAction::Resume => {
+                return Err(StoreError::Conflict(
+                    "Only a paused or interrupted inference can resume",
+                ));
+            }
+            InferenceAction::Pause | InferenceAction::Stop => {
+                let stop = action == InferenceAction::Stop;
+                if matches!(
+                    operation.status,
+                    InferenceState::Completed | InferenceState::Failed | InferenceState::Stopped
+                ) {
+                    return Err(StoreError::Conflict("A completed inference is immutable"));
+                }
+                if attempt.status == InferenceState::Running {
+                    if !stop && operation.status == InferenceState::Stopping {
+                        return Err(StoreError::Conflict(
+                            "A stop already requested cannot become a pause",
+                        ));
+                    }
+                    applied = false;
+                    set_status(
+                        &mut transaction,
+                        id,
+                        if stop {
+                            InferenceState::Stopping
+                        } else {
+                            InferenceState::Pausing
+                        },
+                    )
+                    .await?;
+                } else if matches!(
+                    attempt.status,
+                    InferenceState::Prepared | InferenceState::Queued
+                ) {
+                    let result = partial_result(&operation.request, "");
+                    finish_attempt(
+                        &mut transaction,
+                        &operation,
+                        &attempt,
+                        result,
+                        if stop {
+                            InferenceState::Stopped
+                        } else {
+                            InferenceState::Paused
+                        },
+                    )
+                    .await?;
+                } else if stop {
+                    set_status(&mut transaction, id, InferenceState::Stopped).await?;
+                }
+            }
+        }
+        if action != InferenceAction::Replay {
+            sqlx::query("UPDATE llm_inferences SET revision=revision+1 WHERE id=$1")
+                .bind(id)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        let receipt = sqlx::query_as::<_, CommandReceipt>(
+            "INSERT INTO llm_inference_commands(id, inference_id, attempt_id, action, expected_revision,
+             applied_at, replay_id, created_at) VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp())
+             ON CONFLICT(id) DO NOTHING
+             RETURNING id, inference_id, attempt_id, action::text, expected_revision, applied_at, replay_id",
+        )
+        .bind(command_id).bind(id).bind(attempt.id).bind(action).bind(expected_revision)
+        .bind(applied.then_some(now)).bind(replay_id).fetch_optional(&mut *transaction).await?
+        .ok_or(StoreError::Conflict("A command identity cannot be reused for another action"))?;
+        notify_changed(&mut transaction, id).await?;
+        transaction.commit().await?;
+        Ok(receipt)
+    }
+
+    pub(super) async fn current_result(
+        &self,
+        id: Uuid,
+    ) -> Result<(InferenceState, Option<Value>), StoreError> {
+        sqlx::query_as(
+            "SELECT i.status::text,a.result FROM llm_inferences i
+             JOIN llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
+             WHERE i.id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound)
+    }
+
+    pub(crate) async fn read(&self, id: Uuid) -> Result<InferenceSnapshot, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
+        let snapshot = self.read_in(&mut transaction, id).await?;
+        transaction.commit().await?;
+        Ok(snapshot)
+    }
+
+    pub(crate) async fn read_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<InferenceSnapshot, StoreError> {
+        let operation = load_operation(transaction, id).await?;
+        let attempts = sqlx::query_as::<_, AttemptSnapshot>(
+            "SELECT a.id, a.number, a.status::text, a.started_at, a.completed_at, a.result,
+                    ARRAY(SELECT c.id FROM llm_calls c WHERE c.inference_attempt_id=a.id ORDER BY c.started_at,c.id) call_ids
+             FROM llm_inference_attempts a WHERE a.inference_id=$1 ORDER BY a.number",
+        ).bind(id).fetch_all(&mut **transaction).await?;
+        let cost = if operation.manually_driven() {
+            attempts
+                .iter()
+                .filter_map(|attempt| attempt.result.as_ref()?.get("cost")?.as_f64())
+                .sum()
+        } else {
+            sqlx::query_scalar(
+                "SELECT COALESCE(SUM(c.cost),0)::double precision FROM llm_calls c
+                 JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id WHERE a.inference_id=$1",
+            )
+            .bind(id)
+            .fetch_one(&mut **transaction)
+            .await?
+        };
+        Ok(InferenceSnapshot {
+            id,
+            replay_of_id: operation.replay_of_id,
+            status: operation.status,
+            request: operation.request,
+            attempts,
+            cost,
+            revision: operation.revision,
+            deadline_at: operation.deadline_at,
+        })
+    }
+
+    pub(crate) async fn terminal_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<Option<(Value, InferenceAuthority, InferenceState, AIResult)>, StoreError> {
+        self.terminal_at_in(transaction, id, None).await
+    }
+
+    /// Read only a result whose recorded completion time is within the source lease.
+    pub(crate) async fn terminal_before_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+        no_later_than: DateTime<Utc>,
+    ) -> Result<Option<(Value, InferenceAuthority, InferenceState, AIResult)>, StoreError> {
+        self.terminal_at_in(transaction, id, Some(no_later_than))
+            .await
+    }
+
+    async fn terminal_at_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+        cutoff: Option<DateTime<Utc>>,
+    ) -> Result<Option<(Value, InferenceAuthority, InferenceState, AIResult)>, StoreError> {
+        let terminal: Option<(Value, Value, Option<i32>, InferenceState, Value)> = sqlx::query_as(
+            "SELECT i.request,i.authority,i.requester_user_id,i.status::text,a.result
+             FROM llm_inferences i JOIN llm_inference_attempts a ON a.inference_id=i.id
+             AND a.number=i.generation WHERE i.id=$1 AND i.request->>'schema_version'=$2
+             AND i.status IN ('completed','failed','interrupted','stopped') AND a.result IS NOT NULL
+             AND ($3::timestamptz IS NULL OR a.completed_at<=$3)",
+        )
+        .bind(id)
+        .bind(REQUEST_VERSION)
+        .bind(cutoff)
+        .fetch_optional(&mut **transaction)
+        .await?;
+        terminal
+            .map(|(request, authority, requester, status, result)| {
+                let authority = decode_authority(authority, requester)?;
+                let result = serde_json::from_value(result)
+                    .map_err(|_| StoreError::InvalidRequest("Invalid stored inference result"))?;
+                Ok((request, authority, status, result))
+            })
+            .transpose()
+    }
+
+    /// The source owner may stop its exact queued manual operation before claim.
+    pub(crate) async fn stop_manual_source_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+        source_kind: &str,
+        source_id: &str,
+        origin_claim: &Value,
+    ) -> Result<bool, StoreError> {
+        self.stop_queued_source_in(transaction, id, source_kind, source_id, origin_claim, None)
+            .await
+    }
+
+    /// Stop an exact native round before a worker can open its transport.
+    pub(crate) async fn stop_queued_round_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+        source_id: &str,
+        origin_claim: &Value,
+        purpose: &str,
+    ) -> Result<bool, StoreError> {
+        self.stop_queued_source_in(
+            transaction,
+            id,
+            "conversation",
+            source_id,
+            origin_claim,
+            Some(purpose),
+        )
+        .await
+    }
+
+    async fn stop_queued_source_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+        source_kind: &str,
+        source_id: &str,
+        origin_claim: &Value,
+        round_purpose: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let (operation, attempt) = match lock_operation(transaction, id).await {
+            Ok(rows) => rows,
+            Err(StoreError::NotFound) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if operation.status != InferenceState::Queued
+            || attempt.status != InferenceState::Queued
+            || operation.request["schema_version"].as_str() != Some(REQUEST_VERSION)
+            || operation.manually_driven() != round_purpose.is_none()
+        {
+            return Ok(false);
+        }
+        let authority = operation.authority()?;
+        if authority.source_kind.as_deref() != Some(source_kind)
+            || authority.source_id.as_deref() != Some(source_id)
+            || authority.origin_claim.as_ref() != Some(origin_claim)
+            || round_purpose.is_some_and(|purpose| {
+                !authority.has_conversation_inputs()
+                    || operation.request["purpose"].as_str() != Some(purpose)
+                    || operation.request["origin"]["kind"].as_str() != Some("conversation")
+            })
+        {
+            return Ok(false);
+        }
+        let result = partial_result(
+            &operation.request,
+            "The source stopped the queued inference.",
+        );
+        finish_attempt(
+            transaction,
+            &operation,
+            &attempt,
+            result,
+            InferenceState::Stopped,
+        )
+        .await?;
+        Ok(true)
+    }
+
+    /// The caller holds the authoritative source lock while checking and creating.
+    pub(crate) async fn has_active_manual_source_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        existing_id: Uuid,
+        source_kind: &str,
+        source_id: &str,
+        lease_token: Uuid,
+    ) -> Result<bool, StoreError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM llm_inferences
+             WHERE id<>$1 AND request->>'schema_version'=$2
+               AND authority->'manual_driver'='true'::jsonb
+               AND authority->>'source_kind'=$3 AND authority->>'source_id'=$4
+               AND (status IN ('running','pausing','stopping') OR
+                    (status='queued' AND authority#>>'{origin_claim,lease_token}'=$5)))",
+        )
+        .bind(existing_id)
+        .bind(REQUEST_VERSION)
+        .bind(source_kind)
+        .bind(source_id)
+        .bind(lease_token.to_string())
+        .fetch_one(&mut **transaction)
+        .await?)
+    }
+
+    pub(crate) async fn read_events(
+        &self,
+        id: Uuid,
+        attempt_id: Uuid,
+        after: i32,
+        limit: i64,
+    ) -> Result<EventBatch, StoreError> {
+        if after < 0 || !(1..=500).contains(&limit) {
+            return Err(StoreError::InvalidRequest(
+                "Invalid inference cursor or page size",
+            ));
+        }
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
+        let (state, final_sequence, result): (InferenceState, Option<i32>, Option<Value>) = sqlx::query_as(
+            "SELECT status::text, final_sequence, result FROM llm_inference_attempts WHERE inference_id=$1 AND id=$2",
+        ).bind(id).bind(attempt_id).fetch_optional(&mut *transaction).await?.ok_or(StoreError::NotFound)?;
+        let rows: Vec<(i32, Uuid, Value)> = sqlx::query_as(
+            "SELECT e.inference_sequence,e.call_id,e.payload->'message' FROM llm_call_events e
+             JOIN llm_calls c ON c.id=e.call_id WHERE c.inference_attempt_id=$1 AND e.inference_id=$2
+             AND e.inference_sequence>$3 AND e.payload->>'kind'='message'
+             ORDER BY e.inference_sequence LIMIT $4",
+        ).bind(attempt_id).bind(id).bind(after).bind(limit).fetch_all(&mut *transaction).await?;
+        transaction.commit().await?;
+        let mut events: Vec<_> = rows
+            .into_iter()
+            .map(|(sequence, call_id, message)| InferenceEvent {
+                inference_id: id,
+                attempt_id,
+                sequence,
+                data: EventData::Message { call_id, message },
+            })
+            .collect();
+        if events.len() < limit as usize
+            && let Some(sequence) = final_sequence.filter(|sequence| *sequence > after)
+            && let Some(result) = result
+        {
+            events.push(InferenceEvent {
+                inference_id: id,
+                attempt_id,
+                sequence,
+                data: EventData::Result { result },
+            });
+        }
+        Ok(EventBatch { state, events })
+    }
+
+    pub(crate) async fn pending(&self) -> Result<Vec<PendingInference>, StoreError> {
+        Ok(sqlx::query_as(
+            "WITH candidates AS (
+                SELECT id, created_at, coalesce(request#>>'{origin,kind}'='conversation', false) AS interactive
+                FROM llm_inferences WHERE status='queued' AND request->>'schema_version'=$1
+                AND authority->'manual_driver' IS DISTINCT FROM 'true'::jsonb
+             )
+             (SELECT id, created_at, interactive FROM candidates WHERE interactive
+              ORDER BY created_at,id LIMIT 20)
+             UNION ALL
+             (SELECT id, created_at, interactive FROM candidates WHERE NOT interactive
+              ORDER BY created_at,id LIMIT 20)
+             ORDER BY interactive DESC, created_at, id",
+        )
+        .bind(REQUEST_VERSION)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub(crate) async fn pending_scheduled(&self, worker: &str) -> Result<Vec<Uuid>, StoreError> {
+        Ok(self
+            .pending_scheduled_workers(&[worker])
+            .await?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    pub(crate) async fn pending_scheduled_workers(
+        &self,
+        workers: &[&str],
+    ) -> Result<Vec<(Uuid, String)>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT id,authority->>'scheduled_worker' FROM llm_inferences
+             WHERE status='queued' AND request->>'schema_version'=$1
+             AND authority->'manual_driver'='true'::jsonb AND authority->>'scheduled_worker'=ANY($2)
+             ORDER BY created_at,id LIMIT 20",
+        )
+        .bind(REQUEST_VERSION)
+        .bind(workers)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub(crate) async fn recover_expired(&self) -> Result<usize, StoreError> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT i.id FROM llm_inferences i JOIN llm_inference_attempts a ON a.inference_id=i.id
+             AND a.number=i.generation WHERE a.status='running' AND a.lease_expires_at<=clock_timestamp()
+             AND i.request->>'schema_version'=$1 ORDER BY a.lease_expires_at,a.id LIMIT 100",
+        ).bind(REQUEST_VERSION).fetch_all(&self.pool).await?;
+        let mut recovered = 0;
+        for id in ids {
+            let mut transaction = self.pool.begin().await?;
+            let (operation, attempt) = lock_operation(&mut transaction, id).await?;
+            let now = database_now(&mut transaction).await?;
+            if attempt.status != InferenceState::Running
+                || attempt.lease_expires_at.is_none_or(|expires| expires > now)
+            {
+                continue;
+            }
+            let status = match operation.status {
+                InferenceState::Pausing => InferenceState::Paused,
+                InferenceState::Stopping => InferenceState::Stopped,
+                _ => InferenceState::Interrupted,
+            };
+            let result = partial_result(
+                &operation.request,
+                "The execution lease expired. Explicit resume is required.",
+            );
+            finish_attempt(&mut transaction, &operation, &attempt, result, status).await?;
+            transaction.commit().await?;
+            recovered += 1;
+        }
+        Ok(recovered + journal::recover_detached(&self.pool).await?)
+    }
+}
+
+fn validate_authority(authority: &InferenceAuthority) -> Result<(), StoreError> {
+    if authority.requester_user_id.is_some_and(|id| id < 1)
+        || (authority.authenticated_direct
+            && (authority.requester_user_id.is_none()
+                || authority.origin_claim.is_some()
+                || authority.source_kind.is_some()
+                || authority.source_id.is_some()
+                || authority.messenger_origin
+                || authority.manual_driver
+                || authority.scheduled_worker.is_some()))
+        || authority
+            .source_kind
+            .as_ref()
+            .is_some_and(|kind| kind.is_empty() || kind.chars().count() > 120)
+        || authority
+            .source_id
+            .as_ref()
+            .is_some_and(|id| id.is_empty() || id.chars().count() > 500)
+        || authority
+            .api_token_label
+            .as_ref()
+            .is_some_and(|label| label.chars().count() > 100)
+        || authority
+            .origin_claim
+            .as_ref()
+            .is_some_and(|claim| !claim.is_object())
+        || (authority.manual_driver && authority.origin_claim.is_none())
+        || (authority.subscription_fallback_prepared
+            && (!authority.authenticated_direct || authority.profile_fallback.is_none()))
+        || authority.profile_fallback.as_ref().is_some_and(|fallback| {
+            (!authority.authenticated_direct && authority.native_chat_claim().is_none())
+                || authority.requester_user_id.is_none()
+                || authority.manual_driver
+                || fallback.profile_id < 1
+                || fallback.llm_id < 1
+                || fallback.reasoning_effort.as_deref().is_some_and(|effort| {
+                    !matches!(effort, "none" | "low" | "medium" | "high" | "xhigh" | "max")
+                })
+        })
+        || authority.scheduled_worker.as_ref().is_some_and(|worker| {
+            !authority.manual_driver || worker.is_empty() || worker.chars().count() > 120
+        })
+        || authority.conversation_input_id.is_some_and(|id| {
+            id.is_nil()
+                || authority.source_kind.as_deref() != Some("conversation")
+                || authority.origin_claim.is_none()
+                || authority.manual_driver
+        })
+        || authority
+            .conversation_image
+            .as_ref()
+            .is_some_and(|image| !authority.image_source_is_native(image))
+        || !authority.conversation_input_ids.is_empty()
+            && (authority.conversation_input_id.is_some()
+                || authority.conversation_input_ids.len() < 2
+                || authority.native_chat_claim().is_none()
+                || {
+                    let mut inputs = HashSet::new();
+                    authority
+                        .conversation_input_ids
+                        .iter()
+                        .any(|id| id.is_nil() || !inputs.insert(id))
+                })
+    {
+        return Err(StoreError::InvalidRequest("Invalid inference authority"));
+    }
+    Ok(())
+}
+
+fn deadline_seconds(request: &Value) -> Result<Option<f64>, StoreError> {
+    let value = &request["deadline_seconds"];
+    if value.is_null() {
+        return Ok(None);
+    }
+    value
+        .as_f64()
+        .filter(|seconds| *seconds > 0.0 && *seconds <= 31_536_000.0)
+        .map(Some)
+        .ok_or(StoreError::InvalidRequest("Invalid inference deadline"))
+}
+
+async fn insert_operation(
+    connection: &mut PgConnection,
+    id: Uuid,
+    request: &Value,
+    authority: &Value,
+    requester: Option<i32>,
+    deadline_seconds: Option<f64>,
+    deadline_at: Option<DateTime<Utc>>,
+    replay_of: Option<Uuid>,
+    state: InferenceState,
+) -> Result<bool, StoreError> {
+    let inserted = sqlx::query(
+        "INSERT INTO llm_inferences(id,replay_of_id,request,requester_user_id,authority,status,
+          generation,revision,event_sequence,created_at,deadline_at)
+         VALUES($1,$2,$3,$4,$5,$6,1,1,0,clock_timestamp(),
+                coalesce($8,clock_timestamp()+make_interval(secs => $7)))
+         ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(replay_of)
+    .bind(request)
+    .bind(requester)
+    .bind(authority)
+    .bind(state)
+    .bind(deadline_seconds)
+    .bind(deadline_at)
+    .execute(&mut *connection)
+    .await?
+    .rows_affected()
+        != 0;
+    if inserted {
+        insert_attempt(connection, id, 1, state).await?;
+        notify_changed(connection, id).await?;
+    }
+    Ok(inserted)
+}
+
+async fn insert_attempt(
+    connection: &mut PgConnection,
+    id: Uuid,
+    generation: i32,
+    state: InferenceState,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO llm_inference_attempts(id,inference_id,number,status) VALUES($1,$2,$3,$4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(id)
+    .bind(generation)
+    .bind(state)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+async fn load_operation(connection: &mut PgConnection, id: Uuid) -> Result<Operation, StoreError> {
+    sqlx::query_as::<_, Operation>(OPERATION)
+        .bind(id)
+        .fetch_optional(connection)
+        .await?
+        .ok_or(StoreError::NotFound)
+}
+
+async fn lock_operation(
+    connection: &mut PgConnection,
+    id: Uuid,
+) -> Result<(Operation, Attempt), StoreError> {
+    let operation = sqlx::query_as::<_, Operation>(&format!("{OPERATION} FOR UPDATE"))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+    let attempt = sqlx::query_as::<_, Attempt>(
+        "SELECT id,status::text,lease_token,lease_expires_at FROM llm_inference_attempts
+         WHERE inference_id=$1 AND number=$2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(operation.generation)
+    .fetch_one(connection)
+    .await?;
+    Ok((operation, attempt))
+}
+
+async fn verify_lease(
+    connection: &mut PgConnection,
+    lease: &Lease,
+) -> Result<(Operation, Attempt), StoreError> {
+    let (operation, attempt) = lock_operation(connection, lease.inference_id).await?;
+    let now = database_now(connection).await?;
+    if attempt.id != lease.attempt_id
+        || attempt.status != InferenceState::Running
+        || attempt.lease_token != Some(lease.token)
+        || attempt
+            .lease_expires_at
+            .is_none_or(|expires| expires <= now)
+    {
+        return Err(StoreError::LostLease);
+    }
+    Ok((operation, attempt))
+}
+
+async fn set_status(
+    connection: &mut PgConnection,
+    id: Uuid,
+    state: InferenceState,
+) -> Result<(), StoreError> {
+    sqlx::query("UPDATE llm_inferences SET status=$2 WHERE id=$1")
+        .bind(id)
+        .bind(state)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+async fn database_now(connection: &mut PgConnection) -> Result<DateTime<Utc>, StoreError> {
+    Ok(sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(connection)
+        .await?)
+}
+
+async fn next_event_sequence(connection: &mut PgConnection, id: Uuid) -> Result<i32, StoreError> {
+    Ok(sqlx::query_scalar(
+        "UPDATE llm_inferences SET event_sequence=event_sequence+1 WHERE id=$1 RETURNING event_sequence",
+    ).bind(id).fetch_one(connection).await?)
+}
+
+async fn notify_changed(connection: &mut PgConnection, id: Uuid) -> Result<(), StoreError> {
+    sqlx::query("SELECT pg_notify($1,$2)")
+        .bind(CHANGES_CHANNEL)
+        .bind(id.to_string())
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+async fn finish_attempt(
+    connection: &mut PgConnection,
+    operation: &Operation,
+    attempt: &Attempt,
+    mut result: Value,
+    status: InferenceState,
+) -> Result<(), StoreError> {
+    if attempt.status.is_terminal() {
+        return Err(StoreError::LostLease);
+    }
+    let manual_driver = operation.manually_driven();
+    if status != InferenceState::Completed {
+        result["success"] = json!(false);
+        result["structured_output"] = Value::Null;
+        result["metadata"]
+            .as_object_mut()
+            .map(|metadata| metadata.remove("sdk_messages"));
+        if !manual_driver {
+            journal::restore_partial(connection, attempt.id, &mut result).await?;
+        }
+    }
+    journal::close_abandoned(connection, operation.id, attempt.id, &result).await?;
+    if !manual_driver {
+        journal::aggregate_usage(connection, attempt.id, &mut result).await?;
+    }
+    result["metadata"]["inference_id"] = json!(operation.id);
+    result["metadata"]["attempt_id"] = json!(attempt.id);
+    result["metadata"]["inference_status"] = json!(status);
+    let sequence = next_event_sequence(connection, operation.id).await?;
+    let now = database_now(connection).await?;
+    sqlx::query(
+        "UPDATE llm_inference_attempts SET status=$2,completed_at=$3,lease_expires_at=NULL,
+         final_sequence=$4,result=$5 WHERE id=$1",
+    )
+    .bind(attempt.id)
+    .bind(status)
+    .bind(now)
+    .bind(sequence)
+    .bind(result)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query("UPDATE llm_inferences SET status=$2,revision=revision+1 WHERE id=$1")
+        .bind(operation.id)
+        .bind(status)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("UPDATE llm_inference_commands SET applied_at=$2 WHERE attempt_id=$1 AND applied_at IS NULL")
+        .bind(attempt.id).bind(now).execute(&mut *connection).await?;
+    notify_changed(connection, operation.id).await?;
+    Ok(())
+}
+
+fn partial_result(request: &Value, message: &str) -> Value {
+    let mut result = json!({
+        "prompt": request["prompt"].as_str().unwrap_or(""),
+        "system_prompt": request["system_prompt"].as_str().unwrap_or(""),
+        "messages": [], "execution_time": 0.0, "result": "", "structured_output": null,
+        "cost": 0.0, "usage": {}, "tools_used": [], "metadata": {}, "success": false
+    });
+    if !message.is_empty() {
+        result["metadata"]["error"] = json!(message);
+    }
+    result
+}
+
+fn result_payload(result: &AIResult) -> Result<Value, StoreError> {
+    let mut result = serde_json::to_value(result)
+        .map_err(|_| StoreError::InvalidRequest("Invalid inference result"))?;
+    if !result["metadata"].is_object() {
+        result["metadata"] = json!({});
+    }
+    Ok(result)
+}
+
+async fn finish_owned_attempt(
+    connection: &mut PgConnection,
+    operation: &Operation,
+    attempt: &Attempt,
+    result: &AIResult,
+    interrupted: bool,
+) -> Result<InferenceState, StoreError> {
+    let expired = operation.deadline_expired(database_now(connection).await?);
+    let mut payload = result_payload(result)?;
+    let status = match operation.status {
+        InferenceState::Pausing => InferenceState::Paused,
+        InferenceState::Stopping => InferenceState::Stopped,
+        InferenceState::Running if expired => {
+            payload["metadata"]["error"] = json!("Inference deadline exceeded");
+            payload["metadata"]["deadline_exceeded"] = json!(true);
+            InferenceState::Failed
+        }
+        InferenceState::Running if interrupted => InferenceState::Interrupted,
+        InferenceState::Running if result.success => InferenceState::Completed,
+        InferenceState::Running => InferenceState::Failed,
+        _ => return Err(StoreError::LostLease),
+    };
+    finish_attempt(connection, operation, attempt, payload, status).await?;
+    Ok(status)
+}

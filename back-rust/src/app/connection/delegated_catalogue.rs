@@ -1,0 +1,168 @@
+//! Account identities for an already checked native Services delegation.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{PgConnection, Row, types::Json};
+
+use crate::app::services::management_read::{
+    effective_parameter_schema, is_sealed_connection_value,
+};
+
+use super::parameters::{GlobalParam, definition, effective, is_password};
+
+pub(crate) const DEFAULT_LIMIT: i64 = 50;
+pub(crate) const MAX_LIMIT: i64 = 500;
+
+pub(crate) struct Filters<'a> {
+    pub(crate) service_code: Option<&'a str>,
+    pub(crate) agent_id: Option<i32>,
+    pub(crate) active: Option<bool>,
+    pub(crate) offset: i64,
+    pub(crate) limit: i64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Page {
+    pub(crate) total: i64,
+    pub(crate) offset: i64,
+    pub(crate) limit: i64,
+    pub(crate) items: Vec<Account>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Account {
+    service_code: String,
+    agent_id: i32,
+    active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_email: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ScopedAccount {
+    id: i32,
+    service_code: String,
+    agent_id: i32,
+    active: bool,
+    has_mail: bool,
+}
+
+/// `None` is reserved for the signed-in caller's live global delegation.
+/// The count and pagination use the same scope and the same SQL snapshot.
+pub(crate) async fn list(
+    db: &mut PgConnection,
+    scoped_agent_ids: Option<&[i32]>,
+    filters: Filters<'_>,
+) -> Result<Option<Page>, sqlx::Error> {
+    let (known_service, total, Json(records)): (bool, i64, Json<Vec<ScopedAccount>>) = sqlx::query_as(
+        "WITH scoped AS NOT MATERIALIZED (
+            SELECT c.id,s.code AS service_code,c.agent_id,c.active,jsonb_typeof(s.mail_config)='object' AS mail
+            FROM public.connections c JOIN public.services s ON s.id=c.service_id
+            JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+            WHERE ($1::integer[] IS NULL OR c.agent_id=ANY($1))
+              AND ($2::text IS NULL OR s.code=$2) AND ($3::integer IS NULL OR c.agent_id=$3)
+              AND ($4::boolean IS NULL OR c.active=$4)
+        ), page AS (
+            SELECT id,service_code,agent_id,active,coalesce(mail,false) AS has_mail
+            FROM scoped ORDER BY id OFFSET $5 LIMIT $6
+        )
+        SELECT $2::text IS NULL OR EXISTS(SELECT FROM public.services WHERE code=$2),
+            (SELECT count(*) FROM scoped), coalesce((SELECT jsonb_agg(page ORDER BY id) FROM page),'[]'::jsonb)",
+    ).bind(scoped_agent_ids).bind(filters.service_code).bind(filters.agent_id).bind(filters.active)
+        .bind(filters.offset).bind(filters.limit).fetch_one(&mut *db).await?;
+    if !known_service {
+        return Ok(None);
+    }
+    let mail: Vec<_> = records
+        .iter()
+        .filter(|account| account.has_mail)
+        .map(|account| account.id)
+        .collect();
+    let mut addresses = mail_addresses(db, &mail).await?;
+    Ok(Some(Page {
+        total,
+        offset: filters.offset,
+        limit: filters.limit,
+        items: records
+            .into_iter()
+            .map(|account| Account {
+                service_code: account.service_code,
+                agent_id: account.agent_id,
+                active: account.active,
+                account_email: addresses.remove(&account.id),
+            })
+            .collect(),
+    }))
+}
+
+/// Read only the alias for each Mail connection already admitted to the page.
+/// Keep its protocol declarations and candidate values in one SQL snapshot so
+/// a concurrent change cannot classify a password as a public mailbox address.
+async fn mail_addresses(
+    db: &mut PgConnection,
+    ids: &[i32],
+) -> Result<BTreeMap<i32, String>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = sqlx::query(
+        "SELECT c.id,s.code,s.connection_schema,s.mcp_config,s.rest_config,s.file_share_config,
+                s.messenger_config,s.mail_config,s.calendar_config,s.listener_config,
+                alias.name, p.param_value AS local, s.global_params->alias.name AS inherited
+         FROM public.connections c JOIN public.services s ON s.id=c.service_id
+         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         CROSS JOIN LATERAL (
+            SELECT coalesce(s.mail_config->'param_map'->>'email_address','email_address') AS name
+         ) alias
+         LEFT JOIN public.connection_params p ON p.connection_id=c.id AND p.param_name=alias.name
+         WHERE c.id=ANY($1) AND jsonb_typeof(s.mail_config)='object'
+           AND s.connection_schema->'params'->alias.name->>'type' IS DISTINCT FROM 'password'",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    let mut addresses = BTreeMap::new();
+    for row in rows {
+        let name: &str = row.try_get("name")?;
+        // Malformed settings must hide the optional alias without returning
+        // the malformed row or making the scoped account catalogue unusable.
+        let Ok(schema) = effective_parameter_schema(&row) else {
+            continue;
+        };
+        let Some(declaration) = definition(&schema, name).filter(|entry| !is_password(entry))
+        else {
+            continue;
+        };
+        let inherited: Option<Value> = row.try_get("inherited")?;
+        let Ok(inherited) = inherited
+            .filter(|value| !value.is_null())
+            .map(serde_json::from_value::<GlobalParam>)
+            .transpose()
+        else {
+            continue;
+        };
+        let local: Option<&str> = row.try_get("local")?;
+        let address =
+            effective(local, inherited.as_ref()).or_else(|| declaration["default"].as_str());
+        if let Some(address) = address.filter(|value| valid_email(value)) {
+            addresses.insert(row.try_get("id")?, address.to_owned());
+        }
+    }
+    Ok(addresses)
+}
+
+fn valid_email(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && value.len() <= 254
+        && !value
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+        && !is_sealed_connection_value(value)
+}

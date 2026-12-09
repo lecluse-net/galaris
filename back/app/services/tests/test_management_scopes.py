@@ -24,7 +24,8 @@ from app.services import admin_service
 from app.services.admin_contracts import AdministrationContext, AdministrationError
 from app.services.contracts import MANAGEMENT_SCOPE_OPTIONS, default_management_scope
 from app.services.facade import administration_scope
-from app.services.mandatory_services import sync_integrated_service_connections, sync_mandatory_services
+from app.services.mandatory_services import sync_integrated_service_connections
+from app.services.tests.dbadmin_fixtures import sync_mandatory_services
 from app.services.mcp_loader import McpToolContext, list_enabled_native_mcp_definitions
 from app.services.models import Service
 from core.team import TeamModel

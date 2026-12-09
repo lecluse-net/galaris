@@ -19,24 +19,29 @@ printf 'services:\n' > "$release_output/compose.release.yaml"
 images=()
 RELEASE_BUILD_REF="$release_ref" RELEASE_BUILD_SOURCE="$release_source" \
   docker compose -f "$release_source/compose.release-build.yaml" build
-for component in back front browser-executor ssh-executor code-executor; do
+for component in back rust-back front browser-executor ssh-executor code-executor; do
   tag="galaris-release-$component:$release_ref"
   case "$component" in
     back) service=backend ;;
+    rust-back) service=rust-backend ;;
     front) service=frontend ;;
     ssh-executor) service=ssh-executor ;;
     code-executor) service=code-executor ;;
     *) service=browser-executor ;;
   esac
   images+=("$tag")
-  printf '  %s:\n    image: %s\n    pull_policy: never\n' "$service" "$tag" >> "$release_output/compose.release.yaml"
+  image_id=$(docker image inspect --format '{{.Id}}' "$tag")
+  compose_image=$tag
+  # Never substitute either backend by retagging it during a deployment.
+  # The same Rust image runs both the one-off migration and the companion API.
+  if [[ "$component" == back || "$component" == rust-back ]]; then compose_image=$image_id; fi
+  printf '  %s:\n    image: %s\n    pull_policy: never\n' "$service" "$compose_image" >> "$release_output/compose.release.yaml"
   if [[ "$component" == browser-executor ]]; then
     printf '  browser-secrets:\n    image: %s\n    pull_policy: never\n' "$tag" >> "$release_output/compose.release.yaml"
   fi
   if [[ "$component" == code-executor ]]; then
     printf '  code-secrets:\n    image: %s\n    pull_policy: never\n' "$tag" >> "$release_output/compose.release.yaml"
   fi
-  image_id=$(docker image inspect --format '{{.Id}}' "$tag")
   printf '%s %s\n' "$image_id" "$tag" >> "$release_output/IMAGE_IDS"
 done
 if [[ -n "${RELEASE_HARNESS_IMAGES_FILE:-}" ]]; then
@@ -54,7 +59,7 @@ docker run --rm --network none --entrypoint python \
   -e APP_ENV=test -e AUTH_SECRET_KEY=release-smoke-auth-secret-000000001 \
   -e BROWSER_EXECUTOR_TOKEN=release-smoke-browser-token-000001 \
   -e ENCRYPTION_MASTER_KEY=release-smoke-encryption-key-00001 \
-  "galaris-release-back:$release_ref" -c 'import importlib.util; import main; assert importlib.util.find_spec("pytest") is None'
+  "galaris-release-back:$release_ref" -c 'import importlib.util; import shutil; import main; assert importlib.util.find_spec("pytest") is None; assert importlib.util.find_spec("core.dbadmin.__main__") is None; assert shutil.which("atlas") is None'
 # Never regenerate after freezing sources: reject stale maps or incomplete packaged docs.
 docker run --rm --network none --read-only --cap-drop=ALL \
   --security-opt no-new-privileges:true --pids-limit 128 --memory 1g \

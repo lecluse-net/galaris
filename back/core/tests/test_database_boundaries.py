@@ -86,8 +86,6 @@ ALLOWED_DATABASE_SESSION_BOUNDARIES = {
     "bridge/matrix/voice_listener.py",
     "bridge/nextcloud/call_listener.py",
     "bridge/one_bot/router.py",
-    "core/dbadmin/actions.py",
-    "core/dbadmin/journal.py",
     "core/params/internal_secrets.py",  # Standalone post-migration verification CLI.
     "core/storage/derivatives.py",  # Awaited isolated publication locks the live immutable source.
     "core/websocket.py",

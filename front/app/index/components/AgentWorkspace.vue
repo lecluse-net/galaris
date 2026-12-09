@@ -490,7 +490,7 @@
           </q-banner>
           <q-list v-if="pausedHarnessWorkItems.length > 0" bordered separator class="q-mt-md">
             <q-item v-for="work in pausedHarnessWorkPreview" :key="work.id">
-              <q-item-section avatar><q-icon name="task_alt" color="warning" /></q-item-section>
+              <q-item-section avatar><q-icon name="psychology" color="warning" /></q-item-section>
               <q-item-section>
                 <q-item-label>{{ work.label }}</q-item-label>
               </q-item-section>

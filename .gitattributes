@@ -7,3 +7,6 @@
 /back/tests/manual/*.log export-ignore
 /back/tests/manual/*.jsonl export-ignore
 /back/tests/manual/*.local.json export-ignore
+
+# Preserve the upstream BPMN schema bytes, including whitespace and CRLF.
+/back/bpmn-schemas/*.xsd -text -whitespace

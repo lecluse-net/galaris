@@ -5,12 +5,6 @@ set -e
 
 python -m core.server_mode "$@"
 
-# Every backend start, including ``make update`` in production, asks the single
-# DbAdmin entrypoint to converge the public schema and reference data before
-# serving traffic. Development hot reload does not rerun this entrypoint; use
-# ``make sync-db`` after such changes.
-python -m core.dbadmin synchronize
-
 # Check for uvicorn command
 if [ "$1" = "uvicorn" ]; then
     # One worker is an application invariant, independent of legacy environment settings.

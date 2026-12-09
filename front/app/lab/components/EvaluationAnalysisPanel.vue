@@ -135,7 +135,7 @@
     <q-separator />
     <q-card-section class="row items-center q-gutter-xs">
       <span class="text-caption text-grey-7 q-mr-xs">{{ t('evaluation.evidenceCoverage') }}</span>
-      <q-chip dense icon="account_tree">{{ t('evaluation.coverage.work_items', { count: analysis.evidence.work_count }) }}</q-chip>
+      <q-chip dense icon="psychology">{{ t('evaluation.coverage.work_items', { count: analysis.evidence.work_count }) }}</q-chip>
       <q-chip dense icon="history">{{ t('evaluation.coverage.attempts', { count: analysis.evidence.attempt_count }) }}</q-chip>
       <q-chip dense icon="forum">{{ t('evaluation.coverage.calls', { count: analysis.evidence.llm_call_count }) }}</q-chip>
       <q-chip dense icon="build">{{ t('evaluation.coverage.tools', { count: analysis.evidence.tool_call_count }) }}</q-chip>

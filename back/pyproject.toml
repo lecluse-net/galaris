@@ -16,7 +16,7 @@ dependencies = [
     "uvicorn~=0.54",
     "python-multipart~=0.0",          # parsing form/upload (FastAPI)
     "slowapi~=0.1",                   # rate limiting
-    # Database (PostgreSQL, SQLAlchemy 2.0, and Atlas schema management)
+    # Application database access (PostgreSQL and SQLAlchemy 2.0)
     "SQLAlchemy>=2.0.52,<2.1",         # OpenTelemetry SQLAlchemy instrumentation requires <2.1
     "asyncpg~=0.32",                  # driver async PostgreSQL
     "greenlet~=3.5",                  # required by asynchronous SQLAlchemy

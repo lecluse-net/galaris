@@ -17,6 +17,7 @@ mkdir -p "$upgrade_root/previous" "$upgrade_root/data" "$upgrade_root/restore"
 if [[ -n "${UPGRADE_EVIDENCE_DIR:-}" ]]; then
   : "${UPGRADE_PREVIOUS_IMAGE:?Immutable previous image required for qualification}"
   : "${UPGRADE_CANDIDATE_IMAGE:?Immutable candidate image required for qualification}"
+  : "${UPGRADE_CANDIDATE_RUST_IMAGE:?Immutable Rust candidate image required for qualification}"
   UPGRADE_EVIDENCE_DIR=$(realpath "$UPGRADE_EVIDENCE_DIR")
 fi
 previous_compose=("${compose[@]}")
@@ -88,18 +89,78 @@ services:
 EOF
   candidate_compose+=(-f "$upgrade_root/candidate-image.yaml")
 fi
+pin_rust_image() {
+  local reference=$1
+  if [[ -n "${UPGRADE_EVIDENCE_DIR:-}" &&
+    ! "$reference" =~ (@sha256:|^sha256:)[0-9a-f]{64}$ ]]; then
+    echo "Rust qualification images must identify immutable image content" >&2
+    return 2
+  fi
+  if ! docker image inspect "$reference" >/dev/null 2>&1; then
+    docker pull "$reference" >&2
+  fi
+  docker image inspect --format '{{.Id}}' "$reference"
+}
+previous_rust_id=
+if [[ -n "${UPGRADE_PREVIOUS_RUST_IMAGE:-}" ]]; then
+  previous_rust_id=$(pin_rust_image "$UPGRADE_PREVIOUS_RUST_IMAGE")
+fi
+
+if [[ -n "${UPGRADE_CANDIDATE_RUST_IMAGE:-}" ]]; then
+  candidate_rust_id=$(pin_rust_image "$UPGRADE_CANDIDATE_RUST_IMAGE")
+  cat > "$upgrade_root/candidate-rust.yaml" <<EOF
+services:
+  dbadmin:
+    image: $candidate_rust_id
+    build: !reset null
+    pull_policy: never
+EOF
+  candidate_compose+=(-f "$upgrade_root/candidate-rust.yaml")
+else
+  "${candidate_compose[@]}" build dbadmin
+fi
+
 "${compose[@]}" up --detach --wait db-test
+previous_seed=(bash -c 'python -m core.dbadmin synchronize --mode test && python /probe.py seed')
+if [[ -n "$previous_rust_id" ]]; then
+  cat > "$upgrade_root/previous-rust.yaml" <<EOF
+services:
+  dbadmin:
+    image: $previous_rust_id
+    build: !reset null
+    pull_policy: never
+EOF
+  "${previous_compose[@]}" -f "$upgrade_root/previous-rust.yaml" run --rm --no-deps dbadmin
+  previous_seed=(python /probe.py seed)
+fi
 "${previous_compose[@]}" run --rm --no-deps --user "$(id -u):$(id -g)" \
   "${previous_mounts[@]}" -v "$PWD/back/tests/restore_probe.py:/probe.py:ro" \
-  -v "$upgrade_root/data:/data" -v "$upgrade_root/restore:/restore" backend \
-  bash -c 'python -m core.dbadmin synchronize --mode test && python /probe.py seed'
+  -v "$upgrade_root/data:/data" -v "$upgrade_root/restore:/restore" backend "${previous_seed[@]}"
 "${compose[@]}" exec -T db-test pg_dump -U testuser -d test_db --format=custom > "$upgrade_root/before-upgrade.dump"
 tar -czf "$upgrade_root/before-upgrade-files.tar.gz" -C "$upgrade_root" data restore
 started=$SECONDS
-"${candidate_compose[@]}" run --rm --no-deps --user "$(id -u):$(id -g)" \
-  -v "$PWD/back/tests/restore_probe.py:/probe.py:ro" \
-  -v "$upgrade_root/data:/data" -v "$upgrade_root/restore:/restore" backend \
-  bash -c 'export ENCRYPTION_MASTER_KEY="$(cat /restore/keys/ENCRYPTION_MASTER_KEY)" AUTH_SECRET_KEY="$(cat /restore/keys/AUTH_SECRET_KEY)"; python -m core.dbadmin synchronize --mode test && python /probe.py verify && python -m core.dbadmin synchronize --mode test'
+candidate_synchronize() (
+  export ENCRYPTION_MASTER_KEY
+  ENCRYPTION_MASTER_KEY=$(cat "$upgrade_root/restore/keys/ENCRYPTION_MASTER_KEY")
+  "${candidate_compose[@]}" run --rm --no-deps -T --user "$(id -u):$(id -g)" \
+    -e ENCRYPTION_MASTER_KEY -e GALARIS_FILE_ROOT=/data/files \
+    -v "$upgrade_root/data:/data" dbadmin
+)
+candidate_verify() {
+  "${candidate_compose[@]}" run --rm --no-deps --user "$(id -u):$(id -g)" \
+    -v "$PWD/back/tests/restore_probe.py:/probe.py:ro" \
+    -v "$upgrade_root/data:/data" -v "$upgrade_root/restore:/restore" backend \
+    python /probe.py verify
+}
+candidate_synchronize
+candidate_verify
+replay=$(candidate_synchronize)
+printf '%s\n' "$replay"
+if [[ "$replay" != *'"verdict":"converged"'* || "$replay" != *'"schema_changed":false'* ]]; then
+  echo 'The second candidate synchronization did not converge without a schema change.' >&2
+  exit 1
+fi
+candidate_verify
 echo "Candidate upgrade and API verification: $((SECONDS - started)) seconds"
 # Rollback is a coordinated restore of the old schema and old binary, never an
 # assumption that an old binary can safely read an arbitrary contracted schema.
@@ -114,10 +175,16 @@ tar -xzf "$upgrade_root/before-upgrade-files.tar.gz" -C "$upgrade_root/rollback"
 echo "Upgrade verified: populated previous schema, candidate convergence, document API and ACL, repeated synchronization, old-binary restore."
 if [[ -n "${UPGRADE_EVIDENCE_DIR:-}" ]]; then
   previous_id=$(docker image inspect --format '{{.Id}}' "$UPGRADE_PREVIOUS_IMAGE")
-  tests_sha256=$(sha256sum back/tests/restore_probe.py bin/test-upgrade.sh back/scripts/release_qualification.py | sha256sum | cut -d ' ' -f1)
+  previous_rust_evidence=()
+  if [[ -n "$previous_rust_id" ]]; then
+    previous_rust_evidence=(--previous-rust "$previous_rust_id")
+  fi
+  tests_sha256=$(sha256sum back/tests/restore_probe.py bin/test-upgrade.sh back/scripts/release_qualification.py \
+    compose.test.yaml compose.test-dbadmin.yaml | sha256sum | cut -d ' ' -f1)
   docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint python3 \
     -v "$PWD/back/scripts/release_qualification.py:/qualification.py:ro" \
     -v "$UPGRADE_EVIDENCE_DIR:/evidence" "$candidate_id" \
     /qualification.py record-upgrade /evidence --previous "$previous_id" --candidate "$candidate_id" \
+    --candidate-rust "$candidate_rust_id" "${previous_rust_evidence[@]}" \
     --tests-commit "$(git rev-parse HEAD)" --tests-sha256 "$tests_sha256"
 fi

@@ -1,0 +1,494 @@
+//! Nightly provider-rate refresh. Claims and writes are separate from network I/O.
+use std::{collections::BTreeMap, time::Duration};
+
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value, json};
+use sqlx::FromRow;
+
+use super::{
+    provider_admin::{self, CODEX, Provider},
+    provider_resources::{discover_live, number},
+};
+use crate::{bridge::models_dev, core::http::AppState};
+
+const RATES: &[&str] = &["input", "cached_input", "output"];
+type Prices = BTreeMap<String, (f64, &'static str)>;
+
+#[derive(FromRow)]
+struct Claim {
+    id: i32,
+    llm_provider_id: i32,
+    llm_name: String,
+    primary_capability: String,
+    updated_at: Option<DateTime<Utc>>,
+    attempted_at: DateTime<Utc>,
+    provider_revision: Option<DateTime<Utc>>,
+}
+
+pub(crate) async fn serve(state: AppState) {
+    let tz = std::env::var("TZ").unwrap_or_else(|_| "UTC".into());
+    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = state.shutdown.cancelled() => return,
+            _ = ticker.tick() => (),
+        }
+        tokio::select! {
+            _ = state.shutdown.cancelled() => return,
+            result = refresh(&state,&tz) => {
+                if let Err(error) = result {
+                    tracing::warn!(cause=%crate::core::dbadmin::DbAdminError::from(error),"Model pricing refresh failed");
+                }
+            },
+        }
+    }
+}
+
+async fn claim(state: &AppState, zone: &str) -> Result<Vec<Claim>, sqlx::Error> {
+    sqlx::query_as(
+        "WITH wall AS (
+            SELECT now() AS at, COALESCE((SELECT name FROM pg_timezone_names WHERE name=$1),'UTC') AS zone
+        ), bounds AS (
+            SELECT at, (date_trunc('day', (at AT TIME ZONE zone) - interval '3 hours')
+                + interval '3 hours') AT TIME ZONE zone AS night FROM wall
+        ), selected AS (
+            SELECT l.id,p.updated_at AS provider_revision,b.at
+            FROM public.llms l JOIN public.llm_providers p ON p.id=l.llm_provider_id
+            CROSS JOIN bounds b WHERE l.deleted_at IS NULL AND p.deleted_at IS NULL
+            AND l.pricing_auto_update AND l.resource_type='model' AND p.is_active
+            AND p.provider_type <> 'ollama'
+            AND (l.pricing_updated_at IS NULL OR l.pricing_updated_at<b.night)
+            AND (l.pricing_last_attempt_at IS NULL OR l.pricing_last_attempt_at<=b.at-interval '30 minutes')
+            ORDER BY l.pricing_last_attempt_at NULLS FIRST,l.id LIMIT 100
+            FOR UPDATE OF l SKIP LOCKED
+        ) UPDATE public.llms l SET pricing_last_attempt_at=s.at FROM selected s WHERE l.id=s.id
+          RETURNING l.id,l.llm_provider_id,l.llm_name,l.primary_capability,l.updated_at,
+                    l.pricing_last_attempt_at AS attempted_at,s.provider_revision",
+    ).bind(zone).fetch_all(&state.pool).await
+}
+
+async fn refresh(state: &AppState, zone: &str) -> Result<(), sqlx::Error> {
+    let mut jobs = BTreeMap::<i32, Vec<Claim>>::new();
+    for claim in claim(state, zone).await? {
+        jobs.entry(claim.llm_provider_id).or_default().push(claim);
+    }
+    if !jobs.is_empty() {
+        models_dev::CATALOG.clear().await;
+    }
+    for (id, claims) in jobs {
+        let Ok(provider) = provider_admin::read(&state.pool, id).await else {
+            continue;
+        };
+        let duration = Duration::from_secs(120);
+        let prices = tokio::time::timeout(
+            duration,
+            collect(state, &provider, &claims, &models_dev::CATALOG),
+        )
+        .await
+        .unwrap_or_default();
+        apply(state, &provider, &claims, &prices).await?;
+    }
+    Ok(())
+}
+
+async fn collect(
+    state: &AppState,
+    provider: &Provider,
+    claims: &[Claim],
+    catalog: &models_dev::Catalog<'_>,
+) -> BTreeMap<i32, Prices> {
+    let mut result = BTreeMap::<i32, Prices>::new();
+    if let Some(id) = provider
+        .legacy_profile()
+        .and_then(|profile| profile.models_dev_id)
+    {
+        let names = claims
+            .iter()
+            .map(|claim| claim.llm_name.as_str())
+            .collect::<Vec<_>>();
+        if let Ok(Ok(prices)) =
+            tokio::time::timeout(Duration::from_secs(30), catalog.prices(id, &names)).await
+        {
+            for claim in claims {
+                if let Some(model_prices) = prices.get(&claim.llm_name) {
+                    merge_rates(
+                        result.entry(claim.id).or_default(),
+                        model_prices,
+                        "models.dev",
+                    );
+                }
+            }
+        }
+    }
+    // Subscription catalog credentials are not needed to refresh public valuations.
+    if provider.catalog_code.as_deref() == Some(CODEX) {
+        return result;
+    }
+    let mut usages = BTreeMap::<&str, Vec<&Claim>>::new();
+    for claim in claims {
+        usages
+            .entry(&claim.primary_capability)
+            .or_default()
+            .push(claim);
+    }
+    for (capability, claims) in usages {
+        if let Ok(Ok(models)) = tokio::time::timeout(
+            Duration::from_secs(45),
+            discover_live(state, provider, capability),
+        )
+        .await
+        {
+            let live: BTreeMap<_, _> = models
+                .iter()
+                .filter(|row| row["resource_type"] == "model")
+                .filter_map(|row| Some((row["id"].as_str()?, &row["pricing"])))
+                .collect();
+            for claim in claims {
+                if let Some(prices) = live.get(claim.llm_name.as_str()) {
+                    merge_rates(result.entry(claim.id).or_default(), prices, "provider");
+                }
+            }
+        }
+    }
+    result
+}
+
+fn merge_rates(prices: &mut Prices, input: &Value, source: &'static str) {
+    for &rate in RATES {
+        if let Some(value) = number(&input[rate]).filter(|n| *n >= 0.0) {
+            prices.insert(rate.to_owned(), (value, source));
+        }
+    }
+}
+
+async fn apply(
+    state: &AppState,
+    p: &Provider,
+    claims: &[Claim],
+    prices: &BTreeMap<i32, Prices>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = state.pool.begin().await?;
+    let current = sqlx::query_scalar::<_, i32>(
+        "SELECT id FROM public.llm_providers WHERE id=$1 AND is_active AND deleted_at IS NULL
+        AND updated_at IS NOT DISTINCT FROM $2 FOR SHARE",
+    )
+    .bind(p.id)
+    .bind(p.updated_at)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if current.is_none() {
+        return Ok(());
+    }
+    for claim in claims
+        .iter()
+        .filter(|claim| claim.provider_revision == p.updated_at)
+    {
+        let rates = prices.get(&claim.id);
+        let now = Utc::now();
+        let data: Map<String, Value> = rates
+            .into_iter()
+            .flatten()
+            .map(|(key, (value, _))| (key.clone(), json!(value)))
+            .collect();
+        let provenance: Map<String, Value> = rates
+            .into_iter()
+            .flatten()
+            .map(|(key, (_, source))| {
+                (
+                    key.clone(),
+                    json!({"source":source,"updated_at":now.to_rfc3339()}),
+                )
+            })
+            .collect();
+        sqlx::query(
+            "UPDATE public.llms SET pricing=pricing || $5, pricing_provenance=pricing_provenance || $6,
+            cost_per_input_token=COALESCE(($5->>'input')::float,cost_per_input_token),
+            cost_per_cached_input_token=COALESCE(($5->>'cached_input')::float,cost_per_cached_input_token),
+            cost_per_output_token=COALESCE(($5->>'output')::float,cost_per_output_token),
+            pricing_updated_at=CASE WHEN $5='{}'::jsonb THEN pricing_updated_at ELSE $7 END,
+            pricing_refresh_error=CASE WHEN $5='{}'::jsonb THEN 'unavailable' ELSE NULL END
+            WHERE id=$1 AND llm_provider_id=$2 AND updated_at IS NOT DISTINCT FROM $3
+            AND pricing_last_attempt_at=$4 AND pricing_auto_update AND deleted_at IS NULL",
+        ).bind(claim.id).bind(p.id).bind(claim.updated_at).bind(claim.attempted_at)
+            .bind(Value::Object(data)).bind(Value::Object(provenance)).bind(now).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::get};
+    use futures_util::FutureExt;
+    use sqlx::PgPool;
+    use std::panic::{AssertUnwindSafe, resume_unwind};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio_util::sync::CancellationToken;
+    use uuid::Uuid;
+    #[test]
+    fn public_rates_are_only_replaced_by_valid_live_rates() {
+        let mut rates = Prices::new();
+        merge_rates(
+            &mut rates,
+            &json!({"input":2.0,"cached_input":1.0,"output":6.0}),
+            "models.dev",
+        );
+        merge_rates(
+            &mut rates,
+            &json!({"input":"0","cached_input":-2,"output":true,"request":3}),
+            "provider",
+        );
+        assert_eq!(
+            rates,
+            BTreeMap::from([
+                ("input".into(), (0.0, "provider")),
+                ("cached_input".into(), (1.0, "models.dev")),
+                ("output".into(), (6.0, "models.dev")),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the synchronized disposable Rust integration database"]
+    async fn postgres_provider_pricing_does_not_overwrite_a_newer_model_edit() {
+        let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT current_database()")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "rust_test"
+        );
+        let state = AppState {
+            pool,
+            encryption: None,
+            secure_cookies: false,
+            shutdown: CancellationToken::new(),
+        };
+        let marker = Uuid::new_v4();
+        let provider: i32 = sqlx::query_scalar(
+            "INSERT INTO public.llm_providers(name,base_url)
+            VALUES($1,'https://provider.example.invalid/v1') RETURNING id",
+        )
+        .bind(format!("Synthetic price provider {marker}"))
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let mut ids = Vec::new();
+        for variant in ["edited", "current"] {
+            let id: i32 = sqlx::query_scalar(
+                "INSERT INTO public.llms(llm_provider_id,code,llm_name,label,
+                cost_per_input_token,pricing) VALUES($1,$2,$3,$3,1,'{\"input\":1}') RETURNING id",
+            )
+            .bind(provider)
+            .bind(format!("{variant}-{marker}"))
+            .bind(variant)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        let jobs: Vec<_> = claim(&state, "Europe/Paris")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|claim| ids.contains(&claim.id))
+            .collect();
+        assert_eq!(jobs.len(), 2);
+        assert!(
+            !claim(&state, "Europe/Paris")
+                .await
+                .unwrap()
+                .iter()
+                .any(|claim| ids.contains(&claim.id))
+        );
+        sqlx::query(
+            "UPDATE public.llms SET cost_per_input_token=7,pricing='{\"input\":7}',updated_at=now()
+            WHERE id=$1",
+        )
+        .bind(ids[0])
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        let rates = ids
+            .iter()
+            .map(|id| (*id, BTreeMap::from([("input".into(), (2.0, "provider"))])))
+            .collect();
+        let connection = provider_admin::read(&state.pool, provider)
+            .await
+            .ok()
+            .unwrap();
+        apply(&state, &connection, &jobs, &rates).await.unwrap();
+        let rows: Vec<(Option<f64>, Value, Value)> = sqlx::query_as(
+            "SELECT cost_per_input_token,pricing,pricing_provenance
+            FROM public.llms WHERE id=ANY($1) ORDER BY id",
+        )
+        .bind(&ids)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows[0], (Some(7.0), json!({"input":7}), json!({})));
+        assert_eq!(rows[1].0, Some(2.0));
+        assert_eq!(rows[1].1["input"], 2.0);
+        assert_eq!(rows[1].2["input"]["source"], "provider");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the synchronized disposable Rust integration database"]
+    async fn postgres_provider_pricing_cannot_persist_catalog_aliases_or_failed_refreshes() {
+        let _fixture = crate::bridge::codex::FIXTURE_LOCK.lock().await;
+        let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT current_database()")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "rust_test"
+        );
+        let state = AppState {
+            pool,
+            encryption: None,
+            secure_cookies: false,
+            shutdown: CancellationToken::new(),
+        };
+        let marker = Uuid::new_v4().simple().to_string();
+        // The Codex pricing worker admits public rates without contacting a user subscription.
+        let provider: i32 = sqlx::query_scalar(
+            "INSERT INTO public.llm_providers(name,catalog_code,provider_type,base_url)
+             VALUES($1,'openai-codex','openai_codex','https://chatgpt.com/backend-api/codex') RETURNING id",
+        )
+        .bind(format!("Synthetic catalogue pricing {marker}"))
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let result = AssertUnwindSafe(exercise_catalogue_prices(&state, provider, &marker))
+            .catch_unwind()
+            .await;
+        // Release the unique built-in connection even when a fixture assertion
+        // panics. The shared PostgreSQL runner tests managed Codex after this.
+        let cleanup = sqlx::query(
+            "UPDATE public.llm_providers SET deleted_at=clock_timestamp(),is_active=false WHERE id=$1",
+        )
+        .bind(provider)
+        .execute(&state.pool)
+        .await;
+        if let Err(panic) = result {
+            if let Err(error) = cleanup {
+                tracing::error!(%error, "Could not release the Codex pricing fixture");
+            }
+            resume_unwind(panic);
+        }
+        assert_eq!(cleanup.unwrap().rows_affected(), 1);
+    }
+
+    async fn exercise_catalogue_prices(state: &AppState, provider: i32, marker: &str) {
+        let mut ids = Vec::new();
+        for (prefix, model) in [("exact", "catalog/model"), ("other", "other/model")] {
+            let id: i32 = sqlx::query_scalar(
+                "INSERT INTO public.llms(llm_provider_id,code,llm_name,label,cost_per_input_token,pricing)
+                 VALUES($1,$2,$3,$3,9,'{\"input\":9}') RETURNING id",
+            )
+            .bind(provider)
+            .bind(format!("{prefix}-{marker}"))
+            .bind(model)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/api.json", listener.local_addr().unwrap());
+        let unavailable = Arc::new(AtomicBool::new(false));
+        let toggle = unavailable.clone();
+        let router = Router::new().route(
+            "/api.json",
+            get(move || {
+                let failed = toggle.load(Ordering::SeqCst);
+                async move {
+                    if failed {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    } else {
+                        Json(json!({"openai":{"models":{
+                            "catalog/model":{"cost":{"input":2,"output":4}},
+                            "model":{"cost":{"input":999}},
+                        }}}))
+                        .into_response()
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let catalog = models_dev::Catalog::for_test(&endpoint);
+        let connection = provider_admin::read(&state.pool, provider).await.unwrap();
+        let jobs: Vec<_> = claim(state, "UTC")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|claim| ids.contains(&claim.id))
+            .collect();
+        assert_eq!(jobs.len(), 2);
+        let rates = collect(state, &connection, &jobs, &catalog).await;
+        apply(state, &connection, &jobs, &rates).await.unwrap();
+        let first = read_rates(&state.pool, &ids).await;
+        assert_eq!(first[0].0, Some(2.0));
+        assert_eq!(first[0].1["input"]["source"], "models.dev");
+        assert!(first[0].2.is_some() && first[0].3.is_none());
+        assert_eq!(
+            first[1],
+            (Some(9.0), json!({}), None, Some("unavailable".into()))
+        );
+
+        // Simulate the next claimed run after explicit invalidation of the public catalogue.
+        let previous: DateTime<Utc> = sqlx::query_scalar(
+            "UPDATE public.llms SET pricing_updated_at=now()-interval '2 days',
+                pricing_last_attempt_at=now()-interval '31 minutes' WHERE id=$1 RETURNING pricing_updated_at",
+        )
+        .bind(ids[0])
+        .fetch_one(&state.pool)
+        .await.unwrap();
+        unavailable.store(true, Ordering::SeqCst);
+        catalog.clear().await;
+        let jobs: Vec<_> = claim(state, "UTC")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|claim| ids.contains(&claim.id))
+            .collect();
+        assert_eq!(jobs.len(), 1);
+        let rates = collect(state, &connection, &jobs, &catalog).await;
+        assert!(rates.is_empty());
+        apply(state, &connection, &jobs, &rates).await.unwrap();
+        assert_eq!(
+            read_rates(&state.pool, &ids).await[0],
+            (
+                Some(2.0),
+                first[0].1.clone(),
+                Some(previous),
+                Some("unavailable".into())
+            ),
+        );
+        server.abort();
+    }
+
+    type StoredRate = (Option<f64>, Value, Option<DateTime<Utc>>, Option<String>);
+
+    async fn read_rates(pool: &PgPool, ids: &[i32]) -> Vec<StoredRate> {
+        sqlx::query_as(
+            "SELECT cost_per_input_token,pricing_provenance,pricing_updated_at,pricing_refresh_error
+             FROM public.llms WHERE id=ANY($1) ORDER BY id",
+        )
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+}

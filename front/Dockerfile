@@ -46,6 +46,7 @@ RUN apk upgrade --no-cache
 ENV APP_NAME=galaris
 COPY --from=build-stage /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/templates/default.conf.template
+COPY coexist-routes.conf /etc/nginx/galaris-routes/coexist.conf
 
 # Support running as non-root
 RUN chown -R nginx:nginx /var/cache/nginx && \

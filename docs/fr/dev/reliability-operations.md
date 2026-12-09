@@ -465,11 +465,7 @@ ne constitue un plafond garanti de facturation.
 
 `make tests-load` exerce pendant une minute deux pairs WebRTC locaux, des lectures HTTP
 authentifiées, l'encodage, une file saturée, une copie de fichier et le heartbeat d'un lease.
-`make tests-dbadmin-load` teste 100 000 lignes, les écritures concurrentes, une interruption
-sous verrou, l'ajout nullable, le backfill, le resserrement et l'indexation. Le volume peut
-être ajusté avec `DBADMIN_LOAD_ROWS` entre 1 000 et 1 000 000. Les deux cibles utilisent une
-base éphémère. Les expressions CHECK/exclusion sont observées exactement depuis PostgreSQL ;
-leur équivalence sémantique et les transformations destructives ne sont pas automatisées.
+`make tests-rust-dbadmin` couvre les évolutions déclaratives et la reprise avec le moteur natif sur un PostgreSQL jetable.
 
 Le webhook générique accepte `Idempotency-Key` (1 à 255 caractères). Une même clé pour une
 même connexion et un même payload renvoie le même travail, même après perte de réponse.
@@ -529,9 +525,4 @@ Le test borne les requêtes SQL, les allocations Python et le temps, vérifie le
 interdit le chargement des révisions pendant la projection. Rapport :
 `artifacts/memory-library-benchmark.json`. Les allocations Python ne sont pas la RSS totale.
 
-`make tests-dbadmin-load` mesure séparément inspection, expansion nullable, backfill,
-resserrement, indexation et rejeu sur 100 000 lignes. Un écrivain concurrent relève ses
-latences ; une attente de verrou est observée dans `pg_stat_activity` avant interruption
-et reprise d'Atlas. Les durées de convergence incluent inspection et planification, pas
-seulement le SQL DDL. Rapport : `artifacts/dbadmin-volume-benchmark.json`. Ces tests utilisent
-exclusivement la base éphémère et ne modifient pas les volumes de développement.
+L’ancien benchmark Python/Atlas est historique. Utilisez `make tests-rust-dbadmin` pour la convergence native et `make tests-rust-deployment` pour la contention, le rejeu et la restauration sur une base isolée.

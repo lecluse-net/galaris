@@ -1,0 +1,301 @@
+use std::{sync::Arc, time::Duration};
+
+use axum::http::StatusCode;
+use chrono::{SecondsFormat, TimeDelta};
+use reqwest::{Client, Method};
+use serde_json::{Value, json};
+use sqlx::postgres::PgPoolOptions;
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+use crate::{
+    app::goal::router::{
+        routes,
+        tests::{call, user},
+    },
+    core::http::AppState,
+};
+
+async fn counts(pool: &PgPool, goal: Uuid) -> (i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM goal_occurrences WHERE goal_id=$1),
+                (SELECT count(*) FROM goal_cycles WHERE goal_id=$1),
+                (SELECT count(*) FROM work WHERE goal_id=$1)",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_goal_recurrence_projects_and_recovers_exact_durable_passage()
+-> Result<(), Box<dyn std::error::Error>> {
+    let pool = PgPoolOptions::new()
+        .max_connections(12)
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)
+        .await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await?,
+        "rust_test"
+    );
+    let (owner, editor) = user(&pool, &["GOAL_EDIT"]).await;
+    let (_, outsider) = user(&pool, &["GOAL_ACCESS", "GOAL_EDIT"]).await;
+    let (_, anonymous) = user(&pool, &[]).await;
+    let (requester, _) = user(&pool, &[]).await;
+    let fixture = Uuid::new_v4().simple();
+    let provider: i32 = sqlx::query_scalar(
+        "INSERT INTO llm_providers(name,base_url,max_concurrent_calls,user_id)
+         VALUES($1,'http://127.0.0.1:9/v1',2,$2) RETURNING id",
+    )
+    .bind(format!("Synthetic recurrence provider {fixture}"))
+    .bind(requester)
+    .fetch_one(&pool)
+    .await?;
+    let model: i32 = sqlx::query_scalar(
+        "INSERT INTO llms(llm_provider_id,code,llm_name,label)
+         VALUES($1,$2,'synthetic-recurrence','Synthetic recurrence') RETURNING id",
+    )
+    .bind(provider)
+    .bind(format!("recurrence-model-{fixture}"))
+    .fetch_one(&pool)
+    .await?;
+    let profile: i32 = sqlx::query_scalar(
+        "INSERT INTO llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id)
+         VALUES($1,'Synthetic recurrence',now(),now(),$2,$2) RETURNING id",
+    ).bind(format!("recurrence-profile-{fixture}")).bind(model).fetch_one(&pool).await?;
+    let title: i32 =
+        sqlx::query_scalar("INSERT INTO titles(label,gender) VALUES('Synthetic','N') RETURNING id")
+            .fetch_one(&pool)
+            .await?;
+    let agent: i32 = sqlx::query_scalar(
+        "INSERT INTO agents(code,user_id,title_id,first_name,last_name,agent_driver,profile_id)
+         VALUES($1,$2,$3,'Synthetic','Recurrence runner','internal',$4) RETURNING id",
+    )
+    .bind(format!("goal-recur-{fixture}"))
+    .bind(owner)
+    .bind(title)
+    .bind(profile)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query("INSERT INTO services (code,label,description,connection_schema,can_disable)
+                VALUES ('chat','Chat','Synthetic native Chat','{}',false) ON CONFLICT (code) DO NOTHING")
+        .execute(&pool).await?;
+    let connection: i32 = sqlx::query_scalar(
+        "INSERT INTO connections (service_id,agent_id,active)
+         SELECT id,$1,true FROM services WHERE code='chat' RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&pool)
+    .await?;
+
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    let app = routes().with_state(AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: Some(encryption.clone()),
+        shutdown: CancellationToken::new(),
+    });
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let uri = format!("http://{}/api/goals", socket.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = Client::builder().no_proxy().build()?;
+    let at = DateTime::from_timestamp(Utc::now().timestamp() + 5, 0).unwrap();
+    let body = |title: &str, active| {
+        json!({
+            "title":title,"description":"<p>Verify the synthetic recurring inventory.</p>","agent_id":agent,
+            "active":active,"cycle_delay_seconds":null,
+            "referrer":{"type":"MESSENGER","connection_id":connection,
+               "user_id":format!("user:{requester}"),"display_name":"Synthetic requester"},
+            "recurrence":{"start_at":at,"timezone":"UTC","frequency":"DAILY","max_lateness_minutes":60}
+        })
+    };
+    let now = |goal: &Value| Uuid::parse_str(goal["id"].as_str().unwrap()).unwrap();
+    let (status, recurring) = call(
+        &client,
+        Method::POST,
+        &uri,
+        Some(&editor),
+        Some(body("Synthetic schedule", true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{recurring}");
+    let goal = now(&recurring);
+    assert!(recurring["next_cycle_at"].is_null());
+    let (status, dormant) = call(
+        &client,
+        Method::POST,
+        &uri,
+        Some(&editor),
+        Some(body("Synthetic interrupted schedule", false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{dormant}");
+    let paused_goal = now(&dormant);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM goal_calendar_plans WHERE goal_id=$1")
+            .bind(paused_goal)
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    let command = |goal, action| format!("{uri}/{goal}/{action}");
+    let (status, active) = call(
+        &client,
+        Method::POST,
+        &command(paused_goal, "resume"),
+        Some(&editor),
+        Some(json!({"expected_revision":dormant["revision"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{active}");
+
+    let agenda = |start: DateTime<Utc>, end: DateTime<Utc>| {
+        format!(
+            "{uri}/agenda?agent_id={agent}&start={}&end={}",
+            start.to_rfc3339_opts(SecondsFormat::Secs, true),
+            end.to_rfc3339_opts(SecondsFormat::Secs, true)
+        )
+    };
+    let url = agenda(at - TimeDelta::seconds(1), at + TimeDelta::hours(2));
+    assert_eq!(
+        call(&client, Method::GET, &url, Some(&outsider), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&client, Method::GET, &url, Some(&anonymous), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &client,
+            Method::GET,
+            &agenda(at, at + TimeDelta::days(33)),
+            Some(&editor),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let get = |response: &Value, id: Uuid| {
+        response["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["goal_id"] == json!(id))
+            .cloned()
+            .unwrap()
+    };
+    let (status, scheduled) = call(&client, Method::GET, &url, Some(&editor), None).await;
+    assert_eq!(status, StatusCode::OK, "{scheduled}");
+    assert_eq!(scheduled["items"].as_array().unwrap().len(), 2);
+    let planned = get(&scheduled, goal);
+    let to_expire = get(&scheduled, paused_goal);
+    assert_eq!(planned["state"], "scheduled");
+    assert_eq!(planned["projected"], true);
+    assert_eq!(counts(&pool, goal).await, (0, 0, 0));
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while Utc::now() < at + TimeDelta::milliseconds(15) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    // Close the schedule after the passage is due but before the worker has
+    // materialized it (an edit/pause while the scheduler was offline).
+    let (status, paused) = call(
+        &client,
+        Method::POST,
+        &command(paused_goal, "pause"),
+        Some(&editor),
+        Some(json!({"expected_revision":active["revision"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    sqlx::query("UPDATE connections SET active=false WHERE id=$1")
+        .bind(connection)
+        .execute(&pool)
+        .await?;
+    advance(&pool, &encryption, &mut None).await?;
+    assert_eq!(counts(&pool, goal).await, (1, 0, 0));
+    let (_, waiting) = call(&client, Method::GET, &url, Some(&editor), None).await;
+    assert_eq!(get(&waiting, goal)["id"], planned["id"]);
+    assert_eq!(get(&waiting, goal)["state"], "waiting");
+
+    // The restarted concurrent workers can use the same materialized
+    // passage. Restoration of the exact native referrer is necessary.
+    sqlx::query("UPDATE connections SET active=true WHERE id=$1")
+        .bind(connection)
+        .execute(&pool)
+        .await?;
+    let (mut first, mut second) = (None, None);
+    let (left, right) = tokio::join!(
+        advance(&pool, &encryption, &mut first),
+        advance(&pool, &encryption, &mut second),
+    );
+    left?;
+    right?;
+    advance(&pool, &encryption, &mut None).await?;
+    assert_eq!(counts(&pool, goal).await, (1, 1, 1));
+    let (_, linked) = call(&client, Method::GET, &url, Some(&editor), None).await;
+    let actual = get(&linked, goal);
+    assert_eq!(actual["id"], planned["id"]);
+    assert_eq!(actual["scheduled_at"], planned["scheduled_at"]);
+    assert_eq!(actual["projected"], false);
+    assert_eq!(actual["state"], "queued");
+    let (_, detail) = call(
+        &client,
+        Method::GET,
+        &format!("{uri}/{goal}"),
+        Some(&editor),
+        None,
+    )
+    .await;
+    assert_eq!(
+        actual["task_uri"],
+        format!(
+            "galaris://work/{}",
+            detail["current_work_id"].as_str().unwrap()
+        )
+    );
+    assert!(actual["cycle_id"].is_string());
+
+    let recovery_time = at + TimeDelta::minutes(61);
+    materialize(&pool, recovery_time).await?;
+    materialize(&pool, recovery_time).await?;
+    assert_eq!(counts(&pool, paused_goal).await, (1, 0, 0));
+    let (_, recovered) = call(&client, Method::GET, &url, Some(&editor), None).await;
+    assert_eq!(get(&recovered, paused_goal)["id"], to_expire["id"]);
+    assert_eq!(get(&recovered, paused_goal)["state"], "skipped");
+    let (status, resumed) = call(
+        &client,
+        Method::POST,
+        &command(paused_goal, "resume"),
+        Some(&editor),
+        Some(json!({"expected_revision":paused["revision"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resumed}");
+    let (plans, open): (i64, i64) = sqlx::query_as(
+        "SELECT count(*),count(*) FILTER(WHERE valid_until IS NULL)
+        FROM goal_calendar_plans WHERE goal_id=$1",
+    )
+    .bind(paused_goal)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((plans, open), (2, 1));
+    server.abort();
+    Ok(())
+}

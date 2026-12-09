@@ -33,6 +33,16 @@ async def enforce_rate_limit(connection: HTTPConnection) -> None:
     """
     if connection.scope["type"] != "http" or not limiter.enabled:
         return
+    # Internal readiness uses the private backend network and never traverses
+    # either public proxy. The public Rust readiness route has its own IP quota.
+    # Do not let a low public quota make Compose or the Rust probe misreport
+    # a ready Python process because those probes share one transport peer.
+    if (
+        connection.url.path == "/api/health/ready"
+        and connection.headers.get("host", "").split(":", 1)[0] in {"localhost", "127.0.0.1"}
+        and "x-forwarded-for" not in connection.headers
+    ):
+        return
     request = Request(connection.scope)
     endpoint = cast(Callable[..., Any], connection.scope["endpoint"])
     check = cast(

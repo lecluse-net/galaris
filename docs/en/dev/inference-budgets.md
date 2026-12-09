@@ -74,6 +74,13 @@ instead of unmetered realtime modes. Personal speech synthesis checks the budget
 calling its provider. Internal embeddings and synthesis outside the call journal are
 outside the dollar calculation. Calls without an attributable account are system usage.
 
+A Work admission budget is separate from the account budget. In Rust mode,
+`/api/work/{id}/budget` shows authorized users the limits and usage of its lineage.
+The calculation includes physical calls from archived Work and reservations from
+valid leases. A recorded dispatch decision can wait without a lease if the next
+phase cannot be admitted. The scheduler retries admission without running dispatch
+again. These limits do not guarantee a provider billing cap.
+
 ## Data and access
 
 | Table | Role |

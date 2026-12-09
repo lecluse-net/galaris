@@ -38,6 +38,20 @@ services:
       retries: 5
 
   # One-shot backend dedicated to tests.
+  dbadmin:
+    extends: {file: compose.test-dbadmin.yaml, service: dbadmin}
+    environment:
+      APP_ENV: test
+      POSTGRES_USER: testuser
+      POSTGRES_PASSWORD: testpassword
+      POSTGRES_HOST: db-test
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: test_db
+      ENCRYPTION_MASTER_KEY: isolated-tests-encryption-key-0001
+    depends_on:
+      db-test:
+        condition: service_healthy
+
   backend:
     tmpfs:
       - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec

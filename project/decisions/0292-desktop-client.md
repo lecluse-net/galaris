@@ -14,8 +14,9 @@ sender authorization. Every IPC invocation validates its sender and main-frame U
 Server tabs use `WebContentsView` instances sharing the server partition; switching views
 retains each page's state. Same-origin new-window links become tabs, while blob/data
 previews remain separate windows. New internal tabs have no opener relationship, matching
-the server interface's `noopener` links. The owner closes each view with its unload protection
-before closing itself, switching servers or installing an update. A veto retains that view.
+the server interface's `noopener` links. Explicit tab closure ignores unload vetoes,
+including for the last tab. The owner honors unload protection when closing the window,
+switching servers or installing an update. A veto retains that view.
 When quitting, the first veto opens a native confirmation. Cancelling keeps the remaining
 open tabs. Confirming discards their unsaved changes and exits. Tabs are not persisted across
 restarts.
@@ -49,13 +50,19 @@ electron-updater supplies automatic downloads for NSIS and AppImage, followed by
 explicit restart decision. Closing the application never installs an update. Debian
 remains a manual package upgrade. There is no tray/background delivery guarantee.
 
-The native wrapper and server interface have separate update cycles. Wrapper updates
-come only from the official public repository, never the selected server. Stable tags
-without a `v` prefix are shared with source releases; builds use the release tag version.
-Publication extends the existing exact-commit security gate, requires successful builds
-on both operating systems, uploads artifacts and update metadata to a draft, then exposes
-them together. Windows publication requires a signing certificate. Published releases
-are never overwritten.
+The native wrapper and server interface have separate update cycles and releases.
+Server tags retain the `X.Y.Z` namespace and publish source only. Stable `desktop-X.Y.Z`
+tags match the version committed in the Desktop package and lockfile, independently of
+the server version. The updater discovers the highest newer stable Desktop tag in the
+official public repository and reads that release's own update manifest. The selected
+server cannot choose the feed. electron-updater still verifies and installs the download.
+
+Both publication workflows require successful Security CI for the exact commit and a
+fresh committed-source scan. Desktop builds both x64 platforms from that commit, requires
+a valid Windows installer signature, and uploads all installers and update metadata to a
+draft before exposing them together. Desktop releases never become the repository's latest
+release. Desktop publication requires an increase over the published Desktop versions.
+Existing releases are not overwritten.
 
 ## Verification
 

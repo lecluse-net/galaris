@@ -1,0 +1,1490 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Postgres, Transaction};
+use tokio::{net::TcpListener, task::JoinHandle};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::{
+    contracts::{Observation, Request, Snapshot},
+    coordinator::{AuthorizedProvider, Effects, turn, turn_next},
+    provider::{Provider, Transport},
+    router,
+    store::{self, Delivery, Lease, RunError, WorkerScope},
+};
+use crate::{app::llm::provider_resources, core::http::AppState};
+
+struct Sandbox {
+    kind: Provider,
+    provider: String,
+    journaled: std::sync::Arc<AtomicBool>,
+    writes: AtomicUsize,
+    refuse_write: AtomicBool,
+    provider_uri: String,
+    settlements: AtomicUsize,
+}
+
+impl Effects for Sandbox {
+    async fn provider(
+        &self,
+        _lease: &Lease,
+        _request: &Request,
+    ) -> Result<AuthorizedProvider, RunError> {
+        Ok(AuthorizedProvider {
+            provider: self.kind,
+            transport: Transport::new(&self.provider, "synthetic-only".into()).unwrap(),
+            callback: String::new(),
+            frames: vec![],
+        })
+    }
+    async fn journal_submission(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        lease: &Lease,
+        request: &Request,
+    ) -> Result<(Uuid, AuthorizedProvider), RunError> {
+        self.journaled.store(true, SeqCst);
+        Ok((Uuid::new_v4(), self.provider(lease, request).await?))
+    }
+    async fn journal_observation(
+        &self,
+        _lease: &Lease,
+        _call: Uuid,
+        _observation: &Observation,
+    ) -> Result<(), RunError> {
+        Ok(())
+    }
+    async fn authorize_delivery_in(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _lease: &Lease,
+    ) -> Result<(), RunError> {
+        Ok(())
+    }
+    async fn create_file(&self, _lease: &Lease, delivery: &Delivery) -> Result<String, RunError> {
+        assert_eq!(delivery.content, b"ID3synthetic");
+        self.writes.fetch_add(1, SeqCst);
+        if self.refuse_write.load(SeqCst) {
+            return Err(RunError::InvalidOutput);
+        }
+        Ok(self.provider_uri.clone())
+    }
+    async fn settle(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _lease: &Lease,
+        _outcome: &Snapshot,
+    ) -> Result<(), RunError> {
+        self.settlements.fetch_add(1, SeqCst);
+        Ok(())
+    }
+}
+
+async fn start(app: Router) -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, server)
+}
+
+async fn actor(pool: &PgPool, privilege: Option<&str>) -> (i32, String) {
+    let marker = Uuid::new_v4();
+    let user = sqlx::query_scalar(
+        "INSERT INTO users(email,hashed_password,is_active)
+        VALUES($1,'synthetic',true) RETURNING id",
+    )
+    .bind(format!("media-{marker}@example.invalid"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let role: i32 = sqlx::query_scalar("INSERT INTO roles(code) VALUES($1) RETURNING id")
+        .bind(format!("media-{marker}"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    if let Some(privilege) = privilege {
+        assert_eq!(
+            sqlx::query(
+                "INSERT INTO role_privileges(role_id,privilege_id)
+          SELECT $1,id FROM privileges WHERE code=$2"
+            )
+            .bind(role)
+            .bind(privilege)
+            .execute(pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+            1
+        );
+    }
+    sqlx::query("INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,true)")
+        .bind(user)
+        .bind(role)
+        .execute(pool)
+        .await
+        .unwrap();
+    let token = format!("ut_synthetic_{marker}");
+    sqlx::query(
+        "INSERT INTO user_tokens(user_id,label,token_encrypted,token_hash,enabled)
+        VALUES($1,'Synthetic multimedia test','synthetic',$2,true)",
+    )
+    .bind(user)
+    .bind(hex::encode(Sha256::digest(token.as_bytes())))
+    .execute(pool)
+    .await
+    .unwrap();
+    (user, token)
+}
+
+async fn insert_agent(pool: &PgPool, owner: i32) -> i32 {
+    let title: i32 =
+        sqlx::query_scalar("INSERT INTO titles(label,gender) VALUES($1,'M') RETURNING id")
+            .bind(format!("Synthetic {}", Uuid::new_v4()))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO agents(user_id,title_id,first_name,last_name,code)
+         VALUES($1,$2,'Synthetic','Agent',$3) RETURNING id",
+    )
+    .bind(owner)
+    .bind(title)
+    .bind(format!("test-{}", Uuid::new_v4()))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_run(pool: &PgPool, owner: i32, checkpoint: Value) -> Uuid {
+    let agent = insert_agent(pool, owner).await;
+    let run = Uuid::new_v4();
+    sqlx::query("INSERT INTO multimedia_generations(id,agent_id,input,checkpoint,callback_token,status,created_at,updated_at)
+        VALUES($1,$2,$3,$4,'synthetic-callback','queued',now(),now())")
+        .bind(run).bind(agent).bind(json!({"request":{
+            "model":"eleven_text_to_sound_v2","operation":"sound_generate","prompt":"Illustrative bird song","duration":2,
+        }})).bind(checkpoint).execute(pool).await.unwrap();
+    run
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_multimedia_submission_delivery_and_repair_never_repeat_an_uncertain_effect() {
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let (owner, token) = actor(&pool, Some("SERVICE_EDIT")).await;
+    let (_, outsider) = actor(&pool, Some("SERVICE_EDIT")).await;
+    let (_, unprivileged) = actor(&pool, None).await;
+    let run = insert_run(&pool, owner, json!({})).await;
+    let journaled = std::sync::Arc::new(AtomicBool::new(false));
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let (base, provider) = start(
+        Router::new()
+            .route(
+                "/v1/sound-generation",
+                post(
+                    |State((journaled, calls)): State<(
+                        std::sync::Arc<AtomicBool>,
+                        std::sync::Arc<AtomicUsize>,
+                    )>,
+                     headers: HeaderMap,
+                     Json(body): Json<Value>| async move {
+                        assert!(journaled.load(SeqCst));
+                        calls.fetch_add(1, SeqCst);
+                        assert_eq!(headers["xi-api-key"], "synthetic-only");
+                        assert_eq!(body["text"], "Illustrative bird song");
+                        assert_eq!(body["duration_seconds"], 2);
+                        ([("content-type", "audio/mpeg")], b"ID3synthetic".as_slice())
+                    },
+                ),
+            )
+            .with_state((journaled.clone(), calls.clone())),
+    )
+    .await;
+    let effects = Sandbox {
+        kind: Provider::ElevenLabs,
+        provider: format!("{base}/v1"),
+        journaled,
+        writes: AtomicUsize::new(0),
+        refuse_write: AtomicBool::new(true),
+        provider_uri: format!("file://{}", Uuid::new_v4()),
+        settlements: AtomicUsize::new(0),
+    };
+    let (base, api) = start(router::routes().with_state(AppState {
+        pool: pool.clone(),
+        encryption: None,
+        secure_cookies: false,
+        shutdown: CancellationToken::new(),
+    }))
+    .await;
+    let client = provider_resources::client().unwrap();
+    let callback = format!("{base}/api/multimedia/callback/{run}");
+    let status = |value: &'static str| {
+        client
+            .post(format!("{callback}/{value}"))
+            .body("not a JSON body")
+            .send()
+    };
+    assert_eq!(status("bad").await.unwrap().status(), StatusCode::NOT_FOUND);
+    for _ in 0..2 {
+        assert_eq!(
+            status("synthetic-callback").await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(calls.load(SeqCst), 0);
+    assert!(store::list_receipts(&pool, run).await.unwrap().is_empty());
+    let list = format!("{base}/api/multimedia/runs/{run}/deliveries");
+    assert_eq!(
+        client
+            .get(&list)
+            .bearer_auth(&outsider)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(&list)
+            .bearer_auth(&unprivileged)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client.get(&list).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    turn(&pool, run, &effects).await.unwrap();
+    assert_eq!(calls.load(SeqCst), 1);
+    let pending = store::list_receipts(&pool, run).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(!pending[0].delivery_started);
+    assert_eq!(effects.writes.load(SeqCst), 0);
+    turn(&pool, run, &effects).await.unwrap();
+    turn(&pool, run, &effects).await.unwrap();
+    assert_eq!(effects.writes.load(SeqCst), 1);
+    let receipt = pending[0].id;
+    let resolve = format!("{list}/{receipt}/resolve");
+    let repair = |bearer: &str, reason: &str| {
+        client
+            .post(&resolve)
+            .bearer_auth(bearer)
+            .header("content-type", "application/json")
+            .body(
+                json!({"attempt_number":1,"decision":"retry_absent","evidence":reason}).to_string(),
+            )
+            .send()
+    };
+    assert_eq!(
+        repair(&token, "Checked the synthetic destination")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    sqlx::query("UPDATE multimedia_output_receipts SET delivery_lease_until=now()-interval '1 second' WHERE id=$1")
+        .bind(receipt).execute(&pool).await.unwrap();
+    assert_eq!(
+        repair(&outsider, "Checked the synthetic destination")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            repair(&token, "Checked the synthetic destination")
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        repair(&token, "Conflicting synthetic evidence")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    effects.refuse_write.store(false, SeqCst);
+    turn(&pool, run, &effects).await.unwrap();
+    turn(&pool, run, &effects).await.unwrap();
+    assert_eq!(effects.writes.load(SeqCst), 2);
+    assert_eq!(calls.load(SeqCst), 1);
+    let (status, result): (String, Value) =
+        sqlx::query_as("SELECT status,output FROM multimedia_generations WHERE id=$1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "success");
+    assert_eq!(result["files"][0]["uri"], effects.provider_uri);
+    let redacted: Value = serde_json::from_slice(
+        &client
+            .get(&list)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(redacted[0].get("content").is_none());
+    assert_eq!(redacted[0]["delivery_attempts"], 2);
+    assert_eq!(
+        repair(&token, "Checked the synthetic destination")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+
+    let interrupted = insert_run(
+        &pool,
+        owner,
+        json!({"multimedia_version":1,"submission":"started","call_id":Uuid::new_v4()}),
+    )
+    .await;
+    turn(&pool, interrupted, &effects).await.unwrap();
+    turn(&pool, interrupted, &effects).await.unwrap();
+    let (status, error): (String, Value) =
+        sqlx::query_as("SELECT status,error FROM multimedia_generations WHERE id=$1")
+            .bind(interrupted)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "unknown");
+    assert_eq!(error["code"], "submission_unknown");
+    assert_eq!(calls.load(SeqCst), 1);
+    provider.abort();
+    api.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_multimedia_visible_lookup_requires_current_policy_and_exact_run_owner() {
+    use super::{visible_lookup_available_in, visible_lookup_in};
+
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let (owner, _) = actor(&pool, None).await;
+    let run = insert_run(&pool, owner, json!({})).await;
+    let another_run = insert_run(&pool, owner, json!({})).await;
+    let agent: i32 = sqlx::query_scalar("SELECT agent_id FROM multimedia_generations WHERE id=$1")
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let service: i32 = sqlx::query_scalar(
+        "INSERT INTO public.services(code,label,description,connection_schema)
+         VALUES('multimedia','Multimedia','','{\"params\":{}}')
+         ON CONFLICT(code) DO UPDATE SET code=excluded.code RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let connection: i32 = sqlx::query_scalar(
+        "INSERT INTO public.connections(service_id,agent_id,active) VALUES($1,$2,true)
+         ON CONFLICT ON CONSTRAINT uq_connection_agent_service DO UPDATE SET active=true RETURNING id",
+    )
+    .bind(service)
+    .bind(agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    assert!(!visible_lookup_available_in(&mut tx, agent).await.unwrap());
+    assert!(
+        visible_lookup_in(&mut tx, agent, run)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.commit().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    crate::app::connection::capabilities::write(
+        &mut tx,
+        connection,
+        service,
+        crate::app::services::native_capabilities::MULTIMEDIA_GET_RUN.capability(),
+        crate::app::connection::capabilities::Level::Connection,
+        crate::app::connection::capabilities::State::Enabled,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    assert!(visible_lookup_available_in(&mut tx, agent).await.unwrap());
+    let result = visible_lookup_in(&mut tx, agent, run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        json!({
+            "generation_id":run,"run_id":run,"status":"queued","error":null,"output":null
+        })
+    );
+    assert!(
+        visible_lookup_in(&mut tx, agent, another_run)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        visible_lookup_in(&mut tx, agent, Uuid::new_v4())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.commit().await.unwrap();
+
+    sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    assert!(!visible_lookup_available_in(&mut tx, agent).await.unwrap());
+    assert!(
+        visible_lookup_in(&mut tx, agent, run)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let untouched = sqlx::query_scalar::<_, bool>(
+        "SELECT status='queued' AND lease_token IS NULL AND checkpoint='{}'::jsonb
+         FROM multimedia_generations WHERE id=$1",
+    )
+    .bind(run)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(untouched);
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellation_once() {
+    use axum::extract::Path;
+    use std::sync::Arc;
+
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let (owner, _) = actor(&pool, None).await;
+    let legacy = insert_run(
+        &pool,
+        owner,
+        json!({"multimedia_version":1,"provider_state":"waiting"}),
+    )
+    .await;
+    let mut native_checkpoint = store::initial_checkpoint();
+    native_checkpoint["submission"] = json!("accepted");
+    native_checkpoint["external_id"] = json!("synthetic-track");
+    let run = insert_run(&pool, owner, native_checkpoint).await;
+    sqlx::query("UPDATE multimedia_generations SET updated_at='2000-01-01' WHERE id=$1")
+        .bind(legacy)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE multimedia_generations SET updated_at='2000-01-02',status='cancelling' WHERE id=$1",
+    )
+    .bind(run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let stale = store::claim_next(&pool, WorkerScope::RustFixtures)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale.id, run);
+    assert!(store::claim(&pool, run).await.unwrap().is_none());
+    let expire = async || {
+        sqlx::query("UPDATE multimedia_generations SET lease_expires_at=now()-interval '1 second',updated_at='2000-01-02' WHERE id=$1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    expire().await;
+    let live = store::claim_next(&pool, WorkerScope::RustFixtures)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.id, run);
+    assert_ne!(stale.token, live.token);
+    let mut tx = pool.begin().await.unwrap();
+    assert!(matches!(
+        store::lock(&mut tx, &stale).await,
+        Err(RunError::LostLease)
+    ));
+    tx.rollback().await.unwrap();
+    store::release(&pool, &stale, false, false).await.unwrap();
+    assert!(store::claim(&pool, run).await.unwrap().is_none());
+    store::release(&pool, &live, false, false).await.unwrap();
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let (endpoint, remote) = start(
+        Router::new()
+            .route(
+                "/contents/generations/tasks/{id}",
+                get(
+                    |State(polls): State<Arc<AtomicUsize>>, Path(id): Path<String>| async move {
+                        assert_eq!(id, "synthetic-track");
+                        let (code, status) = match polls.fetch_add(1, SeqCst) {
+                            0 => (StatusCode::SERVICE_UNAVAILABLE, "synthetic outage"),
+                            1 => (StatusCode::OK, "running"),
+                            _ => (StatusCode::OK, "cancelled"),
+                        };
+                        (code, Json(json!({"status":status})))
+                    },
+                ),
+            )
+            .with_state(polls.clone()),
+    )
+    .await;
+    let effects = Sandbox {
+        kind: Provider::BytePlus,
+        provider: endpoint,
+        journaled: Arc::new(AtomicBool::new(false)),
+        writes: AtomicUsize::new(0),
+        refuse_write: AtomicBool::new(false),
+        provider_uri: String::new(),
+        settlements: AtomicUsize::new(0),
+    };
+    assert_eq!(
+        turn_next(&pool, &effects, WorkerScope::RustFixtures)
+            .await
+            .unwrap(),
+        Some(run)
+    );
+    let retrying: (String, bool, Value) = sqlx::query_as(
+        "SELECT status,lease_expires_at > now()+interval '10 seconds',error
+         FROM multimedia_generations WHERE id=$1",
+    )
+    .bind(run)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retrying.0, "cancelling");
+    assert!(retrying.1);
+    assert_eq!(retrying.2["code"], "provider_retrying");
+    assert!(store::claim(&pool, run).await.unwrap().is_none());
+    expire().await;
+    assert_eq!(
+        turn_next(&pool, &effects, WorkerScope::RustFixtures)
+            .await
+            .unwrap(),
+        Some(run)
+    );
+    let pending: (String, bool, bool) = sqlx::query_as(
+        "SELECT status,lease_token IS NULL,lease_expires_at > now() FROM multimedia_generations WHERE id=$1",
+    )
+    .bind(run)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, ("cancelling".into(), true, true));
+    assert_eq!(polls.load(SeqCst), 2);
+    assert!(store::claim(&pool, run).await.unwrap().is_none());
+    expire().await;
+    assert_eq!(
+        turn_next(&pool, &effects, WorkerScope::RustFixtures)
+            .await
+            .unwrap(),
+        Some(run)
+    );
+    let terminal: (String, Value, bool) = sqlx::query_as(
+        "SELECT status,output,authorization_settled FROM multimedia_generations WHERE id=$1",
+    )
+    .bind(run)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        terminal,
+        (
+            "cancelled".into(),
+            json!({"cost":null,"cost_quality":"unknown"}),
+            true
+        )
+    );
+    assert_eq!(
+        store::claim(&pool, run)
+            .await
+            .unwrap()
+            .map(|lease| lease.id),
+        None
+    );
+    turn(&pool, run, &effects).await.unwrap();
+    assert_eq!(polls.load(SeqCst), 3);
+    assert_eq!(effects.settlements.load(SeqCst), 1);
+    assert_eq!(effects.writes.load(SeqCst), 0);
+    assert!(!effects.journaled.load(SeqCst));
+    let legacy_untouched: bool = sqlx::query_scalar(
+        "SELECT status='queued' AND lease_token IS NULL FROM multimedia_generations WHERE id=$1",
+    )
+    .bind(legacy)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(legacy_untouched);
+    remote.abort();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database and file store"]
+async fn postgres_multimedia_managed_files_publish_once_and_prove_recovered_content() {
+    use crate::{app::file_share::managed, core::storage};
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let root = storage::configured_file_root().expect("isolated managed storage root");
+    let store_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO public.file_stores(id,code) VALUES($1,'disk')
+         ON CONFLICT(code) DO UPDATE SET code=excluded.code RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    tokio::fs::write(root.join(".store-uuid"), store_id.to_string())
+        .await
+        .unwrap();
+    let (owner, token) = actor(&pool, Some("SERVICE_EDIT")).await;
+    let (stranger, _) = actor(&pool, Some("SERVICE_EDIT")).await;
+    let seed = |owner| {
+        insert_run(
+            &pool,
+            owner,
+            json!({"provider_state":"success","output_count":1}),
+        )
+    };
+    let run = seed(owner).await;
+    let crashed = seed(owner).await;
+    let other = seed(stranger).await;
+    let bytes = b"ID3synthetic managed content";
+    async fn prepared(pool: &PgPool, run: Uuid, lost: bool, bytes: &[u8]) -> (Uuid, i32) {
+        let agent=sqlx::query_scalar::<_, i32>(
+            "UPDATE multimedia_generations SET input=input||'{\"destination\":\"file://\"}', status='waiting'
+             WHERE id=$1 RETURNING agent_id",
+        ).bind(run).fetch_one(pool).await.unwrap();
+        let receipt = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO multimedia_output_receipts(id,generation_id,ordinal,external_id,media_type,
+                content,delivery_started,delivery_attempts,delivery_lease_until)
+             VALUES($1,$2,0,'synthetic','audio/mpeg',$3,$4,CASE WHEN $4 THEN 1 ELSE 0 END,
+                 CASE WHEN $4 THEN now()- interval '1 minute' ELSE NULL END)",
+        ).bind(receipt).bind(run).bind(bytes).bind(lost).execute(pool).await.unwrap();
+        (receipt, agent)
+    }
+    let (receipt, agent) = prepared(&pool, run, false, bytes).await;
+    let (lost, crashed_agent) = prepared(&pool, crashed, true, bytes).await;
+    let (_, other_agent) = prepared(&pool, other, false, bytes).await;
+    let effects = Sandbox {
+        kind: Provider::ElevenLabs,
+        provider: String::new(),
+        journaled: Default::default(),
+        writes: AtomicUsize::new(0),
+        refuse_write: AtomicBool::new(true),
+        provider_uri: String::new(),
+        settlements: AtomicUsize::new(0),
+    };
+    turn(&pool, run, &effects).await.unwrap();
+    turn(&pool, run, &effects).await.unwrap();
+    assert_eq!(effects.writes.load(SeqCst), 0);
+    let read = tokio::fs::read(root.join(storage::file_key(receipt)))
+        .await
+        .unwrap();
+    assert_eq!(read, bytes);
+    let (status, result): (String, Value) =
+        sqlx::query_as("SELECT status,output FROM multimedia_generations WHERE id=$1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "success");
+    assert_eq!(result["files"][0]["uri"], format!("file://{receipt}"));
+    let owner: i32 = sqlx::query_scalar("SELECT agent_id FROM file_owners WHERE file_id=$1")
+        .bind(receipt)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(owner, agent);
+    let alias: String = sqlx::query_scalar("SELECT uri FROM file_aliases WHERE file_id=$1")
+        .bind(receipt)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(alias, format!("agent-file://{agent}/{receipt}"));
+    assert_eq!(
+        store::list_receipts(&pool, run).await.unwrap()[0].delivery_attempts,
+        1
+    );
+
+    // Bytes and registry survived the external call, but the prior runner did not confirm delivery.
+    let other_file = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    let allowed_uri = managed::create(
+        &mut tx,
+        &root,
+        managed::Create {
+            id: lost,
+            agent_id: crashed_agent,
+            name: "Recovered synthetic.mp3",
+            media_type: "audio/mpeg",
+            content: bytes.to_vec(),
+        },
+    )
+    .await
+    .unwrap();
+    let other_uri = managed::create(
+        &mut tx,
+        &root,
+        managed::Create {
+            id: other_file,
+            agent_id: other_agent,
+            name: "Other synthetic.mp3",
+            media_type: "audio/mpeg",
+            content: bytes.to_vec(),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let (base, api) = start(router::routes().with_state(AppState {
+        pool: pool.clone(),
+        encryption: None,
+        secure_cookies: false,
+        shutdown: CancellationToken::new(),
+    }))
+    .await;
+    let client = provider_resources::client().unwrap();
+    let attach = |uri: &str| {
+        client.post(format!("{base}/api/multimedia/runs/{crashed}/deliveries/{lost}/resolve"))
+        .bearer_auth(&token).header("content-type","application/json")
+        .body(json!({"attempt_number":1,"decision":"attach","uri":uri,"evidence":"Matched the synthetic destination bytes."}).to_string())
+        .send()
+    };
+    assert_eq!(
+        attach(&other_uri).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let path = root.join(storage::file_key(lost));
+    tokio::fs::write(&path, vec![0; bytes.len()]).await.unwrap();
+    assert_eq!(
+        attach(&allowed_uri).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    tokio::fs::write(&path, bytes).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(attach(&allowed_uri).await.unwrap().status(), StatusCode::OK);
+    }
+    turn(&pool, crashed, &effects).await.unwrap();
+    let (status, result): (String, Value) =
+        sqlx::query_as("SELECT status,output FROM multimedia_generations WHERE id=$1")
+            .bind(crashed)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "success");
+    assert_eq!(result["files"][0]["uri"], allowed_uri);
+    assert_eq!(effects.writes.load(SeqCst), 0);
+    api.abort();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database and file store"]
+async fn postgres_multimedia_native_provider_revalidates_route_and_journals_before_dispatch() {
+    native_provider_flow(None).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database and writable plus read-only aliases of one isolated volume"]
+async fn multimedia_managed_store_mounts_gate_admission_startup_and_physical_calls() {
+    let read_only = std::env::var_os("GALARIS_FILE_TEST_READ_ONLY_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("configure a real read-only alias of GALARIS_FILE_ROOT");
+    native_provider_flow(Some(&read_only)).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn native_provider_flow(read_only: Option<&std::path::Path>) {
+    use super::{
+        admission::{self, AdmissionRuntime, Caller, FrameRef, FrozenFrame, Intent},
+        contracts::Operation,
+        durable_principal::{ManagedPrincipal, serve_managed_at},
+        native_effects::NativeEffects,
+        permit,
+    };
+    use crate::{
+        app::{llm::store::InferenceAuthority, services::deferred::Context},
+        core::{params::crypto::Encryption, storage},
+    };
+    struct Allowed {
+        requester: i32,
+        permit: Uuid,
+        encryption: Encryption,
+        context_key: String,
+        configuration: Value,
+    }
+
+    impl Allowed {
+        fn context(&self) -> Context<'_> {
+            Context {
+                runtime: "internal",
+                context_key: &self.context_key,
+                runtime_grant: None,
+                configuration: &self.configuration,
+            }
+        }
+    }
+
+    impl AdmissionRuntime for Allowed {
+        async fn authorize_generation(
+            &self,
+            _tx: &mut Transaction<'_, Postgres>,
+            _caller: Caller<'_>,
+            _operation: Operation,
+        ) -> Result<InferenceAuthority, RunError> {
+            Ok(InferenceAuthority {
+                requester_user_id: Some(self.requester),
+                ..Default::default()
+            })
+        }
+        async fn authorize_lookup(
+            &self,
+            _tx: &mut Transaction<'_, Postgres>,
+            _caller: Caller<'_>,
+        ) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn prepare_resources(
+            &self,
+            _tx: &mut Transaction<'_, Postgres>,
+            _caller: Caller<'_>,
+            destination: &str,
+            frames: &[FrameRef],
+        ) -> Result<(String, Vec<FrozenFrame>), RunError> {
+            assert!(frames.is_empty());
+            assert_eq!(destination, "file://");
+            Ok((destination.to_owned(), Vec::new()))
+        }
+        async fn bind_dispatch(
+            &self,
+            tx: &mut Transaction<'_, Postgres>,
+            caller: Caller<'_>,
+            dispatch: &Value,
+        ) -> Result<Uuid, RunError> {
+            assert_eq!(dispatch["input"]["destination"], "file://");
+            assert!(dispatch["input"].get("credential").is_none());
+            permit::bind_in(
+                tx,
+                &self.encryption,
+                caller.agent_id,
+                &self.context(),
+                self.permit,
+                dispatch,
+            )
+            .await?;
+            Ok(self.permit)
+        }
+    }
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let root = storage::configured_file_root().expect("isolated managed storage root");
+    let store_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO file_stores(id,code) VALUES($1,'disk')
+        ON CONFLICT(code) DO UPDATE SET code=excluded.code RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    tokio::fs::write(root.join(".store-uuid"), store_id.to_string())
+        .await
+        .unwrap();
+    let (owner, _) = actor(&pool, None).await;
+    let agent = insert_agent(&pool, owner).await;
+    let unmanaged = if read_only.is_some() {
+        let run = insert_run(&pool, owner, store::initial_checkpoint()).await;
+        sqlx::query("UPDATE multimedia_generations SET updated_at='2000-01-01' WHERE id=$1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        Some(run)
+    } else {
+        None
+    };
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let (url,remote)=start(Router::new().route("/v1/sound-generation",post(
+        |State((pool,agent,calls)): State<(PgPool,i32,std::sync::Arc<AtomicUsize>)>,
+            headers:HeaderMap,Json(body):Json<Value>|async move{
+                let (state,prompt,permit,checkpoint):(String,String,bool,Value)=sqlx::query_as(
+                    "SELECT c.status,c.prompt,EXISTS(SELECT 1 FROM llm_provider_permits p WHERE p.call_id=c.id),g.checkpoint
+                     FROM llm_calls c JOIN multimedia_generations g ON g.id=c.media_generation_id WHERE g.agent_id=$1"
+                ).bind(agent).fetch_one(&pool).await.unwrap();
+                assert_eq!(state,"running");
+                assert!(prompt.is_empty());
+                assert!(permit);
+                assert_eq!(checkpoint["submission"],"started");
+                assert_eq!(headers["xi-api-key"],"synthetic-only");
+                assert_eq!(body["text"],"Illustrative bird song");
+                calls.fetch_add(1,SeqCst);
+                ([("content-type","audio/mpeg")],b"ID3native sound".as_slice())
+            })).with_state((pool.clone(),agent,calls.clone()))).await;
+    let base = format!("{url}/v1");
+    let provider: i32 = sqlx::query_scalar(
+        "INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,api_key,is_active)
+        VALUES($1,'elevenlabs','elevenlabs',$2,'synthetic-only',true) RETURNING id",
+    )
+    .bind(format!("Synthetic {}", Uuid::new_v4()))
+    .bind(&base)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let model: i32 = sqlx::query_scalar(
+        "INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability)
+        VALUES($1,$2,'eleven_text_to_sound_v2','Synthetic sound','sound_generation') RETURNING id",
+    )
+    .bind(provider)
+    .bind(format!("synthetic-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let profile: i32 = sqlx::query_scalar(
+        "INSERT INTO llm_profiles(code,label,created_at,updated_at,sound_generation_llm_id)
+        VALUES($1,'Synthetic sound',now(),now(),$2) RETURNING id",
+    )
+    .bind(format!("synthetic-{}", Uuid::new_v4()))
+    .bind(model)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agents SET profile_id=$2 WHERE id=$1")
+        .bind(agent)
+        .bind(profile)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let service:i32=sqlx::query_scalar(
+        "INSERT INTO public.services(code,label,description,connection_schema) VALUES('multimedia','Multimedia','','{}')
+         ON CONFLICT(code) DO UPDATE SET code=excluded.code RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    let connection:i32=sqlx::query_scalar(
+        "INSERT INTO public.connections(service_id,agent_id,active) VALUES($1,$2,true)
+         ON CONFLICT ON CONSTRAINT uq_connection_agent_service DO UPDATE SET active=true RETURNING id",
+    ).bind(service).bind(agent).fetch_one(&pool).await.unwrap();
+    let principal: i32 = sqlx::query_scalar(
+        "INSERT INTO public.agent_mcp_tokens(agent_id,label,token_encrypted,token_hash,enabled,hidden)
+         VALUES($1,'Synthetic agent token','synthetic',$2,true,false) RETURNING id",
+    )
+        .bind(agent)
+        .bind(hex::encode(Sha256::digest(Uuid::new_v4().as_bytes())))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let can_disable: bool = sqlx::query_scalar("SELECT can_disable FROM services WHERE id=$1")
+        .bind(service)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let runtime = Allowed {
+        requester: owner,
+        permit: Uuid::new_v4(),
+        encryption: Encryption::from_master_key(Some("synthetic multimedia master key 01"), false)
+            .unwrap(),
+        context_key: format!("principal:{principal}"),
+        configuration: json!({
+            "classification":"ask", "context_snapshot":{}, "params":{}, "runtime_grant":null,
+            "reason":"Mutation, disclosure, paid processing or execution requires one-action approval",
+            "tool":{"calendar":null,"can_disable":can_disable,"code":"multimedia","connection":{"params":{}},
+                "file_share":null,"has_api":false,"has_calendar":false,"has_mail":false,"listener":null,
+                "mail":null,"mcp":null,"messenger":null,"rest":null,"work":null}
+        }),
+    };
+    let mut canonical = runtime.configuration.clone();
+    canonical.sort_all_objects();
+    let fingerprint = hex::encode(
+        runtime
+            .encryption
+            .authenticate(b"galaris-action-v1:", canonical.to_string().as_bytes()),
+    );
+    sqlx::query(
+        "INSERT INTO public.service_action_authorizations(id,operation_key,agent_id,approver_user_id,
+         service_id,connection_id,source,capability_kind,capability_name,runtime,context_key,fingerprint,
+         configuration_fingerprint,policy_source,mode,status,decision_source,policy_version,preview,claimed_at,expires_at)
+         VALUES($1,$2,$3,$4,$5,$6,'mcp','tool','sound_generate','internal',$7,$2,$8,'software','ask',
+         'executing','human',0,'Synthetic approved sound',now(),now()+interval '10 minutes')",
+    ).bind(runtime.permit).bind(Uuid::new_v4().simple().to_string()).bind(agent).bind(owner).bind(service)
+      .bind(connection).bind(&runtime.context_key).bind(fingerprint).execute(&pool).await.unwrap();
+    let caller = Caller {
+        agent_id: agent,
+        work_id: None,
+        runtime: "internal",
+    };
+    let intent = |prompt| Intent {
+        request: serde_json::from_value(json!({"operation":"sound_generate",
+        "model":"ignored-caller-override","prompt":prompt,"duration":2}))
+        .unwrap(),
+        destination: "file://".into(),
+        invocation_key: Some("synthetic-key".into()),
+        frames: vec![],
+    };
+    if let Some(read_only) = read_only {
+        let expected = tokio::fs::read(root.join(".store-uuid")).await.unwrap();
+        assert_eq!(
+            tokio::fs::read(read_only.join(".store-uuid"))
+                .await
+                .unwrap(),
+            expected
+        );
+        let mut tx = pool.begin().await.unwrap();
+        let ro = storage::DiskIdentity::select(&mut tx, read_only)
+            .await
+            .unwrap();
+        assert!(matches!(ro.check_writable().await,
+            Err(storage::DiskError::Io(error)) if error.raw_os_error() == Some(libc::EROFS)));
+        storage::DiskIdentity::select(&mut tx, &root)
+            .await
+            .unwrap()
+            .check_writable()
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            tokio::fs::read(root.join(".store-uuid")).await.unwrap(),
+            expected
+        );
+        let mut files = tokio::fs::read_dir(&root).await.unwrap();
+        assert_eq!(
+            files.next_entry().await.unwrap().unwrap().file_name(),
+            ".store-uuid"
+        );
+        assert!(files.next_entry().await.unwrap().is_none());
+        assert!(matches!(
+            admission::admit_with_managed_root(
+                &pool,
+                None,
+                &runtime,
+                caller,
+                intent("Illustrative bird song"),
+                Some(read_only)
+            )
+            .await,
+            Err(RunError::StorageUnavailable)
+        ));
+        let unbound: bool = sqlx::query_scalar(
+            "SELECT NOT dispatch_expected AND dispatch_claimed_at IS NULL
+             FROM service_action_authorizations WHERE id=$1",
+        )
+        .bind(runtime.permit)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(unbound);
+    }
+    let first = admission::admit(
+        &pool,
+        None,
+        &runtime,
+        caller,
+        intent("Illustrative bird song"),
+    )
+    .await
+    .unwrap();
+    let run = first.generation_id;
+    if let Some(read_only) = read_only {
+        let stopping = CancellationToken::new();
+        assert!(matches!(
+            serve_managed_at(
+                &pool,
+                &runtime.encryption,
+                "https://synthetic.example.invalid",
+                read_only,
+                &stopping
+            )
+            .await,
+            Err(RunError::StorageUnavailable)
+        ));
+        let blocked = ManagedPrincipal {
+            encryption: &runtime.encryption,
+            root: read_only,
+        };
+        let blocked = NativeEffects {
+            pool: &pool,
+            encryption: None,
+            callback_base: "https://synthetic.example.invalid",
+            runtime: &blocked,
+        };
+        assert!(matches!(
+            turn(&pool, run, &blocked).await,
+            Err(RunError::StorageUnavailable)
+        ));
+        assert_eq!(calls.load(SeqCst), 0);
+        let unfenced: bool = sqlx::query_scalar(
+            "SELECT status='queued' AND NOT (checkpoint ? 'submission') AND lease_token IS NULL
+             FROM multimedia_generations WHERE id=$1",
+        )
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(unfenced);
+    }
+    let again = admission::admit(
+        &pool,
+        None,
+        &runtime,
+        caller,
+        intent("Illustrative bird song"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(again.generation_id, run);
+    let (permit_bound,dispatch): (bool,bool)=sqlx::query_as(
+        "SELECT dispatch_expected, dispatch_claimed_at IS NOT NULL FROM service_action_authorizations WHERE id=$1",
+    ).bind(runtime.permit).fetch_one(&pool).await.unwrap();
+    assert!(permit_bound && !dispatch);
+    assert!(matches!(
+        admission::admit(&pool, None, &runtime, caller, intent("Different arguments")).await,
+        Err(RunError::IdempotencyConflict)
+    ));
+    let another_agent = insert_agent(&pool, owner).await;
+    assert!(matches!(
+        admission::lookup(
+            &pool,
+            &runtime,
+            Caller {
+                agent_id: another_agent,
+                ..caller
+            },
+            run
+        )
+        .await,
+        Err(RunError::Unauthorized)
+    ));
+    sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let detached = ManagedPrincipal {
+        encryption: &runtime.encryption,
+        root: &root,
+    };
+    let effects = NativeEffects {
+        pool: &pool,
+        encryption: None,
+        callback_base: "https://synthetic.example.invalid",
+        runtime: &detached,
+    };
+    assert!(matches!(
+        turn(&pool, run, &effects).await,
+        Err(RunError::Unauthorized)
+    ));
+    assert_eq!(calls.load(SeqCst), 0);
+    sqlx::query("UPDATE public.connections SET active=true WHERE id=$1")
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE public.agent_mcp_tokens SET enabled=false WHERE id=$1")
+        .bind(principal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        turn(&pool, run, &effects).await,
+        Err(RunError::Unauthorized)
+    ));
+    assert_eq!(calls.load(SeqCst), 0);
+    sqlx::query("UPDATE public.agent_mcp_tokens SET enabled=true WHERE id=$1")
+        .bind(principal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE llm_providers SET base_url='https://substitute.example.invalid' WHERE id=$1",
+    )
+    .bind(provider)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        turn(&pool, run, &effects).await,
+        Err(RunError::Admission(_))
+    ));
+    assert_eq!(calls.load(SeqCst), 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM llm_calls WHERE media_generation_id=$1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query("UPDATE llm_providers SET base_url=$2 WHERE id=$1")
+        .bind(provider)
+        .bind(base)
+        .execute(&pool)
+        .await
+        .unwrap();
+    if read_only.is_some() {
+        // A real worker on the writable alias can publish, then shut down with
+        // its original receipt complete. Expedite only the persisted retry clock.
+        use std::time::Duration;
+        let stopping = CancellationToken::new();
+        let observe = async {
+            let mut expedited = false;
+            loop {
+                let ready: bool = sqlx::query_scalar(
+                    "SELECT authorization_settled AND lease_token IS NULL
+                     FROM multimedia_generations WHERE id=$1",
+                )
+                .bind(run)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if ready {
+                    stopping.cancel();
+                    break;
+                }
+                if !expedited {
+                    expedited = sqlx::query(
+                        "UPDATE multimedia_generations SET lease_expires_at=now()
+                         WHERE id=$1 AND status='waiting' AND lease_token IS NULL AND lease_expires_at>now()",
+                    ).bind(run).execute(&pool).await.unwrap().rows_affected() > 0;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        };
+        let serve = serve_managed_at(
+            &pool,
+            &runtime.encryption,
+            "https://synthetic.example.invalid",
+            &root,
+            &stopping,
+        );
+        let (served, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(serve, observe)
+        })
+        .await
+        .unwrap();
+        served.unwrap();
+    } else {
+        assert_eq!(
+            turn_next(&pool, &effects, WorkerScope::ManagedPrincipal)
+                .await
+                .unwrap(),
+            Some(run)
+        );
+        sqlx::query(
+            "UPDATE multimedia_generations SET lease_expires_at=now()-interval '1 second' WHERE id=$1",
+        )
+        .bind(run)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            turn_next(&pool, &effects, WorkerScope::ManagedPrincipal)
+                .await
+                .unwrap(),
+            Some(run)
+        );
+    }
+    turn(&pool, run, &effects).await.unwrap();
+    assert_eq!(calls.load(SeqCst), 1);
+    if let Some(unmanaged) = unmanaged {
+        let unclaimed: bool = sqlx::query_scalar(
+            "SELECT status='queued' AND updated_at='2000-01-01' AND lease_token IS NULL
+             FROM multimedia_generations WHERE id=$1",
+        )
+        .bind(unmanaged)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(unclaimed);
+    }
+    let (journal,requester,permit):(String,i32,bool)=sqlx::query_as(
+        "SELECT c.status,c.requester_user_id,EXISTS(SELECT 1 FROM llm_provider_permits p WHERE p.call_id=c.id)
+         FROM llm_calls c WHERE c.media_generation_id=$1"
+    ).bind(run).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        (journal.as_str(), requester, permit),
+        ("completed", owner, false)
+    );
+    let (status,cipher):(String,String)=sqlx::query_as(
+        "SELECT status,encrypted_receipt FROM service_action_authorizations WHERE id=$1 AND dispatch_claimed_at IS NOT NULL"
+    ).bind(runtime.permit).fetch_one(&pool).await.unwrap();
+    let receipt: Value =
+        serde_json::from_str(&runtime.encryption.decrypt(&cipher).unwrap()).unwrap();
+    assert_eq!(status, "completed");
+    assert_eq!(receipt["generation_id"], json!(run));
+    let uri = store::list_receipts(&pool, run)
+        .await
+        .unwrap()
+        .remove(0)
+        .uri
+        .unwrap();
+    let file = crate::app::file_share::managed::file_id(&uri).unwrap();
+    assert_eq!(
+        tokio::fs::read(root.join(storage::file_key(file)))
+            .await
+            .unwrap(),
+        b"ID3native sound"
+    );
+
+    let revoked = Allowed {
+        requester: runtime.requester,
+        permit: Uuid::new_v4(),
+        encryption: Encryption::from_master_key(Some("synthetic multimedia master key 01"), false)
+            .unwrap(),
+        context_key: runtime.context_key.clone(),
+        configuration: runtime.configuration.clone(),
+    };
+    sqlx::query(
+        "INSERT INTO public.service_action_authorizations(id,operation_key,agent_id,approver_user_id,
+         service_id,connection_id,source,capability_kind,capability_name,runtime,context_key,fingerprint,
+         configuration_fingerprint,policy_source,mode,status,decision_source,policy_version,preview,claimed_at,expires_at)
+         SELECT $2,$3,agent_id,approver_user_id,service_id,connection_id,source,capability_kind,capability_name,
+               runtime,context_key,$3,configuration_fingerprint,policy_source,mode,'executing',decision_source,
+               policy_version,preview,now(),now()+interval '10 minutes'
+         FROM public.service_action_authorizations WHERE id=$1",
+    )
+    .bind(runtime.permit)
+    .bind(revoked.permit)
+    .bind(revoked.permit.simple().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let denied_run = admission::admit(
+        &pool,
+        None,
+        &revoked,
+        caller,
+        Intent {
+            invocation_key: Some("synthetic-revoked".to_owned()),
+            ..intent("Illustrative bird song")
+        },
+    )
+    .await
+    .unwrap()
+    .run_id;
+    sqlx::query("UPDATE public.agent_mcp_tokens SET enabled=false WHERE id=$1")
+        .bind(principal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        turn_next(&pool, &effects, WorkerScope::ManagedPrincipal)
+            .await
+            .unwrap(),
+        Some(denied_run)
+    );
+    let (state, error, settled): (String, Value, bool) = sqlx::query_as(
+        "SELECT status,error,authorization_settled FROM multimedia_generations WHERE id=$1",
+    )
+    .bind(denied_run)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state, "error");
+    assert_eq!(error["code"], "authorization_unavailable");
+    assert!(settled);
+    let failed_receipt: (String, Option<String>, bool) = sqlx::query_as(
+        "SELECT status,encrypted_receipt,dispatch_claimed_at IS NULL
+         FROM service_action_authorizations WHERE id=$1",
+    )
+    .bind(revoked.permit)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(failed_receipt.0, "failed");
+    assert!(failed_receipt.2);
+    let receipt: Value = serde_json::from_str(
+        &revoked
+            .encryption
+            .decrypt(&failed_receipt.1.unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipt["generation_id"], json!(denied_run));
+    assert_eq!(receipt["error"]["code"], "authorization_unavailable");
+    assert_eq!(calls.load(SeqCst), 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM llm_calls WHERE media_generation_id=$1")
+            .bind(denied_run)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    remote.abort();
+}

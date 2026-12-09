@@ -1,0 +1,1 @@
+pub(super) const DEFINITIONS: &[&str] = &["MESSAGING_CONFIG_ACCESS", "MESSAGING_CONFIG_EDIT"];

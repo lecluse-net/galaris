@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import Integer, func, select
+from sqlalchemy import ColumnElement, Integer, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import defer
 
@@ -32,6 +32,39 @@ LEASE_SECONDS = 30
 PENDING_BATCH_SIZE = 20
 RECOVERY_BATCH_SIZE = 100
 TERMINAL_ATTEMPTS = frozenset({"paused", "stopped", "completed", "failed", "interrupted"})
+RUST_REQUEST_VERSION = "galaris.rust-inference-request/v1"
+
+
+def _rust_request(operation: LLMInference) -> bool:
+    return operation.request.get("schema_version") == RUST_REQUEST_VERSION
+
+
+def _python_work() -> ColumnElement[bool]:
+    # IS DISTINCT FROM also selects legacy requests with no version marker.
+    return LLMInference.request["schema_version"].astext.is_distinct_from(RUST_REQUEST_VERSION)
+
+
+def _public_request(operation: LLMInference) -> dict[str, Any]:
+    if not _rust_request(operation):
+        return operation.request
+    api_request = operation.request.get("api_request")
+    if not isinstance(api_request, dict):
+        raise LookupError("Inference not found.")
+    public = cast(dict[str, Any], api_request).copy()
+    for field in ("agent_id", "llm_id", "prompt", "system_prompt", "purpose", "deadline_seconds"):
+        if field == "llm_id" and field in public:
+            continue
+        if field in operation.request:
+            public[field] = operation.request[field]
+    public["schema_version"] = (
+        "galaris.structured-inference-request/v1" if "output" in public else "galaris.text-inference-request/v1"
+    )
+    public.setdefault("profile_fallback_resolved",
+        public.get("allow_profile_fallback") is False
+        or public.get("agent_id") is None
+        or str(public.get("purpose", "")).startswith("lab.")
+    )
+    return public
 
 
 class InferenceRevisionConflict(ValueError):
@@ -47,7 +80,7 @@ async def can_access(
     agent_ids: frozenset[int] | None,
 ) -> bool:
     operation = await get_db().get(LLMInference, inference_id)
-    if operation is None:
+    if operation is None or (_rust_request(operation) and not isinstance(operation.request.get("api_request"), dict)):
         return False
     return (
         agent_ids is None
@@ -103,6 +136,7 @@ async def create(
         existing = await db.get(LLMInference, key)
         if (
             existing is None
+            or _rust_request(existing)
             or InferenceRequestAdapter.validate_python(existing.request).model_dump(mode="json") != payload
             or existing.replay_of_id != replay_of_id
             or existing.authority != (asdict(authority) if authority else {})
@@ -179,7 +213,7 @@ async def owned(owner: InferenceOwner) -> tuple[LLMInference, LLMInferenceAttemp
 
 async def claim(inference_id: UUID) -> InferenceOwner | None:
     operation, attempt = await locked(inference_id)
-    if operation.status != "queued" or attempt.status != "queued":
+    if _rust_request(operation) or operation.status != "queued" or attempt.status != "queued":
         return None
     timestamp = await now()
     expiry = deadline_at(operation)
@@ -292,6 +326,8 @@ async def command(
         if previous.inference_id != inference_id or previous.action != action or previous.expected_revision != expected_revision:
             raise ValueError("A command identity cannot be reused for another action.")
         return InferenceCommand.model_validate(previous, from_attributes=True)
+    if _rust_request(operation):
+        raise ValueError("Use the Rust backend to control this inference.")
     if expected_revision is not None and operation.revision != expected_revision:
         raise InferenceRevisionConflict("Inference revision changed; read the current state before retrying.")
     receipt = LLMInferenceCommand(
@@ -377,7 +413,7 @@ async def read(inference_id: UUID) -> InferenceRead:
             "id": operation.id,
             "replay_of_id": operation.replay_of_id,
             "status": operation.status,
-            "request": operation.request,
+            "request": _public_request(operation),
             "cost": sum(call.cost for call in calls),
             "revision": operation.revision,
             "deadline_at": deadline_at(operation),
@@ -478,6 +514,7 @@ async def pending(*, exclude: Collection[UUID] = ()) -> list[UUID]:
             .where(
                 LLMInference.status == "queued",
                 LLMInference.id.not_in(exclude),
+                _python_work(),
             )
             .order_by(LLMInference.created_at)
             .limit(PENDING_BATCH_SIZE)
@@ -515,7 +552,7 @@ async def pending_admissions(*, exclude: Collection[UUID] = ()) -> list[PendingA
         .outerjoin(LLM, LLM.id == LLMInference.request["llm_id"].astext.cast(Integer))
         .outerjoin(LLMProvider, LLMProvider.id == LLM.llm_provider_id)
         .outerjoin(ConversationRound, ConversationRound.id == LLMInference.request["conversation_round_id"].astext.cast(PGUUID(as_uuid=True)))
-        .where(LLMInference.status == "queued", LLMInference.id.not_in(exclude))
+        .where(LLMInference.status == "queued", LLMInference.id.not_in(exclude), _python_work())
         .order_by(LLMInference.created_at).limit(PENDING_BATCH_SIZE)
     )
     from app.work.facade import work_admission_roots
@@ -555,12 +592,12 @@ async def queued_admissions(ids: Collection[UUID]) -> set[UUID]:
     timestamp = await now()
     expired = list(await get_db().scalars(select(LLMInference.id).where(
         LLMInference.id.in_(ids), LLMInference.status == "queued",
-        LLMInference.deadline_at <= timestamp,
+        LLMInference.deadline_at <= timestamp, _python_work(),
     )))
     for key in expired:
         await claim(key)  # The existing deadline guard closes it without a provider call.
     return set(await get_db().scalars(select(LLMInference.id).where(
-        LLMInference.id.in_(ids), LLMInference.status == "queued",
+        LLMInference.id.in_(ids), LLMInference.status == "queued", _python_work(),
     )))
 
 
@@ -569,9 +606,11 @@ async def recover_expired() -> int:
     expired = list(
         await db.scalars(
             select(LLMInferenceAttempt.inference_id)
+            .join(LLMInference, LLMInference.id == LLMInferenceAttempt.inference_id)
             .where(
                 LLMInferenceAttempt.status == "running",
                 LLMInferenceAttempt.lease_expires_at <= await now(),
+                _python_work(),
             )
             .limit(RECOVERY_BATCH_SIZE)
         )
@@ -580,7 +619,8 @@ async def recover_expired() -> int:
     for key in expired:
         operation, attempt = await locked(key)
         if (
-            attempt.status != "running"
+            _rust_request(operation)
+            or attempt.status != "running"
             or attempt.lease_expires_at is None
             or attempt.lease_expires_at > await now()
         ):

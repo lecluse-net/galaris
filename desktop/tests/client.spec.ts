@@ -467,7 +467,7 @@ test('unsaved edits prevent switching servers without losing the current session
   await launcher.getByRole('button', { name: 'Connect', exact: true }).click()
   const pending = await pendingWindow
   await expect.poll(() => pending.isClosed()).toBe(true)
-  await expect(launcher.getByRole('alert')).toContainText('unsaved changes')
+  await expect(launcher.getByRole('alert')).toContainText('An open tab prevented this action')
   expect(remote.isClosed()).toBe(false)
   expect(JSON.parse(await readFile(path.join(profile, 'server.json'), 'utf8')).server).toBe(origin)
   await remote.evaluate(() => { window.onbeforeunload = null })
@@ -517,7 +517,9 @@ test('an automatic reload preserves dirty work and the main window can quit with
   expect(await launcherWindow.evaluate(window => window.isVisible())).toBe(false)
   const process = client!.process()
   const exited = client!.waitForEvent('close')
-  await closeWindow()
+  await client!.evaluate(({ Menu }) => {
+    Menu.getApplicationMenu()!.items[0]!.submenu!.items.find(item => item.label === 'Quit')!.click()
+  })
   await exited
   expect(process.exitCode).toBe(0)
   client = undefined
@@ -552,7 +554,7 @@ test('an update restart refused by an editor returns to the current workspace', 
     globalThis as unknown as { updatePrompts: { owner: string; message: string }[] }
   ).updatePrompts)).toEqual([
     { owner: 'about:blank#galaris-workspace', message: expect.stringContaining('update is ready') },
-    { owner: 'about:blank#galaris-workspace', message: expect.stringContaining('unsaved changes') }
+    { owner: 'about:blank#galaris-workspace', message: expect.stringContaining('An open tab prevented this action') }
   ])
   const launcherWindow = await client!.browserWindow(launcher)
   expect(await launcherWindow.evaluate(window => window.isVisible())).toBe(false)
@@ -565,8 +567,9 @@ test('an update restart refused by an editor returns to the current workspace', 
   client = undefined
 })
 
-test('browser tabs preserve drafts, share the server session and protect unsaved edits', async () => {
+test('browser tabs preserve other drafts and close directly even when a page vetoes unload', async () => {
   const launcher = await launch()
+  const launcherWindow = await client!.browserWindow(launcher)
   const first = await openServer(launcher)
   const chrome = client!.windows().find(page => page.url().endsWith('?tabs'))!
   await first.getByRole('textbox', { name: 'Draft' }).fill('Unsent synthetic draft')
@@ -599,31 +602,33 @@ test('browser tabs preserve drafts, share the server session and protect unsaved
   await shortcut('T')
   const fourth = await keyboardTab
   await expect(fourth.getByRole('heading', { name: 'Synthetic Galaris server' })).toBeVisible()
+  // Like an open VS Code editor, the page vetoes unload without any draft edit.
+  await fourth.getByRole('textbox', { name: 'Draft' }).click()
+  await fourth.evaluate(() => { window.onbeforeunload = event => { event.preventDefault() } })
   await shortcut('W')
-  await expect.poll(() => fourth.isClosed()).toBe(true)
+  await expect.poll(async () => ({ tabClosed: fourth.isClosed(), launcherVisible: await launcherWindow.evaluate(window => window.isVisible()) }))
+    .toEqual({ tabClosed: true, launcherVisible: false })
   for (const colorScheme of ['light', 'dark'] as const) {
     await chrome.emulateMedia({ colorScheme })
     await chrome.screenshot({ path: `../artifacts/desktop/tabs-${colorScheme}.png` })
   }
   await client!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank#galaris-workspace')!.setSize(480, 720))
   await chrome.screenshot({ path: '../artifacts/desktop/tabs-narrow.png' })
-  // A dirty background tab keeps its draft until the user confirms quitting.
   await first.evaluate(() => { window.onbeforeunload = event => { event.preventDefault(); event.returnValue = ''; return '' } })
-  await chrome.getByRole('button', { name: 'Close tab: Synthetic Galaris' }).first().click()
-  await expect(launcher.getByRole('alert')).toContainText('unsaved changes')
-  expect(first.isClosed()).toBe(false)
-  await chrome.getByRole('tab').last().click()
-  await chooseHowToQuit(['Cancel', 'Quit without saving'])
-  await client!.evaluate(({ Menu }) => {
-    Menu.getApplicationMenu()!.items[0]!.submenu!.items.find(item => item.label === 'Quit')!.click()
+  await chrome.getByRole('button', { name: 'Close tab: Synthetic Galaris', exact: true }).click()
+  await expect.poll(() => first.isClosed()).toBe(true)
+  await expect(chrome.getByRole('tab', { name: 'Synthetic Tasks', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(second.getByRole('textbox', { name: 'Draft' })).toHaveValue('Second synthetic draft')
+  expect(await launcherWindow.evaluate(window => window.isVisible())).toBe(false)
+  await second.evaluate(() => { window.onbeforeunload = event => { event.preventDefault() } })
+  // Fail without leaving a native dialog open if last-tab closure falls back to Quit.
+  await client!.evaluate(({ dialog }) => {
+    dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox
   })
-  await expectQuitConfirmation()
-  await expect(first.getByRole('textbox', { name: 'Draft' })).toHaveValue('Unsent synthetic draft')
-  await expect(chrome.getByRole('tab')).toHaveCount(1)
-  const finalClose = client!.waitForEvent('close')
-  await chrome.getByRole('button', { name: 'Close tab: Synthetic Galaris' }).click()
+  const finalClose = client!.waitForEvent('close', { timeout: 10_000 })
+  await chrome.getByRole('button', { name: 'Close tab: Synthetic Tasks', exact: true }).click()
   await finalClose
-  expect(first.isClosed()).toBe(true)
+  expect(second.isClosed()).toBe(true)
   client = undefined
 })
 

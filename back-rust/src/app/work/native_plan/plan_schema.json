@@ -1,0 +1,230 @@
+{
+  "$defs": {
+    "PlanBrief": {
+      "description": "Self-contained mission brief used as the sole context for plan subtasks.",
+      "properties": {
+        "constraints": {
+          "description": "Explicit constraints, guardrails and stated assumptions.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "context": {
+          "default": "",
+          "description": "Every concrete piece of data needed for execution, copied verbatim from the conversation (URLs, identifiers, names, numbers, paths, exact wordings).",
+          "type": "string"
+        },
+        "deliverables": {
+          "description": "Expected artifacts.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "objective": {
+          "description": "Semantic HTML fragment (paragraphs, lists, links; no images). Restate the request clearly, completely and unambiguously.",
+          "type": "string"
+        },
+        "rationale": {
+          "default": "",
+          "description": "Short justification of the plan structure, decomposition level, tradeoffs and notable risks.",
+          "type": "string"
+        },
+        "strategy": {
+          "default": "",
+          "description": "Execution strategy: how the planner will approach and sequence the work, and why that approach is appropriate.",
+          "type": "string"
+        },
+        "success_criteria": {
+          "description": "Verifiable criteria the final result must satisfy.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "objective"
+      ],
+      "title": "PlanBrief",
+      "type": "object"
+    },
+    "PlanCollection": {
+      "description": "A finite collection expanded by the server after a durable inventory.",
+      "properties": {
+        "inventory_objective": {
+          "description": "HTML instructions to identify every remaining item from an existing inventory or authorized source. Discover identifiers only; never perform the item work here.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "inventory_tools": {
+          "description": "Exact authorized tools for inventory discovery, including file_create and file_read. The server adds the JSON Dataset inventory format to the discovery work.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "item_objective": {
+          "description": "HTML instructions to complete and verify ONE item end to end, using the exact item inputs supplied by the server. Reuse existing outputs and record durable results.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "inventory_objective",
+        "inventory_tools",
+        "item_objective"
+      ],
+      "title": "PlanCollection",
+      "type": "object"
+    },
+    "PlanStep": {
+      "description": "One recursive plan step, represented as either a leaf or a group.",
+      "properties": {
+        "collection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanCollection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Use for repeated per-item work, especially when identifiers require discovery or the items exceed static plan limits. This step is a group, never an executor leaf. Its tools and effort apply to each item; leave steps empty."
+        },
+        "effort": {
+          "default": "standard",
+          "description": "Executor effort: \"high\" only for material cognitive complexity such as non-trivial judgment, synthesis, ambiguity, diagnosis or problem solving; \"standard\" for bounded mechanical execution, even with several tool calls or an explicitly authorized destructive side effect. Safety is not an effort tier.",
+          "enum": [
+            "standard",
+            "high"
+          ],
+          "type": "string"
+        },
+        "item_count": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 1,
+          "description": "Number of independently processable items covered by this step; null if unknown. Count one for a coherent work, not its phases, chapters or implementation files. Substantial per-item work or large/unknown batches require substeps or collection. A mechanical batch of at most 5 known items may stay one leaf."
+        },
+        "item_work": {
+          "default": "substantial",
+          "description": "Use mechanical only for trivial deterministic operations on known targets with a simple batch completion check, such as applying three supplied document names. Reading and transforming each document, judgment, or substantial per-item validation is substantial even with standard effort. This classification never changes routing.",
+          "enum": [
+            "substantial",
+            "mechanical"
+          ],
+          "type": "string"
+        },
+        "label": {
+          "description": "Short step title.",
+          "type": "string"
+        },
+        "objective": {
+          "description": "Semantic HTML fragment (paragraphs, lists, links; no images) with precise step instructions describing what must be done or produced.",
+          "type": "string"
+        },
+        "organization": {
+          "default": "direct",
+          "description": "Use tracked for a long or complex item needing preparatory investigation and durable milestones within this executor. Keep its coherent outcome together. Use direct for bounded work with straightforward checks. When available, tracked leaves include work_get and work_update among their tools.",
+          "enum": [
+            "direct",
+            "tracked"
+          ],
+          "type": "string"
+        },
+        "requirement_ids": {
+          "description": "Exact admitted execution scope requirement keys served by this step.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "run_after_failure": {
+          "default": false,
+          "description": "True only for an explicitly requested independent closing action, such as updating a durable failure report. It runs after earlier failure without retrying item work. Closing actions must be trailing leaves; normal steps remain dependent on success. Final text synthesis is automatic and never needs a closing leaf.",
+          "type": "boolean"
+        },
+        "steps": {
+          "description": "Ordered complete work for independent items or autonomous requested outcomes. Prefer a collection when the same workflow repeats across items. Keep each item's reading, transformation, verification and recording together. Leave empty for one coherent work, however complex; never split its phases or components.",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          },
+          "type": "array"
+        },
+        "target_refs": {
+          "description": "Exact granted target references, or empty for ordinary discovery/production.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tools": {
+          "description": "Exact AVAILABLE_TOOLS identifiers needed by this step. Keep the list minimal; do not invent identifiers.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "objective",
+        "label",
+        "effort",
+        "tools",
+        "steps",
+        "item_count",
+        "item_work",
+        "collection"
+      ],
+      "title": "PlanStep",
+      "type": "object"
+    }
+  },
+  "description": "A mission brief and ordered step tree generated in one pass.\n\nNon-empty ``clarification_questions`` replace the plan until the user answers.",
+  "properties": {
+    "brief": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PlanBrief"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Mission brief — mandatory when steps are provided."
+    },
+    "clarification_questions": {
+      "description": "Questions to ask the user ONLY if essential information is missing. When set, leave `brief` and `steps` empty.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "steps": {
+      "description": "Ordered root steps of the plan.",
+      "items": {
+        "$ref": "#/$defs/PlanStep"
+      },
+      "type": "array"
+    },
+    "tool_catalog_version": {
+      "default": "",
+      "description": "Server-managed version of AVAILABLE_TOOLS. Leave empty; Galaris overwrites it.",
+      "type": "string"
+    }
+  },
+  "title": "Plan",
+  "type": "object"
+}

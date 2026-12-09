@@ -27,7 +27,10 @@ if [[ " $* " == *" --output /output "* ]]; then
 fi
 case " $* " in
     *" app.documentation revision "*) printf '%064d\n' 1 ;;
+    *validate_database_targets*) cat >/dev/null ;;
     *" config --services "*) echo backend ;;
+    *" ps -q "*) echo "container-${@: -1}" ;;
+    *" inspect --format "*) echo sha256:synthetic ;;
 esac
 SH
 chmod +x "$case_dir/tools/docker"
@@ -35,6 +38,7 @@ export PATH="$case_dir/tools:$PATH"
 git init --quiet --bare --initial-branch=main "$case_dir/origin.git"
 git init --quiet --initial-branch=main "$case_dir/seed"
 cp "$repo_dir/Makefile" "$case_dir/seed/"
+printf 'services:\n  backend:\n    labels:\n      io.galaris.deployment: coexistence-v1\n' > "$case_dir/seed/compose.yaml"
 cp "$repo_dir/bin/"{update-source,update-runtime,update-journal,start,init-data-volume,refresh-documentation,documentation}.sh "$case_dir/seed/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/seed/bin/"
 cp -R "$repo_dir/tooling" "$case_dir/seed/tooling"
@@ -51,8 +55,10 @@ done
 printf 'initial\n' > "$case_dir/seed/version.txt"
 git -C "$case_dir/seed" add .
 git -C "$case_dir/seed" commit --quiet -m 'Initial test fixture'
+git -C "$case_dir/seed" tag -a desktop-0.4.0 -m 'Desktop test release'
 git -C "$case_dir/seed" remote add origin "$case_dir/origin.git"
 git -C "$case_dir/seed" push --quiet -u origin main
+git -C "$case_dir/seed" push --quiet origin refs/tags/desktop-0.4.0
 git clone --quiet "$case_dir/origin.git" "$case_dir/install"
 install_dir="$case_dir/install"
 printf 'APP_ENV=dev\nPOSTGRES_MODE=external\nWEBRTC_TURN_MODE=disabled\n' > "$install_dir/.env"
@@ -130,6 +136,9 @@ test "$(cat "$install_dir/untracked.txt")" = untracked
 test ! -f "$install_dir/.git/FETCH_HEAD"
 test ! -f "$GIT_UPDATE_TEST_MARKER"
 test ! -s "$GIT_UPDATE_TEST_LOG"
+test "$(git -C "$install_dir" describe --tags --exact-match)" = desktop-0.4.0
+make --no-print-directory -C "$install_dir" --eval='print-build-version: ; @echo $(GALARIS_BUILD_VERSION)' print-build-version > "$case_dir/build-version"
+test "$(cat "$case_dir/build-version")" = main
 expect_failure VERSIONS VERSION=v1
 expect_failure VERSIONS RELEASE_DIR=/unused-release
 # The current branch's configured remote takes precedence over origin.
@@ -164,6 +173,13 @@ test "$(git -C "$install_dir" rev-parse --abbrev-ref '@{upstream}')" = origin/fe
 run_update VERSION=main
 expect_failure VERSION=missing
 grep -q 'No tag or remote branch' "$case_dir/output.log"
+git -C "$case_dir/seed" checkout --quiet -b legacy-source main
+printf 'services:\n  backend:\n    command: old-fixture\n' > "$case_dir/seed/compose.yaml"
+git -C "$case_dir/seed" commit --quiet -am 'Historical source without Rust DbAdmin'
+git -C "$case_dir/seed" push --quiet origin legacy-source
+git -C "$case_dir/seed" checkout --quiet main
+expect_failure VERSION=legacy-source
+grep -q 'predates Rust-only database upgrades' "$case_dir/output.log"
 expect_failure VERSION='main~1'
 expect_failure VERSION=--help
 expect_failure 'VERSION=missing;touch injected'

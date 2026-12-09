@@ -1,0 +1,205 @@
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::{Postgres, Transaction};
+
+use super::{
+    AdmissionError, ConfiguredModel, ModelAccess, TokenPricing, budget, check_provider_capacity,
+    provider_credential,
+};
+use crate::{app::agent::contracts::InferenceError, core::params::crypto::Encryption};
+
+use super::super::{
+    audio_transport::TranscriptionDriver, profile_selection::CURRENT_PROFILE_PARAM,
+    speech_transport::SpeechDriver,
+};
+
+pub(in crate::app::llm) const PRIORITY: i32 = 0;
+const UNCONFIGURED: AdmissionError = AdmissionError::Inference(InferenceError::ModelNotFound);
+
+#[derive(Clone, Copy)]
+pub(in crate::app::llm) enum AudioKind {
+    Transcription,
+    Speech,
+}
+
+impl AudioKind {
+    pub fn purpose(self) -> &'static str {
+        match self {
+            Self::Transcription => "audio.transcription",
+            Self::Speech => "audio.speech",
+        }
+    }
+}
+
+pub(in crate::app::llm) struct AdmittedAudio<Driver> {
+    pub requester: i32,
+    pub kind: AudioKind,
+    pub llm_id: i32,
+    pub provider_id: i32,
+    pub provider_name: String,
+    pub provider_code: Option<String>,
+    pub model: String,
+    pub pricing: TokenPricing,
+    pub started_at: DateTime<Utc>,
+    pub driver: Driver,
+}
+
+#[derive(sqlx::FromRow)]
+struct Selected {
+    #[sqlx(flatten)]
+    model: ConfiguredModel,
+    provider_limit: i32,
+    resource_type: String,
+    configuration: Value,
+}
+
+pub(in crate::app::llm) async fn admit_transcription_in(
+    tx: &mut Transaction<'_, Postgres>,
+    requester: i32,
+    encryption: Option<&Encryption>,
+) -> Result<AdmittedAudio<TranscriptionDriver>, AdmissionError> {
+    let own = sqlx::query_scalar::<_, Option<i32>>(
+        "SELECT profile_id FROM public.user_llm_preferences WHERE user_id=$1",
+    )
+    .bind(requester)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    let profile = match own {
+        Some(id) => Some(id),
+        None => {
+            sqlx::query_scalar::<_, Option<String>>("SELECT value FROM public.params WHERE name=$1")
+                .bind(CURRENT_PROFILE_PARAM)
+                .fetch_optional(&mut **tx)
+                .await?
+                .flatten()
+                .and_then(|value| value.trim().parse::<i32>().ok())
+        }
+    };
+    let selected = select(
+        tx,
+        requester,
+        profile.ok_or(UNCONFIGURED)?,
+        AudioKind::Transcription,
+    )
+    .await?;
+    let key = selected.credential(requester, encryption)?;
+    let model = &selected.model;
+    let driver = TranscriptionDriver::new(
+        &model.base_url,
+        &model.provider_type,
+        model.catalog_code.as_deref(),
+        &model.model_name,
+        key,
+    )
+    .map_err(AdmissionError::Inference)?;
+    selected
+        .admit(tx, requester, AudioKind::Transcription, driver)
+        .await
+}
+
+pub(in crate::app::llm) async fn admit_speech_in(
+    tx: &mut Transaction<'_, Postgres>,
+    requester: i32,
+    encryption: Option<&Encryption>,
+) -> Result<AdmittedAudio<SpeechDriver>, AdmissionError> {
+    let selected = select(tx, requester, requester, AudioKind::Speech).await?;
+    let key = selected.credential(requester, encryption)?;
+    let model = &selected.model;
+    let driver = SpeechDriver::new(
+        &model.base_url,
+        &model.provider_type,
+        model.catalog_code.as_deref(),
+        &model.model_name,
+        &selected.resource_type,
+        &selected.configuration,
+        key,
+    )
+    .map_err(AdmissionError::Inference)?;
+    selected
+        .admit(tx, requester, AudioKind::Speech, driver)
+        .await
+}
+
+async fn select(
+    tx: &mut Transaction<'_, Postgres>,
+    requester: i32,
+    selector: i32,
+    kind: AudioKind,
+) -> Result<Selected, AdmissionError> {
+    // All interpolated SQL is selected by the operation, never supplied by a caller.
+    let (source, constraint, cap) = match kind {
+        AudioKind::Transcription => (
+            "public.llm_profiles source JOIN public.llms m ON m.id=source.transcription_llm_id",
+            "source.id=$1 AND m.resource_type='model'",
+            "transcription",
+        ),
+        AudioKind::Speech => (
+            "public.user_llm_preferences source JOIN public.llms m ON m.id=source.voice_llm_id",
+            "source.user_id=$1 AND source.voice_mode='tts' AND m.resource_type IN ('model','voice')",
+            "speech",
+        ),
+    };
+    sqlx::query_as(&format!(
+        "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code,
+                p.id AS provider_id, p.name AS provider_name, p.catalog_code, p.provider_type,
+                p.base_url, p.api_key, NULLIF(p.oauth_credentials, '') IS NOT NULL AS has_oauth,
+                p.user_id AS owner_id, p.subscription_acknowledged, m.is_subscription AS subscription,
+                m.cost_per_input_token AS input_rate, m.cost_per_cached_input_token AS cached_input_rate,
+                m.cost_per_output_token AS output_rate, m.resource_type, p.configuration,
+                COALESCE(p.max_concurrent_calls, CASE WHEN p.provider_type='ollama' OR p.catalog_code IS NULL
+                    THEN 1 ELSE 10 END) AS provider_limit
+         FROM {source} JOIN public.llm_providers p ON p.id=m.llm_provider_id
+         WHERE {constraint} AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
+           AND m.service_capabilities ? $2 AND (p.user_id IS NULL OR p.user_id=$3)
+         FOR NO KEY UPDATE OF p, m",
+    )).bind(selector).bind(cap).bind(requester).fetch_optional(&mut **tx).await?.ok_or(UNCONFIGURED)
+}
+
+impl Selected {
+    fn credential(
+        &self,
+        requester: i32,
+        encryption: Option<&Encryption>,
+    ) -> Result<String, AdmissionError> {
+        if self.model.signed_code().is_some() {
+            return Err(UNCONFIGURED);
+        }
+        self.model
+            .subscription_access(ModelAccess::Scoped(Some(requester)))
+            .map_err(AdmissionError::Inference)?;
+        provider_credential(self.model.api_key.as_deref(), encryption)
+            .map_err(AdmissionError::Inference)
+    }
+
+    async fn admit<Driver>(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        requester: i32,
+        kind: AudioKind,
+        driver: Driver,
+    ) -> Result<AdmittedAudio<Driver>, AdmissionError> {
+        let model = self.model;
+        check_provider_capacity(tx, model.provider_id, PRIORITY, self.provider_limit).await?;
+        let started_at = budget::admit(tx, Some(requester), None).await?;
+        let provider_code = model.catalog_code.or_else(|| {
+            (model.provider_type != "openai_compatible").then_some(model.provider_type)
+        });
+        Ok(AdmittedAudio {
+            requester,
+            kind,
+            llm_id: model.llm_id,
+            provider_id: model.provider_id,
+            provider_name: model.provider_name,
+            provider_code,
+            model: model.model_name,
+            started_at,
+            driver,
+            pricing: TokenPricing {
+                input: model.input_rate,
+                cached_input: model.cached_input_rate,
+                output: model.output_rate,
+            },
+        })
+    }
+}

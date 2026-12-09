@@ -1,0 +1,350 @@
+use std::{error::Error, fmt};
+
+use futures_util::stream::BoxStream;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use super::{decision::DecisionQuestions, structured_output::StructuredOutputSpec};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum InferenceOrigin {
+    #[default]
+    Standalone,
+    Conversation {
+        round_id: Uuid,
+    },
+    Deep {
+        session_id: Uuid,
+        submission_id: Uuid,
+    },
+    // Frozen v1 run requests can predate the Work rename. Only the reader is compatible.
+    #[serde(alias = "task")]
+    Work {
+        #[serde(alias = "task_id")]
+        work_id: Uuid,
+        attempt_id: Uuid,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct InferenceRequest {
+    pub run_id: Uuid,
+    pub llm_id: i32,
+    #[serde(default)]
+    pub origin: InferenceOrigin,
+    pub prompt: String,
+    #[serde(default)]
+    pub system_prompt: String,
+    #[serde(default)]
+    pub history: Vec<PromptMessage>,
+    #[serde(default)]
+    pub parameters: ModelParameters,
+    #[serde(default)]
+    pub output: Output,
+    pub purpose: String,
+    pub deadline_seconds: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PromptRole {
+    User,
+    Assistant,
+    OutputRetryAssistant,
+    OutputRetryFeedback,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PromptMessage {
+    pub role: PromptRole,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct ModelParameters {
+    pub temperature: Option<f64>,
+    pub max_output_tokens: Option<u64>,
+    pub top_p: Option<f64>,
+    #[serde(flatten)]
+    pub additional: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Output {
+    #[default]
+    Text,
+    Json {
+        name: String,
+        schema: Value,
+    },
+    ToolJson {
+        name: String,
+        schema: Value,
+    },
+    Registered {
+        spec: StructuredOutputSpec,
+    },
+    Decision {
+        questions: DecisionQuestions,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MessageType {
+    Text,
+    Audio,
+    Image,
+    Video,
+    Tool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StreamMode {
+    #[default]
+    Delta,
+    Snapshot,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UsageQuality {
+    #[default]
+    Unknown,
+    Partial,
+    Estimated,
+    Exact,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub requests: u64,
+    pub tool_calls: u64,
+    pub cost: f64,
+    pub token_quality: UsageQuality,
+    pub cost_quality: UsageQuality,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AIMessage {
+    #[serde(rename = "type")]
+    pub message_type: MessageType,
+    pub content: String,
+    pub tool_name: Option<String>,
+    pub tool_arguments: Option<Map<String, Value>>,
+    pub tool_result: Option<Map<String, Value>>,
+    pub tool_call_external_id: Option<String>,
+    #[serde(default)]
+    pub execution_time: f64,
+    #[serde(default)]
+    pub cost: f64,
+    #[serde(default = "success")]
+    pub success: bool,
+    pub usage: Option<Usage>,
+    pub stream_id: Option<String>,
+    #[serde(default)]
+    pub stream_mode: StreamMode,
+    pub stream_complete: Option<bool>,
+}
+
+impl AIMessage {
+    pub fn text(content: String, stream_id: impl Into<String>) -> Self {
+        Self {
+            message_type: MessageType::Text,
+            content,
+            tool_name: None,
+            tool_arguments: None,
+            tool_result: None,
+            tool_call_external_id: None,
+            execution_time: 0.0,
+            cost: 0.0,
+            success: true,
+            usage: None,
+            stream_id: Some(stream_id.into()),
+            stream_mode: StreamMode::Delta,
+            stream_complete: None,
+        }
+    }
+
+    pub fn thinking(content: String, stream_id: impl Into<String>) -> Self {
+        Self {
+            message_type: MessageType::Tool,
+            tool_name: Some("thinking".into()),
+            ..Self::text(content, stream_id)
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        !self.content.trim().is_empty()
+            || self
+                .tool_arguments
+                .as_ref()
+                .is_some_and(|args| !args.is_empty())
+    }
+}
+
+fn success() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct AIResult {
+    pub prompt: String,
+    #[serde(default)]
+    pub system_prompt: String,
+    #[serde(default)]
+    pub messages: Vec<AIMessage>,
+    #[serde(default)]
+    pub execution_time: f64,
+    #[serde(default)]
+    pub result: String,
+    pub structured_output: Option<Value>,
+    #[serde(default)]
+    pub cost: f64,
+    #[serde(default)]
+    pub usage: Usage,
+    #[serde(default)]
+    pub tools_used: Vec<String>,
+    #[serde(default)]
+    pub metadata: Map<String, Value>,
+    #[serde(default = "success")]
+    pub success: bool,
+}
+
+impl AIResult {
+    pub fn new(request: &InferenceRequest) -> Self {
+        Self {
+            prompt: request.prompt.clone(),
+            system_prompt: request.system_prompt.clone(),
+            messages: Vec::new(),
+            execution_time: 0.0,
+            result: String::new(),
+            structured_output: None,
+            cost: 0.0,
+            usage: Usage::default(),
+            tools_used: Vec::new(),
+            metadata: Map::new(),
+            success: true,
+        }
+    }
+
+    pub fn fail(&mut self, error: InferenceError) {
+        self.success = false;
+        self.result.clear();
+        self.structured_output = None;
+        self.metadata
+            .insert("error".into(), Value::String(error.to_string()));
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum AgentEvent {
+    Message { message: AIMessage },
+    Result { result: Box<AIResult> },
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Completion {
+    pub text: String,
+    pub structured_output: Option<Value>,
+    pub usage: Usage,
+    pub finish_reason: Option<String>,
+    /// Opaque assistant reply supplied by the physical driver for a tool retry.
+    pub output_retry_assistant: Option<String>,
+}
+
+pub(crate) enum DriverEvent {
+    Message(AIMessage),
+    Completed(Completion),
+}
+
+pub(crate) type DriverStream = BoxStream<'static, Result<DriverEvent, InferenceError>>;
+pub(crate) type AgentStream = BoxStream<'static, AgentEvent>;
+
+pub(crate) trait InferenceDriver: Send + Sync {
+    /// Yield one completion once the provider's final outcome is known, then end the adapter stream.
+    /// The facade rejects late events and bounds the wait for the adapter to close.
+    fn stream(&self, request: InferenceRequest) -> DriverStream;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InferenceError {
+    InvalidRequest(&'static str),
+    Forbidden,
+    SubscriptionDenied,
+    ModelNotFound,
+    Unavailable(&'static str),
+    Provider(&'static str),
+    Protocol(&'static str),
+    InvalidOutput(&'static str),
+    Cancelled,
+    Deadline,
+    BudgetExhausted,
+    RequestLimit(u64),
+    OutputRetriesExhausted(u64),
+    Storage,
+}
+
+impl fmt::Display for InferenceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let detail = match *self {
+            Self::InvalidRequest(detail)
+            | Self::Unavailable(detail)
+            | Self::Provider(detail)
+            | Self::Protocol(detail)
+            | Self::InvalidOutput(detail) => detail,
+            Self::Forbidden => "This inference is not authorized.",
+            Self::SubscriptionDenied => {
+                "This inference cannot use the configured personal subscription."
+            }
+            Self::ModelNotFound => "The requested model was not found.",
+            Self::Cancelled => "The inference was cancelled.",
+            Self::Deadline => "The inference deadline expired.",
+            Self::BudgetExhausted => "The available inference budget is exhausted.",
+            Self::RequestLimit(limit) => {
+                return write!(
+                    formatter,
+                    "The next request would exceed the request_limit of {limit}."
+                );
+            }
+            Self::OutputRetriesExhausted(limit) => {
+                return write!(formatter, "Exceeded maximum output retries ({limit})");
+            }
+            Self::Storage => "The inference journal is unavailable.",
+        };
+        formatter.write_str(detail)
+    }
+}
+
+impl Error for InferenceError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn historical_task_origin_deserializes_and_writes_only_the_work_wire() {
+        let work_id = Uuid::new_v4();
+        let attempt_id = Uuid::new_v4();
+        let historical = json!({"kind":"task", "task_id":work_id, "attempt_id":attempt_id});
+        let canonical = json!({"kind":"work", "work_id":work_id, "attempt_id":attempt_id});
+        let origin = serde_json::from_value::<InferenceOrigin>(historical).unwrap();
+        assert_eq!(origin, InferenceOrigin::Work { work_id, attempt_id });
+        assert_eq!(serde_json::to_value(origin).unwrap(), canonical);
+        assert!(serde_json::from_value::<InferenceOrigin>(json!({
+            "kind":"work", "task_id":work_id, "work_id":Uuid::new_v4(), "attempt_id":attempt_id,
+        })).is_err());
+    }
+}

@@ -1,14 +1,11 @@
-"""Public surface of the Galaris database administrator."""
+"""Python data-merge utilities and contracts for historical contributions."""
 
 from .contracts import (
     DbAdminActionResult,
     DbAdminActionStatus,
     DbAdminFatalError,
     DbAdminIssue,
-    DbAdminMode,
     DbAdminPhase,
-    DbAdminResult,
-    DbAdminVerdict,
     SchemaTransitionSet,
     SchemaObjectTransition,
 )
@@ -17,7 +14,6 @@ from .registry import (
     DbAdminEnumMapping,
     DbAdminReconciler,
     DbAdminRegistry,
-    registry,
 )
 from .datasource import DbAdminDataSource
 from .dataset import (
@@ -25,7 +21,6 @@ from .dataset import (
     DbAdminDatasetResult,
     reconcile_dataset,
 )
-from .scope import DbAdminDdlFilters
 from .journal import action_previously_completed
 
 __all__ = [
@@ -35,19 +30,14 @@ __all__ = [
     "DbAdminDataset",
     "DbAdminDataSource",
     "DbAdminDatasetResult",
-    "DbAdminDdlFilters",
     "DbAdminEnumMapping",
     "DbAdminFatalError",
     "DbAdminIssue",
-    "DbAdminMode",
     "DbAdminPhase",
     "DbAdminReconciler",
     "DbAdminRegistry",
-    "DbAdminResult",
-    "DbAdminVerdict",
     "SchemaTransitionSet",
     "SchemaObjectTransition",
-    "registry",
     "reconcile_dataset",
     "action_previously_completed",
 ]

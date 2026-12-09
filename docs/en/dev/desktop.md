@@ -42,9 +42,10 @@ launcher and tab operations; each invocation verifies the window, main frame and
 with separate authorization for the two interfaces. Remote tabs are `WebContentsView`
 instances without a preload; only the local tab bar has one. Each view retains its state
 while another is selected, sharing a server partition. Same-origin new windows become tabs;
-blob/data previews remain isolated windows. Views are explicitly closed with `beforeunload`
-before destroying their window, including server switches and installation. A veto retains
-the affected view. When quitting, the first veto opens a native confirmation on the main
+blob/data previews remain isolated windows. An explicit tab close dismisses the view
+directly, including the last tab. Closing the window, switching servers and installing
+an update still respect `beforeunload`. A veto retains the affected view. When quitting,
+the first veto opens a native confirmation on the main
 window. **Cancel** keeps the tabs that are still open. **Quit without saving** closes them all
 and exits the process. No tab list is persisted.
 The session enables the `fr` and `en-US` Hunspell dictionaries on Windows/Linux; words are
@@ -112,10 +113,12 @@ tab, disconnecting, and expiry invalidate pending requests.
 ## Distribution and updates
 
 `electron-builder` produces Windows NSIS, Linux AppImage and Debian packages.
-`electron-updater` checks only public `lecluse-net/galaris` releases with SemVer tags
-without `v`. The selected server URL cannot change the update channel. Windows and
-AppImage download automatically and offer an explicit restart; closing alone installs
-nothing. Debian packages require a manual upgrade. User sessions survive updates.
+The client finds the highest newer stable `desktop-X.Y.Z` tag in the public
+`lecluse-net/galaris` releases. It ignores server tags, drafts and prereleases, and
+hands the selected release's own `latest.yml` or `latest-linux.yml` feed to
+`electron-updater`. The selected server URL cannot change the feed. Windows and AppImage
+download automatically and offer an explicit restart. Closing alone installs nothing.
+Debian packages require a manual upgrade. User sessions survive updates.
 
 Update and startup failures are retained locally in `desktop-update.log`, next to
 `server.json`, with stage, version, cause, error code, exit status when supplied and stack.
@@ -124,14 +127,27 @@ before writing. Diagnostic storage failures are reported in the launcher without
 the original failure. The client adds no external telemetry.
 
 The `Desktop client` workflow tests and builds previews on native Linux and Windows
-runners. The guarded `Publish release` workflow qualifies the exact commit with
-`release-check`, then builds both platforms at that commit. It uses the tag as
-the client version, attaches installers, blockmaps and `latest*.yml` to a draft, then
-publishes only when all files are present. Failures leave an unpublished draft; existing
-published releases remain unchanged. No electron-builder build publishes directly.
+runners. `Publish release` continues to publish server source from `X.Y.Z` tags, using
+the server changelog. It does not build Desktop installers.
 
-Functional tests stay in `Desktop client`, separate from source publication; they add
-no functional gate to its security checks.
+For a Desktop release, choose an independent version greater than the highest published
+Desktop version. Keep `desktop/package.json` and both root version fields in
+`desktop/package-lock.json` in sync. On the final committed source, run
+`make release-check RELEASE_REF=<commit>` before creating or pushing the matching
+`desktop-X.Y.Z` tag. The tag starts the guarded `Publish desktop` workflow. You can
+also dispatch it for an existing tag. The workflow qualifies the exact commit again,
+builds Windows NSIS, AppImage and Debian x64 from those sources, and attaches the three
+installers, the NSIS blockmap and both update manifests to one draft. It verifies the
+complete upload before publishing and never marks it as the repository's latest release.
+Official downloads are attached to the matching `desktop-X.Y.Z` release on
+[GitHub Releases](https://github.com/lecluse-net/galaris/releases).
+
+If an upload fails after the draft is created, it remains private. Check with
+`gh release view desktop-X.Y.Z --json isDraft`. Only if it is still a draft, discard
+it with `gh release delete desktop-X.Y.Z` without `--cleanup-tag`, then rerun the
+workflow for the unchanged tag. Do not edit or delete a published release. No
+electron-builder build publishes directly. Functional tests stay in `Desktop client`,
+separate from both publication workflows.
 
 For signed Windows releases, configure the GitHub secrets `DESKTOP_WINDOWS_CERTIFICATE`
 (base64 PFX or an electron-builder-supported URL) and

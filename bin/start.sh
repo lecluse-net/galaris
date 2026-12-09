@@ -3,6 +3,10 @@
 set -euo pipefail
 source bin/update-journal.sh
 update_maintenance_lock
+if [[ -e "$update_dbadmin_pending" || -L "$update_dbadmin_pending" ]]; then
+    echo 'A database update did not finish. Retry make update with the intended images, or restore a verified pre-update backup.' >&2
+    exit 2
+fi
 compose=(docker compose "$@")
 
 needs_update() {
@@ -20,11 +24,16 @@ while IFS= read -r service; do
     found=false
     while IFS= read -r container; do
         [[ -n "$container" ]] || continue
-        # Only inspect state and the one-off label; never print environment secrets.
-        state=$(docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{index .Config.Labels "com.docker.compose.oneoff"}}' "$container") || exit 1
-        IFS='|' read -r status exit_code oom health oneoff <<< "$state"
+        # Inspect specific labels and state without reading the container environment.
+        state=$(docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{index .Config.Labels "io.galaris.deployment"}}' "$container") || exit 1
+        IFS='|' read -r status exit_code oom health oneoff deployment <<< "$state"
         [[ "${oneoff,,}" != true ]] || continue
         found=true
+        case "$service" in
+            backend|rust-backend|frontend)
+                [[ "$deployment" == coexistence-v1 ]] || needs_update "$service predates the shared Rust/Python deployment"
+                ;;
+        esac
         [[ "$oom" != true ]] || needs_update "$service was killed by an out-of-memory condition"
         case "$status" in
             running)

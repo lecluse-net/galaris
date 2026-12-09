@@ -1,0 +1,108 @@
+use chrono::{DateTime, TimeDelta, TimeZone};
+use chrono_tz::Tz;
+
+use super::{library_state::seed_reader, media_sources::assert_hits, *};
+
+type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_memory_browse_counts_calendar_ranges_before_offset_and_keeps_context() -> TestResult<()> {
+    let settings = Settings::from_env()?;
+    assert_eq!(settings.app_env, "test");
+    assert_eq!(settings.database.name, "rust_test");
+    let pool = database::pool(&settings.database);
+    let mut tx = pool.begin().await?;
+    let (agent, owner, email) = seed_agent(&mut tx).await?;
+    let (foreign, _, _) = seed_agent(&mut tx).await?;
+    let role = seed_reader(&mut tx, owner, &["MEMORY_ACCESS"]).await?;
+    let initial_hours: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM public.params WHERE name='MEMORY_TEMPORAL_LOOKAHEAD_HOURS'",
+    ).fetch_one(&mut *tx).await?;
+    sqlx::query("UPDATE public.params SET value='2' WHERE name='MEMORY_TEMPORAL_LOOKAHEAD_HOURS'")
+        .execute(&mut *tx).await?;
+    let topic = seed_memory(&mut tx, agent).await?;
+    for (owner, title, anchor, in_topic, recency) in [
+        (agent, "A ordinary", None, true, 14),
+        (agent, "B later appointment", Some(json!({"hour":11,"minute":10})), true, 12),
+        (agent, "C earlier appointment", Some(json!({"weekday":4,"hour":10,"minute":30})), true, 11),
+        (agent, "D beyond the window", Some(json!({"hour":11,"minute":11})), true, 10),
+        (agent, "E other topic", Some(json!({"hour":10,"minute":20})), false, 9),
+        (foreign, "0 foreign", Some(json!({"hour":10,"minute":25})), true, 8),
+        (agent, "F expired", Some(json!({"hour":10,"minute":26})), true, 7),
+    ] {
+        let id = seed_memory(&mut tx, owner).await?;
+        let keywords = if anchor.is_none() { json!(["range-fixture"]) } else { json!([]) };
+        sqlx::query(
+            "UPDATE public.memory_items SET title=$2,temporal=$3,keywords=$4,
+                last_accessed_at=to_timestamp($5),
+                valid_until=CASE WHEN $2='F expired' THEN '2000-01-01'::timestamptz ELSE NULL END
+             WHERE id=$1",
+        ).bind(id).bind(title).bind(anchor).bind(keywords).bind(f64::from(recency))
+            .execute(&mut *tx).await?;
+        if in_topic {
+            sqlx::query("INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type)
+                 VALUES(gen_random_uuid(),$1,$2,'topic_contains')")
+                .bind(topic).bind(id).execute(&mut *tx).await?;
+        }
+    }
+    tx.commit().await?;
+
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")?;
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    let key = params::auth_key(&pool, &encryption).await?;
+    let token = encode(
+        &Header::default(),
+        &json!({"sub":email,"user_id":owner,"role_id":role,"exp":Utc::now().timestamp()+120}),
+        &EncodingKey::from_secret(key.as_bytes()),
+    )?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/api/memory/browse", listener.local_addr()?);
+    let state = AppState { pool: pool.clone(), secure_cookies: false,
+        encryption: Some(encryption), shutdown: CancellationToken::new() };
+    let server = tokio::spawn(async move {
+        axum::serve(listener, crate::app::memory::routes().with_state(state)).await
+    });
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let zone = std::env::var("TZ").ok().and_then(|zone| zone.trim().parse::<Tz>().ok())
+        .unwrap_or(chrono_tz::UTC);
+    let local = |hour, minute, second| zone.with_ymd_and_hms(2027, 1, 7, hour, minute, second)
+        .single().unwrap().with_timezone(&Utc);
+    let start = local(9, 10, 17);
+    let end = start + TimeDelta::hours(2);
+    let request = json!({"agent_id":agent,"query":"","hybrid":false,
+        "topic_item_id":topic,"keyword":"range-fixture","exclude_temporal":true,
+        "temporal":{"target_at":start},"sort_by":"title","sort_desc":false,"limit":1});
+    let send = |body: Value| client.post(&endpoint).bearer_auth(&token).json(&body).send();
+    for (offset, title, instant) in [(0, "A ordinary", None),
+        (1, "B later appointment", Some(local(11, 10, 0))),
+        (2, "C earlier appointment", Some(local(10, 30, 0)))] {
+        let mut page_request = request.clone();
+        page_request["offset"] = json!(offset);
+        let page: Value = send(page_request).await?.error_for_status()?.json().await?;
+        assert_hits(&page, 3, &[title], offset != 2);
+        assert_eq!(serde_json::from_value::<DateTime<Utc>>(page["temporal_window"]["start"].clone())?, start);
+        assert_eq!(serde_json::from_value::<DateTime<Utc>>(page["temporal_window"]["end"].clone())?, end);
+        let matched = serde_json::from_value::<Option<DateTime<Utc>>>(page["hits"][0]["temporal_match_at"].clone())?;
+        assert_eq!(matched, instant);
+    }
+    let mut defaults = request.clone();
+    defaults["sort_by"] = Value::Null;
+    defaults["limit"] = json!(3);
+    let page: Value = send(defaults).await?.error_for_status()?.json().await?;
+    assert_hits(&page, 3, &["B later appointment", "C earlier appointment", "A ordinary"], false);
+
+    let mut beyond = request.clone();
+    beyond["offset"] = json!(10);
+    let empty: Value = send(beyond).await?.error_for_status()?.json().await?;
+    assert_hits(&empty, 3, &[], false);
+    let mut hybrid = request;
+    hybrid["hybrid"] = json!(true);
+    hybrid["temporal"]["lookahead_hours"] = json!(2);
+    assert_eq!(send(hybrid).await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    sqlx::query("UPDATE public.params SET value=$1 WHERE name='MEMORY_TEMPORAL_LOOKAHEAD_HOURS'")
+        .bind(initial_hours).execute(&pool).await?;
+    server.abort();
+    Ok(())
+}

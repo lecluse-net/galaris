@@ -154,7 +154,7 @@ async def test_tool_only_effect_persists_its_visible_acknowledgement(
     async def run(_turn: ConversationTurn) -> ConversationOutcome:
         acknowledgement = (
             "J’ai créé et lancé le travail « Dire bonjour ». "
-            "Je publierai son résultat ici dès qu’elle sera terminée."
+            "Je publierai son résultat ici dès qu’il sera terminé."
         )
         return ConversationOutcome(
             text=acknowledgement,
@@ -192,7 +192,7 @@ async def test_tool_only_effect_persists_its_visible_acknowledgement(
         (
             "text",
             "J’ai créé et lancé le travail « Dire bonjour ». "
-            "Je publierai son résultat ici dès qu’elle sera terminée.",
+            "Je publierai son résultat ici dès qu’il sera terminé.",
         ),
     ]
 

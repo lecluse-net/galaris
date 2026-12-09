@@ -1,0 +1,533 @@
+//! Canonical journal operations for a human posting native Chat text.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{FromRow, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::native_reply::{lock_text_room, native_channel_enabled};
+use crate::app::agent::contracts::{InferenceError, PromptMessage, PromptRole};
+
+type Tx<'a> = Transaction<'a, Postgres>;
+
+#[derive(FromRow)]
+pub(crate) struct Target {
+    pub room_id: Uuid,
+    pub agent_id: i32,
+    pub requester: i32,
+    pub topic_id: Option<Uuid>,
+    pub(super) connection_id: i32,
+    pub(super) service_id: i32,
+    locator: String,
+    pub(super) sender_id: Uuid,
+    sender_external: String,
+    sender_name: String,
+    sender_role: String,
+    sender_joined: DateTime<Utc>,
+    sender_muted: bool,
+    pub(super) agent_identity: Uuid,
+    agent_external: String,
+    agent_name: String,
+}
+
+pub(crate) async fn channel_enabled(db: &mut Tx<'_>) -> Result<bool, sqlx::Error> {
+    let configured = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT value FROM public.params WHERE name = 'MESSENGER_ENABLED_CHANNELS' FOR SHARE",
+    )
+    .fetch_optional(&mut **db)
+    .await?
+    .flatten();
+    Ok(native_channel_enabled(configured.as_deref()))
+}
+
+pub(crate) async fn lock_target(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    user: i32,
+) -> Result<Option<Target>, InferenceError> {
+    if !lock_text_room(db, room).await? {
+        return Ok(None);
+    }
+    lock_membership(db, room, user, true).await
+}
+
+/// A private draft can still be recovered when the room cannot send.
+pub(crate) async fn lock_draft_target(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    user: i32,
+) -> Result<Option<Target>, InferenceError> {
+    let locked = sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM public.messenger_rooms r
+         JOIN public.connections c ON c.id = r.connection_id
+         JOIN public.services s ON s.id = c.service_id AND s.code = 'chat'
+         WHERE r.id = $1 AND r.kind = 'direct' AND r.conversation_type = 'text' AND r.deleted_at IS NULL
+         FOR NO KEY UPDATE OF r",
+    ).bind(room).fetch_optional(&mut **db).await.map_err(|_| InferenceError::Storage)?;
+    if locked.is_none() {
+        return Ok(None);
+    }
+    lock_membership(db, room, user, false).await
+}
+
+async fn lock_membership(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    user: i32,
+    require_active: bool,
+) -> Result<Option<Target>, InferenceError> {
+    sqlx::query_as::<_, Target>(
+        "SELECT r.id AS room_id, c.id AS connection_id, c.agent_id, s.id AS service_id,
+                r.external_id AS locator, r.topic_id, human.galaris_user_id AS requester,
+                human.id AS sender_id, human.external_id AS sender_external, human.display_name AS sender_name,
+                h.role AS sender_role, h.joined_at AS sender_joined, h.muted AS sender_muted,
+                agent.id AS agent_identity, agent.external_id AS agent_external, agent.display_name AS agent_name
+         FROM public.messenger_rooms r
+         JOIN public.connections c ON c.id = r.connection_id AND (NOT $3 OR c.active)
+         JOIN public.services s ON s.id = c.service_id AND s.code = 'chat'
+         JOIN public.messenger_room_users h ON h.room_id = r.id AND h.role = 'owner'
+         JOIN public.messenger_users human ON human.id = h.user_id AND human.service_id = s.id
+              AND human.galaris_user_id = $2 AND human.external_id = 'user:' || $2::integer::text
+              AND NOT human.is_ai AND human.deleted_at IS NULL
+         JOIN public.messenger_users agent ON agent.service_id = s.id AND agent.agent_id = c.agent_id
+              AND agent.external_id = 'agent:' || c.agent_id::text AND agent.is_ai AND agent.deleted_at IS NULL
+         JOIN public.messenger_room_users a ON a.room_id = r.id AND a.user_id = agent.id
+         WHERE r.id = $1 AND r.kind = 'direct' AND r.conversation_type = 'text' AND r.deleted_at IS NULL
+           AND NOT EXISTS (SELECT FROM public.messenger_room_users other
+                           WHERE other.room_id = r.id AND other.user_id NOT IN (h.user_id, a.user_id))
+         FOR SHARE OF c, s, h, human, agent, a",
+    ).bind(room).bind(user).bind(require_active).fetch_optional(&mut **db).await.map_err(|_| InferenceError::Storage)
+}
+
+/// Check whether the native composer could send a direct message in this room.
+pub(crate) async fn text_target(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    user: i32,
+) -> Result<Option<Target>, InferenceError> {
+    lock_membership(db, room, user, true).await
+}
+
+pub(crate) async fn target_enabled(db: &mut Tx<'_>, target: &Target) -> Result<bool, sqlx::Error> {
+    connection_channel_enabled(db, target.service_id, target.connection_id).await
+}
+
+pub(super) async fn connection_channel_enabled(
+    db: &mut Tx<'_>,
+    service_id: i32,
+    connection_id: i32,
+) -> Result<bool, sqlx::Error> {
+    let (global, forced, default): (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT global_params->'chat.channel_enabled'->>'value',
+                global_params->'chat.channel_enabled'->>'forced',
+                connection_schema->'params'->'chat.channel_enabled'->>'default'
+         FROM public.services WHERE id = $1",
+        )
+        .bind(service_id)
+        .fetch_one(&mut **db)
+        .await?;
+    let local = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT param_value FROM public.connection_params
+         WHERE connection_id = $1 AND param_name = 'chat.channel_enabled' FOR SHARE",
+    )
+    .bind(connection_id)
+    .fetch_optional(&mut **db)
+    .await?
+    .flatten();
+    let global = global.filter(|value| !value.is_empty());
+    let enabled = if forced.as_deref() == Some("true") && global.is_some() {
+        global
+    } else {
+        local
+            .filter(|value| !value.is_empty())
+            .or(global)
+            .or(default.filter(|value| !value.is_empty()))
+    };
+    Ok(enabled.is_none_or(|value| value.eq_ignore_ascii_case("true") || value == "1"))
+}
+
+pub(crate) async fn pending_interaction(
+    db: &mut Tx<'_>,
+    target: &Target,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM public.messenger_interactions
+          WHERE connection_id = $1 AND service_id = $2 AND agent_id = $3 AND room_id IN ($4, $5)
+            AND (user_id IS NULL OR user_id = $6) AND status = 'PENDING'
+            AND (expires_at IS NULL OR expires_at > clock_timestamp()))",
+    )
+    .bind(target.connection_id)
+    .bind(target.service_id)
+    .bind(target.agent_id)
+    .bind(target.room_id.to_string())
+    .bind(&target.locator)
+    .bind(&target.sender_external)
+    .fetch_one(&mut **db)
+    .await
+}
+
+#[derive(FromRow)]
+pub(crate) struct Anchor {
+    remote_message_id: String,
+    text: String,
+    direction: String,
+}
+
+impl Anchor {
+    pub(crate) fn remote_id(&self) -> &str {
+        &self.remote_message_id
+    }
+
+    pub(crate) fn prompt_context(&self) -> Value {
+        json!({"role": if self.direction == "inbound" { "user" } else { "assistant" }, "text": self.text})
+    }
+}
+
+pub(crate) async fn resolve_reply(
+    db: &mut Tx<'_>,
+    target: &Target,
+    reply: Uuid,
+) -> Result<Option<Anchor>, sqlx::Error> {
+    sqlx::query_as::<_, Anchor>(
+        "SELECT remote_message_id, left(text, 100000) AS text, direction
+         FROM public.messenger_messages
+         WHERE id = $1 AND messenger_room_id = $2 AND connection_id = $3 AND service_id = $4
+           AND platform = 'internal' AND deleted_at IS NULL
+           AND metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
+           AND ((direction = 'inbound' AND status = 'admitted' AND sender_messenger_user_id = $5)
+             OR (direction = 'outbound' AND status IN ('accepted', 'sent') AND sender_messenger_user_id = $6))
+         FOR SHARE",
+    ).bind(reply).bind(target.room_id).bind(target.connection_id).bind(target.service_id)
+     .bind(target.sender_id).bind(target.agent_identity).fetch_optional(&mut **db).await
+}
+
+pub(crate) struct TextInput<'a> {
+    pub client_id: Uuid,
+    pub text: &'a str,
+    pub format: Option<&'a str>,
+    pub expected_deep: Option<bool>,
+    pub reply: Option<&'a str>,
+    pub language: &'a str,
+    pub resource_uris: &'a [String],
+    pub displayed_repository: Option<Uuid>,
+}
+
+const WORK_REQUESTED: &str = "work_requested";
+const WORK_REASONING_EFFORT: &str = "work_reasoning_effort";
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WorkInput<'a> {
+    pub requested: bool,
+    pub reasoning_effort_override: Option<&'a str>,
+}
+
+impl WorkInput<'_> {
+    pub(crate) fn requested(self) -> bool {
+        self.requested || self.reasoning_effort_override.is_some()
+    }
+
+    fn write_to(self, metadata: &mut Value) {
+        if self.requested() {
+            metadata[WORK_REQUESTED] = json!(true);
+        }
+        if let Some(effort) = self.reasoning_effort_override {
+            metadata[WORK_REASONING_EFFORT] = json!(effort);
+        }
+    }
+
+    fn matches(self, metadata: &Value) -> bool {
+        let requested = metadata
+            .get(WORK_REQUESTED)
+            // Older Rust receipts predate the Work rename. Never prefer them
+            // over the current value when both keys are present.
+            .or_else(|| metadata.get("task_requested"))
+            .unwrap_or(&Value::Null);
+        let expected = if self.requested() {
+            Value::Bool(true)
+        } else {
+            Value::Null
+        };
+        requested == &expected
+            && metadata[WORK_REASONING_EFFORT] == json!(self.reasoning_effort_override)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageBinding {
+    pub file_id: Uuid,
+    pub role_id: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConversationImage {
+    pub message_id: Uuid,
+    pub uri: String,
+    pub binding: ImageBinding,
+}
+
+#[derive(FromRow)]
+pub(crate) struct JournalEntry {
+    pub id: Uuid,
+    remote_message_id: String,
+    messenger_room_id: Option<Uuid>,
+    service_id: Option<i32>,
+    platform: String,
+    requester_user_id: Option<i32>,
+    sender_messenger_user_id: Option<Uuid>,
+    text: String,
+    reply_to: Option<String>,
+    status: String,
+    created_at: DateTime<Utc>,
+    topic_id: Option<Uuid>,
+    topic_overridden: bool,
+    metadata: Value,
+    live: bool,
+}
+
+impl JournalEntry {
+    pub(crate) fn matches(
+        &self,
+        target: &Target,
+        input: &TextInput<'_>,
+        work: WorkInput<'_>,
+    ) -> bool {
+        self.live
+            && self.messenger_room_id == Some(target.room_id)
+            && self.service_id == Some(target.service_id)
+            && self.platform == "internal"
+            && self.requester_user_id == Some(target.requester)
+            && self.sender_messenger_user_id == Some(target.sender_id)
+            && self.status == "admitted"
+            && self.text == input.text
+            && self.reply_to.as_deref() == input.reply
+            && !self.topic_overridden
+            && self.metadata["chat_composer_text_format"].as_str() == input.format
+            && self.metadata["chat_expected_deep"].as_bool() == input.expected_deep
+            && self.metadata["rust_chat_displayed_repository"] == json!(input.displayed_repository)
+            && work.matches(&self.metadata)
+            && (self.metadata["resource_uris"] == json!(input.resource_uris)
+                || input.resource_uris.is_empty() && self.metadata["resource_uris"].is_null())
+    }
+
+    pub(crate) fn receipt(self, target: &Target) -> Receipt {
+        Receipt {
+            id: self.id,
+            external_id: self.remote_message_id,
+            room_id: target.room_id,
+            text: visible_message_text(&self.text),
+            status: self.status,
+            created_at: self.created_at,
+            topic_id: if self.topic_overridden {
+                self.topic_id
+            } else {
+                target.topic_id.or(self.topic_id)
+            },
+            topic_overridden: self.topic_overridden,
+            reply_to: self.reply_to,
+            sender: Sender {
+                id: target.sender_id,
+                external_id: target.sender_external.clone(),
+                display_name: if target.sender_name.is_empty() {
+                    target.sender_external.clone()
+                } else {
+                    target.sender_name.clone()
+                },
+                is_ai: false,
+                role: target.sender_role.clone(),
+                joined_at: target.sender_joined,
+                muted: target.sender_muted,
+                agent_id: None,
+                avatar_url: None,
+            },
+            direction: "inbound",
+            is_mine: true,
+            resource_uris: serde_json::from_value(self.metadata["resource_uris"].clone())
+                .unwrap_or_default(),
+            mcp_presentations: [],
+            files: [],
+            deep_submission_id: None,
+            deep_can_fork: false,
+            interaction: None,
+            interaction_answer: None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct Receipt {
+    id: Uuid,
+    external_id: String,
+    room_id: Uuid,
+    direction: &'static str,
+    text: String,
+    resource_uris: Vec<String>,
+    mcp_presentations: [(); 0],
+    deep_submission_id: Option<Uuid>,
+    deep_can_fork: bool,
+    topic_id: Option<Uuid>,
+    topic_overridden: bool,
+    sender: Sender,
+    reply_to: Option<String>,
+    files: [(); 0],
+    status: String,
+    created_at: DateTime<Utc>,
+    is_mine: bool,
+    interaction: Option<Value>,
+    interaction_answer: Option<Value>,
+}
+
+#[derive(Serialize)]
+struct Sender {
+    id: Uuid,
+    external_id: String,
+    display_name: String,
+    avatar_url: Option<String>,
+    is_ai: bool,
+    agent_id: Option<i32>,
+    role: String,
+    joined_at: DateTime<Utc>,
+    muted: bool,
+}
+
+pub(crate) async fn existing(
+    db: &mut Tx<'_>,
+    target: &Target,
+    client_id: Uuid,
+) -> Result<Option<JournalEntry>, sqlx::Error> {
+    sqlx::query_as::<_, JournalEntry>(
+        "SELECT id, remote_message_id, messenger_room_id, service_id, platform, requester_user_id,
+                sender_messenger_user_id, text, reply_to, status, created_at, topic_id, topic_overridden,
+                metadata, deleted_at IS NULL AS live
+         FROM public.messenger_messages
+         WHERE connection_id = $1 AND remote_message_id = $2 AND direction = 'inbound' FOR SHARE",
+    ).bind(target.connection_id).bind(client_id.to_string()).fetch_optional(&mut **db).await
+}
+
+pub(crate) async fn insert(
+    db: &mut Tx<'_>,
+    target: &Target,
+    input: &TextInput<'_>,
+    image: Option<&ImageBinding>,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    insert_with_work(db, target, input, image, WorkInput::default()).await
+}
+
+pub(crate) async fn insert_with_work(
+    db: &mut Tx<'_>,
+    target: &Target,
+    input: &TextInput<'_>,
+    image: Option<&ImageBinding>,
+    work: WorkInput<'_>,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut metadata = json!({
+        "sender_id": target.sender_external, "sender_display_name": target.sender_name,
+        "sender_is_ai": false, "sender_agent_id": null, "sender_profile": {},
+        "recipient_id": target.agent_external, "recipient_display_name": target.agent_name,
+        "recipient_agent_id": target.agent_id, "recipient_is_ai": true, "language": input.language,
+    });
+    if let Some(format) = input.format {
+        metadata["chat_composer_text_format"] = json!(format);
+    }
+    if let Some(expected) = input.expected_deep {
+        metadata["chat_expected_deep"] = json!(expected);
+    }
+    if let Some(workspace) = input.displayed_repository {
+        metadata["rust_chat_displayed_repository"] = json!(workspace);
+        metadata["repository_context"] = json!({
+            "displayed_repository_uri": format!("galaris://code/{workspace}"),
+        });
+    }
+    work.write_to(&mut metadata);
+    if let Some(image) = image {
+        metadata["resource_uris"] = json!(input.resource_uris);
+        metadata["rust_native_image"] = json!(image);
+    }
+    // The round and inference reservation must finish in this transaction. No
+    // committed inbound row can remain waiting for a separate admission.
+    let id = sqlx::query_scalar(
+        "INSERT INTO public.messenger_messages (id, connection_id, service_id, platform,
+             remote_message_id, direction, messenger_room_id, messenger_user_id, sender_messenger_user_id,
+             requester_user_id, room_id, user_id, text, reply_to, status, metadata, created_at, created_by)
+         VALUES (gen_random_uuid(), $1, $2, 'internal', $3, 'inbound', $4, $5, $5, $6, $7, $8,
+                 $9, $10, 'admitted', $11, clock_timestamp(), $6)
+         ON CONFLICT (connection_id, remote_message_id, direction) DO NOTHING RETURNING id",
+    ).bind(target.connection_id).bind(target.service_id).bind(input.client_id.to_string())
+     .bind(target.room_id).bind(target.sender_id).bind(target.requester).bind(&target.locator)
+     .bind(&target.sender_external).bind(input.text).bind(input.reply).bind(metadata)
+     .fetch_optional(&mut **db).await?;
+    if let Some(message) = id {
+        sqlx::query(
+            "UPDATE public.messenger_rooms SET updated_at = clock_timestamp() WHERE id = $1",
+        )
+        .bind(target.room_id)
+        .execute(&mut **db)
+        .await?;
+        super::notify_message(db, target.room_id, message, true).await?;
+    }
+    Ok(id)
+}
+
+pub(crate) fn visible_message_text(text: &str) -> String {
+    let word = |character: char| character.is_alphanumeric() || character == '_';
+    let mut visible = String::new();
+    let mut start = 0;
+    for (offset, _) in text.match_indices('@') {
+        if text[..offset].chars().next_back().is_some_and(word) {
+            continue;
+        }
+        let tag = &text[offset + 1..];
+        let end = tag.find(|character| !word(character)).unwrap_or(tag.len());
+        if !matches!(
+            tag[..end].to_ascii_lowercase().as_str(),
+            "work" | "eff" | "effort"
+        ) {
+            continue;
+        }
+        visible.push_str(&text[start..offset]);
+        let rest = &tag[end..];
+        start = text.len() - rest.trim_start_matches([' ', '\t']).len();
+    }
+    if start == 0 {
+        return text.trim().to_owned();
+    }
+    visible.push_str(&text[start..]);
+    visible.trim().to_owned()
+}
+
+pub(crate) async fn history(
+    db: &mut Tx<'_>,
+    target: &Target,
+    current: Uuid,
+) -> Result<Vec<PromptMessage>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT m.direction, left(m.text, 8000)
+         FROM public.messenger_messages m
+         WHERE m.messenger_room_id = $1 AND m.connection_id = $2 AND m.service_id = $3
+           AND m.platform = 'internal' AND m.deleted_at IS NULL AND m.text <> '' AND m.id <> $6
+           AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
+           AND ((m.direction = 'inbound' AND m.status = 'admitted' AND m.sender_messenger_user_id = $4)
+             OR (m.direction = 'outbound' AND m.status IN ('accepted','sent') AND m.sender_messenger_user_id = $5))
+           AND NOT EXISTS (SELECT FROM public.deep_submissions d WHERE d.message_id = m.id AND d.state = 'toggle')
+         ORDER BY m.journal_position DESC LIMIT 24 FOR SHARE OF m",
+    ).bind(target.room_id).bind(target.connection_id).bind(target.service_id)
+     .bind(target.sender_id).bind(target.agent_identity).bind(current).fetch_all(&mut **db).await?;
+    Ok(rows
+        .into_iter()
+        .rev()
+        .map(|(direction, content)| PromptMessage {
+            role: if direction == "inbound" {
+                PromptRole::User
+            } else {
+                PromptRole::Assistant
+            },
+            content,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests;

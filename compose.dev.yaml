@@ -4,8 +4,7 @@
 #
 # IMPORTANT: this file extends compose.yaml and must not be used alone.
 #
-# Correct usage:
-#   docker compose -f compose.yaml -f compose.dev.yaml up -d
+# Start with `APP_ENV=dev make start` so DbAdmin runs before new containers serve.
 #
 # The Makefile provides these commands:
 #   make start   - Start in development mode when APP_ENV=dev
@@ -49,7 +48,6 @@ services:
                 test_reload_excludes+=(--reload-exclude "$$test_dir")
               done
               uv sync --frozen &&
-              python -m core.dbadmin synchronize --mode development &&
               python -m debugpy --listen 0.0.0.0:5678 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload \
                 "$${test_reload_excludes[@]}" --reload-exclude 'tests/*.py' \
                 --reload-exclude 'test_*.py' --reload-exclude '*_test.py' --reload-exclude 'conftest.py'

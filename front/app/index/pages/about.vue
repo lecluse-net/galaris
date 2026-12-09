@@ -87,7 +87,7 @@ const { t } = useI18n()
 const version = computed(() => settings.APP_VERSION || t('index.about.unknownVersion'))
 const features = [
   { key: 'agents', icon: 'groups', color: 'blue' },
-  { key: 'work_items', icon: 'track_changes', color: 'violet' },
+  { key: 'work_items', icon: 'psychology', color: 'violet' },
   { key: 'conversations', icon: 'forum', color: 'green' },
   { key: 'tools', icon: 'construction', color: 'orange' },
   { key: 'documents', icon: 'description', color: 'cyan' },

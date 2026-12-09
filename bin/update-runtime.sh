@@ -11,16 +11,25 @@ update_stage search-configuration
 bash bin/init-search-config.sh
 update_stage pull
 echo '📥 Pulling infrastructure images, including SearXNG...'
-docker compose "$@" pull --ignore-buildable
+update_journal_command compose-pull docker compose "$@" pull --ignore-buildable
 update_stage build
 echo '🔨 Rebuilding images with cache...'
 if [[ "${APP_ENV:-prod}" == dev ]]; then
-    docker compose "$@" build
+    update_journal_command compose-build docker compose "$@" build
 else
-    docker compose "$@" build --pull
+    update_journal_command compose-build docker compose "$@" build --pull
 fi
+update_stage database-target
+check_database_target() {
+    # Config may contain credentials. Send it directly to the pure validator,
+    # whose diagnostic contains only the name of the mismatching setting.
+    docker compose "$@" config --format json |
+        docker compose "$@" run --rm --no-deps -T --pull never --entrypoint python backend \
+          -c 'import json, sys; from scripts.release_qualification import validate_database_targets; validate_database_targets(json.load(sys.stdin))'
+}
+update_journal_command compose-database-target check_database_target "$@"
 update_stage data-volume
-bash bin/init-data-volume.sh "$@"
+update_journal_command initialize-data-volume bash bin/init-data-volume.sh "$@"
 update_stage unused-services
 for service in ${GALARIS_UNUSED_SERVICES:-}; do
     containers=$(docker ps -aq --filter "label=com.docker.compose.project=${APP_NAME:-galaris}" --filter "label=com.docker.compose.service=$service")
@@ -30,18 +39,15 @@ for service in ${GALARIS_UNUSED_SERVICES:-}; do
         docker rm $containers
     fi
 done
-update_stage backend-reset
-docker compose "$@" rm --stop --force backend frontend
-update_stage readiness
-echo '⏳ Waiting for the backend schema/data synchronization to complete...'
-update_journal_watch_backend "$@"
-update_journal_command compose-readiness docker compose "$@" up -d --wait --wait-timeout 300
-update_journal_collect_backend
+update_converge_coexistence "$@"
+update_wait_coexistence "$@"
+update_stage image-identities
+update_journal_command deployed-images update_coexistence_images "$@"
 update_stage finalize-secrets
 bash bin/finalize-internal-secrets.sh "$@"
 update_stage documentation
 echo '📚 Updating the shared documentation search index...'
-bash bin/refresh-documentation.sh "$@"
+update_journal_command documentation-refresh bash bin/refresh-documentation.sh "$@"
 update_stage editors
 echo 'Checking configured external code editors...'
-docker compose "$@" exec -T backend python -m code_editor_update
+update_journal_command editor-update docker compose "$@" exec -T backend python -m code_editor_update

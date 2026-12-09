@@ -75,6 +75,35 @@ test('activity discards a read from former privileges and reconciles restored ac
   expect(reads).toBe(2)
 })
 
+test('activity coalesces call invalidations during an older read and shows the latest authorized calls', async ({ page }) => {
+  await page.clock.install()
+  await activityRoutes(page)
+  let release, reads = 0
+  const firstRead = new Promise(resolve => { release = resolve })
+  await page.route('**/api/llm-calls/running?*', async route => {
+    if (++reads === 1) {
+      await firstRead
+      return route.fulfill({ json: [] })
+    }
+    return route.fulfill({ json: [{
+      id: 'synthetic-current-call', status: 'running', work_label: 'New authorized call',
+      requested_model: 'Fixture model', prompt: 'Synthetic call', started_at: '2026-11-01T12:00:00Z',
+      response_text: '', reasoning: '', tool_calls: [],
+      input_tokens: 0, output_tokens: 0, total_tokens: 0, cache_read_tokens: 0, cost: 0,
+    }] })
+  })
+  await mount(page, activityComponent, { privileges: ['LLM_CALL_ACCESS'] })
+  await expect.poll(() => reads).toBe(1)
+  await page.evaluate(() => {
+    window.testApp.emitSocket('llm_call.invalidate', { data: {} })
+    window.testApp.emitSocket('llm_call.invalidate', { data: {} })
+  })
+  expect(reads).toBe(1)
+  release()
+  await expect(page.getByText('New authorized call', { exact: true })).toBeVisible()
+  expect(reads).toBe(2)
+})
+
 test('activity pauses periodic reads while hidden and reconciles immediately on return', async ({ page }, info) => {
   await page.clock.install()
   const reads = await activityRoutes(page)

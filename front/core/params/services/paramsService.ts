@@ -52,7 +52,7 @@ export const paramsService = {
      * @param update Payload containing the new value.
      */
     async updateParam(name: string, update: ParamUpdate): Promise<AxiosResponse<ParamUpdateResponse>> {
-        return api.put<ParamUpdateResponse>(`/params/${name}`, update)
+        return api.put<ParamUpdateResponse>(`/params/${encodeURIComponent(name)}`, update)
     },
 
     async sendPlatformSmtpTest(recipient: string): Promise<void> {

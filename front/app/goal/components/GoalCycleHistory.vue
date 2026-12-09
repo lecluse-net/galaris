@@ -43,7 +43,7 @@
                       v-else-if="cycle.work_id && canViewWorkItems"
                       outline
                       color="primary"
-                      icon="task_alt"
+                      icon="psychology"
                       :label="t('goal.cycleWork', { number: cycle.sequence })"
                       @click="emit('openWork', cycle.work_id)"
                     />

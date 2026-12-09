@@ -29,7 +29,7 @@
         <div class="public-hero__visual" aria-hidden="true">
           <div class="public-orbit">
             <span class="public-orbit__node public-orbit__node--top"><q-icon name="forum" /></span>
-            <span class="public-orbit__node public-orbit__node--right"><q-icon name="task_alt" /></span>
+            <span class="public-orbit__node public-orbit__node--right"><q-icon name="psychology" /></span>
             <span class="public-orbit__node public-orbit__node--bottom"><q-icon name="memory" /></span>
             <span class="public-orbit__node public-orbit__node--left"><q-icon name="security" /></span>
           </div>

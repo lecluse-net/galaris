@@ -15,7 +15,7 @@ from app.agent import HarnessCheckpointError
 from app.agent.contracts import ExecutionResult, HarnessFailure, ReasoningDegenerationError, StaleAgentRunError
 from app.agent.models import Agent, Title
 from app.work import scheduler
-from app.work.models import Work, WorkAttempt, WorkAttemptStatus, WorkStatus
+from app.work.models import NATIVE_TEXT_LEASE_OWNER, Work, WorkAttempt, WorkAttemptStatus, WorkStatus
 
 
 @pytest.mark.asyncio
@@ -353,13 +353,15 @@ async def test_on_action_done_frees_agent() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("measured_admission", [False, True])
 @pytest.mark.parametrize("active_count", [1, 4])
-async def test_internal_harness_can_claim_work_while_other_work_items_run_for_the_same_agent(
+@pytest.mark.parametrize("fast_path", [False, True], ids=["poll", "fast"])
+async def test_internal_harness_can_claim_work_while_other_tasks_run_for_the_same_agent(
     db,
     monkeypatch: pytest.MonkeyPatch,
     measured_admission: bool,
     active_count: int,
+    fast_path: bool,
 ) -> None:
-    """The embedded Harness has no per-agent concurrency ceiling."""
+    """Python claims its ready work while preserving unstarted native drafts."""
 
     import app.agent as agent_domain
 
@@ -404,6 +406,22 @@ async def test_internal_harness_can_claim_work_while_other_work_items_run_for_th
         message_platform="matrix",
         message_group_id="room-1",
     )
+    draft_id = uuid4()
+    old = datetime.now(timezone.utc) - timedelta(days=1)
+    native_draft = Work(
+        id=draft_id,
+        label="Synthetic Rust text draft",
+        objective="<p>Summarize the synthetic draft.</p>",
+        objective_media_type="text/html",
+        status=WorkStatus.CREATE,
+        ai=False,
+        agent_id=agent_id,
+        forced_route="EXEC",
+        forced_effort="standard",
+        lease_owner=NATIVE_TEXT_LEASE_OWNER,
+        created_at=old,
+        updated_at=old,
+    )
     queue_measurements = []
     preparation_measurements = []
     admission_measurements = []
@@ -418,12 +436,20 @@ async def test_internal_harness_can_claim_work_while_other_work_items_run_for_th
             "preparation_finished_at": "2026-01-01T00:00:15Z",
             "enqueued_at": "2026-01-01T00:00:15.200Z",
         }}
-    db.add_all([*active, queued])
+    db.add_all([*active, queued, native_draft])
     await db.commit()
     scheduler._fast_path.clear()  # pyright: ignore[reportPrivateUsage]
     scheduler._fast_path_ids.clear()  # pyright: ignore[reportPrivateUsage]
 
-    claimed = await scheduler._next_work(set(), set())  # pyright: ignore[reportPrivateUsage]
+    if fast_path:
+        assert await scheduler._claim_specific(draft_id, priority=-1) is None  # pyright: ignore[reportPrivateUsage]
+        scheduler._queue_fast_path(draft_id)  # pyright: ignore[reportPrivateUsage]
+        scheduler._queue_fast_path(queued_id)  # pyright: ignore[reportPrivateUsage]
+        claimed = await scheduler._next_fast_path(set(), set())  # pyright: ignore[reportPrivateUsage]
+    else:
+        # If admitted to the legacy queue, the aged draft would outrank the discussion.
+        monkeypatch.setattr(scheduler.runtime_settings, "WORK_SCHEDULER_FAIRNESS_SECONDS", 60)
+        claimed = await scheduler._next_work(set(), set())  # pyright: ignore[reportPrivateUsage]
 
     assert claimed is not None
     assert claimed[0] == queued_id
@@ -435,6 +461,12 @@ async def test_internal_harness_can_claim_work_while_other_work_items_run_for_th
     attempt = await db.scalar(select(WorkAttempt).where(WorkAttempt.work_id == queued_id))
     assert attempt is not None
     assert datetime.fromisoformat(attempt.data["claimed_at"]).tzinfo is not None
+    await db.refresh(native_draft)
+    assert native_draft.status == WorkStatus.CREATE
+    assert native_draft.lease_owner == NATIVE_TEXT_LEASE_OWNER
+    assert native_draft.lease_token is None and native_draft.lease_expires_at is None
+    assert native_draft.attempt_count == 0
+    assert await db.scalar(select(WorkAttempt.id).where(WorkAttempt.work_id == draft_id)) is None
     if measured_admission:
         assert preparation_measurements == [15]
         assert admission_measurements == [pytest.approx(.2)]
@@ -444,7 +476,7 @@ async def test_internal_harness_can_claim_work_while_other_work_items_run_for_th
         assert len(queue_measurements) == 1
         assert queue_measurements[0] >= 0
 
-    await db.execute(delete(Work).where(Work.id.in_([*active_ids, queued_id])))
+    await db.execute(delete(Work).where(Work.id.in_([*active_ids, queued_id, draft_id])))
     await db.execute(delete(Agent).where(Agent.id == agent_id))
     await db.execute(delete(Title).where(Title.id == title_id))
     await db.commit()
@@ -1163,7 +1195,16 @@ async def test_orphan_recovery_is_side_effect_and_history_safe(
     )
     waiting = Work(id=uuid4(), label="awaiting-approval", status=WorkStatus.EXEC,
                    paused=True, data={"pause_reasons": ["approval"]})
-    db.add_all([safe, unsafe, deleted, waiting])
+    native_id, native_lease = uuid4(), uuid4()
+    native = Work(id=native_id, label="native-expired", status=WorkStatus.EXEC,
+                  lease_owner=NATIVE_TEXT_LEASE_OWNER, lease_token=native_lease,
+                  lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+    native_attempt = WorkAttempt(work_id=native_id, attempt_number=1,
+                                 phase=WorkStatus.DISPATCH.value, worker_id=NATIVE_TEXT_LEASE_OWNER,
+                                 lease_token=native_lease)
+    db.add_all([safe, unsafe, deleted, waiting, native])
+    await db.flush()
+    db.add(native_attempt)
     await db.commit()
     safe_id, unsafe_id, deleted_id = safe.id, unsafe.id, deleted.id
     waiting_id = waiting.id
@@ -1173,14 +1214,18 @@ async def test_orphan_recovery_is_side_effect_and_history_safe(
     scheduler._last_lease_recovery = 0.0  # pyright: ignore[reportPrivateUsage]
 
     await scheduler._recover_expired_leases()  # pyright: ignore[reportPrivateUsage]
+    await scheduler._fail_claim(  # pyright: ignore[reportPrivateUsage]
+        native_id, WorkStatus.DISPATCH, native_lease, TimeoutError("stale recovery selection"),
+    )
 
     db.expire_all()
+    work_ids = [safe_id, unsafe_id, deleted_id, waiting_id, native_id]
     rows = {
         work.id: work
         for work in (
             await db.scalars(
                 select(Work)
-                .where(Work.id.in_([safe_id, unsafe_id, deleted_id, waiting_id]))
+                .where(Work.id.in_(work_ids))
                 .execution_options(include_historized=True)
             )
         ).all()
@@ -1189,9 +1234,14 @@ async def test_orphan_recovery_is_side_effect_and_history_safe(
     assert rows[unsafe_id].status == WorkStatus.ERROR
     assert rows[deleted_id].status == WorkStatus.EXEC
     assert rows[waiting_id].status == WorkStatus.EXEC and rows[waiting_id].paused
+    assert rows[native_id].status == WorkStatus.EXEC
+    assert rows[native_id].lease_token == native_lease
+    await db.refresh(native_attempt)
+    assert native_attempt.status == WorkAttemptStatus.CLAIMED.value
+    assert native_attempt.finished_at is None
     terminal_resume.assert_awaited_once_with(unsafe_id)
 
-    await db.execute(delete(Work).where(Work.id.in_([safe_id, unsafe_id, deleted_id, waiting_id])))
+    await db.execute(delete(Work).where(Work.id.in_(work_ids)))
     await db.commit()
 
 

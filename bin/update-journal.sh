@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Persist startup evidence on the host, independently of the backend and database.
 
+update_dbadmin_pending=artifacts/.dbadmin-pending
+
 update_maintenance_lock() {
     if [[ -L artifacts || -L artifacts/.maintenance.lock ]]; then
         echo 'Refusing a symlinked maintenance lock.' >&2
@@ -77,13 +79,61 @@ update_journal_watch_backend() {
     update_backend_pending=true
 }
 
+update_converge_coexistence() {
+    update_stage backend-stop
+    # Persist the fence before stopping anything. A failed or interrupted update
+    # leaves the old containers stopped so restore can inspect their metadata.
+    if [[ -L "$update_dbadmin_pending" ]]; then
+        echo 'Refusing a symlinked DbAdmin pending marker.' >&2
+        return 2
+    fi
+    if [[ ! -d "$update_dbadmin_pending" ]]; then
+        update_journal_command dbadmin-fence mkdir -m 700 -- "$update_dbadmin_pending" || return
+    fi
+    # Do not let the old Python entrypoint or either application runtime
+    # touch PostgreSQL once convergence starts.
+    update_journal_command compose-stop docker compose "$@" stop frontend backend rust-backend || return
+    update_stage rust-schema
+    echo 'Synchronizing the PostgreSQL schema and reference data with Rust DbAdmin...'
+    # This starts only the database dependency (if embedded), with no published ports.
+    update_journal_command rust-dbadmin-synchronize docker compose "$@" run \
+        --rm -T --interactive=false --pull never --entrypoint /usr/local/bin/galaris-backend \
+        rust-backend dbadmin synchronize --python-coexist || return
+    update_stage backend-reset
+    update_journal_command compose-reset docker compose "$@" rm --force frontend backend rust-backend || return
+    update_journal_command dbadmin-unfence rmdir -- "$update_dbadmin_pending"
+}
+
+update_wait_coexistence() {
+    update_stage readiness
+    echo 'Waiting for the Rust and Python backends after database convergence...'
+    update_journal_watch_backend "$@"
+    update_journal_command compose-readiness docker compose "$@" up -d --no-build --pull never --wait --wait-timeout 300
+    update_journal_command coexistence-readiness docker compose "$@" exec -T frontend \
+        wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready
+    update_journal_collect_backend
+}
+
+update_coexistence_images() {
+    local service container image
+    for service in backend rust-backend frontend; do
+        container=$(docker compose "$@" ps -q "$service") || return
+        if [[ -z "$container" ]]; then
+            echo "Required service did not start: $service" >&2
+            return 1
+        fi
+        image=$(docker inspect --format '{{.Image}}' "$container") || return
+        printf 'service=%s image=%s\n' "$service" "$image"
+    done
+}
+
 update_journal_collect_backend() {
     local result
     update_backend_pending=false
     # No tail limit: the first DbAdmin error may precede hundreds of later lines.
     # Include successful/staged startups too, since nonfatal issues matter as well.
     if update_journal_command backend-startup-logs "${update_backend_compose[@]}" \
-        logs --no-color --timestamps --since "$update_started_at" backend; then
+        logs --no-color --timestamps --since "$update_started_at" backend rust-backend; then
         return 0
     else
         result=$?

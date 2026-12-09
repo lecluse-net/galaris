@@ -1,0 +1,8 @@
+pub(super) const DEFINITIONS: &[&str] = &[
+    "PROCESS_ADMIN",
+    "PROCESS_CONFIG_ACCESS",
+    "PROCESS_CONFIG_EDIT",
+    "PROCESS_EDIT",
+    "PROCESS_LAUNCH",
+    "PROCESS_READ",
+];

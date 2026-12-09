@@ -11,7 +11,7 @@ tests restent l’autorité sur le comportement.
 
 - 80 modules backend déclarés ;
 - 41 modules frontend déclarés ;
-- 664 arêtes de dépendance backend ;
+- 663 arêtes de dépendance backend ;
 - 230 arêtes de dépendance frontend ;
 - 311 arêtes entre domaines `app`/`bridge` ;
 - 30 paires de domaines directement bidirectionnelles ;
@@ -615,7 +615,7 @@ tests restent l’autorité sur le comportement.
 | `app.work` | `core.authorize` | `back/app/work/router.py`, `back/app/work/run_events.py` |
 | `app.work` | `core.database` | `back/app/work/active_lease.py`, `back/app/work/activity.py`, `back/app/work/activity_snapshot.py`, `back/app/work/agent_adapter.py`, `back/app/work/amendment_service.py`, `back/app/work/call_recovery.py`, `back/app/work/checkpoint_storage.py`, `back/app/work/collab.py`, `back/app/work/conversation.py`, `back/app/work/cost_report.py`, `back/app/work/execution_scope.py`, `back/app/work/facade.py`, `back/app/work/file_links.py`, `back/app/work/input_requests.py`, `back/app/work/live_checkpoint.py`, `back/app/work/mcp.py`, `back/app/work/models.py`, `back/app/work/outcome.py`, `back/app/work/progress.py`, `back/app/work/replacement.py`, `back/app/work/replacement_tree.py`, `back/app/work/resource_facade.py`, `back/app/work/router.py`, `back/app/work/run_events.py`, `back/app/work/scheduler.py`, `back/app/work/startup_timing.py`, `back/app/work/work_projection.py`, `back/app/work/work_service.py`, `back/app/work/work_tracking.py`, `back/app/work/working_set.py` |
 | `app.work` | `core.dbadmin` | `back/app/work/dbadmin.py`, `back/app/work/html_migration.py` |
-| `app.work` | `core.i18n` | `back/app/work/budget.py`, `back/app/work/call_recovery.py`, `back/app/work/collab.py`, `back/app/work/facade.py`, `back/app/work/mcp.py`, `back/app/work/router.py`, `back/app/work/scheduler.py`, `back/app/work/work_service.py` |
+| `app.work` | `core.i18n` | `back/app/work/amendment_service.py`, `back/app/work/budget.py`, `back/app/work/call_recovery.py`, `back/app/work/collab.py`, `back/app/work/facade.py`, `back/app/work/mcp.py`, `back/app/work/replacement.py`, `back/app/work/router.py`, `back/app/work/scheduler.py`, `back/app/work/work_service.py` |
 | `app.work` | `core.params` | `back/app/work/budget.py`, `back/app/work/collab.py`, `back/app/work/mcp.py`, `back/app/work/scheduler.py`, `back/app/work/settings_service.py` |
 | `app.work` | `core.user` | `back/app/work/mcp.py`, `back/app/work/run_events.py`, `back/app/work/work_service.py` |
 | `app.work` | `core.util` | `back/app/work/activity_snapshot.py`, `back/app/work/facade.py`, `back/app/work/html_migration.py`, `back/app/work/mcp.py`, `back/app/work/models.py`, `back/app/work/operational_state.py`, `back/app/work/router.py`, `back/app/work/schemas.py` |
@@ -773,15 +773,14 @@ tests restent l’autorité sur le comportement.
 | `core.api` | `core.rate_limit` | `back/core/api.py` |
 | `core.api` | `core.user` | `back/core/api.py` |
 | `core.api` | `core.util` | `back/core/api.py` |
-| `core.authorize` | `core.database` | `back/core/authorize/admin_guard.py`, `back/core/authorize/assignment_service.py`, `back/core/authorize/guard_provider.py`, `back/core/authorize/model_scanner.py`, `back/core/authorize/models.py`, `back/core/authorize/router.py`, `back/core/authorize/update_admin_role.py` |
-| `core.authorize` | `core.dbadmin` | `back/core/authorize/dbadmin.py`, `back/core/authorize/default_lists.py`, `back/core/authorize/domain_projection.py`, `back/core/authorize/functional_projection.py`, `back/core/authorize/update_admin_role.py` |
+| `core.authorize` | `core.database` | `back/core/authorize/admin_guard.py`, `back/core/authorize/assignment_service.py`, `back/core/authorize/guard_provider.py`, `back/core/authorize/model_scanner.py`, `back/core/authorize/models.py`, `back/core/authorize/router.py` |
+| `core.authorize` | `core.dbadmin` | `back/core/authorize/dbadmin.py`, `back/core/authorize/default_lists.py`, `back/core/authorize/domain_projection.py`, `back/core/authorize/functional_projection.py` |
 | `core.authorize` | `core.i18n` | `back/core/authorize/admin_guard.py`, `back/core/authorize/assignment_service.py`, `back/core/authorize/guard_provider.py`, `back/core/authorize/router.py` |
 | `core.authorize` | `core.params` | `back/core/authorize/functional_projection.py`, `back/core/authorize/privilege_service.py` |
 | `core.authorize` | `core.user` | `back/core/authorize/admin_guard.py`, `back/core/authorize/assertions.py`, `back/core/authorize/assignment_service.py`, `back/core/authorize/authorize_service.py`, `back/core/authorize/guard_provider.py`, `back/core/authorize/logic.py`, `back/core/authorize/models.py`, `back/core/authorize/router.py`, `back/core/authorize/schemas.py` |
 | `core.database` | `core.user` | `back/core/database/history.py` |
 | `core.database` | `core.util` | `back/core/database/vector.py` |
-| `core.dbadmin` | `core.database` | `back/core/dbadmin/_internal/atlas.py`, `back/core/dbadmin/_internal/target.py`, `back/core/dbadmin/actions.py`, `back/core/dbadmin/journal.py`, `back/core/dbadmin/models.py`, `back/core/dbadmin/orchestrator.py`, `back/core/dbadmin/snapshot.py` |
-| `core.dbadmin` | `core.update_diagnostics` | `back/core/dbadmin/actions.py` |
+| `core.dbadmin` | `core.database` | `back/core/dbadmin/models.py` |
 | `core.document` | `core.preview` | `back/core/document/pdf_export.py` |
 | `core.document` | `core.util` | `back/core/document/pdf_export.py`, `back/core/document/pdf_page.py` |
 | `core.i18n` | `core.params` | `back/core/i18n/i18n_service.py` |
@@ -793,7 +792,7 @@ tests restent l’autorité sur le comportement.
 | `core.observability` | `core.util` | `back/core/observability.py` |
 | `core.params` | `core.authorize` | `back/core/params/router.py` |
 | `core.params` | `core.database` | `back/core/params/internal_secrets.py`, `back/core/params/models.py`, `back/core/params/params_service.py`, `back/core/params/router.py` |
-| `core.params` | `core.dbadmin` | `back/core/params/dbadmin.py`, `back/core/params/params_service.py` |
+| `core.params` | `core.dbadmin` | `back/core/params/dbadmin.py` |
 | `core.params` | `core.i18n` | `back/core/params/router.py` |
 | `core.params` | `core.secrets` | `back/core/params/internal_secrets.py`, `back/core/params/params_service.py` |
 | `core.params` | `core.settings` | `back/core/params/middleware.py`, `back/core/params/runtime_settings.py` |
@@ -2135,28 +2134,28 @@ Aucune composante cyclique détectée.
 | POST | `/whatsapp/webhook` | `bridge.whatsapp` | `receive_webhook` | non | `back/bridge/whatsapp/router.py:254` |
 | GET | `/whatsapp/webhook/{service_id}` | `bridge.whatsapp` | `verify_tool_webhook` | non | `back/bridge/whatsapp/router.py:100` |
 | POST | `/whatsapp/webhook/{service_id}` | `bridge.whatsapp` | `receive_tool_webhook` | non | `back/bridge/whatsapp/router.py:262` |
-| GET | `/work` | `app.work` | `read_work_items` | oui | `back/app/work/router.py:60` |
-| POST | `/work` | `app.work` | `create_work` | oui | `back/app/work/router.py:192` |
-| GET | `/work/active` | `app.work` | `read_active_work_items` | oui | `back/app/work/router.py:130` |
-| GET | `/work/active-agents` | `app.work` | `read_active_agents` | oui | `back/app/work/router.py:141` |
-| POST | `/work/activity` | `app.work` | `read_work_activity` | oui | `back/app/work/router.py:148` |
-| DELETE | `/work/cleanup` | `app.work` | `cleanup_work_items` | oui | `back/app/work/router.py:302` |
-| GET | `/work/recent` | `app.work` | `read_recent_work_items` | oui | `back/app/work/router.py:80` |
-| DELETE | `/work/{work_id}` | `app.work` | `delete_work` | oui | `back/app/work/router.py:312` |
-| GET | `/work/{work_id}` | `app.work` | `read_work` | oui | `back/app/work/router.py:155` |
-| PUT | `/work/{work_id}` | `app.work` | `update_work` | oui | `back/app/work/router.py:216` |
-| GET | `/work/{work_id}/budget` | `app.work` | `read_work_budget` | oui | `back/app/work/router.py:175` |
-| POST | `/work/{work_id}/cancel` | `app.work` | `cancel_work` | oui | `back/app/work/router.py:270` |
-| GET | `/work/{work_id}/children` | `app.work` | `read_work_children` | oui | `back/app/work/router.py:386` |
-| GET | `/work/{work_id}/costs` | `app.work` | `read_work_costs` | oui | `back/app/work/router.py:185` |
-| POST | `/work/{work_id}/force-terminate` | `app.work` | `force_terminate_work` | oui | `back/app/work/router.py:285` |
-| GET | `/work/{work_id}/full` | `app.work` | `read_work_full` | oui | `back/app/work/router.py:376` |
-| POST | `/work/{work_id}/pause` | `app.work` | `pause_work` | oui | `back/app/work/router.py:343` |
-| POST | `/work/{work_id}/recover-call` | `app.work` | `recover_work_call` | oui | `back/app/work/router.py:165` |
-| POST | `/work/{work_id}/restore` | `app.work` | `restore_work` | oui | `back/app/work/router.py:329` |
-| POST | `/work/{work_id}/resume` | `app.work` | `resume_work` | oui | `back/app/work/router.py:357` |
-| POST | `/work/{work_id}/retry` | `app.work` | `retry_work` | oui | `back/app/work/router.py:236` |
-| POST | `/work/{work_id}/run` | `app.work` | `run_work` | oui | `back/app/work/router.py:409` |
+| GET | `/work` | `app.work` | `read_work_items` | oui | `back/app/work/router.py:61` |
+| POST | `/work` | `app.work` | `create_work` | oui | `back/app/work/router.py:193` |
+| GET | `/work/active` | `app.work` | `read_active_work_items` | oui | `back/app/work/router.py:131` |
+| GET | `/work/active-agents` | `app.work` | `read_active_agents` | oui | `back/app/work/router.py:142` |
+| POST | `/work/activity` | `app.work` | `read_work_activity` | oui | `back/app/work/router.py:149` |
+| DELETE | `/work/cleanup` | `app.work` | `cleanup_work_items` | oui | `back/app/work/router.py:306` |
+| GET | `/work/recent` | `app.work` | `read_recent_work_items` | oui | `back/app/work/router.py:81` |
+| DELETE | `/work/{work_id}` | `app.work` | `delete_work` | oui | `back/app/work/router.py:316` |
+| GET | `/work/{work_id}` | `app.work` | `read_work` | oui | `back/app/work/router.py:156` |
+| PUT | `/work/{work_id}` | `app.work` | `update_work` | oui | `back/app/work/router.py:220` |
+| GET | `/work/{work_id}/budget` | `app.work` | `read_work_budget` | oui | `back/app/work/router.py:176` |
+| POST | `/work/{work_id}/cancel` | `app.work` | `cancel_work` | oui | `back/app/work/router.py:274` |
+| GET | `/work/{work_id}/children` | `app.work` | `read_work_children` | oui | `back/app/work/router.py:396` |
+| GET | `/work/{work_id}/costs` | `app.work` | `read_work_costs` | oui | `back/app/work/router.py:186` |
+| POST | `/work/{work_id}/force-terminate` | `app.work` | `force_terminate_work` | oui | `back/app/work/router.py:289` |
+| GET | `/work/{work_id}/full` | `app.work` | `read_work_full` | oui | `back/app/work/router.py:386` |
+| POST | `/work/{work_id}/pause` | `app.work` | `pause_work` | oui | `back/app/work/router.py:347` |
+| POST | `/work/{work_id}/recover-call` | `app.work` | `recover_work_call` | oui | `back/app/work/router.py:166` |
+| POST | `/work/{work_id}/restore` | `app.work` | `restore_work` | oui | `back/app/work/router.py:333` |
+| POST | `/work/{work_id}/resume` | `app.work` | `resume_work` | oui | `back/app/work/router.py:364` |
+| POST | `/work/{work_id}/retry` | `app.work` | `retry_work` | oui | `back/app/work/router.py:240` |
+| POST | `/work/{work_id}/run` | `app.work` | `run_work` | oui | `back/app/work/router.py:419` |
 | POST | `/workflows/{workflow_id}/runs/{engine_run_id}/sync` | `app.process` | `sync_engine_run` | oui | `back/app/process/router.py:265` |
 | WEBSOCKET | `/ws/onebot/{platform}/{user_id}` | `bridge.one_bot` | `onebot_endpoint` | non | `back/bridge/one_bot/router.py:161` |
 
@@ -2385,10 +2384,10 @@ Aucune composante cyclique détectée.
 | `users` | `User` | `core.user` | non | — | `back/core/user/models.py:13` |
 | `voice_sessions` | `VoiceConversationSession` | `app.voice` | oui | `messenger_rooms.id`, `users.id` | `back/app/voice/models.py:59` |
 | `voice_turn_deletions` | `VoiceTurnDeletion` | `app.voice` | non | `agents.id`, `voice_sessions.id` | `back/app/voice/models.py:93` |
-| `work` | `Work` | `app.work` | oui | `agents.id`, `connections.id`, `goals.id`, `memory_items.id`, `messenger_messages.id`, `topics.id`, `users.id`, `work.id` | `back/app/work/models.py:80` |
-| `work_amendments` | `WorkAmendment` | `app.work` | non | `work.id` | `back/app/work/models.py:262` |
-| `work_attempts` | `WorkAttempt` | `app.work` | non | `work.id` | `back/app/work/models.py:295` |
-| `work_file_link_repairs` | `WorkFileLinkRepair` | `app.work` | non | `work.id` | `back/app/work/models.py:249` |
+| `work` | `Work` | `app.work` | oui | `agents.id`, `connections.id`, `goals.id`, `memory_items.id`, `messenger_messages.id`, `topics.id`, `users.id`, `work.id` | `back/app/work/models.py:84` |
+| `work_amendments` | `WorkAmendment` | `app.work` | non | `work.id` | `back/app/work/models.py:266` |
+| `work_attempts` | `WorkAttempt` | `app.work` | non | `work.id` | `back/app/work/models.py:299` |
+| `work_file_link_repairs` | `WorkFileLinkRepair` | `app.work` | non | `work.id` | `back/app/work/models.py:253` |
 
 ## Outils MCP natifs
 

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import get_db_session
 
 from app.work import amendment_service, scheduler, work_service
-from app.work.models import Work, WorkAmendment, WorkStatus
+from app.work.models import NATIVE_TEXT_LEASE_OWNER, Work, WorkAmendment, WorkStatus
 
 
 def _work(**values: object) -> Work:
@@ -128,7 +128,10 @@ async def test_deferred_instruction_respects_human_hold_and_terminal_state(db, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["checkpoint", "remote_checkpoint", "execution_started", "objective", "plan", "terminal", "forced_effort"])
+@pytest.mark.parametrize("change", [
+    "checkpoint", "remote_checkpoint", "execution_started", "native_lease",
+    "objective", "plan", "terminal", "forced_effort",
+])
 async def test_amendment_rechecks_definition_after_another_session_commits(committed_database, monkeypatch, change):
     import asyncio
 
@@ -137,6 +140,7 @@ async def test_amendment_rechecks_definition_after_another_session_commits(commi
     monkeypatch.setattr(scheduler, "cancel", cancel)
     safe_checkpoint = {"driver_code": "internal", "runtime_run_id": "synthetic-run",
         "status": "interrupted", "data": {"version": 4, "resume_safe": True, "effects": []}}
+    native_lease = uuid4()
     async with get_db_session() as db:
         work = _work(status=WorkStatus.CREATE)
         db.add(work)
@@ -159,7 +163,7 @@ async def test_amendment_rechecks_definition_after_another_session_commits(commi
                 result = await amendment_service.amend_work(**kwargs)
                 assert result.created
                 assert result.work.data["_agent_run_checkpoint"] == safe_checkpoint
-            elif change in {"remote_checkpoint", "execution_started"}:
+            elif change in {"remote_checkpoint", "execution_started", "native_lease"}:
                 with pytest.raises(work_service.WorkEditConflict):
                     await amendment_service.amend_work(**kwargs)
             else:
@@ -175,6 +179,11 @@ async def test_amendment_rechecks_definition_after_another_session_commits(commi
                 work.data = {"_agent_run_checkpoint": {**safe_checkpoint, "driver_code": "hermes"}}
             elif change == "execution_started":
                 work.lease_token = uuid4()
+            elif change == "native_lease":
+                work.status = WorkStatus.EXEC
+                work.lease_token = native_lease
+                work.lease_owner = NATIVE_TEXT_LEASE_OWNER
+                work.data = {"_agent_run_checkpoint": safe_checkpoint}
             elif change == "objective":
                 work.objective = "<p>Another objective</p>"
             elif change == "plan":
@@ -190,9 +199,13 @@ async def test_amendment_rechecks_definition_after_another_session_commits(commi
     async with get_db_session() as db:
         amendments = list(await db.scalars(select(WorkAmendment).where(WorkAmendment.work_id == work_id)))
         assert len(amendments) == (1 if change == "checkpoint" else 0)
-        if change in {"remote_checkpoint", "execution_started"}:
+        if change in {"remote_checkpoint", "execution_started", "native_lease"}:
             work = await db.get(Work, work_id)
             assert "Add the PDF." not in work.objective
+            if change == "native_lease":
+                assert work.status == WorkStatus.EXEC
+                assert work.lease_token == native_lease
+                assert work.lease_owner == NATIVE_TEXT_LEASE_OWNER
     cancel.assert_not_called()
 
 

@@ -1,0 +1,118 @@
+//! Resolve only live audio mappings on the pinned Hugging Face origins.
+use serde_json::Value;
+use url::Url;
+
+use crate::app::{agent::contracts::InferenceError, llm::provider_resources};
+
+pub(crate) struct AudioRoute {
+    pub endpoint: Url,
+    pub model: String,
+    pub native: bool,
+}
+
+fn unavailable() -> InferenceError {
+    InferenceError::Unavailable("Hugging Face has no live route for this audio model.")
+}
+
+pub(crate) async fn audio_route(
+    client: &reqwest::Client,
+    key: &str,
+    model: &str,
+    task: &str,
+) -> Result<AudioRoute, InferenceError> {
+    if key.is_empty() {
+        return Err(InferenceError::Unavailable(
+            "A Hugging Face inference token is required.",
+        ));
+    }
+    let (name, selected) = model
+        .split_once(':')
+        .map_or((model, None), |(name, service)| (name, Some(service)));
+    let (owner, short) = name.split_once('/').ok_or_else(unavailable)?;
+    let valid = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    };
+    if !valid(owner)
+        || !valid(short)
+        || selected.is_some_and(|provider| !matches!(provider, "hf-inference" | "deepinfra"))
+    {
+        return Err(unavailable());
+    }
+    let mut hub = Url::parse("https://huggingface.co/api/models/").expect("pinned URL");
+    hub.path_segments_mut()
+        .expect("pinned URL")
+        .pop_if_empty()
+        .extend([owner, short]);
+    hub.query_pairs_mut()
+        .append_pair("expand", "inferenceProviderMapping");
+    let data = provider_resources::request_json(
+        client
+            .get(hub)
+            .bearer_auth(key)
+            .timeout(std::time::Duration::from_secs(20)),
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    let mappings = &data["inferenceProviderMapping"];
+    let mut origin = Url::parse("https://router.huggingface.co/").expect("pinned URL");
+    for provider in ["hf-inference", "deepinfra"] {
+        if selected.is_some_and(|selected| selected != provider)
+            || (task == "text-to-speech" && provider != "deepinfra")
+        {
+            continue;
+        }
+        let matches = |row: &Value| {
+            row["status"] == "live"
+                && row["task"] == task
+                && row["providerId"].as_str().is_some_and(|id| {
+                    !id.trim().is_empty() && id.len() <= 300 && !id.chars().any(char::is_control)
+                })
+        };
+        let row = if let Some(row) = mappings.get(provider).filter(|row| matches(row)) {
+            Some(row)
+        } else {
+            mappings
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row["provider"] == provider && matches(row))
+        };
+        if let Some(row) = row {
+            let native = provider == "hf-inference";
+            if native {
+                origin
+                    .path_segments_mut()
+                    .expect("pinned URL")
+                    .pop_if_empty()
+                    .extend(["hf-inference", "models", owner, short]);
+            } else {
+                let action = if task == "text-to-speech" {
+                    "speech"
+                } else {
+                    "transcriptions"
+                };
+                origin
+                    .path_segments_mut()
+                    .expect("pinned URL")
+                    .pop_if_empty()
+                    .extend(["deepinfra", "v1", "openai", "audio", action]);
+            }
+            return Ok(AudioRoute {
+                endpoint: origin,
+                model: if native {
+                    model.to_owned()
+                } else {
+                    row["providerId"]
+                        .as_str()
+                        .expect("validated mapping")
+                        .to_owned()
+                },
+                native,
+            });
+        }
+    }
+    Err(unavailable())
+}

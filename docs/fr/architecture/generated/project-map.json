@@ -5329,11 +5329,13 @@
       },
       {
         "files": [
+          "back/app/work/amendment_service.py",
           "back/app/work/budget.py",
           "back/app/work/call_recovery.py",
           "back/app/work/collab.py",
           "back/app/work/facade.py",
           "back/app/work/mcp.py",
+          "back/app/work/replacement.py",
           "back/app/work/router.py",
           "back/app/work/scheduler.py",
           "back/app/work/work_service.py"
@@ -6700,8 +6702,7 @@
           "back/core/authorize/guard_provider.py",
           "back/core/authorize/model_scanner.py",
           "back/core/authorize/models.py",
-          "back/core/authorize/router.py",
-          "back/core/authorize/update_admin_role.py"
+          "back/core/authorize/router.py"
         ],
         "source": "core.authorize",
         "target": "core.database"
@@ -6711,8 +6712,7 @@
           "back/core/authorize/dbadmin.py",
           "back/core/authorize/default_lists.py",
           "back/core/authorize/domain_projection.py",
-          "back/core/authorize/functional_projection.py",
-          "back/core/authorize/update_admin_role.py"
+          "back/core/authorize/functional_projection.py"
         ],
         "source": "core.authorize",
         "target": "core.dbadmin"
@@ -6766,23 +6766,10 @@
       },
       {
         "files": [
-          "back/core/dbadmin/_internal/atlas.py",
-          "back/core/dbadmin/_internal/target.py",
-          "back/core/dbadmin/actions.py",
-          "back/core/dbadmin/journal.py",
-          "back/core/dbadmin/models.py",
-          "back/core/dbadmin/orchestrator.py",
-          "back/core/dbadmin/snapshot.py"
+          "back/core/dbadmin/models.py"
         ],
         "source": "core.dbadmin",
         "target": "core.database"
-      },
-      {
-        "files": [
-          "back/core/dbadmin/actions.py"
-        ],
-        "source": "core.dbadmin",
-        "target": "core.update_diagnostics"
       },
       {
         "files": [
@@ -6867,8 +6854,7 @@
       },
       {
         "files": [
-          "back/core/params/dbadmin.py",
-          "back/core/params/params_service.py"
+          "back/core/params/dbadmin.py"
         ],
         "source": "core.params",
         "target": "core.dbadmin"
@@ -13451,7 +13437,7 @@
           "work.id"
         ],
         "history_mixin": true,
-        "line": 80,
+        "line": 84,
         "module": "app.work",
         "table": "work"
       },
@@ -13462,7 +13448,7 @@
           "work.id"
         ],
         "history_mixin": false,
-        "line": 262,
+        "line": 266,
         "module": "app.work",
         "table": "work_amendments"
       },
@@ -13473,7 +13459,7 @@
           "work.id"
         ],
         "history_mixin": false,
-        "line": 295,
+        "line": 299,
         "module": "app.work",
         "table": "work_attempts"
       },
@@ -13484,7 +13470,7 @@
           "work.id"
         ],
         "history_mixin": false,
-        "line": 249,
+        "line": 253,
         "module": "app.work",
         "table": "work_file_link_repairs"
       }
@@ -23228,7 +23214,7 @@
         "declared_path": "/work",
         "file": "back/app/work/router.py",
         "handler": "read_work_items",
-        "line": 60,
+        "line": 61,
         "method": "GET",
         "module": "app.work"
       },
@@ -23237,7 +23223,7 @@
         "declared_path": "/work",
         "file": "back/app/work/router.py",
         "handler": "create_work",
-        "line": 192,
+        "line": 193,
         "method": "POST",
         "module": "app.work"
       },
@@ -23246,7 +23232,7 @@
         "declared_path": "/work/active",
         "file": "back/app/work/router.py",
         "handler": "read_active_work_items",
-        "line": 130,
+        "line": 131,
         "method": "GET",
         "module": "app.work"
       },
@@ -23255,7 +23241,7 @@
         "declared_path": "/work/active-agents",
         "file": "back/app/work/router.py",
         "handler": "read_active_agents",
-        "line": 141,
+        "line": 142,
         "method": "GET",
         "module": "app.work"
       },
@@ -23264,7 +23250,7 @@
         "declared_path": "/work/activity",
         "file": "back/app/work/router.py",
         "handler": "read_work_activity",
-        "line": 148,
+        "line": 149,
         "method": "POST",
         "module": "app.work"
       },
@@ -23273,7 +23259,7 @@
         "declared_path": "/work/cleanup",
         "file": "back/app/work/router.py",
         "handler": "cleanup_work_items",
-        "line": 302,
+        "line": 306,
         "method": "DELETE",
         "module": "app.work"
       },
@@ -23282,7 +23268,7 @@
         "declared_path": "/work/recent",
         "file": "back/app/work/router.py",
         "handler": "read_recent_work_items",
-        "line": 80,
+        "line": 81,
         "method": "GET",
         "module": "app.work"
       },
@@ -23291,7 +23277,7 @@
         "declared_path": "/work/{work_id}",
         "file": "back/app/work/router.py",
         "handler": "delete_work",
-        "line": 312,
+        "line": 316,
         "method": "DELETE",
         "module": "app.work"
       },
@@ -23300,7 +23286,7 @@
         "declared_path": "/work/{work_id}",
         "file": "back/app/work/router.py",
         "handler": "read_work",
-        "line": 155,
+        "line": 156,
         "method": "GET",
         "module": "app.work"
       },
@@ -23309,7 +23295,7 @@
         "declared_path": "/work/{work_id}",
         "file": "back/app/work/router.py",
         "handler": "update_work",
-        "line": 216,
+        "line": 220,
         "method": "PUT",
         "module": "app.work"
       },
@@ -23318,7 +23304,7 @@
         "declared_path": "/work/{work_id}/budget",
         "file": "back/app/work/router.py",
         "handler": "read_work_budget",
-        "line": 175,
+        "line": 176,
         "method": "GET",
         "module": "app.work"
       },
@@ -23327,7 +23313,7 @@
         "declared_path": "/work/{work_id}/cancel",
         "file": "back/app/work/router.py",
         "handler": "cancel_work",
-        "line": 270,
+        "line": 274,
         "method": "POST",
         "module": "app.work"
       },
@@ -23336,7 +23322,7 @@
         "declared_path": "/work/{work_id}/children",
         "file": "back/app/work/router.py",
         "handler": "read_work_children",
-        "line": 386,
+        "line": 396,
         "method": "GET",
         "module": "app.work"
       },
@@ -23345,7 +23331,7 @@
         "declared_path": "/work/{work_id}/costs",
         "file": "back/app/work/router.py",
         "handler": "read_work_costs",
-        "line": 185,
+        "line": 186,
         "method": "GET",
         "module": "app.work"
       },
@@ -23354,7 +23340,7 @@
         "declared_path": "/work/{work_id}/force-terminate",
         "file": "back/app/work/router.py",
         "handler": "force_terminate_work",
-        "line": 285,
+        "line": 289,
         "method": "POST",
         "module": "app.work"
       },
@@ -23363,7 +23349,7 @@
         "declared_path": "/work/{work_id}/full",
         "file": "back/app/work/router.py",
         "handler": "read_work_full",
-        "line": 376,
+        "line": 386,
         "method": "GET",
         "module": "app.work"
       },
@@ -23372,7 +23358,7 @@
         "declared_path": "/work/{work_id}/pause",
         "file": "back/app/work/router.py",
         "handler": "pause_work",
-        "line": 343,
+        "line": 347,
         "method": "POST",
         "module": "app.work"
       },
@@ -23381,7 +23367,7 @@
         "declared_path": "/work/{work_id}/recover-call",
         "file": "back/app/work/router.py",
         "handler": "recover_work_call",
-        "line": 165,
+        "line": 166,
         "method": "POST",
         "module": "app.work"
       },
@@ -23390,7 +23376,7 @@
         "declared_path": "/work/{work_id}/restore",
         "file": "back/app/work/router.py",
         "handler": "restore_work",
-        "line": 329,
+        "line": 333,
         "method": "POST",
         "module": "app.work"
       },
@@ -23399,7 +23385,7 @@
         "declared_path": "/work/{work_id}/resume",
         "file": "back/app/work/router.py",
         "handler": "resume_work",
-        "line": 357,
+        "line": 364,
         "method": "POST",
         "module": "app.work"
       },
@@ -23408,7 +23394,7 @@
         "declared_path": "/work/{work_id}/retry",
         "file": "back/app/work/router.py",
         "handler": "retry_work",
-        "line": 236,
+        "line": 240,
         "method": "POST",
         "module": "app.work"
       },
@@ -23417,7 +23403,7 @@
         "declared_path": "/work/{work_id}/run",
         "file": "back/app/work/router.py",
         "handler": "run_work",
-        "line": 409,
+        "line": 419,
         "method": "POST",
         "module": "app.work"
       },

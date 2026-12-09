@@ -10,7 +10,8 @@ from core.dbadmin import DbAdminRegistry, SchemaTransitionSet
 from app.skill import dbadmin, interface, storage, learning_service
 from app.skill.learning_contracts import LearnedSkillDecision, LearnedSkillOperation
 from app.skill.models import AgentSkill, Skill, SkillLearningEvidence
-from .test_personal_packages import agents, personal
+from .test_personal_packages import agents as agents
+from .test_personal_packages import personal
 
 
 async def legacy_tables(db):
@@ -119,62 +120,3 @@ async def test_failed_file_transfer_keeps_legacy_sources_for_retry(db, agents, m
     monkeypatch.setattr(storage, 'install_markdown', original)
     await action().handler(db, delta)
     assert await action().postcondition(db, delta)
-
-
-@pytest.mark.asyncio
-async def test_real_dbadmin_contracts_only_after_personal_files_and_evidence_are_verified(
-    committed_database, tmp_path, monkeypatch,
-):
-    """Exercise the real Atlas executable on a disposable clone, including a failed transfer."""
-    from core import settings
-    from core.dbadmin import orchestrator, DbAdminVerdict, DbAdminMode
-    from core.dbadmin._internal import atlas
-    from core.user import UserModel
-    from app.agent.models import Agent, Title
-    factory = committed_database
-    isolated_engine = factory.kw['bind']
-    monkeypatch.setattr(orchestrator, 'engine', isolated_engine)
-    monkeypatch.setattr(atlas, 'engine', isolated_engine)
-    monkeypatch.setattr(settings, 'POSTGRES_DB', isolated_engine.url.database)
-    monkeypatch.setattr(orchestrator, '_load_contributions', lambda _registry: None)
-    monkeypatch.setattr(type(storage.settings), 'GALARIS_SKILLS_ROOT', str(tmp_path / 'skills'))
-    async with factory() as session:
-        # Start with the actual historical shape, not a target schema that already
-        # contains the destination table. Old and new indexes must coexist during expansion.
-        await session.execute(text('DROP TABLE skill_learning_evidences'))
-        await session.execute(text('''ALTER TABLE skills
-            DROP COLUMN learning_key, DROP COLUMN learning_origin_code,
-            DROP COLUMN learning_positive_weight, DROP COLUMN learning_negative_weight,
-            DROP COLUMN learning_evidence_count, DROP COLUMN learning_score,
-            DROP COLUMN learning_last_evidence_at'''))
-        user = UserModel(email='learning-upgrade@example.test', hashed_password='synthetic')
-        title = Title(label='Synthetic upgrade', gender='N')
-        session.add_all([user, title])
-        await session.flush()
-        owner = Agent(user_id=user.id, title_id=title.id, code='synthetic-upgrade', first_name='Synthetic', last_name='Upgrade')
-        session.add(owner)
-        await session.flush()
-        await legacy_tables(session)
-        identity = uuid4()
-        await session.execute(text('''INSERT INTO learned_skills(id,agent_id,code,label,markdown)
-            VALUES (:key,:owner,'shared-name','Legacy procedure',:markdown)'''),
-            dict(key=identity, owner=owner.id, markdown=personal().markdown))
-        await session.commit()
-    registry = DbAdminRegistry()
-    registry.register_action(action())
-    original = storage.install_markdown
-    async def fail(*args, **kwargs):
-        raise OSError('Synthetic upgrade storage failure')
-    monkeypatch.setattr(storage, 'install_markdown', fail)
-    failed = await orchestrator.synchronize_database(mode=DbAdminMode.TEST, target_registry=registry)
-    assert failed.verdict != DbAdminVerdict.CONVERGED
-    async with factory() as session:
-        assert await session.scalar(text('SELECT count(*) FROM learned_skills')) == 1
-    monkeypatch.setattr(storage, 'install_markdown', original)
-    result = await orchestrator.synchronize_database(mode=DbAdminMode.TEST, target_registry=registry)
-    assert result.verdict == DbAdminVerdict.CONVERGED
-    async with factory() as session:
-        assert await session.scalar(text("SELECT to_regclass('public.learned_skills')")) is None
-        assert await session.scalar(text("SELECT to_regclass('public.learned_skill_evidences')")) is None
-        package = await session.scalar(select(Skill).where(Skill.learning_key == identity))
-        assert storage.read_text(package.code, 'SKILL.md', owner_agent_id=package.owner_agent_id) == personal().markdown

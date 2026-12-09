@@ -1,0 +1,232 @@
+//! Physical LLM calls for a human portrait. They do not create a Work or media run.
+
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::super::{DetachedCall, InferenceStore, verify_detached_permit};
+use super::{
+    AIResult, CallAccounting, CallAdmission, InferenceAuthority, PRIORITY, SpecialistError,
+    Specialty, StoreError, finish_call_in, insert_physical_call, validate_admission,
+    validate_authority,
+};
+use crate::app::agent::contracts::{Usage, UsageQuality};
+use crate::app::llm::model_admission::{TokenPricing, specialist::avatar::AvatarModel};
+
+pub(crate) struct Call {
+    id: Uuid,
+    agent: i32,
+    requester: i32,
+    pricing: TokenPricing,
+}
+
+/// Caller holds the authenticating session and target Agent locks in this transaction.
+pub(crate) async fn begin_in(
+    tx: &mut Transaction<'_, Postgres>,
+    model: &AvatarModel,
+    agent: i32,
+    trace: &Value,
+) -> Result<Call, SpecialistError> {
+    let authority = InferenceAuthority {
+        requester_user_id: Some(model.requester()),
+        authenticated_direct: true,
+        ..Default::default()
+    };
+    validate_authority(&authority)?;
+    let binding = model.binding();
+    let admission = CallAdmission {
+        llm_id: binding.llm_id,
+        provider_id: binding.provider_id,
+        priority: PRIORITY,
+        provider_name: model.provider_name(),
+        provider_code: Some(&binding.provider_code),
+        model: &model.model_code,
+        run_id: Uuid::new_v4(),
+        work_id: None,
+        work_attempt_id: None,
+        conversation_round_id: None,
+        deep_session_id: None,
+        deep_submission_id: None,
+        agent_id: Some(agent),
+        purpose: Specialty::ImageGenerate.purpose(),
+        codex: None,
+    };
+    validate_admission(&admission)?;
+    let started = model
+        .reserve(tx)
+        .await
+        .map_err(SpecialistError::Admission)?;
+    let id = insert_physical_call(tx, None, &authority, trace, &admission, started, false).await?;
+    sqlx::query("UPDATE public.llm_calls SET agent_run_id=NULL,effective_model=$2 WHERE id=$1")
+        .bind(id)
+        .bind(&binding.model)
+        .execute(&mut **tx)
+        .await?;
+    Ok(Call {
+        id,
+        agent,
+        requester: model.requester(),
+        pricing: model.pricing,
+    })
+}
+
+pub(crate) enum Outcome<'a> {
+    Completed {
+        usage: &'a Value,
+        upstream_request_id: Option<&'a str>,
+        dimensions: (u32, u32),
+    },
+    Rejected,
+    ResolutionRejected,
+    Unknown,
+    InvalidOutput,
+    Cancelled,
+}
+
+impl Call {
+    pub(crate) async fn renew(&self, pool: &PgPool) -> Result<(), StoreError> {
+        InferenceStore::new(pool.clone())
+            .renew_detached_call(&DetachedCall(self.id))
+            .await
+    }
+
+    pub(crate) async fn settle(
+        self,
+        pool: &PgPool,
+        outcome: Outcome<'_>,
+    ) -> Result<(), StoreError> {
+        let purpose = Specialty::ImageGenerate.purpose();
+        let mut tx = pool.begin().await?;
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM public.llm_calls WHERE id=$1 AND purpose=$2
+             AND agent_id=$3 AND requester_user_id=$4 AND work_id IS NULL
+             AND media_generation_id IS NULL AND inference_attempt_id IS NULL
+             AND agent_run_id IS NULL FOR UPDATE",
+        )
+        .bind(self.id)
+        .bind(purpose)
+        .bind(self.agent)
+        .bind(self.requester)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if status.as_deref() != Some("running") {
+            return Err(StoreError::Conflict(
+                "Invalid avatar generation call permit",
+            ));
+        }
+        verify_detached_permit(&mut tx, self.id).await?;
+        let mut result: AIResult =
+            serde_json::from_value(json!({"prompt":"","structured_output":null,"success":false}))
+                .map_err(|_| StoreError::InvalidRequest("Invalid avatar generation result"))?;
+        let mut request_id = None;
+        let mut provider_cost = None;
+        let cancelled = matches!(outcome, Outcome::Cancelled);
+        let reason = match outcome {
+            Outcome::Completed {
+                usage,
+                upstream_request_id,
+                dimensions,
+            } => {
+                result.success = true;
+                result.usage = image_usage(usage);
+                result.result = format!(
+                    "Image generated natively at {}x{} pixels.",
+                    dimensions.0, dimensions.1
+                );
+                request_id = upstream_request_id;
+                provider_cost = usage["cost"]
+                    .as_f64()
+                    .filter(|n| n.is_finite() && *n >= 0.0);
+                "stop"
+            }
+            Outcome::Rejected => "provider_rejected",
+            Outcome::ResolutionRejected => "resolution_rejected",
+            Outcome::Unknown => "submission_unknown",
+            Outcome::InvalidOutput => "invalid_image",
+            Outcome::Cancelled => "cancelled",
+        };
+        if !result.success {
+            result.metadata.insert("error".into(), json!(reason));
+        }
+        result.usage.requests = 1;
+        let evidence = if let Some(cost) = provider_cost {
+            json!({"version":"llm-cost/v1","currency":"USD","source":"provider","amount":cost})
+        } else {
+            self.pricing.evidence(&result.usage)
+        };
+        let priced =
+            result.usage.token_quality != UsageQuality::Unknown && evidence["source"] == "pricing";
+        let cost = provider_cost
+            .or_else(|| priced.then(|| self.pricing.cost(&result.usage)).flatten())
+            .unwrap_or_default();
+        result.usage.cost = cost;
+        result.usage.cost_quality = if provider_cost.is_some() {
+            UsageQuality::Exact
+        } else if priced {
+            UsageQuality::Estimated
+        } else {
+            UsageQuality::Unknown
+        };
+        if let Some(request_id) = request_id.filter(|value| {
+            !value.trim().is_empty() && value.len() <= 255 && !value.chars().any(char::is_control)
+        }) {
+            sqlx::query("UPDATE public.llm_calls SET upstream_request_id=$2 WHERE id=$1")
+                .bind(self.id)
+                .bind(request_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        finish_call_in(
+            &mut tx,
+            None,
+            self.id,
+            &result,
+            CallAccounting {
+                cost,
+                inference_cost: cost,
+                cost_estimated: provider_cost.is_none(),
+                is_subscription: false,
+                finish_reason: Some(reason.into()),
+                cost_evidence: Some(evidence),
+            },
+            cancelled,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+fn image_usage(payload: &Value) -> Usage {
+    let read = |object: &Value, options: &[&str]| {
+        options.iter().find_map(|key| {
+            object[key]
+                .as_u64()
+                .filter(|count| *count <= i32::MAX as u64 / 2)
+        })
+    };
+    let input = read(
+        payload,
+        &["input_tokens", "prompt_tokens", "promptTokenCount"],
+    );
+    let output = read(
+        payload,
+        &["output_tokens", "completion_tokens", "candidatesTokenCount"],
+    );
+    let cache_read = read(&payload["prompt_tokens_details"], &["cached_tokens"])
+        .or_else(|| read(&payload["input_tokens_details"], &["cached_tokens"]))
+        .or_else(|| read(payload, &["cachedContentTokenCount"]))
+        .unwrap_or_default()
+        .min(input.unwrap_or_default());
+    Usage {
+        input_tokens: input.unwrap_or_default(),
+        output_tokens: output.unwrap_or_default(),
+        cache_read_tokens: cache_read,
+        token_quality: match (input, output) {
+            (Some(_), Some(_)) => UsageQuality::Exact,
+            (None, None) => UsageQuality::Unknown,
+            _ => UsageQuality::Partial,
+        },
+        ..Default::default()
+    }
+}

@@ -1,0 +1,182 @@
+{
+  "builtin_retirement": {
+    "management_scope_param": "services.management_scope",
+    "sources": [
+      {
+        "code": "platform_admin",
+        "routes": {
+          "conversation": [
+            "conversation_round_get",
+            "voice_turn_get"
+          ],
+          "galaris": [
+            "documentation_catalog",
+            "documentation_search",
+            "llm_call",
+            "llm_calls",
+            "incidents_list",
+            "incident_get"
+          ]
+        }
+      },
+      {
+        "code": "voice",
+        "routes": {
+          "conversation": [
+            "voice_call_start",
+            "voice_call_stop",
+            "voice_call_list"
+          ]
+        }
+      }
+    ],
+    "tools": {
+      "conversation_round_get": {
+        "approval": "ask",
+        "available": true
+      },
+      "documentation_catalog": {
+        "approval": "enabled",
+        "available": true
+      },
+      "documentation_search": {
+        "approval": "enabled",
+        "available": true
+      },
+      "incident_get": {
+        "approval": "ask",
+        "available": false
+      },
+      "incidents_list": {
+        "approval": "ask",
+        "available": false
+      },
+      "llm_call": {
+        "approval": "ask",
+        "available": false
+      },
+      "llm_calls": {
+        "approval": "ask",
+        "available": false
+      },
+      "voice_call_list": {
+        "approval": "enabled",
+        "available": true
+      },
+      "voice_call_start": {
+        "approval": "ask",
+        "available": true
+      },
+      "voice_call_stop": {
+        "approval": "enabled",
+        "available": true
+      },
+      "voice_turn_get": {
+        "approval": "ask",
+        "available": true
+      }
+    }
+  },
+  "chat": {
+    "conversation_choice_resolve": "chat_choice_resolve",
+    "conversation_round_get": "chat_round_get",
+    "repository_show": "chat_repository_show"
+  },
+  "conversation_merge": {
+    "chat_channel_param": "chat.channel_enabled",
+    "legacy_tools": [
+      "conversation_round_get",
+      "voice_turn_get",
+      "voice_call_start",
+      "voice_call_stop",
+      "voice_call_list",
+      "repository_show",
+      "conversation_choice_resolve",
+      "chat_screenshot"
+    ],
+    "voice_auto_answer_param": "voice.auto_answer"
+  },
+  "domains": [
+    {
+      "names": {
+        "service_admin_catalog_refresh": "service_catalog_refresh",
+        "service_admin_connection_create": "service_connection_create",
+        "service_admin_connection_delete": "service_connection_delete",
+        "service_admin_connection_function_list": "service_connection_function_list",
+        "service_admin_connection_function_set": "service_connection_function_set",
+        "service_admin_connection_get": "service_connection_get",
+        "service_admin_connection_list": "service_connection_list",
+        "service_admin_connection_param_delete": "service_connection_param_delete",
+        "service_admin_connection_params_set": "service_connection_params_set",
+        "service_admin_connection_test": "service_connection_test",
+        "service_admin_connection_update": "service_connection_update",
+        "service_admin_create": "service_create",
+        "service_admin_delete": "service_delete",
+        "service_admin_function_get": "service_function_get",
+        "service_admin_function_list": "service_function_list",
+        "service_admin_function_set": "service_function_set",
+        "service_admin_get": "service_get",
+        "service_admin_global_params_set": "service_global_params_set",
+        "service_admin_impact": "service_impact",
+        "service_admin_list": "service_list",
+        "service_admin_mcp_test": "service_mcp_test",
+        "service_admin_update": "service_update"
+      },
+      "service": "service"
+    },
+    {
+      "names": {
+        "conversation_process_pending": "process_pending",
+        "conversation_process_prepare": "process_prepare",
+        "conversation_process_respond": "process_respond",
+        "conversation_process_start": "process_start_conversation"
+      },
+      "service": "process"
+    },
+    {
+      "names": {
+        "conversation_task_list": "task_list",
+        "conversation_task_pause": "task_pause",
+        "conversation_task_resume": "task_resume",
+        "conversation_task_retry": "task_retry",
+        "conversation_task_status": "task_status",
+        "conversation_task_stop": "task_stop_conversation",
+        "conversation_task_submit": "task_submit",
+        "task_work_update": "task_update"
+      },
+      "service": "task"
+    }
+  ],
+  "persisted_arguments": {
+    "service_code": [
+      "process_admin_create",
+      "process_admin_sync",
+      "process_admin_update"
+    ],
+    "service_id": [
+      "agent_connection_create",
+      "agent_connection_list",
+      "service_admin_conversation_set",
+      "service_catalog_refresh",
+      "service_connection_create",
+      "service_connection_get",
+      "service_connection_list",
+      "service_delete",
+      "service_function_get",
+      "service_function_list",
+      "service_function_set",
+      "service_get",
+      "service_global_params_set",
+      "service_impact",
+      "service_mcp_test",
+      "service_update"
+    ]
+  },
+  "retired_task_tools": [
+    "task_retry",
+    "task_submit",
+    "task_status",
+    "task_stop",
+    "task_stop_conversation"
+  ]
+}

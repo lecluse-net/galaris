@@ -1,0 +1,368 @@
+//! Resolve one canonical external input without granting its dispatch.
+
+use chrono::{DateTime, Utc};
+use sqlx::FromRow;
+use uuid::Uuid;
+
+use super::{IngressError, RoomKind, Scope, Tx, lock_scope};
+use crate::app::agent::dialogue::lock_human_dialogue;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum InputStatus {
+    Received,
+    Failed,
+    Admitted,
+    DreamOnly,
+}
+
+pub(crate) enum ContactAuthority {
+    Allowed,
+    NeedsConsent { key: String, manager: i32 },
+    Refused,
+}
+
+#[derive(FromRow)]
+pub(crate) struct ExternalInput {
+    pub(in crate::app::messenger) id: Uuid,
+    connection_id: i32,
+    pub(in crate::app::messenger) room: Uuid,
+    pub(in crate::app::messenger) room_locator: String,
+    pub(in crate::app::messenger) kind: String,
+    pub(in crate::app::messenger) remote: String,
+    pub(in crate::app::messenger) sender: Uuid,
+    pub(in crate::app::messenger) sender_external: String,
+    pub(in crate::app::messenger) sender_label: String,
+    linked_user: Option<i32>,
+    requester: Option<i32>,
+    pub(in crate::app::messenger) bot: Uuid,
+    pub(in crate::app::messenger) bot_external: String,
+    pub(in crate::app::messenger) bot_label: String,
+    pub(in crate::app::messenger) topic: Option<Uuid>,
+    room_topic: Option<Uuid>,
+    pub(in crate::app::messenger) topic_overridden: bool,
+    status: String,
+    admitted_round: Option<String>,
+    dream_only: bool,
+    stale: bool,
+    text: String,
+    created_at: DateTime<Utc>,
+}
+
+impl ExternalInput {
+    pub(crate) fn id(&self) -> Uuid { self.id }
+    pub(crate) fn room(&self) -> Uuid { self.room }
+    pub(crate) fn room_id(&self) -> &str { &self.room_locator }
+    pub(crate) fn sender(&self) -> Uuid { self.sender }
+    pub(crate) fn sender_id(&self) -> &str { &self.sender_external }
+    pub(crate) fn sender_label(&self) -> &str { &self.sender_label }
+    pub(crate) fn requester_user_id(&self) -> Option<i32> { self.requester }
+    pub(crate) fn text(&self) -> &str { &self.text }
+    pub(crate) fn observed_at(&self) -> DateTime<Utc> { self.created_at }
+    pub(crate) fn topic_id(&self) -> Option<Uuid> {
+        if self.topic_overridden { self.topic } else { self.room_topic.or(self.topic) }
+    }
+    pub(crate) fn is_direct(&self) -> bool { self.kind == "direct" }
+    pub(crate) fn contact_key(&self) -> String {
+        format!("messenger-contact:{}:{}", self.connection_id, self.sender)
+    }
+
+    pub(crate) fn status(&self) -> InputStatus {
+        match self.status.as_str() {
+            "admitted" if self.dream_only => InputStatus::DreamOnly,
+            "admitted" => InputStatus::Admitted,
+            "failed" => InputStatus::Failed,
+            // The SQL only constructs records with these three statuses.
+            _ => InputStatus::Received,
+        }
+    }
+
+    pub(crate) fn is_stale(&self) -> bool {
+        self.stale && matches!(self.status(), InputStatus::Received | InputStatus::Failed)
+    }
+
+    pub(in crate::app::messenger) fn room_kind(&self) -> RoomKind {
+        if self.kind == "direct" { RoomKind::Direct } else { RoomKind::Group }
+    }
+
+    pub(in crate::app::messenger) fn same_destination(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.room == other.room
+            && self.room_locator == other.room_locator
+            && self.kind == other.kind
+            && self.remote == other.remote
+            && self.sender == other.sender
+            && self.sender_external == other.sender_external
+            && self.bot == other.bot
+            && self.bot_external == other.bot_external
+    }
+}
+
+/// Lock the live account, exact canonical input, its room and members. The
+/// connection serializes this with ingest, and the room precedes any round
+/// lock the caller takes. Never trust a requester claimed by provider text.
+pub(crate) async fn lock_input(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    source: Uuid,
+) -> Result<ExternalInput, IngressError> {
+    lock_scope(db, scope).await?;
+    let input = sqlx::query_as::<_, ExternalInput>(
+        "SELECT input.id,input.connection_id,room.id AS room,room.external_id AS room_locator,room.kind,
+                input.remote_message_id AS remote,input.topic_id AS topic,room.topic_id AS room_topic,
+                input.topic_overridden,
+                human.id AS sender,human.external_id AS sender_external,human.display_name AS sender_label,
+                human.galaris_user_id AS linked_user,input.requester_user_id AS requester,
+                bot.id AS bot,bot.external_id AS bot_external,bot.display_name AS bot_label,
+                input.status,input.text,input.created_at,
+                input.metadata->>'rust_external_admitted_round' AS admitted_round,
+                (input.metadata#>>'{inbound_admission,disposition}' IS NOT DISTINCT FROM 'dream_only') AS dream_only,
+                input.created_at < clock_timestamp()-interval '1 hour' AS stale
+         FROM public.messenger_messages input
+         JOIN public.messenger_rooms room ON room.id=input.messenger_room_id
+              AND room.connection_id=input.connection_id AND room.external_id=input.room_id
+              AND room.conversation_type='text' AND room.kind IN ('direct','group') AND room.deleted_at IS NULL
+         JOIN public.messenger_users human ON human.id=input.sender_messenger_user_id
+              AND human.id=input.messenger_user_id AND human.external_id=input.user_id
+              AND human.service_id=input.service_id AND human.deleted_at IS NULL
+              AND NOT human.is_ai AND human.agent_id IS NULL
+         JOIN public.messenger_room_users human_member ON human_member.room_id=room.id
+              AND human_member.user_id=human.id
+         JOIN public.messenger_users bot ON bot.external_id=input.metadata->>'recipient_id'
+              AND bot.service_id=input.service_id AND bot.agent_id=$5 AND bot.is_ai
+              AND bot.galaris_user_id IS NULL AND bot.deleted_at IS NULL
+         JOIN public.messenger_room_users bot_member ON bot_member.room_id=room.id
+              AND bot_member.user_id=bot.id
+         WHERE input.id=$1 AND input.connection_id=$2 AND input.service_id=$3 AND input.platform=$4
+           AND input.direction='inbound' AND input.status IN ('received','failed','admitted')
+           AND (input.requester_user_id IS NULL OR input.requester_user_id=human.galaris_user_id)
+           AND input.deleted_at IS NULL AND ($4 <> 'telegram' OR EXISTS (
+               SELECT FROM public.messenger_listener_state listener
+               WHERE listener.connection_id=$2 AND listener.protocol_cursors->>'telegram_bot'=bot.external_id))
+         FOR NO KEY UPDATE OF room,input FOR SHARE OF human,human_member,bot,bot_member",
+    )
+    .bind(source)
+    .bind(scope.connection_id)
+    .bind(scope.service_id)
+    .bind(scope.protocol)
+    .bind(scope.agent_id)
+    .fetch_optional(&mut **db)
+    .await?
+    .ok_or(IngressError::Revoked)?;
+    if let Some(requester) = input.requester
+        && sqlx::query_scalar::<_, i32>("SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE")
+            .bind(requester)
+            .fetch_optional(&mut **db)
+            .await?
+            .is_none()
+    {
+        return Err(IngressError::Revoked);
+    }
+    Ok(input)
+}
+
+async fn current_input(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    input: &ExternalInput,
+) -> Result<ExternalInput, IngressError> {
+    let live = lock_input(db, scope, input.id).await?;
+    if !input.same_destination(&live) {
+        return Err(IngressError::Revoked);
+    }
+    Ok(live)
+}
+
+pub(crate) async fn contact_authority(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    input: &ExternalInput,
+) -> Result<ContactAuthority, IngressError> {
+    let live = current_input(db, scope, input).await?;
+    live_contact_authority(db, scope, &live).await
+}
+
+/// Used by an operation already holding the locks from `lock_input`.
+pub(in crate::app::messenger) async fn live_contact_authority(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    input: &ExternalInput,
+) -> Result<ContactAuthority, IngressError> {
+    if input.status() == InputStatus::DreamOnly {
+        return Ok(ContactAuthority::Refused);
+    }
+    if let Some(user) = input.linked_user.filter(|user| Some(*user) == input.requester)
+        && lock_human_dialogue(db, scope.agent_id, user).await?
+    {
+        return Ok(ContactAuthority::Allowed);
+    }
+    let manager = sqlx::query_scalar::<_, i32>(
+        "SELECT manager.id FROM public.agents agent
+         JOIN public.users manager ON manager.id=agent.user_id AND manager.is_active
+         WHERE agent.id=$1 AND agent.deleted_at IS NULL FOR SHARE OF manager",
+    )
+    .bind(scope.agent_id)
+    .fetch_optional(&mut **db)
+    .await?;
+    let Some(manager) = manager else {
+        return Ok(ContactAuthority::Refused);
+    };
+    let key = input.contact_key();
+    let decision = sqlx::query_scalar::<_, Option<bool>>(
+        "SELECT allowed FROM public.permission_decisions
+         WHERE agent_id=$1 AND permission_key=$2 AND approver_user_id=$3
+           AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(scope.agent_id)
+    .bind(&key)
+    .bind(manager)
+    .fetch_optional(&mut **db)
+    .await?
+    .flatten();
+    Ok(match decision {
+        Some(true) => ContactAuthority::Allowed,
+        Some(false) => ContactAuthority::Refused,
+        None => ContactAuthority::NeedsConsent { key, manager },
+    })
+}
+
+/// Persist a pending decision. This does not publish an approval request
+/// externally; its owner must separately project the pending decision.
+pub(crate) async fn ensure_pending_contact(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    input: &ExternalInput,
+    question: &str,
+) -> Result<Uuid, IngressError> {
+    if question.trim().is_empty() || question.contains('\0') || question.chars().count() > 8_000 {
+        return Err(IngressError::Invalid);
+    }
+    let ContactAuthority::NeedsConsent { key, manager } =
+        contact_authority(db, scope, input).await?
+    else {
+        return Err(IngressError::Revoked);
+    };
+    // A previous manager's grant cannot be inherited by a new manager.
+    sqlx::query(
+        "UPDATE public.permission_decisions SET deleted_at=clock_timestamp()
+         WHERE agent_id=$1 AND permission_key=$2 AND approver_user_id<>$3 AND deleted_at IS NULL",
+    )
+    .bind(scope.agent_id)
+    .bind(&key)
+    .bind(manager)
+    .execute(&mut **db)
+    .await?;
+    sqlx::query(
+        "INSERT INTO public.permission_decisions(id,agent_id,permission_key,approver_user_id,question)
+         VALUES(gen_random_uuid(),$1,$2,$3,$4)
+         ON CONFLICT(agent_id,permission_key) WHERE deleted_at IS NULL DO NOTHING",
+    )
+    .bind(scope.agent_id)
+    .bind(&key)
+    .bind(manager)
+    .bind(question)
+    .execute(&mut **db)
+    .await?;
+    sqlx::query_scalar(
+        "SELECT id FROM public.permission_decisions
+         WHERE agent_id=$1 AND permission_key=$2 AND approver_user_id=$3
+           AND allowed IS NULL AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(scope.agent_id)
+    .bind(&key)
+    .bind(manager)
+    .fetch_optional(&mut **db)
+    .await?
+    .ok_or(IngressError::Revoked)
+}
+
+/// The journal admits only a source already linked to its exact, fresh round.
+/// A paused round or mere transport receipt is not business admission.
+pub(crate) async fn mark_admitted(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    input: &ExternalInput,
+    round: Uuid,
+) -> Result<(), IngressError> {
+    let live = current_input(db, scope, input).await?;
+    if !matches!(
+        live_contact_authority(db, scope, &live).await?,
+        ContactAuthority::Allowed
+    ) {
+        return Err(IngressError::Revoked);
+    }
+    let round_key = round.to_string();
+    if live.admitted_round.as_deref().is_some_and(|existing| existing != round_key.as_str()) {
+        return Err(IngressError::Revoked);
+    }
+    let linked = sqlx::query_scalar::<_, Uuid>(
+        "SELECT round.id FROM public.conversation_rounds round
+         JOIN public.conversation_round_messages source ON source.round_id=round.id
+              AND source.role='input' AND source.message_id=$2
+         WHERE round.id=$1 AND round.room_id=$3 AND round.requester_user_id IS NOT DISTINCT FROM $4
+           AND NOT round.contact_authorization_pending AND round.voice_session_id IS NULL
+           AND ($5 OR (round.status='FROZEN'
+             AND (NOT $6 OR (round.contact_permission_key=$7
+                 AND round.created_at <= $8::timestamptz + interval '1 hour'))))
+           AND ($9 OR NOT EXISTS (SELECT FROM public.conversation_round_messages duplicate
+                 WHERE duplicate.message_id=$2 AND duplicate.role='input' AND duplicate.round_id<>$1))
+         FOR SHARE OF round,source",
+    )
+    .bind(round)
+    .bind(live.id)
+    .bind(live.room)
+    .bind(live.requester)
+    .bind(live.status() == InputStatus::Admitted)
+    .bind(live.is_stale())
+    .bind(live.contact_key())
+    .bind(live.created_at)
+    .bind(live.admitted_round.is_some())
+    .fetch_optional(&mut **db)
+    .await?;
+    if linked.is_none() {
+        return Err(IngressError::Revoked);
+    }
+    if live.status() != InputStatus::Admitted {
+        let updated = sqlx::query(
+            "UPDATE public.messenger_messages SET status='admitted',last_error=NULL,
+                metadata=metadata || jsonb_build_object('rust_external_admitted_round',$2::uuid)
+             WHERE id=$1 AND status IN ('received','failed')",
+        )
+        .bind(live.id)
+        .bind(round)
+        .execute(&mut **db)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(IngressError::Revoked);
+        }
+    }
+    Ok(())
+}
+
+/// Terminal journal-only disposition, not a queued Work or round.
+pub(crate) async fn archive_stale(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    input: &ExternalInput,
+) -> Result<bool, IngressError> {
+    let live = current_input(db, scope, input).await?;
+    if live.status() == InputStatus::DreamOnly {
+        return Ok(true);
+    }
+    if !live.is_stale() {
+        return Ok(false);
+    }
+    let updated = sqlx::query(
+        "UPDATE public.messenger_messages
+         SET status='admitted',last_error=NULL,metadata=metadata || jsonb_build_object(
+             'inbound_admission',jsonb_build_object('disposition','dream_only',
+             'reason','instant_message_older_than_one_hour','decided_at',clock_timestamp(),
+             'age_seconds', floor(extract(epoch from (clock_timestamp()-created_at)))) )
+         WHERE id=$1 AND status IN ('received','failed')
+           AND NOT EXISTS (SELECT FROM public.conversation_round_messages source
+               WHERE source.message_id=$1 AND source.role='input')",
+    )
+    .bind(live.id)
+    .execute(&mut **db)
+    .await?;
+    Ok(updated.rows_affected() == 1)
+}

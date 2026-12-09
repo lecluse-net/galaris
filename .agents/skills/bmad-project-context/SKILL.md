@@ -98,7 +98,7 @@ The proposal states what remains of every file instructions were moved out of �
 
 ### Greenfield
 
-Seeded from the initiative ticket (initiative-<slug>.md, or an older SPEC*.md) read in full, from a planning document, or from interview alone. Commands that do not exist yet are written as explicit TODOs naming the decided stack, never a guessed invocation stated as fact, and verified on the first refresh after code exists. A genuinely contested design decision — real tradeoffs, multiple viable shapes — goes to Winston (`bmad-agent-architect`).
+Seeded from the initiative ticket (initiative-<slug>.md, or an older SPEC*.md) read in full, from a planning document, or from interview alone. Mark commands that do not exist yet as pending and name the decided stack. Never present a guessed invocation as fact. Verify pending commands on the first refresh after code exists. A genuinely contested design decision — real tradeoffs, multiple viable shapes — goes to Winston (`bmad-agent-architect`).
 
 ### Migration
 

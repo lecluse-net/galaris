@@ -1,0 +1,288 @@
+use std::{fs, path::PathBuf, time::Duration};
+
+use axum::http::{StatusCode, header};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{PgConnection, PgPool};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::core::{http::AppState, storage};
+
+use super::agent_library::tests::{agent, document, user};
+
+struct Store {
+    root: PathBuf,
+    files: Vec<PathBuf>,
+}
+
+impl Store {
+    async fn publish_fixture(
+        &mut self,
+        db: &mut PgConnection,
+        document: Uuid,
+        name: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Value {
+        let id = Uuid::new_v4();
+        let key = storage::file_key(id);
+        let path = self.root.join(&key);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        self.files.push(path);
+        sqlx::query(
+            "INSERT INTO public.files(id,name,media_type,size_bytes,sha256,backend,storage_key)
+             VALUES($1,$2,$3,$4,$5,'disk',$6)",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(mime)
+        .bind(bytes.len() as i64)
+        .bind(hex::encode(Sha256::digest(bytes)))
+        .bind(key)
+        .execute(&mut *db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO public.document_attachments(id,document_id) VALUES($1,$2)")
+            .bind(id)
+            .bind(document)
+            .execute(db)
+            .await
+            .unwrap();
+        json!({"id":id,"name":name,"media_type":mime,"size_bytes":bytes.len(),"created_at":"2024-01-01T10:00:00Z"})
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        for path in &self.files {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL and a disposable file store"]
+async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() {
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let root = storage::configured_file_root().expect("disposable managed store root");
+    fs::create_dir_all(&root).unwrap();
+    let mut store = Store {
+        root,
+        files: Vec::new(),
+    };
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO public.file_stores(id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO NOTHING").execute(&mut *tx).await.unwrap();
+    let store_id: Uuid = sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='disk'")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let marker = store.root.join(".store-uuid");
+    match fs::read_to_string(&marker) {
+        Ok(existing) => assert_eq!(existing.trim(), store_id.to_string()),
+        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {
+            fs::write(marker, store_id.to_string()).unwrap()
+        }
+        Err(cause) => panic!("cannot read disposable store identity: {cause}"),
+    }
+    let (owner, owner_token) = user(&mut tx, &["DOCUMENT_ACCESS"]).await;
+    let (reader, reader_token) = user(&mut tx, &["DOCUMENT_ACCESS"]).await;
+    let (_, no_document_privilege) = user(&mut tx, &["FILE_ACCESS"]).await;
+    let reader_agent = agent(&mut tx, reader, "Synthetic Attachment Reader", false).await;
+    let (id, share) = document(&mut tx, Some(owner), None, "text", &[]).await;
+    let (other, _) = document(&mut tx, Some(reader), None, "text", &[]).await;
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"><animate attributeName="r" values="4;5" dur="2s"/></circle><script>window.synthetic=true</script></svg>"#;
+    let image = store
+        .publish_fixture(&mut tx, id, "Schéma été.svg", "image/svg+xml", svg)
+        .await;
+    let attachment = image["id"].as_str().unwrap();
+    let script = b"export const synthetic = 42;\n";
+    let source = store
+        .publish_fixture(&mut tx, id, "synthetic.ts", "video/mp2t", script)
+        .await;
+    let source_id = source["id"].as_str().unwrap();
+    let html = format!(
+        "<p>Text editor opens a picture</p><p><img src=\"document://{id}/attachments/{attachment}\" alt=\"Synthetic drawing\"></p>"
+    );
+    sqlx::query("UPDATE public.documents SET content=$2,content_hash=$3,metadata=$4 WHERE id=$1")
+        .bind(id)
+        .bind(&html)
+        .bind(hex::encode(Sha256::digest(html.as_bytes())))
+        .bind(json!({"document_attachments":[image,source]}))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // A forged pointer in another document cannot lend authority to these bytes.
+    sqlx::query("UPDATE public.documents SET metadata=$2 WHERE id=$1")
+        .bind(other)
+        .bind(json!({"document_attachments":[image]}))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public.share_grants(id,share_id,agent_id,can_write) VALUES(gen_random_uuid(),$1,$2,false)")
+        .bind(share).bind(reader_agent).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/api/documents", listener.local_addr().unwrap());
+    let state = AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: None,
+        shutdown: CancellationToken::new(),
+    };
+    let server = tokio::spawn(async move {
+        axum::serve(listener, super::routes().with_state(state))
+            .await
+            .unwrap()
+    });
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    let detail = client
+        .get(format!("{base}/{id}?agent_id={reader_agent}"))
+        .bearer_auth(&reader_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(detail.status(), StatusCode::OK);
+    let page: Value = detail.json().await.unwrap();
+    assert_eq!(page["item"]["payload"]["text"], html);
+
+    let path = format!("{base}/{id}/attachments/{attachment}");
+    let delegated = format!("{path}?agent_id={reader_agent}");
+    let response = client
+        .get(&delegated)
+        .bearer_auth(&reader_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "opening the exact rich-text image URL must succeed"
+    );
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/svg+xml");
+    assert_eq!(
+        response.headers()[header::CONTENT_DISPOSITION],
+        "inline; filename*=utf-8''Sch%C3%A9ma%20%C3%A9t%C3%A9.svg"
+    );
+    let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(
+        csp.starts_with("sandbox; default-src 'none'")
+            && !csp.contains("allow-scripts")
+            && !csp.contains("allow-same-origin")
+    );
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    assert_eq!(
+        response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+    assert_eq!(response.bytes().await.unwrap().as_ref(), svg);
+
+    let source_response = client
+        .get(format!("{base}/{id}/attachments/{source_id}"))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(source_response.status(), StatusCode::OK);
+    assert_eq!(
+        source_response.headers()[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert!(
+        source_response.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+    assert_eq!(
+        source_response.headers()[header::CONTENT_SECURITY_POLICY],
+        "sandbox; default-src 'none'"
+    );
+    assert_eq!(source_response.bytes().await.unwrap().as_ref(), script);
+
+    let status = async |url: &str, token: &str| {
+        client
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(
+        client.get(&path).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        status(&path, &no_document_privilege).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(status(&path, &reader_token).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        status(&delegated, &owner_token).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        status(
+            &format!("{base}/{other}/attachments/{attachment}"),
+            &reader_token
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // A withdrawn image still renders in historical revisions, governed by the
+    // same present-day parent ACL, not by the former reader's access.
+    sqlx::query("UPDATE public.documents SET metadata=$2 WHERE id=$1")
+        .bind(id)
+        .bind(json!({"document_attachments":[source],"retained_document_attachments":[image]}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE public.document_attachments SET active=false WHERE id=$1")
+        .bind(Uuid::parse_str(attachment).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status(&delegated, &reader_token).await, StatusCode::OK);
+    sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1 AND agent_id=$2")
+        .bind(share)
+        .bind(reader_agent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        status(&delegated, &reader_token).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(status(&path, &owner_token).await, StatusCode::OK);
+    sqlx::query("UPDATE public.documents SET metadata='{}'::jsonb WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status(&path, &owner_token).await, StatusCode::NOT_FOUND);
+    server.abort();
+}

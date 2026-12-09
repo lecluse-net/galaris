@@ -31,5 +31,10 @@ services:
       postgres:
         condition: service_healthy
 
+  rust-backend:
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres_data:

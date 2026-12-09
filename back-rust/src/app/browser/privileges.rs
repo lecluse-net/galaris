@@ -1,0 +1,1 @@
+pub(super) const DEFINITIONS: &[&str] = &["BROWSER_CONFIG_ACCESS", "BROWSER_CONFIG_EDIT"];

@@ -22,6 +22,7 @@ from .schemas import (
     WorkBudget, WorkChildSummary,
 )
 from . import work_service
+from .models import NATIVE_TEXT_LEASE_OWNER
 from .activity_snapshot import WorkActivityQuery, WorkActivitySnapshot, activity_snapshots, readable_activity_work_items
 from .call_recovery import WorkCallRecoveryCommand, WorkCallRecoveryState, request_recovery
 from .cost_report import WorkCostReport, cost_report
@@ -206,7 +207,10 @@ async def create_work(
         goal = await goal_service.get_detail(work.goal_id)
         if goal is None or not scope.allows(goal.agent_id):
             raise HTTPException(status_code=404, detail=await _detail("not_found"))
-    new_work = await work_service.create(work)
+    try:
+        new_work = await work_service.create(work)
+    except work_service.WorkConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     logger.debug(f"Work created: {new_work.label}")
     return new_work
 
@@ -345,7 +349,10 @@ async def pause_work(
 ):
     """Pause a work item and its unfinished descendants."""
     await _work_scope_or_404(work_id)
-    work = await work_service.pause_tree(work_id)
+    try:
+        work = await work_service.pause_tree(work_id)
+    except work_service.WorkConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if work is None:
         raise HTTPException(status_code=404, detail=await _detail("not_found"))
     logger.info(f"Work paused: {work.label}")
@@ -361,7 +368,10 @@ async def resume_work(
     from app.work.runner import go_next
 
     await _work_scope_or_404(work_id)
-    work = await work_service.resume_tree(work_id)
+    try:
+        work = await work_service.resume_tree(work_id)
+    except work_service.WorkConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if work is None:
         raise HTTPException(status_code=404, detail=await _detail("not_found"))
     go_next(work_id, fast=True)
@@ -414,6 +424,8 @@ async def run_work(
     from app.work.runner import go_next
 
     work, _ = await _work_scope_or_404(work_id)
+    if work.lease_owner == NATIVE_TEXT_LEASE_OWNER:
+        raise HTTPException(status_code=409, detail=await _detail("action_running"))
     if work.status in (WorkStatus.SUCCESS, WorkStatus.ERROR):
         raise HTTPException(
             status_code=400,

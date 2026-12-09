@@ -385,6 +385,7 @@ async def test_bridge_named_custom_tools_survive_sync_and_remain_editable(db, co
     from app.process.models import ProcessDefinition
     from app.services.assertions import service_can_edit
     from app.services.schemas import ServiceCreate, ServiceUpdate
+    from app.services.tests.dbadmin_fixtures import sync_mandatory_services
 
     tool = await db.scalar(select(Service).where(Service.code == code))
     if tool is None:
@@ -402,7 +403,7 @@ async def test_bridge_named_custom_tools_survive_sync_and_remain_editable(db, co
     await db.commit()
 
     for _ in range(2):
-        await mandatory_services.sync_mandatory_services()
+        await sync_mandatory_services()
         await db.commit()
     await db.refresh(tool)
     assert tool.label == "Synthetic integration"

@@ -12,9 +12,10 @@ from uuid import UUID, uuid4
 from cryptography.fernet import InvalidToken
 from loguru import logger
 from pydantic import BaseModel
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, literal, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased
-from sqlalchemy.sql import Select
+from sqlalchemy.sql import ColumnElement, Select
 
 from app.agent import AIMessage, ExecutionResult, ResolvedExecutionTarget, ResolvedModel, assess_checkpoint, classify_execution_error
 from app.agent.contracts import AgentRunCheckpoint, ReasoningEffort, ScopedInferenceAdmission, ToolAuthorizationPending
@@ -46,6 +47,7 @@ _HEARTBEAT_SECONDS = 2.0
 _PROGRESS_TIMEOUT_SECONDS = 900.0
 _STOP_TOOL_GRACE_SECONDS = 15.0
 _CANCEL_WAIT_SECONDS = 20.0
+_RUST_NATIVE_TEXT = "rust_native_text"
 _workers: set[asyncio.Task[None]] = set()
 _closing: set[asyncio.Task[None]] = set()
 _supervisor: asyncio.Task[None] | None = None
@@ -151,6 +153,17 @@ def _session_target(session: DeepSession) -> ResolvedExecutionTarget:
     return deep_execution_target(ResolvedExecutionTarget.model_validate(session.target))
 
 
+def _rust_owned(session: DeepSession) -> bool:
+    metadata = session.target.get("metadata")
+    return isinstance(metadata, dict) and cast(dict[str, object], metadata).get(_RUST_NATIVE_TEXT) is True
+
+
+def _python_deep_session() -> ColumnElement[bool]:
+    # Keep historical sessions with missing metadata, and match the Rust JSON
+    # boolean exactly. A string label cannot change runtime ownership.
+    return DeepSession.target["metadata"][_RUST_NATIVE_TEXT].is_distinct_from(literal(True, type_=JSONB))
+
+
 class ChatModeConflict(PermissionError):
     def __init__(self, deep_enabled: bool) -> None:
         super().__init__("The conversation mode changed before the message was sent.")
@@ -229,6 +242,11 @@ async def admit_deep_input(message: Message, *, agent_id: int, connection_id: in
             ConversationRoundMessage.message_id == message.id, ConversationRoundMessage.role == "input",
         )):
             return False
+        session = None if toggle else await db.scalar(select(DeepSession).where(
+            DeepSession.room_id == room_id, DeepSession.closed_at.is_(None),
+        ))
+        if session is not None and _rust_owned(session):
+            raise PermissionError("The active Deep session runs in the Rust backend.")
         if argument is not None and not await _has_newer_deep_command(room_id, message.journal_position):
             # A confirmed toggle keeps its direction even if another command reaches admission first.
             target_enabled = not enabled if toggle else True
@@ -241,9 +259,6 @@ async def admit_deep_input(message: Message, *, agent_id: int, connection_id: in
         else:
             driver_code, target = await deep_harness_target(agent_id)
             workspace_id = _workspace_id(message)
-            session = await db.scalar(select(DeepSession).where(
-                DeepSession.room_id == room_id, DeepSession.closed_at.is_(None),
-            ))
             if session is not None:
                 if session.workspace_bound and session.workspace_id is None and workspace_id is None:
                     raise PermissionError("The Deep checkout is no longer available. Select another checkout.")
@@ -288,7 +303,7 @@ async def deep_session_agent(session_id: UUID) -> int | None:
 
 async def authorize_deep_runtime(session_id: UUID, agent_id: int, *, admitted_claude: bool = False) -> int:
     session = await get_db().get(DeepSession, session_id)
-    if (session is None or session.agent_id != agent_id or session.closed_at is not None
+    if (session is None or _rust_owned(session) or session.agent_id != agent_id or session.closed_at is not None
             or not await has_chat_room_access(session.requester_user_id, session.room_id)
             or (session.driver_code, _session_target(session)) != await deep_harness_target(
                 agent_id, admitted_claude=admitted_claude,
@@ -307,6 +322,7 @@ async def _embedded_submission(
         DeepSubmission.id == submission_id, DeepSubmission.session_id == session_id,
         DeepSession.agent_id == agent_id, DeepSession.closed_at.is_(None),
         DeepSession.driver_code == "claude_embedded", DeepSubmission.stop_requested.is_(False), active,
+        _python_deep_session(),
     ).execution_options(populate_existing=True)
     if lock:
         stmt = stmt.with_for_update(of=DeepSubmission)
@@ -393,15 +409,17 @@ def _context_ids(context: str) -> tuple[UUID, UUID | None]:
 async def _authorization_scope(agent_id: int, context: str) -> dict[str, object] | None:
     try:
         session_id, submission_id = _context_ids(context)
+        db = get_db()
+        session = await db.get(DeepSession, session_id)
+        if session is None:
+            return None
+        if _rust_owned(session):
+            return await _rust_waiting_scope(session, submission_id, agent_id)
         if submission_id is None:
             requester = await authorize_deep_runtime(session_id, agent_id)
         else:
             _, requester = await _embedded_submission(session_id, submission_id, agent_id, include_waiting=True)
     except (ValueError, PermissionError):
-        return None
-    db = get_db()
-    session = await db.get(DeepSession, session_id)
-    if session is None:
         return None
     snapshot: dict[str, object] = {
         "room": str(session.room_id), "workspace": str(session.workspace_id or ""), "requester": requester,
@@ -426,6 +444,46 @@ async def _authorization_scope(agent_id: int, context: str) -> dict[str, object]
     return snapshot
 
 
+async def _rust_waiting_scope(
+    session: DeepSession, submission_id: UUID | None, agent_id: int,
+) -> dict[str, object] | None:
+    """Keep shared human approval controls available for a parked Rust turn."""
+    if (submission_id is None or session.agent_id != agent_id or session.driver_code != "claude_embedded"
+            or session.closed_at is not None or session.workspace_bound or session.workspace_id is not None
+            or not await has_chat_room_access(session.requester_user_id, session.room_id)):
+        return None
+    parked = await get_db().scalar(select(DeepSubmission.id)
+        .join(Message, Message.id == DeepSubmission.message_id)
+        .join(Room, Room.id == Message.messenger_room_id)
+        .where(
+            DeepSubmission.id == submission_id, DeepSubmission.session_id == session.id,
+            DeepSubmission.state == "waiting_approval", DeepSubmission.stop_requested.is_(False),
+            DeepSubmission.lease_token.is_(None), DeepSubmission.lease_until.is_(None),
+            DeepSubmission.response_message_id.is_(None), DeepSubmission.encrypted_checkpoint.is_not(None),
+            Room.id == session.room_id, Room.kind == "direct", Room.conversation_type == "text", Room.deleted_at.is_(None),
+            Message.connection_id == Room.connection_id, Message.platform == "internal",
+            Message.direction == "inbound", Message.status == "admitted", Message.deleted_at.is_(None),
+            Message.requester_user_id == session.requester_user_id,
+        ))
+    if parked is None:
+        return None
+    return {
+        "room": str(session.room_id), "workspace": "", "requester": session.requester_user_id,
+        "submission": str(submission_id),
+    }
+
+
+async def _python_authorization_dispatch(agent_id: int, context: str) -> bool:
+    try:
+        session_id, _ = _context_ids(context)
+    except ValueError:
+        return False
+    query = select(DeepSession.id).where(
+        DeepSession.id == session_id, DeepSession.agent_id == agent_id, _python_deep_session(),
+    )
+    return (await get_db().scalar(query)) is not None
+
+
 async def _wake_authorization_context(agent_id: int, context: str) -> bool:
     try:
         session_id, submission_id = _context_ids(context)
@@ -437,8 +495,11 @@ async def _wake_authorization_context(agent_id: int, context: str) -> bool:
         row = (await db.execute(select(DeepSubmission, DeepSession.room_id).join(DeepSession).where(
             DeepSubmission.id == submission_id, DeepSubmission.session_id == session_id,
             DeepSession.agent_id == agent_id, DeepSession.driver_code == "claude_embedded",
+            _python_deep_session(),
         ).with_for_update(of=DeepSubmission))).one_or_none()
         if row is None:
+            # Rust scans committed decision statuses and does not rely on the
+            # Python outbox wake marker.
             return True
         item, room_id = row
         if item.state == "running":
@@ -593,7 +654,8 @@ async def _claim() -> tuple[UUID, UUID] | None:
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
         expired = (await db.execute(select(DeepSubmission, DeepSession).join(DeepSession)
-            .where(DeepSubmission.state.in_(("running", "steering")), DeepSubmission.lease_until <= now)
+            .where(DeepSubmission.state.in_(("running", "steering")), DeepSubmission.lease_until <= now,
+                   _python_deep_session())
             .limit(_MAX_ACTIVE).with_for_update(of=DeepSubmission, skip_locked=True))).all()
         for item, session in expired:
             if response_id := await _delivered_reply(item, session):
@@ -605,7 +667,7 @@ async def _claim() -> tuple[UUID, UUID] | None:
             item.lease_token = None
         running = aliased(DeepSubmission)
         claimed = (await db.execute(select(DeepSubmission, DeepSession.room_id).join(DeepSession)
-            .where(DeepSubmission.state == "queued",
+            .where(DeepSubmission.state == "queued", _python_deep_session(),
                    ~exists(select(running.id).where(running.session_id == DeepSession.id,
                        running.state.in_(("running", "steering", "waiting_approval")))))
             .join(Message, Message.id == DeepSubmission.message_id)
@@ -631,7 +693,7 @@ async def _claim() -> tuple[UUID, UUID] | None:
 
 async def _heartbeat(submission_id: UUID, lease_token: UUID) -> Literal["running", "stop", "lost"]:
     async with get_db_session() as db:
-        item = await db.scalar(select(DeepSubmission).where(DeepSubmission.id == submission_id).with_for_update())
+        item = await db.scalar(_lock_python_submission(submission_id))
         now = datetime.now(timezone.utc)
         if (item is None or item.state != "running" or item.lease_token != lease_token
                 or item.lease_until is None or item.lease_until <= now):
@@ -685,9 +747,15 @@ async def _delivered_reply(item: DeepSubmission, session: DeepSession, *, reset_
 async def _can_commit_reply(submission_id: UUID, lease_token: UUID) -> bool:
     # Messenger owns the current journal transaction. Keep the submission lock
     # until that transaction commits so Stop sees either the flag or the reply.
-    item = await get_db().scalar(select(DeepSubmission).where(DeepSubmission.id == submission_id).with_for_update())
+    item = await get_db().scalar(_lock_python_submission(submission_id))
     return (item is not None and item.state == "running" and item.lease_token == lease_token
             and not item.stop_requested and item.lease_until is not None and item.lease_until > datetime.now(timezone.utc))
+
+
+def _lock_python_submission(submission_id: UUID) -> Select[tuple[DeepSubmission]]:
+    return (select(DeepSubmission).join(DeepSession)
+            .where(DeepSubmission.id == submission_id, _python_deep_session())
+            .with_for_update(of=DeepSubmission))
 
 
 async def _persist(
@@ -700,7 +768,7 @@ async def _persist(
 ) -> None:
     recovered: tuple[int, str] | None = None
     async with get_db_session() as db:
-        item = await db.scalar(select(DeepSubmission).where(DeepSubmission.id == submission_id).with_for_update())
+        item = await db.scalar(_lock_python_submission(submission_id))
         if item is None or item.state in _TERMINAL_STATES or (lease_token is not None and item.lease_token != lease_token):
             return
         if state == "waiting_approval" and item.stop_requested:
@@ -828,7 +896,7 @@ async def _send(
                .join(DeepSession, DeepSession.id == DeepSubmission.session_id)
                .join(Message, Message.id == DeepSubmission.message_id)
                .where(DeepSubmission.id == submission_id, DeepSubmission.lease_token == lease_token,
-                      DeepSubmission.state == "running"))).one_or_none()
+                      DeepSubmission.state == "running", _python_deep_session()))).one_or_none()
         if row is None:
             return
         item, session, message = row
@@ -1016,6 +1084,7 @@ async def _steer_next(submission_id: UUID, room_id: UUID) -> None:
     async with get_db_session() as db:
         session = await db.scalar(select(DeepSession).join(DeepSubmission).where(
             DeepSubmission.id == submission_id, DeepSubmission.state == "running", DeepSubmission.stop_requested.is_(False),
+            _python_deep_session(),
         ))
         if (session is None or session.target.get("provider_code") != "codex"
                 or not session.control_credential or not session.native_session):
@@ -1074,8 +1143,8 @@ async def _cancel_work(work: asyncio.Task[None]) -> None:
 
 async def _run(submission_id: UUID, room_id: UUID) -> None:
     async with get_db_session() as db:
-        token = await db.scalar(select(DeepSubmission.lease_token).where(
-            DeepSubmission.id == submission_id, DeepSubmission.state == "running",
+        token = await db.scalar(select(DeepSubmission.lease_token).join(DeepSession).where(
+            DeepSubmission.id == submission_id, DeepSubmission.state == "running", _python_deep_session(),
         ))
     if token is None:
         return
@@ -1181,9 +1250,12 @@ async def _loop() -> None:
 async def start_deep() -> None:
     global _supervisor, _wakeup
     if not deep_running():
-        from app.services.facade import register_authorization_context_guard, register_authorization_waker
+        from app.services.facade import (
+            register_authorization_context_guard, register_authorization_dispatch_guard, register_authorization_waker,
+        )
 
         register_authorization_context_guard("deep", _authorization_scope)
+        register_authorization_dispatch_guard("deep", _python_authorization_dispatch)
         register_authorization_waker("conversation-deep", _wake_authorization_context)
         _wakeup = asyncio.Event()
         _supervisor = asyncio.create_task(_loop(), name="deep-scheduler")

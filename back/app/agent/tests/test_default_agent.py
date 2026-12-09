@@ -41,7 +41,7 @@ async def _proposal(db):
 
 @pytest.mark.asyncio
 async def test_default_agent_waits_for_legacy_service_policies_to_move(db):
-    from app.services import sync_mandatory_services
+    from app.services.tests.dbadmin_fixtures import sync_mandatory_services
 
     await _admin(db)
     db.add_all([ServiceModel(code="audio", label="Legacy audio"),

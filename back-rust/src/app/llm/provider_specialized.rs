@@ -1,0 +1,812 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
+
+use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+
+use super::{
+    provider_admin::{self, CODEX, Provider},
+    provider_resources::{
+        self, DISCOVERY_TIMEOUT, add_capability, client, number, read_json, request_json, resource,
+        upstream,
+    },
+};
+use crate::{
+    bridge,
+    core::http::{ApiError, AppState},
+};
+
+pub(super) fn has_quota(code: &str) -> bool {
+    matches!(
+        code,
+        CODEX | "openrouter" | "mammouth" | "deepseek" | "elevenlabs" | "sunoapi"
+    )
+}
+
+fn array(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn texts(value: &Value) -> String {
+    array(value)
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn present(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+fn voice(id: &str, name: &str, description: String, source: &str) -> Value {
+    let mut model = resource(&format!("voice:{id}"), name, "voice", source);
+    if !description.is_empty() {
+        model["description"] = json!(description);
+    }
+    model
+}
+
+pub(super) async fn resources(
+    p: &Provider,
+    key: Option<&str>,
+    capability: &str,
+) -> Result<Vec<Value>, ApiError> {
+    match (p.legacy_profile().map(|p| p.code), capability) {
+        (Some("byteplus"), "video_generation") => Ok(static_models(&[
+            "dreamina-seedance-2-0-260128",
+            "dreamina-seedance-2-0-fast-260128",
+            "dreamina-seedance-2-0-mini-260615",
+            "dreamina-seedance-2-5-260628",
+        ])),
+        (Some("sunoapi"), "music_generation" | "sound_generation") => {
+            let sound = capability == "sound_generation";
+            let ids: &[&str] = if sound {
+                &["sound:V5"]
+            } else {
+                &["V4", "V4_5", "V4_5PLUS", "V4_5ALL", "V5", "V5_5"]
+            };
+            Ok(ids
+                .iter()
+                .map(|id| {
+                    resource(
+                        id,
+                        &format!("SunoAPI.org {id}"),
+                        if sound { "service" } else { "model" },
+                        "provider-catalog",
+                    )
+                })
+                .collect())
+        }
+        (Some("elevenlabs"), "music_generation") => {
+            Ok(static_models(&["music_v1", "music_v2", "music_v2_5"]))
+        }
+        (Some("elevenlabs"), "sound_generation") => Ok(static_models(&["eleven_text_to_sound_v2"])),
+        (Some("elevenlabs"), "transcription") => Ok(vec![
+            resource("scribe_v2", "Scribe v2", "model", "provider-catalog"),
+            resource(
+                "scribe_v2_realtime",
+                "Scribe v2 Realtime",
+                "model",
+                "provider-catalog",
+            ),
+        ]),
+        (Some("elevenlabs"), "speech") => elevenlabs(p, key).await,
+        (Some("azure-speech"), "speech") => {
+            let Some(key) = key else {
+                return public_voices(true).await;
+            };
+            let region = p.configuration["region"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if region.is_empty()
+                || region.len() > 40
+                || !region
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "A valid Azure Speech region is required",
+                ));
+            }
+            let response = request_json(
+                client()?
+                    .get(format!(
+                        "https://{region}.tts.speech.microsoft.com/cognitiveservices/voices/list"
+                    ))
+                    .header("Ocp-Apim-Subscription-Key", key)
+                    .timeout(DISCOVERY_TIMEOUT),
+            )
+            .await?;
+            Ok(array(&response)
+                .iter()
+                .filter_map(|row| {
+                    let id = present(&row["ShortName"]).or_else(|| present(&row["Name"]))?;
+                    let name = present(&row["DisplayName"]).unwrap_or(id);
+                    let locale = present(&row["LocaleName"])
+                        .or_else(|| present(&row["Locale"]))
+                        .unwrap_or("");
+                    let styles = texts(&row["StyleList"]);
+                    let description = [locale, styles.as_str()]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    Some(voice(id, name, description, "provider"))
+                })
+                .collect())
+        }
+        (Some("google-cloud-tts"), "speech") => {
+            let Some(key) = key else {
+                return public_voices(false).await;
+            };
+            let mut url = provider_resources::safe_endpoint(&format!(
+                "{}/voices",
+                p.base_url.trim_end_matches('/')
+            ))?;
+            url.query_pairs_mut().append_pair("key", key);
+            let response = request_json(client()?.get(url).timeout(DISCOVERY_TIMEOUT)).await?;
+            Ok(array(&response["voices"])
+                .iter()
+                .filter_map(|row| {
+                    let id = present(&row["name"])?;
+                    Some(voice(id, id, texts(&row["languageCodes"]), "provider"))
+                })
+                .collect())
+        }
+        _ => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "No catalog for this provider capability",
+        )),
+    }
+}
+
+fn static_models(ids: &[&str]) -> Vec<Value> {
+    ids.iter()
+        .map(|id| resource(id, id, "model", "provider-catalog"))
+        .collect()
+}
+
+async fn elevenlabs(p: &Provider, key: Option<&str>) -> Result<Vec<Value>, ApiError> {
+    let client = client()?;
+    let base = p.base_url.trim_end_matches('/');
+    let req = |url: reqwest::Url| {
+        let request = client.get(url).timeout(DISCOVERY_TIMEOUT);
+        if let Some(key) = key {
+            request.header("xi-api-key", key)
+        } else {
+            request
+        }
+    };
+    let models = request_json(req(provider_resources::safe_endpoint(&format!(
+        "{base}/models"
+    ))?))
+    .await?;
+    let mut data = array(&models).iter().filter_map(|row| {
+        let id = present(&row["model_id"]).filter(|_| row["can_do_text_to_speech"] == true)?;
+        let mut model = resource(id, present(&row["name"]).unwrap_or(id), "model", "provider");
+        model["description"] = row["description"].clone();
+        model["pricing"] = json!({
+            "unit":"character","character_multiplier":row["model_rates"]["character_cost_multiplier"],
+            "discount_multiplier":row["model_rates"]["cost_discount_multiplier"],
+        });
+        Some(model)
+    }).collect::<Vec<_>>();
+    let voices_url = provider_resources::safe_endpoint(&format!(
+        "{}/v2/voices",
+        base.strip_suffix("/v1").unwrap_or(base)
+    ))?;
+    let mut next = None::<String>;
+    let mut tokens = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    for _ in 0..100 {
+        let mut url = voices_url.clone();
+        url.query_pairs_mut()
+            .extend_pairs([("page_size", "100"), ("include_total_count", "false")]);
+        if let Some(token) = next.as_deref() {
+            url.query_pairs_mut().append_pair("next_page_token", token);
+        }
+        let page = request_json(req(url)).await?;
+        for row in array(&page["voices"]) {
+            let Some(id) = present(&row["voice_id"]).filter(|id| ids.insert((*id).to_owned()))
+            else {
+                continue;
+            };
+            let description = [present(&row["description"]), present(&row["category"])]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            data.push(voice(
+                id,
+                present(&row["name"]).unwrap_or(id),
+                description,
+                "provider",
+            ));
+        }
+        next = present(&page["next_page_token"]).map(str::to_owned);
+        if page["has_more"] != true
+            || next
+                .as_ref()
+                .is_none_or(|token| !tokens.insert(token.clone()))
+        {
+            return Ok(data);
+        }
+    }
+    Err(upstream("The voice catalog did not finish paginating"))
+}
+
+async fn public_voices(azure: bool) -> Result<Vec<Value>, ApiError> {
+    let url = if azure {
+        "https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support"
+    } else {
+        "https://docs.cloud.google.com/text-to-speech/docs/list-voices-and-types?hl=en"
+    };
+    let mut response = client()?
+        .get(url)
+        .timeout(DISCOVERY_TIMEOUT)
+        .send()
+        .await
+        .map_err(|_| upstream("The public voice catalog is unavailable"))?;
+    if !response.status().is_success() {
+        return Err(upstream("The public voice catalog is unavailable"));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| upstream("The public voice catalog is unavailable"))?
+    {
+        if chunk.len() > 8_000_000 - body.len() {
+            return Err(upstream("The public voice catalog is too large"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let text = std::str::from_utf8(&body).map_err(|_| upstream("Invalid public voice catalog"))?;
+    let voices: BTreeSet<_> = text
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | ':'))
+        .filter(|id| public_voice_name(id, azure))
+        .collect();
+    if voices.is_empty() {
+        return Err(upstream(
+            "The public voice catalog contains no recognized voice",
+        ));
+    }
+    Ok(voices
+        .into_iter()
+        .map(|id| voice(id, id, String::new(), "provider-catalog"))
+        .collect())
+}
+
+fn public_voice_name(id: &str, azure: bool) -> bool {
+    let mut parts = id.splitn(3, '-');
+    let (Some(lang), Some(country), Some(tail)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if !(2..=3).contains(&lang.len())
+        || !lang.bytes().all(|c| c.is_ascii_lowercase())
+        || country.len() != 2
+        || !country.bytes().all(|c| c.is_ascii_uppercase())
+    {
+        return false;
+    }
+    if azure {
+        (tail.ends_with("Neural") || tail.ends_with("NeuralHD")) && !tail.contains('-')
+    } else {
+        [
+            "Chirp3-HD-",
+            "Chirp-HD-",
+            "Neural2-",
+            "Standard-",
+            "Studio-",
+            "Wavenet-",
+            "Polyglot-",
+            "Journey-",
+            "Casual-",
+            "News-",
+        ]
+        .into_iter()
+        .any(|prefix| {
+            tail.strip_prefix(prefix).is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
+            })
+        })
+    }
+}
+
+pub(super) async fn huggingface(
+    key: Option<&str>,
+    capability: &str,
+) -> Result<Vec<Value>, ApiError> {
+    const HUB: &str = "https://huggingface.co/api/models";
+    let key = key.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "A Hugging Face inference token is required",
+        )
+    })?;
+    let tasks: &[&str] = match capability {
+        "embedding" => &["feature-extraction", "sentence-similarity"],
+        "transcription" => &["automatic-speech-recognition"],
+        "speech" => &["text-to-speech"],
+        "image_generation" => &["text-to-image"],
+        _ => return Ok(Vec::new()),
+    };
+    let backends = match capability {
+        "image_generation" => "hf-inference",
+        "speech" => "deepinfra",
+        _ => "hf-inference,deepinfra",
+    };
+    let client = client()?;
+    let mut result = BTreeMap::new();
+    for &task in tasks {
+        let mut url = reqwest::Url::parse(HUB).expect("constant URL");
+        url.query_pairs_mut().extend_pairs([
+            ("inference_provider", backends),
+            ("pipeline_tag", task),
+            ("limit", "100"),
+            ("expand", "inferenceProviderMapping"),
+            ("expand", "tags"),
+        ]);
+        let mut visited = BTreeSet::new();
+        loop {
+            if visited.len() == 100 || !visited.insert(url.to_string()) {
+                return Err(upstream(
+                    "The Hugging Face catalog did not finish paginating",
+                ));
+            }
+            let response = client
+                .get(url.clone())
+                .bearer_auth(key)
+                .timeout(DISCOVERY_TIMEOUT)
+                .send()
+                .await
+                .map_err(|_| upstream("Hugging Face model discovery failed"))?;
+            if !response.status().is_success() {
+                return Err(upstream("Hugging Face rejected model discovery"));
+            }
+            let next = response
+                .headers()
+                .get(reqwest::header::LINK)
+                .and_then(|v| v.to_str().ok())
+                .and_then(hf_next)
+                .map(str::to_owned);
+            let page = read_json(response).await?;
+            for row in page
+                .as_array()
+                .ok_or_else(|| upstream("Invalid Hugging Face catalog"))?
+            {
+                let Some(id) = present(&row["id"]).filter(|id| valid_hub_id(id)) else {
+                    continue;
+                };
+                let mapping = &row["inferenceProviderMapping"];
+                let accepts = |name: &str, route: &Value| {
+                    let Some(route_task) = route["task"].as_str() else {
+                        return false;
+                    };
+                    if !backends.split(',').any(|allowed| name == allowed)
+                        || route["status"] != "live"
+                        || !tasks.contains(&route_task)
+                        || present(&route["providerId"]).is_none()
+                    {
+                        return false;
+                    }
+                    route_task != "sentence-similarity"
+                        || (name == "hf-inference"
+                            && array(&row["tags"])
+                                .iter()
+                                .any(|tag| tag == "feature-extraction"))
+                };
+                if !mapping
+                    .as_object()
+                    .is_some_and(|items| items.iter().any(|(name, route)| accepts(name, route)))
+                    && !array(mapping).iter().any(|route| {
+                        route["provider"]
+                            .as_str()
+                            .is_some_and(|name| accepts(name, route))
+                    })
+                {
+                    continue;
+                }
+                let mut model = resource(id, id, "model", "huggingface");
+                model["status"] = json!("live");
+                result.insert(id.to_owned(), model);
+            }
+            let Some(next) = next else {
+                break;
+            };
+            let parsed = reqwest::Url::parse(&next)
+                .map_err(|_| upstream("Invalid Hugging Face catalog continuation"))?;
+            if parsed.scheme() != "https"
+                || parsed.host_str() != Some("huggingface.co")
+                || parsed.port().is_some()
+                || parsed.path() != "/api/models"
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.fragment().is_some()
+            {
+                return Err(upstream("Invalid Hugging Face catalog continuation"));
+            }
+            url = parsed;
+        }
+    }
+    Ok(result.into_values().collect())
+}
+
+fn hf_next(header: &str) -> Option<&str> {
+    header.split(',').find_map(|part| {
+        let (url, parameters) = part.trim().split_once('>')?;
+        parameters
+            .split(';')
+            .map(str::trim)
+            .any(|p| p == "rel=\"next\"" || p == "rel=next")
+            .then(|| url.strip_prefix('<'))
+            .flatten()
+    })
+}
+
+fn valid_hub_id(id: &str) -> bool {
+    let Some((owner, model)) = id.split_once('/') else {
+        return false;
+    };
+    [owner, model].into_iter().all(|part| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    })
+}
+
+pub(super) async fn mammouth(base: &str, capability: &str) -> Result<Vec<Value>, ApiError> {
+    let base = base.trim_end_matches('/');
+    let root = base.strip_suffix("/v1").unwrap_or(base);
+    let client = client()?;
+    let (models, details) = tokio::try_join!(
+        request_json(
+            client
+                .get(format!("{root}/public/models"))
+                .timeout(DISCOVERY_TIMEOUT)
+        ),
+        request_json(
+            client
+                .get(format!("{root}/public/model/info"))
+                .timeout(DISCOVERY_TIMEOUT)
+        ),
+    )?;
+    let detail: BTreeMap<_, _> = array(&details["data"])
+        .iter()
+        .filter_map(|row| Some((row["model_name"].as_str()?, &row["model_info"])))
+        .collect();
+    let mut ids = BTreeSet::new();
+    let mut result = Vec::new();
+    for row in array(&models["data"]) {
+        let Some(id) = present(&row["id"]).filter(|id| ids.insert(*id)) else {
+            continue;
+        };
+        let empty = Value::Null;
+        let info = detail.get(id).copied().unwrap_or(&empty);
+        let mode = info["mode"].as_str();
+        if !matches!(
+            mode,
+            None | Some("chat" | "completion" | "embedding" | "image_generation")
+        ) {
+            continue;
+        }
+        let lower = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+        let kind = if mode == Some("embedding") || lower.starts_with("text-embedding-") {
+            "embedding"
+        } else if mode == Some("image_generation")
+            || lower.starts_with("gpt-image-")
+            || (lower.starts_with("gemini-") && lower.contains("-image"))
+        {
+            "image_generation"
+        } else {
+            "chat"
+        };
+        let mut model = resource(
+            id,
+            id,
+            if id == "mammouth-recommended" {
+                "preset"
+            } else {
+                "model"
+            },
+            "mammouth",
+        );
+        let modality = json!({
+            "input_text":true,"output_text":kind=="chat","output_image":kind=="image_generation",
+            "input_image":kind!="embedding" && info["supports_vision"]==true,
+            "input_file":kind!="embedding" && info["supports_pdf_input"]==true,
+            "input_audio":kind=="chat" && info["supports_audio_input"]==true,
+            "input_video":kind=="chat" && info["supports_video_input"]==true,
+            "output_file":false,"output_video":false,"output_audio":false,
+        });
+        add_capability(&mut model, kind);
+        if kind == "chat" {
+            for (field, cap) in [
+                ("input_image", "vision"),
+                ("input_audio", "audio_understanding"),
+                ("input_video", "video_understanding"),
+            ] {
+                if modality[field] == true {
+                    add_capability(&mut model, cap);
+                }
+            }
+        }
+        if !capability.is_empty()
+            && !array(&model["service_capabilities"])
+                .iter()
+                .any(|v| v == capability)
+        {
+            continue;
+        }
+        model["known_modalities"] = json!(
+            modality
+                .as_object()
+                .into_iter()
+                .flat_map(serde_json::Map::keys)
+                .collect::<Vec<_>>()
+        );
+        model["modalities"] = modality;
+        model["context_length"] = json!(
+            row["model_info"]["max_input_tokens"]
+                .as_i64()
+                .or_else(|| info["max_input_tokens"].as_i64())
+                .filter(|n| *n > 0)
+        );
+        let mut prices = serde_json::Map::new();
+        for (src, dst, units) in [
+            ("input_cost_per_token", "input", 1_000_000.0),
+            ("output_cost_per_token", "output", 1_000_000.0),
+            ("cache_read_input_token_cost", "cached_input", 1_000_000.0),
+            (
+                "cache_creation_input_token_cost",
+                "cache_write",
+                1_000_000.0,
+            ),
+            ("input_cost_per_image", "input_cost_per_image", 1.0),
+            ("output_cost_per_image", "output_cost_per_image", 1.0),
+        ] {
+            if let Some(rate) = number(&row["model_info"][src])
+                .or_else(|| number(&info[src]))
+                .filter(|n| *n >= 0.0 && (*n * units).is_finite())
+            {
+                prices.insert(dst.into(), json!(rate * units));
+            }
+        }
+        model["pricing"] = Value::Object(prices);
+        result.push(model);
+    }
+    Ok(result)
+}
+
+pub(super) async fn verify_mammouth(
+    base: &str,
+    key: Option<&str>,
+    models: &[Value],
+) -> Result<(), ApiError> {
+    let key = key.ok_or_else(|| {
+        ApiError::new(StatusCode::BAD_REQUEST, "A Mammouth credential is required")
+    })?;
+    let id = models
+        .first()
+        .and_then(|row| row["id"].as_str())
+        .ok_or_else(|| upstream("Mammouth returned no matching model"))?;
+    let mut url = provider_resources::safe_endpoint(base)?;
+    let add_prefix = !url.path().trim_end_matches('/').ends_with("/v1");
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| upstream("Invalid Mammouth endpoint"))?;
+        segments.pop_if_empty();
+        if add_prefix {
+            segments.push("v1");
+        }
+        segments.extend(["models", id]);
+    }
+    request_json(
+        client()?
+            .get(url)
+            .bearer_auth(key)
+            .timeout(DISCOVERY_TIMEOUT),
+    )
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn verify_openrouter(base: &str, key: Option<&str>) -> Result<(), ApiError> {
+    let data = quota_payload(base, "key", key, false).await?;
+    if data["data"]["is_management_key"] != false {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "OpenRouter requires an inference API key",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn quota(state: &AppState, p: &Provider) -> Result<Value, ApiError> {
+    let profile = p
+        .legacy_profile()
+        .filter(|p| has_quota(p.code))
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "This provider does not publish quota information",
+            )
+        })?;
+    if profile.code == CODEX {
+        return bridge::codex::catalog::quota(state, p.id, p.user_id).await;
+    }
+    let key = provider_admin::credential(state, p.api_key.as_deref())?;
+    let management =
+        if profile.code == "openrouter" && p.catalog_code.as_deref() == Some("openrouter") {
+            provider_admin::credential(state, p.management_api_key.as_deref())?
+        } else {
+            None
+        };
+    let base = profile.base_url;
+    let root = base.strip_suffix("/v1").unwrap_or(base);
+    let mut windows = Vec::new();
+    let mut scope = "account";
+    match profile.code {
+        "openrouter" => {
+            let use_management;
+            let info;
+            if management.is_some() {
+                use_management = true;
+                info = Value::Null;
+            } else {
+                info = quota_payload(base, "key", key.as_deref(), false).await?;
+                use_management = info["data"]["is_management_key"] == true;
+            }
+            if use_management {
+                let data = quota_payload(
+                    base,
+                    "credits",
+                    management.as_deref().or(key.as_deref()),
+                    false,
+                )
+                .await?;
+                let balance = unsigned(&data["data"]["total_credits"])
+                    .zip(unsigned(&data["data"]["total_usage"]))
+                    .map(|(total, used)| total - used);
+                windows.extend(amount("balance", "USD", None, None, balance, None));
+            } else {
+                windows.extend(amount(
+                    "budget",
+                    "USD",
+                    None,
+                    None,
+                    number(&info["data"]["limit_remaining"]),
+                    None,
+                ));
+                scope = "api_key";
+            }
+        }
+        "mammouth" => {
+            let data = quota_payload(root, "key/info", key.as_deref(), false).await?;
+            let info = &data["info"];
+            windows.extend(amount(
+                "budget",
+                "USD",
+                unsigned(&info["spend"]),
+                unsigned(&info["max_budget"]),
+                None,
+                reset(&info["budget_reset_at"]),
+            ));
+            scope = "api_key";
+        }
+        "deepseek" => {
+            let data = quota_payload(root, "user/balance", key.as_deref(), false).await?;
+            for row in array(&data["balance_infos"]) {
+                if let Some(currency @ ("USD" | "CNY")) = row["currency"].as_str() {
+                    windows.extend(amount(
+                        "balance",
+                        currency,
+                        None,
+                        None,
+                        number(&row["total_balance"]),
+                        None,
+                    ));
+                }
+            }
+        }
+        "elevenlabs" => {
+            let data = quota_payload(base, "user/subscription", key.as_deref(), true).await?;
+            windows.extend(amount(
+                "credits",
+                "credits",
+                unsigned(&data["character_count"]),
+                unsigned(&data["character_limit"]),
+                None,
+                reset(&data["next_character_count_reset_unix"]),
+            ));
+        }
+        "sunoapi" => {
+            let data = quota_payload(base, "generate/credit", key.as_deref(), false).await?;
+            if data["code"] != 200 {
+                return Err(upstream("SunoAPI quota is unavailable"));
+            }
+            windows.extend(amount(
+                "credits",
+                "credits",
+                None,
+                None,
+                unsigned(&data["data"]),
+                None,
+            ));
+        }
+        _ => unreachable!("checked quota support"),
+    }
+    Ok(json!({"windows":windows,"scope":scope,"checked_at":Utc::now()}))
+}
+
+async fn quota_payload(
+    base: &str,
+    path: &str,
+    key: Option<&str>,
+    xi: bool,
+) -> Result<Value, ApiError> {
+    let key = key.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "Provider quota requires a credential",
+        )
+    })?;
+    let request = client()?
+        .get(format!("{base}/{path}"))
+        .timeout(Duration::from_secs(20));
+    request_json(if xi {
+        request.header("xi-api-key", key)
+    } else {
+        request.bearer_auth(key)
+    })
+    .await
+}
+
+fn unsigned(value: &Value) -> Option<f64> {
+    number(value).filter(|n| *n >= 0.0)
+}
+
+fn reset(value: &Value) -> Option<DateTime<Utc>> {
+    if let Some(stamp) = value.as_str() {
+        return DateTime::parse_from_rfc3339(stamp).ok().map(|t| t.to_utc());
+    }
+    value
+        .as_i64()
+        .filter(|n| *n > 0)
+        .and_then(|stamp| DateTime::from_timestamp(stamp, 0))
+}
+
+fn amount(
+    name: &str,
+    unit: &str,
+    used: Option<f64>,
+    limit: Option<f64>,
+    remaining: Option<f64>,
+    at: Option<DateTime<Utc>>,
+) -> Option<Value> {
+    if used.is_none() && remaining.is_none() {
+        return None;
+    }
+    let remaining = remaining.or_else(|| limit.zip(used).map(|(l, u)| l - u));
+    let percent = used
+        .zip(limit)
+        .filter(|(_, l)| *l > 0.0)
+        .map(|(u, l)| u / l * 100.0)
+        .filter(|n| n.is_finite());
+    Some(
+        json!({"name":name,"unit":unit,"used":used,"limit":limit,"remaining":remaining,
+        "used_percent":percent,"resets_at":at,"window_seconds":null}),
+    )
+}

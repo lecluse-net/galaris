@@ -1,0 +1,326 @@
+use std::sync::Arc;
+
+use chrono::Utc;
+use jsonwebtoken::{EncodingKey, Header, encode};
+use reqwest::Client;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use tokio::{net::TcpListener, time::timeout};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::*;
+use crate::core::params;
+
+#[tokio::test]
+#[ignore = "requires a synchronized disposable rust_test PostgreSQL database"]
+async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_max_level(tracing::Level::ERROR)
+        .try_init();
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test",
+    );
+    let mark = Uuid::new_v4().simple().to_string();
+    let encryption = Arc::new(
+        Encryption::from_master_key(Some("synthetic legacy master passphrase 01"), false).unwrap(),
+    );
+    let signing_key = params::auth_key(&pool, &encryption).await.unwrap();
+    let role: i32 = sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
+        .bind(format!("mail-editor-{mark}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query("INSERT INTO public.role_privileges (role_id, privilege_id) SELECT $1,id FROM public.privileges WHERE code='CONNECTION_EDIT'")
+            .bind(role).execute(&pool).await.unwrap().rows_affected(),
+        1,
+    );
+    let person = |name| format!("{name}-{mark}@example.test");
+    let owner_email = person("owner");
+    let other_email = person("other");
+    let owner = insert_person(&pool, &owner_email, role).await;
+    let other = insert_person(&pool, &other_email, role).await;
+    let family = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO public.user_refresh_sessions (user_id,family_id,token_hash,expires_at)
+         VALUES($1,$2,$3,now()+interval '10 minutes')",
+    )
+    .bind(owner)
+    .bind(&family)
+    .bind(hex::encode(Sha256::digest(format!("refresh-{mark}"))))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let api_token = format!("ut_synthetic_mail_{mark}");
+    sqlx::query(
+        "INSERT INTO public.user_tokens (user_id,token_encrypted,token_hash,enabled)
+         VALUES($1,$2,$3,true)",
+    )
+    .bind(owner)
+    .bind(encryption.encrypt(&api_token))
+    .bind(hex::encode(Sha256::digest(&api_token)))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let token = |user, email, family: Option<&str>| {
+        encode(
+            &Header::default(),
+            &json!({"sub":email,"user_id":user,"role_id":role,"session_family":family,
+                "exp":Utc::now().timestamp()+120}),
+            &EncodingKey::from_secret(signing_key.as_bytes()),
+        )
+        .unwrap()
+    };
+    let owner_jwt = token(owner, &owner_email, Some(&family));
+    let other_jwt = token(other, &other_email, None);
+
+    let title: i32 =
+        sqlx::query_scalar("INSERT INTO public.titles (label,gender) VALUES ($1,'N') RETURNING id")
+            .bind(format!("Synthetic Mail {mark}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let agent: i32 = sqlx::query_scalar(
+        "INSERT INTO public.agents (user_id,title_id,code,first_name,last_name)
+         VALUES ($1,$2,$3,'Synthetic','Mail') RETURNING id",
+    )
+    .bind(owner)
+    .bind(title)
+    .bind(format!("mail-agent-{mark}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // The fixture expects exactly one TLS session, after all denials. Inactive
+    // is intentional: editors discover folders before enabling their account.
+    let (port, provider) = imap::fixture::serve(Security::StartTls).await;
+    let service: i32 = sqlx::query_scalar(
+        "INSERT INTO public.services (code,label,description,mail_config,connection_schema,global_params)
+         VALUES($1,'Synthetic mail editor','',$2,$3,$4) RETURNING id",
+    )
+    .bind(format!("mail-editor-{mark}"))
+    .bind(protocol(port, "starttls"))
+    .bind(json!({"params":{
+        "email":{"type":"string"}, "password":{"type":"password"},
+        "folders":{"type":"string"}
+    }}))
+    .bind(json!({"email":{"value":"fixture@example.test","forced":true}}))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let account: i32 = sqlx::query_scalar(
+        "INSERT INTO public.connections(service_id,agent_id,active) VALUES($1,$2,false) RETURNING id",
+    )
+    .bind(service)
+    .bind(agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.connection_params (connection_id,param_name,param_value)
+         VALUES($1,'email','ignored-local@example.test'),($1,'password',$2),($1,'folders','[\"Configured only\"]')",
+    )
+    .bind(account)
+    .bind(encryption.encrypt("synthetic secret"))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "http://{}/api/mail/connections",
+        listener.local_addr().unwrap()
+    );
+    let uri = format!("{endpoint}/{account}/mailboxes");
+    let cancellation = CancellationToken::new();
+    let stop = cancellation.clone();
+    let app = router(Transport::Fixture(imap::fixture::trust())).with_state(AppState {
+        pool: pool.clone(),
+        encryption: Some(encryption.clone()),
+        secure_cookies: false,
+        shutdown: cancellation.clone(),
+    });
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(stop.cancelled_owned())
+            .await
+            .unwrap();
+    });
+    let http = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    assert_eq!(
+        http.get(&uri).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        http.get(&uri)
+            .bearer_auth(&api_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        http.get(&uri)
+            .bearer_auth(&other_jwt)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        http.get(format!("{endpoint}/0/mailboxes"))
+            .bearer_auth(&owner_jwt)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    save_protocol(
+        &pool,
+        service,
+        json!({"settings":{"imap_host":"127.0.0.1"}}),
+    )
+    .await;
+    assert_eq!(
+        http.get(&uri)
+            .bearer_auth(&owner_jwt)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    save_protocol(&pool, service, protocol(port, "starttls")).await;
+    let response = http.get(&uri).bearer_auth(&owner_jwt).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!([
+            {"name":"INBOX","delimiter":"/","attributes":["\\HasNoChildren"],"role":"inbox","selectable":true,"label":"INBOX"},
+            {"name":"Envoy&AOk-s","delimiter":null,"attributes":["\\Sent"],"role":"sent","selectable":true,"label":"Envoyés"},
+            {"name":"Other box/x","delimiter":".","attributes":["\\NoSelect"],"role":null,"selectable":false,"label":"Other box/x"},
+        ])
+    );
+    provider.await.unwrap();
+
+    let (port, provider, on_list, resume) = imap::fixture::serve_paused().await;
+    save_protocol(&pool, service, protocol(port, "tls")).await;
+    let request = tokio::spawn(http.get(&uri).bearer_auth(&owner_jwt).send());
+    timeout(Duration::from_secs(3), on_list)
+        .await
+        .unwrap()
+        .unwrap();
+    // Rotation must not wait for the remote server, and the reply obtained
+    // with an old credential must not reach the UI.
+    timeout(
+        Duration::from_secs(2),
+        set_password(&pool, account, &encryption, "rotated synthetic secret"),
+    )
+    .await
+    .unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(
+        request.await.unwrap().unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    provider.await.unwrap();
+    set_password(&pool, account, &encryption, "synthetic secret").await;
+
+    let (port, provider, on_list, resume) = imap::fixture::serve_paused().await;
+    save_protocol(&pool, service, protocol(port, "tls")).await;
+    let request = tokio::spawn(http.get(&uri).bearer_auth(&owner_jwt).send());
+    timeout(Duration::from_secs(3), on_list)
+        .await
+        .unwrap()
+        .unwrap();
+    timeout(
+        Duration::from_secs(2),
+        sqlx::query("UPDATE public.user_refresh_sessions SET revoked_at=now() WHERE family_id=$1")
+            .bind(&family)
+            .execute(&pool),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    resume.send(()).unwrap();
+    let late = request.await.unwrap().unwrap();
+    assert_eq!(late.status(), StatusCode::UNAUTHORIZED);
+    assert!(!late.text().await.unwrap().contains("Envoy"));
+    provider.await.unwrap();
+
+    cancellation.cancel();
+    server.await.unwrap();
+    for (table, field, key) in [
+        ("connection_params", "connection_id", account),
+        ("connections", "id", account),
+        ("services", "id", service),
+        ("agents", "id", agent),
+        ("titles", "id", title),
+        ("user_tokens", "user_id", owner),
+        ("user_refresh_sessions", "user_id", owner),
+        ("assignments", "role_id", role),
+        ("role_privileges", "role_id", role),
+        ("roles", "id", role),
+        ("users", "id", owner),
+        ("users", "id", other),
+    ] {
+        sqlx::query(&format!("DELETE FROM public.{table} WHERE {field}=$1"))
+            .bind(key)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+fn protocol(port: u16, security: &str) -> Value {
+    json!({
+        "settings":{"imap_host":"127.0.0.1","imap_port":port.to_string(),"imap_security":security,
+            "smtp_host":"127.0.0.1","connect_timeout_s":"2","operation_timeout_s":"5"},
+        "param_map":{"email_address":"email","imap_username":"email","imap_password":"password",
+            "smtp_username":"email","smtp_password":"password","allowed_mailboxes":"folders","approver_user_id":""},
+    })
+}
+
+async fn save_protocol(pool: &PgPool, service: i32, protocol: Value) {
+    sqlx::query("UPDATE public.services SET mail_config=$2 WHERE id=$1")
+        .bind(service)
+        .bind(protocol)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn set_password(pool: &PgPool, account: i32, encryption: &Encryption, secret: &str) {
+    sqlx::query("UPDATE public.connection_params SET param_value=$2 WHERE connection_id=$1 AND param_name='password'")
+        .bind(account).bind(encryption.encrypt(secret)).execute(pool).await.unwrap();
+}
+
+async fn insert_person(pool: &PgPool, email: &str, role: i32) -> i32 {
+    let id = sqlx::query_scalar("INSERT INTO public.users (email,hashed_password,is_active) VALUES($1,'synthetic',true) RETURNING id")
+        .bind(email).fetch_one(pool).await.unwrap();
+    sqlx::query("INSERT INTO public.assignments (user_id,role_id,is_default) VALUES($1,$2,true)")
+        .bind(id)
+        .bind(role)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}

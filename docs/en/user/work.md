@@ -28,6 +28,20 @@ use `CONVERSATION_ACCESS`/`CONVERSATION_CONTROL`, voice uses
 and Processes use `PROCESS_READ`/`PROCESS_ADMIN`. The page opens an authorized tab and adapts
 its actions to the active role. Reading one activity does not open the other histories.
 
+On a development instance running in Rust mode, the equivalent grants are
+`WORK_ACCESS` and `WORK_EDIT`. The tab also displays Work migrated from Python and
+its latest attempt. Copied references use `galaris://work/`. Viewing an earlier
+attempt does not restart it.
+
+In Rust mode, a Work budget also counts archived calls from its lineage. If the
+budget prevents the next phase from starting, the Work waits without repeating
+the dispatch decision. Permanently deleting processed Work requires `WORK_PURGE`
+and preserves results another Work still needs.
+
+The activity view of Work migrated from Python shows recorded milestones and
+journaled call durations. It does not estimate a milestone that was never
+recorded.
+
 After LLM trace retention clears the detailed trace, the call detail shows up to 500 characters of its prompt.
 Manually archiving a call removes it from the log. Its cost still counts in the totals
 under **Activity → LLM calls** and in the work item cost report.

@@ -1,0 +1,205 @@
+# contract|owner|stable-id|absent/candidate/wired|verification gate or -|Rust source or -|observable scope
+# wired means reachable in the standalone candidate, not equivalent or enabled in the normal deployment.
+contract|core.dbadmin|fresh-schema|wired|dbadmin|back-rust/src/core/dbadmin/mod.rs|Converger le schéma natif sur un PostgreSQL jetable sans Atlas et rejouer la convergence
+contract|core.dbadmin|ddl-plan|wired|dbadmin|back-rust/src/core/dbadmin/ddl/mod.rs|Comparer et appliquer des objets PostgreSQL avec blocages explicites et préservation
+contract|core.dbadmin|module-actions|wired|dbadmin|back-rust/src/core/dbadmin/module_actions.rs|Exécuter des actions modulaires journalisées et rejouables
+contract|core.dbadmin|datasets|wired|dbadmin|back-rust/src/core/dbadmin/dataset.rs|Appliquer les datasets déclarés et conserver leur historique
+contract|core.dbadmin|named-dataset-dependencies|wired|dbadmin|back-rust/src/core/dbadmin/dataset_schedule.rs|Ordonner les datasets nommés, isoler un échec facultatif et annuler une convergence si un dataset obligatoire échoue
+contract|core.dbadmin|data-transfer|wired|dbadmin|back-rust/src/core/dbadmin/table.rs|Transférer et restaurer des données en passant par les commandes Rust
+contract|core.dbadmin|deployed-upgrade|wired|-|back-rust/src/core/dbadmin/mod.rs|Converger avant la disponibilité avec make update, bloquer sur verrou et rejouer sur une base Python historique synthétique
+contract|core.dbadmin|cutover-and-restore|candidate|-|back-rust/src/core/dbadmin/mod.rs|Qualifier la bascule assemblée et la restauration avec fichiers, proxy et données historiques représentatives
+contract|core.dbadmin|python-schema-parity|candidate|-|back-rust/src/modules.rs|Retrouver toutes les déclarations, actions, datasets et reconcilers encore requis par dev
+contract|core.authorize|read-roles|wired|-|back-rust/src/core/authorize/mod.rs|Lire les privilèges et les rôles depuis l’API native
+contract|core.authorize|manage-roles|wired|-|back-rust/src/core/authorize/account_assignments.rs|Administrer les rôles et les affectations depuis les routes natives
+contract|core.authorize|all-authority-boundaries|candidate|-|back-rust/src/core/authorize/catalogue_admin.rs|Rejouer les refus, révocations et garanties RBAC de tous les consommateurs de référence
+contract|core.user|session-reads|wired|auth|back-rust/src/core/user/mod.rs|Lire l’utilisateur courant et le statut d’inscription depuis l’API native
+contract|core.user|web-session|wired|auth|back-rust/src/core/user/login.rs|Ouvrir, renouveler et révoquer une session Web dans le parcours Auth synthétique
+contract|core.user|admin-and-tokens|wired|-|back-rust/src/core/user/accounts.rs|Administrer les comptes et les tokens depuis les routes natives
+contract|core.user|account-recovery-and-mfa|candidate|-|back-rust/src/core/user/mfa.rs|Rejouer toutes les variantes de récupération, invitation et MFA de Python
+contract|core.team|user-memberships|wired|-|back-rust/src/core/team/user_memberships.rs|Lire et modifier les appartenances depuis les routes natives de compte
+contract|core.team|human-team-administration|wired|-|back-rust/src/core/team/user_memberships.rs|Créer, modifier et ordonner les équipes et leurs responsables humains, avec projection des droits Document
+contract|core.team|all-team-management|candidate|-|back-rust/src/core/team/user_memberships.rs|Retrouver les parcours complets d’administration et de délégation d’équipe
+contract|core.params|read-write|wired|-|back-rust/src/core/params/routes.rs|Lire et modifier les paramètres depuis l’API native
+contract|core.params|legacy-encryption|candidate|-|back-rust/src/core/params/crypto.rs|Relire et conserver les secrets historiques après une vraie montée de version
+contract|core.runtime|readiness-observed-components|wired|-|back-rust/src/core/health.rs|Distinguer vie du serveur, panne PostgreSQL et dégradation des workers observés
+contract|core.runtime|supervision-restarts|candidate|-|back-rust/src/core/health.rs|Retrouver la supervision des workers de référence, leurs reprises et les preuves de disponibilité
+contract|core.websocket|active-llm-invalidation|wired|-|back-rust/src/app/realtime/llm_call.rs|Rafraîchir l’activité LLM après commit sous droits courants et sans transmettre son contenu
+contract|core.websocket|socketio-transport|wired|auth|back-rust/src/core/websocket.rs|Négocier Socket.IO en polling et WebSocket, reprendre les abonnements et relire les droits à la remise
+contract|app.llm|text-stream|wired|inference|back-rust/src/app/llm/rig.rs|Streamer une inférence texte jusqu’au résultat avec les fournisseurs synthétiques du corpus
+contract|app.llm|structured-stream|wired|inference|back-rust/src/app/llm/inference_router.rs|Valider, corriger ou rejeter une sortie structurée en respectant le plafond d’appels du corpus
+contract|app.llm|decision-profile|wired|inference|back-rust/src/app/llm/decision_router.rs|Appeler un profil décisionnel, contrôler le journal et vérifier le repli du corpus
+contract|app.llm|embedding-profile|wired|inference|back-rust/src/app/llm/embedding_router.rs|Appeler les profils d’embedding OpenAI-compatible et Ollama du corpus
+contract|app.llm|durable-control|wired|-|back-rust/src/app/llm/worker.rs|Exercer commandes, événements et annulation via le journal et le worker natifs
+contract|app.llm|external-chat-text|wired|-|back-rust/src/app/llm/chat_proxy.rs|Servir le texte OpenAI-compatible et son usage, y compris le budget et la terminaison par limite de tokens
+contract|app.llm|external-chat-provider-selection|wired|-|back-rust/src/app/llm/chat_proxy.rs|Emprunter le transport Chat des comptes à clé du proxy historique et conserver le routage Codex dédié
+contract|app.llm|running-call-journal|wired|-|back-rust/src/app/llm/call_router.rs|Lire les appels en cours du journal pour l’activité en direct sous droits et périmètre actuels
+contract|app.llm|provider-full-surface|candidate|-|back-rust/src/app/llm/profile_selection.rs|Couvrir tout le catalogue dev, notamment permissions, budgets, coûts et usages des consommateurs hors pilote
+contract|app.agent|inference-contract|wired|-|back-rust/src/app/agent/inference.rs|Exposer le contrat d’appel, de streaming et de résultat aux consommateurs natifs
+contract|app.agent|directory-tools|wired|-|back-rust/src/app/agent/directory.rs|Lire l’annuaire natif depuis les outils branchés du candidat
+contract|app.agent|team-memberships|wired|-|back-rust/src/app/agent/team_membership.rs|Lister les agents et gérer leur appartenance aux équipes avec droits courants, audit et projection Document
+contract|app.agent|dispatch-and-plan|candidate|-|back-rust/src/app/agent/policy.rs|Relier la façade Agent aux drivers, au planning et à la reprise de tous les travaux pris en charge
+contract|app.agent|management-reads|wired|-|back-rust/src/app/agent/management_read.rs|Lister et consulter les agents et leurs avatars depuis les routes d’administration natives
+contract|app.agent|atomic-creation|wired|-|back-rust/src/app/agent/creation.rs|Créer l’agent et ses dépendances propriétaires dans une seule transaction après contrôle des droits
+contract|app.agent|editing-and-archive|wired|-|back-rust/src/app/agent/edit.rs|Modifier et archiver un agent avec droits actuels, protections de code et projections atomiques Document/Skills
+contract|app.agent|manual-avatar|wired|-|back-rust/src/app/agent/avatar.rs|Déposer, relire et retirer l’avatar d’un agent avec droits revérifiés et conservation de sa révision
+contract|app.agent|administration|candidate|-|back-rust/src/app/agent/team_membership.rs|Retrouver toutes les mutations d’agents, profils et droits de la référence
+contract|app.harness|embedded-claude|wired|-|back-rust/src/app/harness/claude_execution.rs|Exécuter un tour natif borné avec le CLI Claude embarqué
+contract|app.harness|durable-resume|candidate|-|back-rust/src/app/harness/checkpoint.rs|Relancer les tours en cours avec checkpoints compatibles, reçus et autorisations préservés
+contract|app.harness|tool-and-approval-parity|candidate|-|back-rust/src/app/harness/claude.rs|Exécuter tous les outils montés avec accord, annulation et refus sans effet double
+contract|app.work|work-db|wired|dbadmin|back-rust/src/app/work/dbadmin.rs|Migrer le scénario historique Task → Work en préservant identités, tentatives, droits et rejeu
+contract|app.work|management-reads|wired|work|back-rust/src/app/work/native_read.rs|Relire travaux, enfants et tentatives existantes en respectant le périmètre agent
+contract|app.work|native-text-execution|wired|work|back-rust/src/app/work/native_text.rs|Exécuter un travail texte via /api/work et le worker natif du corpus
+contract|app.work|plan-execution|wired|work|back-rust/src/app/work/native_plan.rs|Exécuter un plan natif borné et restituer ses feuilles et sa synthèse
+contract|app.work|archive-and-edit|wired|-|back-rust/src/app/work/native_router.rs|Modifier, supprimer logiquement et restaurer des travaux depuis /api/work
+contract|app.work|force-terminate|wired|work|back-rust/src/app/work/native_router.rs|Révoquer un bail par l’API native et rejeter une réponse fournisseur tardive sans effacer les reçus de la tentative
+contract|app.work|retry-settled-native-text|wired|-|back-rust/src/app/work/native_text/retry.rs|Réserver une relance d’un Work texte natif avec reçu terminal exact sans écraser historique ni lancer deux tentatives
+contract|app.work|lifecycle-and-effects|candidate|-|back-rust/src/app/work/native_control.rs|Reprendre les appels et effets engagés avec checkpoint Python, pause et réponses tardives
+contract|app.work|extended-commands-and-mcp|candidate|-|back-rust/src/app/work/native_router.rs|Exposer recover-call et les outils MCP Work au-delà des commandes HTTP déjà branchées
+contract|app.chat|rooms-and-history|wired|-|back-rust/src/app/chat/history_router.rs|Ouvrir les salles natives et relire leur historique sous autorisation
+contract|app.chat|streamed-reply|wired|inference|back-rust/src/app/chat/message_router.rs|Envoyer un message privé et observer une réponse streamée persistée, y compris le repli 429 du corpus
+contract|app.chat|images|wired|inference|back-rust/src/app/chat/message_router.rs|Envoyer un PNG/JPEG publié et vérifier contenu, usage et refus d’accès du corpus
+contract|app.chat|deep-controls|wired|-|back-rust/src/app/chat/deep_router.rs|Accéder au mode @deep et à ses commandes natives dans une salle
+contract|app.chat|drafts-and-other-media|candidate|-|back-rust/src/app/chat/message_router.rs|Conserver brouillons, autres médias, voix et pièces jointes au-delà du pilote
+contract|app.chat|web-push-delivery|candidate|-|back-rust/src/app/chat/push_delivery.rs|Préserver les abonnements et remettre les avis Web Push après commit avec droits actuels et déduplication
+contract|app.conversation|standard-admission|wired|-|back-rust/src/app/conversation/text_admission.rs|Admettre un tour de texte natif depuis Chat
+contract|app.conversation|deep-claude-worker|wired|-|back-rust/src/app/conversation/execution.rs|Traiter les sessions Claude @deep depuis la racine du serveur candidat
+contract|app.conversation|resume-and-approval|candidate|-|back-rust/src/app/conversation/approval_wait.rs|Rejouer les reprises, attentes d’accord et notifications de la référence sans doubler les effets
+contract|app.conversation|all-entry-points|candidate|-|back-rust/src/app/conversation/deep_control.rs|Préserver les origines, types de session, droits et contrôles métier de dev
+contract|app.messenger|chat-native-persistence|wired|-|back-rust/src/app/messenger/native_reply.rs|Conserver les messages et réponses natifs du parcours Chat
+contract|app.messenger|canonical-inbound-and-dispatch|candidate|-|back-rust/src/app/messenger/external_ingress.rs|Recevoir, dédupliquer et router le journal entrant du modèle canonique pour les bridges
+contract|app.messenger|deferred-media-and-policy|candidate|-|back-rust/src/app/messenger/native_resources.rs|Conserver ressources, autorité et effets différés pour tous les canaux
+contract|app.memory|exact-owned-reference|wired|-|back-rust/src/app/memory/router.rs|Lire une référence locale exacte par l’API native, sous les droits actuels de l’agent
+contract|app.memory|owned-recall|candidate|-|back-rust/src/app/memory/recall.rs|Exercer le rappel classé général avec isolation par agent et droits vivants sur les sources
+contract|app.memory|mutations-and-revisions|wired|-|back-rust/src/app/memory/item_router.rs|Créer, modifier et relire les souvenirs et leurs révisions persistées sous les droits courants
+contract|app.memory|index-and-projections|candidate|-|back-rust/src/app/memory/models.rs|Maintenir index, classement, projections et données existantes
+contract|app.memory|library-findings-and-defaults|wired|-|back-rust/src/app/memory/library_state.rs|Lire les constats et les paramètres calendaires sous les droits actuels
+contract|app.memory|library-filter-options|wired|-|back-rust/src/app/memory/library_state/filter_options.sql|Lister les filtres Sujet et Contact avec les droits documentaires vivants de l’agent sélectionné
+contract|app.memory|library-point-browse|wired|-|back-rust/src/app/memory/browse.rs|Paginer la bibliothèque sans texte avec l’union calendaire ponctuelle et les droits des sources natives
+contract|app.memory|library-calendar-window|wired|-|back-rust/src/app/memory/browse/calendar_match.rs|Sélectionner la première occurrence locale dans une plage avant le comptage et la pagination de la bibliothèque
+contract|app.memory|library-conversation-evidence|wired|-|back-rust/src/app/dream/source_admission.rs|Admettre les preuves écrites et transcrites avec le message, la pièce jointe et les droits actuels de l’agent
+contract|app.memory|library-console-catalogue|wired|-|back-rust/src/app/file_share/catalogue_probe.rs|Vérifier la liaison Console et les métadonnées des fichiers indexés avant de restituer les résultats de la bibliothèque
+contract|app.memory|library-media-analysis-sources|wired|-|back-rust/src/app/file_share/media_admission.rs|Vérifier les sources natives couvertes et les empreintes Console avant de restituer une analyse média
+contract|app.memory|library-chat-media-sources|wired|-|back-rust/src/app/messenger/agent_chat_attachment.sql|Vérifier la pièce jointe Chat publiée et la liaison des alias de fichiers sous les droits actuels de l’agent
+contract|app.memory|library-chat-document-evidence|wired|-|back-rust/src/app/dream/source_admission.sql|Vérifier la délégation Document, la version de l’analyse LLM et la pièce jointe au message Chat d’origine
+contract|app.memory|library-and-tools|absent|-|-|Servir la bibliothèque, le graphe, l’agenda et les outils MCP de Memory
+contract|app.document|format-data-migration|wired|-|back-rust/src/app/document/format_migration.rs|Appliquer la migration des formats enregistrée dans le candidat
+contract|app.document|read-existing-source|wired|document|back-rust/src/app/document/source.rs|Lire un document existant, ses révisions scellées et la source avec droits directs, hérités et révocation
+contract|app.document|create-blank|wired|document|back-rust/src/app/document/create.rs|Créer puis rouvrir Texte, Données et Carte mentale vierges, avec droits et rollback vérifiés
+contract|app.document|native-data-autosave|wired|-|back-rust/src/app/document/data_lifecycle.rs|Sauvegarder un Document Données par le routeur commun avec contrôle de version et publier sa révision
+contract|app.document|native-data-restore|wired|-|back-rust/src/app/document/data_lifecycle.rs|Restaurer une révision scellée d’un Document Données sans écraser historique, métadonnées et droits
+contract|app.document|native-library-metadata|wired|-|back-rust/src/app/document/mod.rs|Parcourir les branches Agent et la bibliothèque paginée en projetant les métadonnées et les droits en vigueur
+contract|app.document|personal-library-placement|wired|document|back-rust/src/app/document/classification.rs|Lire les dossiers personnels, classer à la racine ou en dossier et recalculer les droits hérités sans modifier le contenu
+contract|app.document|personal-library-organization|wired|document|back-rust/src/app/document/classification/folders.rs|Gérer les dossiers, les sous-documents, les affectations et les icônes de la bibliothèque privée sans perdre le contenu
+contract|app.document|library-agent-facets|wired|document|back-rust/src/app/document/library_facets.rs|Lire les mots-clés et dossiers logiques visibles par un agent autorisé
+contract|app.document|library-keywords-batch|wired|document|back-rust/src/app/document/library_keywords.rs|Remplacer ou supprimer en lot les mots-clés sous les droits vivants, avec rollback et sans modifier les sources
+contract|app.document|personal-library-batch-order|wired|document|back-rust/src/app/document/classification/batch_order.rs|Déplacer et trier un lot dans la bibliothèque personnelle en conservant l’ordre de sélection, avec validation atomique et réconciliation des droits hérités
+contract|app.document|personal-library-manual-order|wired|document|back-rust/src/app/document/classification/order.rs|Glisser un dossier ou un document autour d’une ancre sans casser l’ordre des éléments filtrés, le classement privé ou l’héritage des droits
+contract|app.document|personal-library-alphabetical-sort|wired|document|back-rust/src/app/document/classification/sort_order.rs|Trier les enfants directs en conservant les dossiers en tête, la normalisation Unicode et l’isolation des classements personnels
+contract|app.document|logical-folder-relocation|wired|document|back-rust/src/app/document/logical_folder.rs|Déplacer un document dans un dossier logique en vérifiant droits et versions, sans changer le contenu ni son classement privé
+contract|app.document|editor-sharing-and-attachment-reads|wired|document|back-rust/src/app/document/mod.rs|Consulter les droits et les pièces jointes Texte et Données à partir des droits vivants du document ou du dossier
+contract|app.document|sharing-level-replacement|wired|document|back-rust/src/app/document/sharing_level.rs|Remplacer le partage direct sous contrôle de version, réconcilier les droits hérités et appliquer les révocations sans modifier le contenu
+contract|app.document|sharing-single-grant|wired|document|back-rust/src/app/document/sharing_level.rs|Modifier ou retirer le droit direct d’un utilisateur, d’un agent ou d’une équipe sans changer les autres droits ni le niveau de partage
+contract|app.document|sharing-personal-folder|wired|document|back-rust/src/app/document/classification/folder_sharing.rs|Partager un dossier personnel sous contrôle de version et propager ou révoquer ses droits sans republier les documents reçus
+contract|app.document|ownership-transfer|wired|document|back-rust/src/app/document/ownership.rs|Transférer un document à un utilisateur ou un agent autorisé, préserver le droit de l’éditeur et recalculer les droits hérités sans déplacer sa source
+contract|app.document|ownership-batch-transfer|wired|document|back-rust/src/app/document/ownership/batch.rs|Transférer jusqu’à 5000 documents sans écriture partielle, contrôler toutes les versions et projeter les droits depuis l’état final du lot
+contract|app.document|global-access|wired|document|back-rust/src/app/document/sharing_level.rs|Enregistrer le niveau d’accès global versionné, propager et révoquer les droits sans écraser les droits directs ni le contenu
+contract|app.document|managed-agent-collaborator-grant|wired|document|back-rust/src/app/document/sharing_level.rs|Ajouter ou modifier le droit direct d’un agent géré dans l’éditeur sans toucher aux autres destinataires ni au contenu
+contract|app.document|managed-agent-collaborator-revocation|wired|document|back-rust/src/app/document/sharing_level.rs|Retirer le droit direct d’un agent géré sous contrôle de version, préserver l’héritage et accepter un retrait répété sans modifier le document
+contract|app.document|edit-and-library|candidate|-|back-rust/src/app/document/mod.rs|Éditer et restaurer le Texte riche et qualifier les autres opérations de bibliothèque et de partage
+contract|app.document|structured-summary|wired|-|back-rust/src/app/document/summary_http.rs|Régénérer et lire le résumé structuré sans écraser la source ni accepter un droit révoqué
+contract|app.document|manual-editorial-summary|wired|document|back-rust/src/app/document/summary_http/manual.rs|Enregistrer et rouvrir le résumé manuel, vérifier le profil, les droits et la version sans réviser la source
+contract|app.document|formats-mcp-and-effects|candidate|-|back-rust/src/app/document/mod.rs|Conserver import, conversions, pièces jointes, automatismes, applications et outils MCP
+contract|app.services|agent-authorization-read|wired|-|back-rust/src/app/services/authorization_read_router.rs|Lire les autorisations de l’agent via le routeur natif
+contract|app.services|data-migrations|wired|-|back-rust/src/app/services/naming_migration.rs|Exécuter les migrations de noms et politiques enregistrées dans DbAdmin Rust
+contract|app.services|catalog-admin|wired|calendar|back-rust/src/app/services/administration.rs|Administrer services et réglages avec maintien de l’autorité dans le scénario Services/Connexions
+contract|app.services|remote-mcp-and-catalog-parity|candidate|-|back-rust/src/app/services/catalog_validation.rs|Retrouver tout le catalogue administrable, les imports et le diagnostic ou la découverte MCP externe
+contract|app.connection|manage-and-policy|wired|calendar|back-rust/src/app/connection/policy_router.rs|Configurer des connexions et contrôler les héritages de fonctions dans le scénario Services/Connexions
+contract|app.connection|agent-lookup-by-parameter|wired|-|back-rust/src/app/connection/management_read.rs|Retrouver les agents visibles par la valeur effective d’un paramètre public de connexion
+contract|app.connection|calendar-oauth|wired|-|back-rust/src/app/connection/calendar_oauth.rs|Autoriser un compte Agenda via les routes OAuth natives
+contract|app.connection|other-oauth-and-mcp|absent|-|-|Ouvrir des connexions OAuth hors Agenda et les diagnostiquer depuis MCP
+contract|app.calendar|events-and-feeds|wired|-|back-rust/src/app/calendar/router.rs|Lire et modifier les événements et calendriers depuis les routes natives
+contract|app.calendar|scheduled-process|wired|calendar|back-rust/src/app/calendar/dispatch.rs|Admettre une seule fois le processus d’un rappel et refuser le démarrage après révocation
+contract|app.calendar|sync-concurrency|wired|calendar|back-rust/src/app/calendar/sync.rs|Synchroniser sans écraser les révisions en attente et refuser les baux périmés
+contract|app.calendar|agent-and-provider-parity|candidate|-|back-rust/src/app/calendar/provider_codec.rs|Retrouver MCP, projections Memory, délégations et intégrations distantes de référence
+contract|app.process|document-format-transfer|wired|-|back-rust/src/app/process/document_format_migration.rs|Exécuter l’action de transfert de format déclarée au DbAdmin Rust
+contract|app.process|calendar-local-run|wired|calendar|back-rust/src/app/process/scheduled_worker.rs|Exécuter le profil BPMN local planifié et exposer son résultat au consommateur Agenda
+contract|app.process|committed-run-invalidation|wired|-|back-rust/src/app/process/realtime.rs|Rafraîchir le run Process après commit via Socket.IO sous les droits actuels sans exposer son contenu
+contract|app.process|native-run-pause-resume|wired|-|back-rust/src/app/process/run_router.rs|Mettre en pause ou reprendre un run du profil BPMN local, avec révision, droits et reçu rejouable
+contract|app.process|native-run-breakpoints|wired|-|back-rust/src/app/process/run_router.rs|Arrêter le run avant une occurrence d’un point d’arrêt du plan figé et franchir ce seul point à la reprise
+contract|app.process|native-run-step|wired|-|back-rust/src/app/process/run_router.rs|Exécuter exactement une occurrence d’un run local suspendu puis conserver la pause et le prochain point d’arrêt
+contract|app.process|native-local-run-cancel|wired|-|back-rust/src/app/process/run_router.rs|Annuler un run Agenda local dans la même transaction que son reçu et respecter droits, rejeu et résultats acquis
+contract|app.process|external-run-read|wired|-|back-rust/src/app/process/run_router.rs|Lire le détail et le résultat d’un run externe déjà enregistré sous droits courants
+contract|app.process|native-definition-sharing|wired|-|back-rust/src/app/process/sharing_router.rs|Lire et modifier les partages d’une définition native depuis les routes de Process
+contract|app.process|native-definition-runtime|candidate|-|back-rust/src/app/process/bpmn_linear_compiler.rs|Éditer, exécuter et reprendre les définitions BPMN générales avec leur historique et leurs droits
+contract|app.process|external-run-callback|absent|-|-|Déclencher un processus externe et traiter les callbacks de façon idempotente
+contract|app.file_share|console-browser|wired|-|back-rust/src/app/file_share/console_browser.rs|Naviguer les fichiers Console à partir des routes natives
+contract|app.file_share|managed-owner-download|wired|-|back-rust/src/app/file_share/downloads.rs|Télécharger un fichier indépendant avec streaming, plage d’octets, contrôle courant de l’agent et révocation
+contract|app.file_share|read-write-api-mcp|candidate|-|back-rust/src/app/file_share/managed.rs|Retrouver tous les protocoles, quotas et opérations HTTP et MCP File Share
+contract|app.console|admin-transport|wired|console-admin|back-rust/src/app/console/router.rs|Administrer et vérifier une connexion Console dans le scénario OpenSSH jetable
+contract|app.console|terminal-and-lifecycle-parity|candidate|-|back-rust/src/app/console/manager.rs|Rejouer le cycle de vie, les droits et tous les parcours de console de référence
+contract|app.code|read-repositories|wired|-|back-rust/src/app/code/repositories.rs|Lire les dépôts accessibles depuis les routes natives
+contract|app.code|checkout-and-editor-parity|candidate|-|back-rust/src/app/code/checkout.rs|Retrouver les parcours complets de checkout et d’éditeur, y compris interruption et droits
+contract|app.multimedia|native-generation-admission|candidate|-|back-rust/src/app/multimedia/admission.rs|Relier l’admission native d’une génération autorisée au planificateur et au suivi durable
+contract|app.multimedia|callback-and-delivery|wired|-|back-rust/src/app/multimedia/router.rs|Vérifier le callback du fournisseur et suivre les livraisons par les routes natives
+contract|app.multimedia|full-provider-and-effects-parity|candidate|-|back-rust/src/app/multimedia/provider.rs|Retrouver les capacités fournisseurs, l’autorité différée et la livraison sans effet double
+contract|app.goal|categories-and-cycle-history|wired|-|back-rust/src/app/goal/router.rs|Administrer les catégories et lire l’historique des cycles sous droits
+contract|app.goal|creation-and-manual-intent|wired|-|back-rust/src/app/goal/router.rs|Créer l’objectif et son suivi privé, puis enregistrer une demande explicite sans fabriquer un cycle tant que Work n’est pas admis
+contract|app.goal|recurring-agenda-admission|wired|-|back-rust/src/app/goal/calendar.rs|Projeter la cadence Goal et matérialiser son passage Agenda et son Work sans doublon sous droits actuels
+contract|app.goal|goal-runner-and-mcp|candidate|-|back-rust/src/app/work/scheduled_admission.rs|Relier l’admission durable à la planification, l’exécution, la reprise des cycles et les outils Goal
+contract|app.harnesses|execution-configuration|wired|-|back-rust/src/app/harnesses/router.rs|Lire les options et enregistrer les configurations d’exécution natives
+contract|app.harnesses|configuration-parity|candidate|-|back-rust/src/app/harnesses/configuration.rs|Retrouver tous les parcours de sélection, de réglage et de supervision des harnais
+contract|app.lab|repeatability-read|wired|-|back-rust/src/app/lab/routes.rs|Lire les preuves historiques de répétabilité avec autorisation courante
+contract|app.lab|experiment-lifecycle|candidate|-|back-rust/src/app/lab/repeatability.rs|Retrouver configuration, exécution, comparaison et révision des expériences
+contract|app.share|process-definition-policy|wired|-|back-rust/src/app/share/policy.rs|Administrer le partage d’une définition Process sans repartage indu ni résurrection d’un droit révoqué
+contract|app.share|document-folder-and-migration|candidate|-|back-rust/src/app/share/policy.rs|Conserver héritage, projections, droits et migration des partages Document, dossier et Données
+contract|app.plugin|signed-catalogue|candidate|-|back-rust/src/app/plugin/catalogue.rs|Vérifier signature, expiration et révocations du catalogue avant son exposition au client
+contract|app.plugin|installation-lifecycle|candidate|-|back-rust/src/app/plugin/mod.rs|Installer, activer et retirer un plugin via le parcours administrateur
+contract|app.plugin|signed-provider-v3-lifecycle|wired|-|back-rust/src/app/plugin/registry.rs|Installer, activer, remplacer et retirer un fournisseur Chat déclaratif signé sous autorité du registre
+contract|app.audio|file-transcription|candidate|-|back-rust/src/app/audio/transcription.rs|Matérialiser une ressource autorisée, la normaliser, transcrire et livrer verbatim et synthèse via MCP
+contract|app.dashboard|monthly-overview|wired|-|back-rust/src/app/dashboard/router.rs|Lire les compteurs Work et les usages physiques du mois local avec la portée de l’appelant
+contract|app.onboarding|overview-visibility|wired|-|back-rust/src/app/onboarding/router.rs|Lire les six états de configuration qui s’appliquent au compte connecté et à son périmètre actuel
+contract|app.topic|references-and-detail|wired|-|back-rust/src/app/topic/router.rs|Lire les références, sujets et dossiers avec les droits du consommateur natif
+contract|app.topic|catalogue-and-effects|candidate|-|back-rust/src/app/topic/mod.rs|Administrer les sujets, maintenir les projections Memory et conserver les relations documentaires
+contract|app.topic|monthly-catalogue|wired|-|back-rust/src/app/topic/catalogue.rs|Afficher les usages attribués une seule fois par appel LLM sur le mois local, selon la portée de l’appelant
+contract|app.topic|topic-write-commands|wired|-|back-rust/src/app/topic/edit.rs|Créer, éditer, scinder, fusionner et supprimer un sujet avec les droits globaux et la projection Memory native
+contract|app.topic|resource-classification|wired|-|back-rust/src/app/topic/router/assignment.rs|Classer un Document ou un Jeu de données par version et reclasser un lot de documents atomiquement
+contract|app.topic|mcp-and-dream|candidate|-|back-rust/src/app/topic/tools.rs|Exercer la lecture et les écritures MCP gouvernées, les reclassements agentiques et la détection séquentielle du Dream au Lab
+contract|app.contact|private-address-book|candidate|-|back-rust/src/app/contact/router.rs|Créer, lire, mettre à jour, scinder, fusionner et oublier dans le carnet privé avec références vivantes
+contract|app.contact|native-forget-with-storage-recovery|wired|-|back-rust/src/app/contact/forget_http.rs|Oublier un contact sous droits actifs dans le serveur natif équipé des deux volumes, reprendre les nettoyages et actualiser les vues Mémoire autorisées
+contract|app.incident|journal-and-review|wired|-|back-rust/src/app/incident/router.rs|Lire, annoter et purger le journal en séparant les droits de consultation et d’effacement
+contract|app.incident|deep-terminal-capture|wired|-|back-rust/src/app/conversation/execution.rs|Journaliser un échec Deep terminal une seule fois sans exposer de secrets ni changer le résultat
+contract|app.incident|automatic-capture|candidate|-|back-rust/src/app/incident/mod.rs|Capturer et classer les erreurs sous quotas sans modifier le résultat métier
+contract|app.voice|conversation-history-read|wired|-|back-rust/src/app/voice/history.rs|Lire la liste des appels, les transcriptions et le résultat d’un tour sous droits courants
+contract|app.voice|conversation-turn-topic|wired|-|back-rust/src/app/voice/history.rs|Affecter ou retirer le sujet d’un tour vocal sans modifier sa transcription ni son résultat
+contract|app.voice|history-mutations-and-live-audio|candidate|-|back-rust/src/app/voice/mod.rs|Exporter et purger l’historique, raccrocher un appel et rendre disponibles les opérations audio en direct
+contract|app.documentation|packaged-corpus|wired|-|back-rust/src/app/documentation/readiness.rs|Contrôler et rafraîchir le corpus empaqueté avec une preuve de révision et sans dépendre d’un modèle
+contract|app.documentation|native-hybrid-retrieval|wired|-|back-rust/src/app/documentation/search.rs|Rechercher lexicalement et par vecteurs, puis revérifier l’accès avant de livrer des extraits
+contract|app.documentation|supervised-vector-indexing|wired|-|back-rust/src/app/documentation/indexing.rs|Indexer par lots bornés sous verrou et reprendre après panne sans bloquer la recherche
+contract|app.documentation|retrieval-tools|candidate|-|back-rust/src/app/documentation/search.rs|Rechercher et relire le corpus avec les outils de référence et le classement lexical ou vectoriel configuré
+contract|app.skill|native-catalogue|wired|-|back-rust/src/app/skill/router.rs|Lister, lire et télécharger les compétences autorisées et leurs archives
+contract|app.webhook|generic-webhook-retirement|wired|dbadmin|back-rust/tests/webhook-retired.sh|Refuser le webhook partagé historique sans créer de Work ni exposer de jeton
+contract|app.skill|native-archive-management|wired|-|back-rust/src/app/skill/router.rs|Créer, importer, éditer et réviser des paquets locaux dans la portée autorisée
+contract|app.skill|archive-mutations-and-runtime|candidate|-|back-rust/src/app/skill/mod.rs|Importer et modifier les compétences sans changer leur périmètre de droits et les charger dans le moteur natif
+contract|bridge.n8n|setup-read-only|wired|-|back-rust/src/bridge/n8n/configuration.rs|Consulter les réglages publics et diagnostiquer la connexion autorisée sans exposer de secrets
+contract|bridge.cerebras|native-chat-policy|wired|-|back-rust/src/bridge/cerebras/mod.rs|Résoudre le profil Cerebras et conserver ses règles de requête et de streaming sur Rig Core
+contract|bridge.groq|native-chat-responses-and-audio|wired|-|back-rust/src/bridge/groq/mod.rs|Préserver les règles de requête Groq, la vision, la reprise d’outil et le transport Whisper natif
+contract|bridge.groq|irrelevant-reasoning-option|wired|-|back-rust/src/bridge/groq/mod.rs|Ignorer le réglage de raisonnement inapplicable comme Python, sans admettre un effort invalide sur un modèle qui le prend en charge
+contract|bridge.perplexity|provider-discovery-and-protocol-policy|wired|-|back-rust/src/bridge/perplexity/mod.rs|Préserver le profil, le chemin, les options Chat et Responses et les conditions du repli journalisé
+contract|bridge.mistral|native-chat-vision-and-embedding|wired|-|back-rust/src/bridge/mistral/mod.rs|Conserver la politique Chat Mistral, la vision Pixtral et l’usage des embeddings à travers les transports natifs
+contract|bridge.models_dev|live-catalogue-and-metadata|wired|-|back-rust/src/bridge/models_dev/catalog.rs|Compléter le catalogue actif sans écraser ses métadonnées ni rendre un modèle absent disponible
+contract|bridge.models_dev|nightly-pricing-and-cache|wired|-|back-rust/src/bridge/models_dev/catalog.rs|Rafraîchir seulement les prix portant le même identifiant et invalider le cache sans accepter de prix périmé
+contract|bridge.n8n|external-catalogue|wired|-|back-rust/src/bridge/n8n/configuration.rs|Découvrir les workflows depuis l’administration Process sans créer de définition ou de run
+contract|bridge.n8n|webhook-start-poll-stop|candidate|-|back-rust/src/bridge/n8n/engine.rs|Relier l’adaptateur externe à l’autorisation, au traitement durable et aux callbacks du propriétaire Process
+contract|bridge.mail|managed-imap-mailboxes|wired|-|back-rust/src/bridge/mail/administration.rs|Lire les dossiers d’une connexion Mail administrable avec TLS, sans divulguer ni retenir une autorisation révoquée
+contract|bridge.mail|status-and-inbound-journal|wired|-|back-rust/src/bridge/mail/journal.rs|Afficher la disponibilité Mail et relire le seul journal entrant autorisé, sans accès aux secrets ni renvoi de messages
+contract|bridge.mail|canonical-inbound-and-send|candidate|-|back-rust/src/bridge/mail/mod.rs|Recevoir et traiter les messages avec journal, reçus, droits renouvelés et reprise sans doublon
+contract|app.dataset|legacy-http-document-lifecycle|wired|-|back-rust/src/app/dataset/router.rs|Lister, créer, modifier, sceller et restaurer le Document Données unique derrière data:// avec les droits courants
+contract|app.dataset|organization-tags-and-facets|wired|-|back-rust/src/app/dataset/router.rs|Gérer tags, dossiers, classement et facettes dans l’organisation personnelle autorisée
+contract|app.dataset|sharing-and-owner-reads|wired|-|back-rust/src/app/dataset/router.rs|Lire les partages et propriétaires visibles sans exposer de candidats de gestion aux simples lecteurs
+contract|app.dataset|classification-sharing-and-tools|candidate|-|back-rust/src/app/document/data_lifecycle.rs|Retrouver classements, délégations, utilisations, pièces jointes et outils Données de référence
+contract|app.image|pdf-page-managed-conversion|candidate|-|back-rust/src/app/image/pdf.rs|Convertir une page PDF autorisée en PNG durable avec reçu, cote et reprise, puis rendre accessible via le service d’agent
+contract|app.mcp|native-scoped-team-read|wired|-|back-rust/src/app/mcp/transport.rs|Découvrir et appeler team_list avec un jeton de l’agent et les droits courants du service
+contract|app.mcp|local-documentation-lexical|wired|-|back-rust/src/app/mcp/transport.rs|Découvrir et lire le catalogue et les résultats lexicaux du corpus local avec les politiques du même compte actif
+contract|app.mcp|documentation-file-read|wired|-|back-rust/src/app/mcp/transport.rs|Lire la source d’un résultat documentaire par son URI sous les permis vivants de Catalogue et File Share
+contract|app.mcp|scoped-contacts-read|wired|-|back-rust/src/app/mcp/tools.rs|Consulter les contacts sous la politique Service et le périmètre actuel du carnet, sans réutiliser un droit révoqué
+contract|app.mcp|reference-tools-and-approvals|candidate|-|back-rust/src/app/mcp/principal.rs|Rétablir les outils natifs, ressources, sessions et accords différés autorisés derrière le transport de référence

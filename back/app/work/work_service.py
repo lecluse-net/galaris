@@ -9,7 +9,7 @@ Usage:
 from datetime import date, datetime, time, timedelta, timezone
 import asyncio
 from contextlib import asynccontextmanager
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 
 from sqlalchemy import (
     String,
@@ -23,9 +23,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 from sqlalchemy.orm.exc import StaleDataError
-from collections.abc import Collection
 from typing import Any, Literal, Sequence, Optional, Union, cast as type_cast
 from uuid import UUID, NAMESPACE_URL, uuid5
 from loguru import logger
@@ -34,7 +33,7 @@ from core.database import get_db
 from core.i18n import current_language, is_supported, render_prompt, tr
 from app.agent.contracts import ExecutionResult, ReasoningEffort
 from app.agent import AgentManagementScope, prepare_run_retry
-from .models import Work, WorkAttempt, WorkAttemptStatus, WorkStatus
+from .models import NATIVE_TEXT_LEASE_OWNER, Work, WorkAttempt, WorkAttemptStatus, WorkStatus
 from .schemas import WorkChildSummary, WorkUpdate, WorkCreate, Work as WorkSchema, WorkOverview
 from .workflow import WorkEvent, can_retry_blocked, transition
 from ..agent.models import Agent
@@ -69,6 +68,14 @@ _DELIVERY_RECOVERY_DATA_KEY = "delivery_recovery"
 _AGENT_RUN_CHECKPOINT_DATA_KEY = "_agent_run_checkpoint"
 _STOPPED_ACTIVITY_RUN_KEY = "_stopped_activity_run"
 _FORCE_TERMINATE_FOLLOWUP_TIMEOUT = 5.0
+_NATIVE_PLAN_PUBLICATION_VERSION = "galaris.native-task-plan-publication/v1"
+_queued_chat_force_stop: Callable[[UUID], Awaitable[bool]] | None = None
+
+
+def register_queued_chat_force_stop(handler: Callable[[UUID], Awaitable[bool]]) -> None:
+    """Register the Conversation proof and stop for a queued Work under its row lock."""
+    global _queued_chat_force_stop
+    _queued_chat_force_stop = handler
 
 
 class WorkConflictError(RuntimeError):
@@ -343,10 +350,127 @@ async def require_peer_work_access(work: Work) -> None:
                 await require_peer_interaction(work.agent_id, agent_id)
 
 
+def _native_plan_publication_query() -> Select[tuple[UUID]]:
+    receipt = WorkAttempt.data["native_plan_publication"]
+    evidence = receipt["evidence"]
+    identity = WorkAttempt.data["agent_run"]
+    return select(WorkAttempt.id).where(
+        WorkAttempt.worker_id == NATIVE_TEXT_LEASE_OWNER,
+        WorkAttempt.phase == WorkStatus.PLAN.value,
+        WorkAttempt.status == WorkAttemptStatus.SUCCESS.value,
+        WorkAttempt.finished_at.is_not(None),
+        receipt["schema_version"].as_string() == _NATIVE_PLAN_PUBLICATION_VERSION,
+        evidence["work_id"].as_string() == cast(WorkAttempt.work_id, String),
+        evidence["attempt_id"].as_string() == cast(WorkAttempt.id, String),
+        evidence["lease_token"].as_string() == cast(WorkAttempt.lease_token, String),
+        identity["work_step"].as_string() == "planning",
+        identity["request_run_id"].as_string() == evidence["run_id"].as_string(),
+        identity["planning_inference_id"].as_string() == evidence["inference_id"].as_string(),
+    )
+
+
+async def belongs_to_native_plan(work: Work) -> bool:
+    """Read the immutable publication receipt from the native planner's completed attempt."""
+    if work.lease_owner != NATIVE_TEXT_LEASE_OWNER:
+        return False
+    root_id = work.parent_id or work.id
+    publication = _native_plan_publication_query().where(WorkAttempt.work_id == root_id)
+    if work.parent_id is None:
+        if work.plan is None:
+            return False
+    else:
+        step = work.data.get("plan_step") if isinstance(work.data, dict) else None
+        # PostgreSQL JSON array indices use signed 32-bit integers.
+        if type(step) is not int or not 0 <= step < 2**31:
+            return False
+        children = WorkAttempt.data["native_plan_publication"]["children"]
+        publication = publication.where(children[step].as_string() == str(work.id))
+    return bool(await get_db().scalar(select(publication.exists())))
+
+
+async def _owns_unpublished_native_plan(work: Work) -> bool:
+    if (
+        work.lease_owner != NATIVE_TEXT_LEASE_OWNER
+        or work.parent_id is not None
+        or work.plan is not None
+        or work.status not in (WorkStatus.PLAN, WorkStatus.ERROR)
+    ):
+        return False
+    # Force termination already holds the Work row. The native planner locks it
+    # before writing the attempt, so the latest attempt is stable here.
+    attempt = await get_db().scalar(
+        select(WorkAttempt).where(WorkAttempt.work_id == work.id)
+        .order_by(WorkAttempt.attempt_number.desc()).limit(1)
+        .execution_options(populate_existing=True)
+    )
+    if (
+        attempt is None
+        or attempt.attempt_number != work.attempt_count
+        or attempt.worker_id != NATIVE_TEXT_LEASE_OWNER
+        or attempt.phase != WorkStatus.PLAN.value
+        or attempt.lease_token.int == 0
+    ):
+        return False
+    data = attempt.data or {}
+    raw_identity: object = data.get("agent_run")
+    if data.get("native_plan_workflow") is not True or not isinstance(raw_identity, dict):
+        return False
+    identity = type_cast(dict[str, object], raw_identity)
+    if (
+        identity.get("schema_version") != "galaris.agent-run-identity/v1"
+        or identity.get("work_step") != "planning"
+        or identity.get("driver_code") != "internal"
+        or identity.get("work_id") != str(work.id)
+        or identity.get("attempt_id") != str(attempt.id)
+    ):
+        return False
+    for key in ("request_run_id", "planning_inference_id"):
+        value = identity.get(key)
+        if not isinstance(value, str):
+            return False
+        try:
+            uuid = UUID(value)
+        except ValueError:
+            return False
+        if uuid.int == 0 or str(uuid) != value:
+            return False
+
+    work_identity = (work.data or {}).get("_agent_run_identity")
+    if work.lease_token is not None:
+        return (
+            (work.status == WorkStatus.PLAN or work.cancel_requested)
+            and work.lease_token == attempt.lease_token
+            and work.lease_expires_at is not None
+            and attempt.status == WorkAttemptStatus.CLAIMED.value
+            and attempt.finished_at is None
+            and work_identity == identity
+        )
+    # A native stop or expiry can clear the live identity. Its closed attempt
+    # still records ownership, including on repeated force termination.
+    return (
+        work.status == WorkStatus.ERROR
+        and work.lease_expires_at is None
+        and attempt.status in (WorkAttemptStatus.ERROR.value, WorkAttemptStatus.CANCELLED.value)
+        and attempt.finished_at is not None
+        and (work_identity is None or work_identity == identity)
+    )
+
+
 async def apply_requester_lineage(work: Work) -> None:
     """Authorize the peer origin, then freeze the trusted human requester."""
 
     await require_peer_work_access(work)
+    origins = {identity for identity in (work.parent_id, work.source_work_id) if identity is not None}
+    if origins:
+        linked = await get_db().scalars(
+            # Match the native flat planner's root-before-leaf lock order.
+            select(Work).where(Work.id.in_(origins)).order_by(Work.parent_id.is_not(None), Work.id)
+            .with_for_update(read=True, of=Work)
+            .execution_options(populate_existing=True, include_historized=True)
+        )
+        for origin in linked:
+            if await belongs_to_native_plan(origin):
+                raise WorkEditConflict(await tr("work_api.errors.action_running"))
     if work.requester_user_id is not None:
         return
     from core.user import get_current_user_id
@@ -694,9 +818,11 @@ async def update(
 async def retry(work_id: UUID, expected_revision: int) -> Optional[Work]:
     """Explicit command to retry failed or blocked work."""
 
-    work = await _get_by_id_for_update(work_id)
+    work = await _get_by_id_for_update(work_id, refresh=True)
     if work is None:
         return None
+    if work.lease_owner == NATIVE_TEXT_LEASE_OWNER:
+        raise WorkEditConflict(await tr("work_api.errors.action_running"))
     if work.revision != expected_revision:
         raise WorkRevisionConflict(
             render_prompt(
@@ -927,6 +1053,8 @@ async def stop_agent_tree(root: Work, feedback: str) -> list[UUID]:
     """Commit an agent-commanded stop of the already locked subtree as one effect."""
     active = [work for work in await _collect_locked_control_tree(root)
               if work.status not in _TERMINAL_STATUSES]
+    if any(work.lease_owner == NATIVE_TEXT_LEASE_OWNER for work in active):
+        raise WorkEditConflict(await tr("work_api.errors.action_running"))
     if not active:
         return []
     stopped = [work.id for work in active]
@@ -1027,6 +1155,19 @@ async def force_terminate(
         return None
 
     was_terminal = work.status in _TERMINAL_STATUSES
+    keep_native_owner = (
+        await belongs_to_native_plan(work) or await _owns_unpublished_native_plan(work)
+    )
+    if (
+        not keep_native_owner
+        and _queued_chat_force_stop is not None
+        and work.lease_owner == NATIVE_TEXT_LEASE_OWNER
+        and work.status in (WorkStatus.CREATE, WorkStatus.ERROR)
+        and work.attempt_count == 0
+        and work.lease_token is None
+        and work.lease_expires_at is None
+    ):
+        keep_native_owner = await _queued_chat_force_stop(work.id)
     reason = await tr("work_api.errors.force_terminated_by_user")
     now = datetime.now(timezone.utc)
     lease_token = work.lease_token
@@ -1036,7 +1177,7 @@ async def force_terminate(
     if lease_token is not None:
         attempt = await db.scalar(
             select(WorkAttempt)
-            .where(WorkAttempt.lease_token == lease_token)
+            .where(WorkAttempt.work_id == work.id, WorkAttempt.lease_token == lease_token)
             .with_for_update(key_share=True)
         )
         if attempt is not None and attempt.finished_at is None:
@@ -1047,7 +1188,8 @@ async def force_terminate(
             attempt.data = {**(attempt.data or {}), "force_terminated": True}
 
     work.lease_token = None
-    work.lease_owner = None
+    if not keep_native_owner:
+        work.lease_owner = None
     work.lease_expires_at = None
     work.cancel_requested = False
     work.next_attempt_at = None
@@ -1293,6 +1435,7 @@ async def preempt_running_agent_work_items(
         Work.agent_id == agent_id,
         Work.lease_token.is_not(None),
         Work.lease_expires_at > now,
+        Work.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
     )
     if exclude_work_id is not None:
         remote_query = remote_query.where(Work.id != exclude_work_id)
@@ -1302,7 +1445,9 @@ async def preempt_running_agent_work_items(
     # each claim on its own so tree commands can lock their rows independently.
     for running_work_id in sorted(running_ids):
         work = await get_by_id(running_work_id, for_update=True)
-        if work is not None and work.agent_id == agent_id and work.status not in _TERMINAL_STATUSES and not work.cancel_requested:
+        if (work is not None and work.agent_id == agent_id
+                and work.lease_owner != NATIVE_TEXT_LEASE_OWNER
+                and work.status not in _TERMINAL_STATUSES and not work.cancel_requested):
             before = (work.status, work.cancel_requested)
             live_lease = (work.lease_token is not None
                           and (work.lease_expires_at is None or work.lease_expires_at > datetime.now(timezone.utc)))
@@ -1334,6 +1479,8 @@ async def _set_tree_paused(work_id: UUID, *, paused: bool, actor_agent_id: int |
         return None
 
     work_items = await _collect_locked_control_tree(root)
+    if any(work.lease_owner == NATIVE_TEXT_LEASE_OWNER for work in work_items):
+        raise WorkEditConflict(await tr("work_api.errors.action_running"))
     changed: list[Work] = []
     hold = _agent_pause_reason(actor_agent_id, root.id) if actor_agent_id is not None else PAUSE_USER
     for work in work_items:
@@ -1612,7 +1759,30 @@ async def cleanup_all(
     )
     purge_ids = [work.id for work in processed if not retention_reasons(work)]
     if purge_ids:
-        await db.execute(sa_delete(Work).where(Work.id.in_(purge_ids)))
+        root = aliased(Work)
+        children = WorkAttempt.data["native_plan_publication"]["children"]
+        # A published leaf can only finish after its receipt exists. A native root
+        # cannot return to PLAN after termination, so the DELETE snapshot suffices.
+        used_by_active_plan = (
+            _native_plan_publication_query()
+            .join(root, root.id == WorkAttempt.work_id)
+            .where(
+                root.id == Work.parent_id,
+                root.parent_id.is_(None),
+                root.status == WorkStatus.PLAN,
+                root.lease_owner == NATIVE_TEXT_LEASE_OWNER,
+                root.plan.is_not(None),
+                root.deleted_at.is_(None),
+                children.contains(func.jsonb_build_array(Work.id)),
+            )
+            .correlate(Work)
+            .exists()
+        )
+        await db.execute(sa_delete(Work).where(
+            Work.id.in_(purge_ids),
+            Work.status == WorkStatus.SUCCESS,
+            ~used_by_active_plan,
+        ))
     await db.commit()
 
     # Notify clients so they refresh their work list.

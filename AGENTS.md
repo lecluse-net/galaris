@@ -178,10 +178,11 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
 - The backend and frontend support hot reload: do not restart after a simple edit.
 - Backend tests use an ephemeral PostgreSQL database. Never run `pytest` in the development
   container.
-- The `public` schema is declarative and derived from SQLAlchemy models by `core.dbadmin`,
-  which wraps Atlas. There is no Alembic, handwritten migration, or `make migration` target.
-  In development, `make sync-db` applies changes without restarting the stack; in production,
-  `make update` applies them when the backend restarts and waits until it is healthy.
+- Native Rust DbAdmin owns the `public` schema, migration actions, reference datasets and
+  privileges. Maintain compatibility with the SQLAlchemy models still read or written by Python.
+  In development, `make sync-db` calls the Rust companion. `make update` stops application
+  traffic and runs native convergence before starting Rust, Python and the frontend. There is
+  no Atlas, Alembic, or deployment mode selector.
 - `make clean` deletes volumes and is never a routine diagnostic step.
 
 Reference stack: Python 3.14, FastAPI, Pydantic 2, SQLAlchemy 2 async, PostgreSQL 17 and
@@ -407,10 +408,16 @@ immutable. Consult the `galaris-process-services` skill.
 - Follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) for releases:
   `MAJOR.MINOR.PATCH`. Use patch increments for compatible fixes, minor increments for
   compatible additions, and major increments for incompatible public API changes once stable.
-  Versions `0.x.y` denote initial development with an unstable public API. Git release tags
+  Versions `0.x.y` denote initial development with an unstable public API. Server release tags
   use the version without a `v` prefix, for example `0.1.0`, `0.2.0`, and `0.3.0`.
   Never move or replace a published tag. Preserve historical `0.1` and `0.2` tags as
   compatibility aliases of `0.1.0` and `0.2.0`.
+- Version the Galaris Desktop installers independently of server releases. For every new
+  binary release, increment Desktop SemVer from the last published Desktop release and
+  keep `desktop/package.json` and both root version fields in `desktop/package-lock.json`
+  in sync. Use the same version for the `desktop-X.Y.Z` tag, all installers and update
+  metadata. A server release or local test build does not require a Desktop version bump.
+  Never replace published installers or mark Desktop as the repository's latest release.
 - Before creating or pushing a release tag, run `make release-check RELEASE_REF=<commit>`
   on the final committed source. It requires a successful Security workflow for that
   exact commit and a fresh source scan. Missing, failed, cancelled or pending security
@@ -419,7 +426,8 @@ immutable. Consult the `galaris-process-services` skill.
   Functional Quality results are reported separately and do not gate source publication.
   Automatic Quality runs quick checks; complete functional suites require explicit opt-in.
   Never describe an unrun, interrupted or failing functional suite as passing. Publish
-  GitHub Releases through the guarded workflow rather than bypassing it in the UI.
+  GitHub Releases through the guarded workflow for each product (`Publish release` or
+  `Publish desktop`) rather than bypassing it in the UI.
 - Update `CHANGELOG.md` only when the user explicitly requests it, normally before each
   publication. Do not update it incrementally during feature work, fixes, or routine
   documentation changes. On request, review the full range since the previous release and

@@ -1,0 +1,270 @@
+//! Goal-owned schedule segments and durable eligibility passages.
+use chrono::{DateTime, TimeDelta, Utc};
+use serde_json::Value;
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::{
+    cadence::{Cadence, passage_id},
+    commands, manual_run,
+};
+use crate::core::params::crypto::Encryption;
+
+const MATERIALIZE_LIMIT: usize = 100;
+const CANDIDATE_LIMIT: i64 = 16;
+
+#[derive(FromRow)]
+struct Plan {
+    title: String,
+    config: sqlx::types::Json<Cadence>,
+    valid_until: Option<DateTime<Utc>>,
+    next_at: Option<DateTime<Utc>>,
+}
+
+/// Caller holds Goal, including during creation. Elapsed schedule segments
+/// survive transitions, with their original title and next unprocessed instant.
+pub(super) async fn sync_plan(
+    tx: &mut Transaction<'_, Postgres>,
+    goal: Uuid,
+    active: bool,
+) -> Result<(), sqlx::Error> {
+    let (title, raw, now): (String, Option<Value>, DateTime<Utc>) = sqlx::query_as(
+        "SELECT title,recurrence,statement_timestamp() FROM public.goals WHERE id=$1",
+    )
+    .bind(goal)
+    .fetch_one(&mut **tx)
+    .await?;
+    let current: Option<(Uuid, String, Value)> = sqlx::query_as(
+        "SELECT id,title,config FROM public.goal_calendar_plans WHERE goal_id=$1 AND valid_until IS NULL FOR UPDATE",
+    ).bind(goal).fetch_optional(&mut **tx).await?;
+    if let Some((id, snapshot, config)) = current {
+        if active && raw.as_ref() == Some(&config) && title == snapshot {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE public.goal_calendar_plans SET valid_until=$2,
+            next_at=CASE WHEN next_at<$2 THEN next_at END WHERE id=$1",
+        )
+        .bind(id)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    }
+    if let (true, Some(raw)) = (active, raw) {
+        let config: Cadence = serde_json::from_value(raw.clone())
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+        if !config.valid() {
+            return Err(sqlx::Error::Protocol("invalid Goal cadence".into()));
+        }
+        sqlx::query(
+            "INSERT INTO public.goal_calendar_plans(id,goal_id,title,config,valid_from,next_at)
+            VALUES($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(goal)
+        .bind(title)
+        .bind(raw)
+        .bind(now)
+        .bind(config.next(now, true))
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn lock_goal(tx: &mut Transaction<'_, Postgres>, goal: Uuid) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM public.goals WHERE id=$1
+        AND deleted_at IS NULL FOR NO KEY UPDATE SKIP LOCKED",
+    )
+    .bind(goal)
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_some())
+}
+
+pub(super) fn expires(config: &Cadence, at: DateTime<Utc>) -> DateTime<Utc> {
+    at + TimeDelta::minutes(i64::from(config.max_lateness_minutes))
+}
+
+pub(super) async fn materialize(pool: &PgPool, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    let candidates: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT p.id,p.goal_id FROM public.goal_calendar_plans p
+         JOIN public.goals g ON g.id=p.goal_id AND g.deleted_at IS NULL
+         WHERE p.next_at <= $1 AND (p.valid_until IS NULL OR p.next_at < p.valid_until)
+         ORDER BY p.next_at,p.id LIMIT $2",
+    )
+    .bind(now)
+    .bind(CANDIDATE_LIMIT)
+    .fetch_all(pool)
+    .await?;
+    let mut budget = MATERIALIZE_LIMIT;
+    for (id, goal) in candidates {
+        if budget == 0 {
+            break;
+        }
+        let mut tx = pool.begin().await?;
+        if !lock_goal(&mut tx, goal).await? {
+            continue;
+        }
+        let Some(mut plan) = sqlx::query_as::<_, Plan>(
+            "SELECT title,config,valid_until,next_at
+             FROM public.goal_calendar_plans WHERE id=$1 AND goal_id=$2 FOR UPDATE",
+        )
+        .bind(id)
+        .bind(goal)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            continue;
+        };
+        let config = &plan.config.0;
+        if !config.valid() {
+            continue;
+        }
+        while let Some(at) = plan
+            .next_at
+            .filter(|at| *at <= now && plan.valid_until.is_none_or(|end| *at < end))
+        {
+            let expiry = expires(config, at);
+            sqlx::query(
+                "INSERT INTO public.goal_occurrences
+                    (id,goal_id,plan_id,scheduled_at,title,timezone,expires_at,state)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (plan_id,scheduled_at) DO NOTHING",
+            )
+            .bind(passage_id(id, at))
+            .bind(goal)
+            .bind(id)
+            .bind(at)
+            .bind(&plan.title)
+            .bind(&config.timezone)
+            .bind(expiry)
+            .bind(if now > expiry { "skipped" } else { "waiting" })
+            .execute(&mut *tx)
+            .await?;
+            plan.next_at = config
+                .next(at, false)
+                .filter(|next| plan.valid_until.is_none_or(|end| *next < end));
+            budget -= 1;
+            if budget == 0 {
+                break;
+            }
+        }
+        sqlx::query("UPDATE public.goal_calendar_plans SET next_at=$2 WHERE id=$1")
+            .bind(id)
+            .bind(plan.next_at)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+
+    let expired: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT o.goal_id FROM public.goal_occurrences o
+        JOIN public.goals g ON g.id=o.goal_id AND g.deleted_at IS NULL
+        WHERE o.state='waiting' AND o.expires_at<$1
+        GROUP BY o.goal_id ORDER BY min(o.expires_at),o.goal_id LIMIT $2",
+    )
+    .bind(now)
+    .bind(CANDIDATE_LIMIT)
+    .fetch_all(pool)
+    .await?;
+    for goal in expired {
+        let mut tx = pool.begin().await?;
+        if !lock_goal(&mut tx, goal).await? {
+            continue;
+        }
+        sqlx::query("UPDATE public.goal_occurrences SET state='skipped' WHERE id IN (
+            SELECT id FROM public.goal_occurrences WHERE goal_id=$1 AND state='waiting' AND expires_at<$2
+            ORDER BY expires_at,id LIMIT 100)")
+            .bind(goal).bind(now).execute(&mut *tx).await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+pub(super) type AdmissionCursor = Option<(DateTime<Utc>, Uuid)>;
+
+pub(super) async fn advance(
+    pool: &PgPool,
+    encryption: &Encryption,
+    cursor: &mut AdmissionCursor,
+) -> Result<(), sqlx::Error> {
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT statement_timestamp()")
+        .fetch_one(pool)
+        .await?;
+    materialize(pool, now).await?;
+    let candidates: Vec<(Uuid,DateTime<Utc>)> = sqlx::query_as(
+        "SELECT o.goal_id,min(o.scheduled_at) FROM public.goal_occurrences o JOIN public.goals g ON g.id=o.goal_id
+           WHERE o.plan_id IS NOT NULL AND o.state='waiting' AND o.scheduled_at<=$1 AND o.expires_at>=$1
+           AND g.status='ACTIVE' AND g.deleted_at IS NULL AND g.recurrence IS NOT NULL
+           AND NOT g.is_weekly_retrospective AND g.process_definition_id IS NULL
+           AND g.manual_run_requested_at IS NULL AND NOT EXISTS (
+               SELECT FROM public.goal_cycles c WHERE c.goal_id=g.id AND c.verdict IS NULL)
+         GROUP BY o.goal_id HAVING $2::timestamptz IS NULL OR (min(o.scheduled_at),o.goal_id)>($2,$3)
+         ORDER BY min(o.scheduled_at),o.goal_id LIMIT $4",
+    ).bind(now).bind(cursor.as_ref().map(|(due,_)| due)).bind(cursor.as_ref().map(|(_,goal)| goal))
+        .bind(CANDIDATE_LIMIT).fetch_all(pool).await?;
+    let wrap = candidates.len() < CANDIDATE_LIMIT as usize;
+    for (goal_id, due) in candidates {
+        // A page of refused/blocked older Goals cannot starve the next page.
+        // The cursor is only for fairness, never for durability.
+        *cursor = Some((due, goal_id));
+        advance_one(pool, encryption, goal_id).await?;
+    }
+    if wrap {
+        *cursor = None;
+    }
+    Ok(())
+}
+
+async fn advance_one(
+    pool: &PgPool,
+    encryption: &Encryption,
+    goal_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let Some(goal) = commands::lock_scheduled_target(&mut tx, goal_id).await? else {
+        return Ok(());
+    };
+    if goal.status != "ACTIVE"
+        || !goal.recurring_work_mode()
+        || goal.manual_run_requested_at.is_some()
+    {
+        return Ok(());
+    }
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !super::windows::allowed(&mut tx, &goal, now).await? {
+        return Ok(());
+    }
+    let Some(requester) = goal.live_requester(&mut tx).await? else {
+        return Ok(());
+    };
+    let Some(occurrence) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM public.goal_occurrences WHERE goal_id=$1 AND plan_id IS NOT NULL AND state='waiting'
+           AND scheduled_at<=$2 AND expires_at>=$2 ORDER BY scheduled_at,id LIMIT 1 FOR UPDATE",
+    ).bind(goal_id).bind(now).fetch_optional(&mut *tx).await? else { return Ok(()); };
+    let cycle = Uuid::new_v5(&occurrence, b"galaris:goal:recurrence-cycle/v1");
+    if manual_run::stage_cycle(
+        pool,
+        &mut tx,
+        encryption,
+        manual_run::CycleDraft {
+            goal_id,
+            goal: &goal,
+            id: cycle,
+            requester,
+            cause: manual_run::Cause::Occurrence(occurrence),
+        },
+    )
+    .await?
+    .is_some()
+    {
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

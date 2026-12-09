@@ -1,0 +1,102 @@
+# Standalone pilot; do not combine this file with the ordinary instance Compose files.
+name: galaris-coexist-pilot
+services:
+    postgres:
+        image: pgvector/pgvector:pg17
+        environment:
+            POSTGRES_DB: coexist_pilot
+            POSTGRES_USER: coexist_pilot
+            POSTGRES_PASSWORD: ${COEXIST_DB_PASSWORD:?}
+        volumes:
+            - postgres:/var/lib/postgresql/data
+        healthcheck:
+            test: [CMD, pg_isready, -h, 127.0.0.1, -U, coexist_pilot, -d, coexist_pilot]
+            interval: 1s
+            timeout: 3s
+            retries: 30
+        networks: [private]
+
+    dbadmin:
+        image: ${COEXIST_RUST_IMAGE:?}
+        command: [dbadmin, synchronize, --python-coexist]
+        restart: 'no'
+        environment: &shared
+            APP_ENV: pilot
+            APP_HOST: http://localhost:${COEXIST_PORT:-8490}
+            POSTGRES_HOST: postgres
+            POSTGRES_PORT: '5432'
+            POSTGRES_DB: coexist_pilot
+            POSTGRES_USER: coexist_pilot
+            POSTGRES_PASSWORD: ${COEXIST_DB_PASSWORD:?}
+            ENCRYPTION_MASTER_KEY: ${COEXIST_MASTER_KEY:?}
+        depends_on:
+            postgres:
+                condition: service_healthy
+        networks: [private]
+
+    rust-pilot:
+        image: ${COEXIST_RUST_IMAGE:?}
+        command: [serve-pilot]
+        read_only: true
+        healthcheck:
+            # The lightweight local Rust build image has Bash but not curl.
+            test:
+                - CMD
+                - bash
+                - -ec
+                - >-
+                    exec 3<>/dev/tcp/127.0.0.1/8000;
+                    printf "GET /api/health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3;
+                    IFS= read -r status <&3;
+                    [[ "$$status" == "HTTP/1.1 200 "* ]]
+            interval: 2s
+            timeout: 5s
+            retries: 30
+        environment: *shared
+        depends_on:
+            dbadmin:
+                condition: service_completed_successfully
+        networks: [private]
+
+    python-back:
+        image: ${COEXIST_PYTHON_IMAGE:?}
+        # Bypass the legacy Atlas entrypoint on this isolated stack only.
+        entrypoint: [uvicorn]
+        healthcheck:
+            test: [CMD, python, scripts/healthcheck.py]
+            interval: 2s
+            timeout: 6s
+            retries: 40
+        command: [main:app, --host, 0.0.0.0, --port, '8000', --workers, '1', --proxy-headers, --forwarded-allow-ips, '*']
+        environment: *shared
+        volumes:
+            - python_data:/data
+        depends_on:
+            dbadmin:
+                condition: service_completed_successfully
+        networks: [private]
+
+    frontend:
+        image: ${COEXIST_FRONT_IMAGE:?}
+        environment:
+            APP_NAME: python
+        ports:
+            - '127.0.0.1:${COEXIST_PORT:-8490}:8484'
+        volumes:
+            - ../front/nginx.conf:/etc/nginx/templates/default.conf.template:ro
+            - ${COEXIST_ROUTES_DIR:-./routes}:/etc/nginx/galaris-routes:ro
+        depends_on:
+            python-back:
+                condition: service_healthy
+            rust-pilot:
+                condition: service_healthy
+        networks: [private, loopback_edge]
+
+volumes:
+    postgres:
+    python_data:
+
+networks:
+    private:
+        internal: true
+    loopback_edge:

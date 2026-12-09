@@ -37,7 +37,7 @@ from sqlalchemy.orm.attributes import get_history, set_committed_value
 from sqlalchemy.orm import defer
 
 from . import collab, work_service
-from .models import Work, WorkAttempt, WorkStatus
+from .models import NATIVE_TEXT_LEASE_OWNER, Work, WorkAttempt, WorkStatus
 from .schemas import WorkCreate
 from .workflow import WorkEvent, transition
 
@@ -805,9 +805,18 @@ async def _live_runtime_work_attempt(
 ) -> tuple[Work, WorkAttempt] | None:
     from core.database import get_db
 
-    query = select(Work, WorkAttempt).join(WorkAttempt,
-        WorkAttempt.work_id == Work.id).where(Work.id == work_id, Work.agent_id == agent_id,
-        WorkAttempt.id == attempt_id).execution_options(populate_existing=True)
+    query = (
+        select(Work, WorkAttempt)
+        .join(WorkAttempt, WorkAttempt.work_id == Work.id)
+        .where(
+            Work.id == work_id,
+            Work.agent_id == agent_id,
+            WorkAttempt.id == attempt_id,
+            Work.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
+            WorkAttempt.worker_id.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
+        )
+        .execution_options(populate_existing=True)
+    )
     if lock:
         query = query.with_for_update(read=True, of=(Work, WorkAttempt))
     row = (await get_db().execute(query)).one_or_none()

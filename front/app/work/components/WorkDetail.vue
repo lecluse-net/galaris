@@ -474,7 +474,7 @@
 
     <!-- Empty state -->
     <div v-else class="flex flex-center q-pa-xl text-grey">
-        <q-icon name="task_alt" size="64px" class="q-mb-md" />
+        <q-icon name="psychology" size="64px" class="q-mb-md" />
         <div class="text-h6">{{ $t('work.detail.selectWork') }}</div>
         <div class="text-caption">{{ $t('work.detail.selectWorkHint') }}</div>
     </div>
@@ -900,9 +900,9 @@ const contextCapsule = computed<WorkContextCapsule | null>(() => {
 function contextKindIcon(kind: WorkContextKind): string {
     return {
         conversation: 'forum',
-        work: 'task_alt',
+        work: 'psychology',
         resource: 'description',
-        memory: 'psychology',
+        memory: 'memory',
     }[kind]
 }
 const childWorkEffort = computed(() => work.value?.parent_id && work.value.effort ? work.value.effort : null)

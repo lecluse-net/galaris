@@ -3,16 +3,36 @@ import json
 
 import pytest
 
-from scripts.release_qualification import validate_promotion, validate_upgrade
+from scripts.release_qualification import validate_compose, validate_promotion, validate_upgrade
 
 
-def bundle(tmp_path):
+IMAGES = {"galaris-release-back:test": "sha256:candidate", "galaris-release-rust-back:test": "sha256:rust"}
+SHARED_DATABASE = {
+    "POSTGRES_HOST": "db.example.invalid",
+    "POSTGRES_PORT": "6543",
+    "POSTGRES_DB": "synthetic",
+    "POSTGRES_USER": "synthetic",
+    "POSTGRES_PASSWORD": "synthetic-password",
+    "ENCRYPTION_MASTER_KEY": "synthetic-master-key",
+}
+
+
+@pytest.fixture
+def release_compose():
+    return {"services": {
+        "backend": {"image": "sha256:candidate", "environment": SHARED_DATABASE.copy()},
+        "rust-backend": {"image": "sha256:rust", "environment": SHARED_DATABASE.copy()},
+    }}
+
+
+def bundle(tmp_path, previous_rust=""):
     (tmp_path / "SOURCE_COMMIT").write_text("a" * 40)
-    (tmp_path / "IMAGE_IDS").write_text("sha256:candidate galaris-release-back:test\n")
+    (tmp_path / "IMAGE_IDS").write_text("".join(f"{digest} {tag}\n" for tag, digest in IMAGES.items()))
     evidence = {"candidate_image": "sha256:candidate", "previous_image": "sha256:previous",
+                "candidate_rust_image": "sha256:rust", "previous_rust_image": previous_rust,
                 "convergence": "passed", "restoration": "passed", "tests_commit": "source", "tests_sha256": "test-content"}
     (tmp_path / "UPGRADE_QUALIFICATION.json").write_text(json.dumps(evidence))
-    qualification = {"images": {"galaris-release-back:test": "sha256:candidate"},
+    qualification = {"images": IMAGES,
                      "upgrade_sha256": hashlib.sha256((tmp_path / "UPGRADE_QUALIFICATION.json").read_bytes()).hexdigest()}
     (tmp_path / "QUALIFICATION.json").write_text(json.dumps(qualification))
     return evidence
@@ -21,17 +41,58 @@ def bundle(tmp_path):
 def test_promotion_requires_the_qualified_previous_image(tmp_path):
     bundle(tmp_path)
     validate_promotion(tmp_path, "sha256:previous")
-    validate_promotion(tmp_path, "sha256:candidate")
+    validate_promotion(tmp_path, "sha256:candidate", "sha256:rust")
     with pytest.raises(ValueError, match="Installed backend"):
         validate_promotion(tmp_path, "sha256:another-version")
+    with pytest.raises(ValueError, match="Installed backend"):
+        validate_promotion(tmp_path, "sha256:candidate")
+
+    bundle(tmp_path, previous_rust="sha256:previous-rust")
+    validate_promotion(tmp_path, "sha256:previous", "sha256:previous-rust")
+    with pytest.raises(ValueError, match="Installed backend"):
+        validate_promotion(tmp_path, "sha256:previous", "sha256:rust")
 
 
-def test_changed_candidate_and_modified_evidence_cannot_reuse_qualification(tmp_path):
-    evidence = bundle(tmp_path)
-    (tmp_path / "IMAGE_IDS").write_text("sha256:other galaris-release-back:test\n")
-    with pytest.raises(ValueError, match="candidate backend"):
-        validate_upgrade(tmp_path)
+@pytest.mark.parametrize(("tag", "message"), [
+    ("galaris-release-back:test", "candidate backend"),
+    ("galaris-release-rust-back:test", "candidate Rust companion"),
+])
+def test_changed_candidate_cannot_reuse_qualification(tmp_path, tag, message):
     bundle(tmp_path)
+    images = IMAGES | {tag: "sha256:other"}
+    (tmp_path / "IMAGE_IDS").write_text("".join(f"{digest} {name}\n" for name, digest in images.items()))
+    with pytest.raises(ValueError, match=message):
+        validate_upgrade(tmp_path)
+
+
+def test_legacy_bundle_without_rust_cannot_be_promoted(tmp_path):
+    bundle(tmp_path)
+    (tmp_path / "IMAGE_IDS").write_text("sha256:candidate galaris-release-back:test\n")
+    with pytest.raises(ValueError, match="galaris-release-rust-back"):
+        validate_promotion(tmp_path, "sha256:previous")
+
+
+def test_effective_compose_must_pin_the_qualified_backend_pair(tmp_path, release_compose):
+    bundle(tmp_path)
+    validate_compose(tmp_path, release_compose)
+    release_compose["services"]["rust-backend"]["image"] = "galaris-release-rust-back:test"
+    with pytest.raises(ValueError, match="rust-backend"):
+        validate_compose(tmp_path, release_compose)
+
+
+@pytest.mark.parametrize("name", SHARED_DATABASE)
+def test_effective_compose_rejects_split_targets_without_revealing_values(tmp_path, release_compose, name):
+    bundle(tmp_path)
+    distinct_value = "synthetic-different-value"
+    release_compose["services"]["rust-backend"]["environment"][name] = distinct_value
+    with pytest.raises(ValueError, match=name) as error:
+        validate_compose(tmp_path, release_compose)
+    assert distinct_value not in str(error.value)
+    assert SHARED_DATABASE[name] not in str(error.value)
+
+
+def test_modified_upgrade_evidence_cannot_reuse_qualification(tmp_path):
+    evidence = bundle(tmp_path)
     evidence["tests_sha256"] = "changed"
     (tmp_path / "UPGRADE_QUALIFICATION.json").write_text(json.dumps(evidence))
     with pytest.raises(ValueError, match="changed after"):

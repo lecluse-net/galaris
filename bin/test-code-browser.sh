@@ -18,6 +18,7 @@ compose=(docker compose -p "$project" -f "$CODE_TEST_SOURCE_DIR/compose.code-tes
 cleanup() {
   "${compose[@]}" logs --no-color fixture > "$CODE_TEST_ARTIFACT_DIR/fixture.log" 2>&1 || true
   "${compose[@]}" logs --no-color gateway > "$CODE_TEST_ARTIFACT_DIR/gateway.log" 2>&1 || true
+  "${compose[@]}" logs --no-color dbadmin > "$CODE_TEST_ARTIFACT_DIR/dbadmin.log" 2>&1 || true
   "${compose[@]}" logs --no-color proxy dev-proxy > "$CODE_TEST_ARTIFACT_DIR/proxy.log" 2>&1 || true
   "${compose[@]}" down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
   rm -rf "$work"

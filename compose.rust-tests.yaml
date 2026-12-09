@@ -1,0 +1,83 @@
+services:
+    postgres:
+        image: pgvector/pgvector:pg17
+        command: ["postgres", "-c", "wal_level=logical"]
+        environment:
+            PGSERVICEFILE: /var/lib/postgresql/data/dbadmin-pg-service.conf
+            POSTGRES_DB: rust_test
+            POSTGRES_USER: rust_test
+            POSTGRES_PASSWORD: "synthetic@rust:test/only"
+        volumes:
+            - postgres_data:/var/lib/postgresql/data
+        healthcheck:
+            test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "rust_test", "-d", "rust_test"]
+            interval: 1s
+            timeout: 3s
+            retries: 20
+
+    backend:
+        build:
+            context: ./back-rust
+            additional_contexts:
+                galaris_exec_source: ./galaris-exec
+                code_executor: ./code-executor
+                skills_source: ./back/app/skill/system_skills
+                product_docs: ./docs
+                project_docs: ./project
+            args:
+                GALARIS_BUILD_VERSION: ${GALARIS_BUILD_VERSION:-unknown}
+            target: runtime
+        read_only: true
+        tmpfs:
+            - /dataset-generated:mode=0700,uid=65534,gid=65534
+            - /run/galaris-claude/workspaces:size=256m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
+        volumes:
+            - ./back-rust/tests/fixtures/dataset-sources:/dataset-fixtures:ro
+        environment:
+            APP_ENV: test
+            ENCRYPTION_MASTER_KEY: &isolated_rust_master_key "synthetic legacy master passphrase 01"
+            POSTGRES_DB: rust_test
+            POSTGRES_USER: rust_test
+            POSTGRES_PASSWORD: "synthetic@rust:test/only"
+        depends_on:
+            postgres:
+                condition: service_healthy
+        healthcheck:
+            test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "http://127.0.0.1:8000/api/health/ready"]
+            interval: 1s
+            timeout: 5s
+            retries: 10
+
+    unit:
+        build:
+            context: ./back-rust
+            additional_contexts:
+                skills_source: ./back/app/skill/system_skills
+            target: tests
+        environment:
+            ENCRYPTION_MASTER_KEY: *isolated_rust_master_key
+            GALARIS_FILE_ROOT: /run/galaris-file-fixtures
+        tmpfs:
+            - /run/galaris-claude/workspaces:size=256m,mode=0700,nosuid,nodev,noexec
+            - /run/galaris-file-fixtures:size=32m,mode=0700,nosuid,nodev,noexec
+
+    checkout:
+        profiles: [checkout]
+        build:
+            context: ./back-rust
+            additional_contexts:
+                galaris_exec_source: ./galaris-exec
+                skills_source: ./back/app/skill/system_skills
+            target: console-tests
+        environment:
+            GALARIS_FILE_ROOT: /run/galaris-file-fixtures
+        tmpfs:
+            - /run/galaris-file-fixtures:size=32m,mode=0700,nosuid,nodev,noexec
+
+volumes:
+    postgres_data:
+
+networks:
+    default:
+        external: true
+        name: ${GALARIS_RUST_TEST_NETWORK}

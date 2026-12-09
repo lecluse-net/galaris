@@ -1,0 +1,578 @@
+//! Virtual SDK MCP server for the admitted Claude Deep directory reads.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+
+use serde_json::{Map, Value, json};
+use sqlx::PgPool;
+use tokio::process::ChildStdin;
+use uuid::Uuid;
+
+use crate::{
+    app::{
+        agent::contracts::{AIMessage, InferenceError, InferenceRequest, MessageType, StreamMode},
+        conversation::{
+            approval_wait::{
+                TeamListCall, TeamMembersCall, reserve_members_and_park_with_tape,
+                reserve_scoped_and_park_with_tape,
+            },
+            deep_tools::{DeepTeamDirectory, valid_call_id},
+            inference::DeepClaim,
+        },
+        services::team_directory::{DirectoryRead, DirectoryReads, PolicyScope},
+    },
+    core::params::crypto::Encryption,
+};
+
+use super::{PendingToolSession, refuse_callback, wire::send_frame};
+
+pub(super) const MCP_CONFIG: &str = r#"{"mcpServers":{"galaris":{"type":"sdk","name":"galaris"}}}"#;
+const HOOK: &str = "galaris-team-directory";
+const MAX_PROPOSALS: usize = 64;
+const MAX_CALLBACKS: usize = 256;
+const PAUSE_REPLY_TIMEOUT: Duration = Duration::from_millis(250);
+const CAPTURE_TIMEOUT: Duration = Duration::from_millis(350);
+const CAPTURE_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Host-side proof that the callback committed the approval wait. The SDK
+/// never receives the decision identifier.
+#[derive(Clone, Default)]
+pub(crate) struct ApprovalReceipt(Arc<OnceLock<Uuid>>);
+
+impl ApprovalReceipt {
+    pub(crate) fn request_id(&self) -> Option<Uuid> {
+        self.0.get().copied()
+    }
+}
+
+pub(crate) struct DirectoryProposal {
+    pool: PgPool,
+    encryption: Arc<Encryption>,
+    claim: DeepClaim,
+    scope: PolicyScope,
+    read: DirectoryRead,
+    enabled_list: Option<DeepTeamDirectory>,
+    receipt: ApprovalReceipt,
+}
+
+impl DirectoryProposal {
+    #[cfg(test)]
+    pub(crate) fn new(
+        pool: PgPool,
+        encryption: Arc<Encryption>,
+        claim: DeepClaim,
+        scope: PolicyScope,
+        receipt: ApprovalReceipt,
+    ) -> Self {
+        Self::new_for(
+            pool,
+            encryption,
+            claim,
+            scope,
+            DirectoryRead::List,
+            None,
+            receipt,
+        )
+    }
+
+    pub(crate) fn new_for(
+        pool: PgPool,
+        encryption: Arc<Encryption>,
+        claim: DeepClaim,
+        scope: PolicyScope,
+        read: DirectoryRead,
+        enabled_list: Option<DeepTeamDirectory>,
+        receipt: ApprovalReceipt,
+    ) -> Self {
+        Self {
+            pool,
+            encryption,
+            claim,
+            scope,
+            read,
+            enabled_list,
+            receipt,
+        }
+    }
+
+    async fn park(
+        &self,
+        provider_id: String,
+        arguments: Map<String, Value>,
+        transcript: Option<(&Path, Uuid)>,
+    ) -> Result<(), InferenceError> {
+        // The CLI is still waiting for its callback reply. Capture its exact
+        // assistant tool invocation before replying or retiring the lease.
+        let (workspace, session_id) = transcript.ok_or(InferenceError::Forbidden)?;
+        let tape =
+            capture_proposal(workspace, session_id, self.read, &provider_id, &arguments).await?;
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+        let id = match self.read {
+            DirectoryRead::List => {
+                reserve_scoped_and_park_with_tape(
+                    &mut transaction,
+                    &self.encryption,
+                    &self.claim,
+                    self.scope,
+                    TeamListCall {
+                        provider_id,
+                        arguments,
+                    },
+                    tape,
+                )
+                .await?
+            }
+            DirectoryRead::Members => {
+                reserve_members_and_park_with_tape(
+                    &mut transaction,
+                    &self.encryption,
+                    &self.claim,
+                    self.scope,
+                    TeamMembersCall {
+                        provider_id,
+                        arguments,
+                    },
+                    tape,
+                )
+                .await?
+            }
+            DirectoryRead::Agents => return Err(InferenceError::Forbidden),
+        };
+        transaction
+            .commit()
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+        self.receipt.0.get_or_init(|| id);
+        Ok(())
+    }
+}
+
+async fn capture_proposal(
+    workspace: &Path,
+    session_id: Uuid,
+    read: DirectoryRead,
+    provider_id: &str,
+    arguments: &Map<String, Value>,
+) -> Result<PendingToolSession, InferenceError> {
+    if !DirectoryRead::APPROVAL_TOOLS.contains(&read) {
+        return Err(InferenceError::Forbidden);
+    }
+    tokio::time::timeout(CAPTURE_TIMEOUT, async {
+        loop {
+            let captured = match read {
+                DirectoryRead::List => {
+                    PendingToolSession::capture(workspace, session_id, provider_id, arguments)
+                }
+                DirectoryRead::Members | DirectoryRead::Agents => PendingToolSession::capture_for(
+                    workspace,
+                    session_id,
+                    read,
+                    provider_id,
+                    arguments,
+                ),
+            };
+            if let Ok(tape) = captured {
+                return tape;
+            }
+            tokio::time::sleep(CAPTURE_INTERVAL).await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        InferenceError::Protocol("Claude Agent could not preserve the pending tool invocation.")
+    })
+}
+
+pub(super) enum Directory {
+    Enabled {
+        list: Option<DeepTeamDirectory>,
+        members: Option<DeepTeamDirectory>,
+        agents: Option<DeepTeamDirectory>,
+    },
+    Propose(DirectoryProposal),
+}
+
+impl Directory {
+    pub(super) fn permits(&self, request: &InferenceRequest, retains_session: bool) -> bool {
+        match self {
+            Self::Enabled { .. } => true,
+            Self::Propose(proposal) => {
+                retains_session
+                    && proposal.claim.origin() == request.origin
+                    && proposal.claim.submission_id == request.run_id
+                    && proposal.claim.model_id == request.llm_id
+            }
+        }
+    }
+
+    pub(super) fn request_limit(&self) -> u32 {
+        match self {
+            Self::Enabled {
+                list,
+                members,
+                agents,
+            } => list
+                .as_ref()
+                .or(members.as_ref())
+                .or(agents.as_ref())
+                .map_or(1, DeepTeamDirectory::request_limit),
+            Self::Propose(proposal) => proposal.claim.request_limit.unwrap_or(1),
+        }
+    }
+
+    pub(super) fn reads(&self) -> DirectoryReads {
+        let (list, members, agents) = match self {
+            Self::Enabled {
+                list,
+                members,
+                agents,
+            } => (list, members, agents),
+            Self::Propose(proposal) => {
+                let mut reads = match proposal.read {
+                    DirectoryRead::List => DirectoryReads::LIST,
+                    DirectoryRead::Members => DirectoryReads::MEMBERS,
+                    DirectoryRead::Agents => return DirectoryReads::NONE,
+                };
+                if proposal.enabled_list.is_some() {
+                    reads.insert(DirectoryRead::List);
+                }
+                return reads;
+            }
+        };
+        let mut reads = DirectoryReads::NONE;
+        if list.is_some() {
+            reads.insert(DirectoryRead::List);
+        }
+        if members.is_some() {
+            reads.insert(DirectoryRead::Members);
+        }
+        if agents.is_some() {
+            reads.insert(DirectoryRead::Agents);
+        }
+        reads
+    }
+}
+
+pub(super) enum CallbackOutcome {
+    Continue(Option<AIMessage>),
+    Parked,
+}
+
+pub(super) fn hooks() -> Value {
+    json!({"PreToolUse": [{"matcher": null, "hookCallbackIds": [HOOK], "onFailure": "block"}]})
+}
+
+#[derive(Default)]
+pub(super) struct ToolCallbacks {
+    proposals: HashMap<String, (DirectoryRead, Map<String, Value>)>,
+    dispatched: HashSet<String>,
+    historical: HashSet<String>,
+    callback_ids: HashSet<String>,
+    pub(super) recorded: u64,
+}
+
+impl ToolCallbacks {
+    pub(super) fn with_history(ids: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            historical: ids.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) async fn respond(
+        &mut self,
+        writer: &mut ChildStdin,
+        frame: &Value,
+        directory: &Directory,
+        prompt_sent: bool,
+        transcript: Option<(&Path, Uuid)>,
+    ) -> Result<CallbackOutcome, InferenceError> {
+        let Some(id) = frame["request_id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 500)
+        else {
+            return Err(InferenceError::Protocol(
+                "Invalid Claude callback identifier.",
+            ));
+        };
+        if self.callback_ids.len() >= MAX_CALLBACKS || !self.callback_ids.insert(id.into()) {
+            return Err(InferenceError::Protocol(
+                "Invalid Claude callback sequence.",
+            ));
+        }
+        let request = &frame["request"];
+        let (body, outcome) = match request["subtype"].as_str() {
+            Some("hook_callback") if request["callback_id"] == HOOK => (
+                self.pre_tool(request, prompt_sent, directory.reads()),
+                CallbackOutcome::Continue(None),
+            ),
+            Some("mcp_message") if request["server_name"] == "galaris" => {
+                let (message, event) = self
+                    .mcp(&request["message"], directory, prompt_sent, transcript)
+                    .await;
+                (json!({"mcp_response": message}), event)
+            }
+            _ => {
+                refuse_callback(writer, frame).await?;
+                return Ok(CallbackOutcome::Continue(None));
+            }
+        };
+        let reply = json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": id, "response": body,
+        }});
+        if matches!(outcome, CallbackOutcome::Parked) {
+            // The parked lease is already durable. A closed or stalled SDK
+            // input cannot turn that outcome into a failed tool invocation.
+            let _ = tokio::time::timeout(PAUSE_REPLY_TIMEOUT, send_frame(writer, &reply)).await;
+        } else {
+            send_frame(writer, &reply).await?;
+        }
+        Ok(outcome)
+    }
+
+    fn pre_tool(&mut self, request: &Value, prompt_sent: bool, allowed: DirectoryReads) -> Value {
+        let event = &request["input"];
+        if prompt_sent
+            && event["hook_event_name"] == "PreToolUse"
+            && let Some(read) = event["tool_name"]
+                .as_str()
+                .and_then(DirectoryRead::from_wire_name)
+            && allowed.contains(read)
+            && let Some(id) = request["tool_use_id"]
+                .as_str()
+                .filter(|id| valid_call_id(id))
+            && event["tool_use_id"] == id
+            && !self.proposals.contains_key(id)
+            && !self.dispatched.contains(id)
+            && !self.historical.contains(id)
+            && self.proposals.len() + self.dispatched.len() < MAX_PROPOSALS
+            && let Some(arguments) = event["tool_input"].as_object()
+            && read.valid_arguments(&event["tool_input"])
+        {
+            self.proposals.insert(id.into(), (read, arguments.clone()));
+            return json!({});
+        }
+        json!({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": "Galaris did not admit this invocation."
+        }})
+    }
+
+    fn take_call(
+        &mut self,
+        request: &Value,
+        prompt_sent: bool,
+    ) -> Option<(DirectoryRead, String, Map<String, Value>)> {
+        let params = &request["params"];
+        let read = params["name"].as_str().and_then(DirectoryRead::from_name)?;
+        let id = params["_meta"]["claudecode/toolUseId"]
+            .as_str()
+            .filter(|id| valid_call_id(id))?;
+        if !prompt_sent || self.dispatched.contains(id) || self.historical.contains(id) {
+            return None;
+        }
+        let arguments = match params.get("arguments") {
+            Some(value) => value.as_object()?.clone(),
+            None => Map::new(),
+        };
+        let (expected, observed) = self.proposals.get(id)?;
+        if *expected != read || *observed != arguments {
+            return None;
+        }
+        self.proposals.remove(id);
+        self.dispatched.insert(id.into());
+        Some((read, id.into(), arguments))
+    }
+
+    async fn mcp(
+        &mut self,
+        request: &Value,
+        directory: &Directory,
+        prompt_sent: bool,
+        transcript: Option<(&Path, Uuid)>,
+    ) -> (Value, CallbackOutcome) {
+        let id = &request["id"];
+        if request["jsonrpc"] != "2.0" || (!id.is_null() && !id.is_number() && !id.is_string()) {
+            return (
+                json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid MCP request."}}),
+                CallbackOutcome::Continue(None),
+            );
+        }
+        let result = match request["method"].as_str() {
+            Some("initialize") if !id.is_null() => json!({
+                "protocolVersion": request["params"]["protocolVersion"].as_str().filter(|version| matches!(
+                    *version, "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
+                )).unwrap_or("2025-11-25"),
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "galaris", "version": "1.0.0"},
+            }),
+            Some("notifications/initialized") if id.is_null() => json!({}),
+            Some("ping") if !id.is_null() => json!({}),
+            Some("tools/list") if !id.is_null() => {
+                json!({"tools": directory.reads().iter().map(|read| json!({
+                "name": read.name(),
+                "description": read.description(),
+                "inputSchema": read.schema(),
+            })).collect::<Vec<_>>()})
+            }
+            Some("tools/call") if !id.is_null() => {
+                let Some((read, call_id, args)) = self.take_call(request, prompt_sent) else {
+                    return (
+                        mcp_reply(
+                            id,
+                            tool_result("This call did not match a Galaris invocation.", true),
+                        ),
+                        CallbackOutcome::Continue(None),
+                    );
+                };
+                let directory = match directory {
+                    Directory::Enabled {
+                        list,
+                        members,
+                        agents,
+                    } => match read {
+                        DirectoryRead::List => list.as_ref(),
+                        DirectoryRead::Members => members.as_ref(),
+                        DirectoryRead::Agents => agents.as_ref(),
+                    },
+                    Directory::Propose(proposal)
+                        if read == DirectoryRead::List
+                            && proposal.read == DirectoryRead::Members =>
+                    {
+                        proposal.enabled_list.as_ref()
+                    }
+                    Directory::Propose(proposal) => {
+                        let proposed = if read == proposal.read {
+                            proposal.park(call_id, args, transcript).await
+                        } else {
+                            Err(InferenceError::Forbidden)
+                        };
+                        let (message, outcome) = match proposed {
+                            Ok(()) => (
+                                "This team directory read is awaiting approval.",
+                                CallbackOutcome::Parked,
+                            ),
+                            Err(InferenceError::BudgetExhausted) => (
+                                "The Deep tool budget is exhausted.",
+                                CallbackOutcome::Continue(None),
+                            ),
+                            Err(_) => (
+                                "This team directory read is no longer available.",
+                                CallbackOutcome::Continue(None),
+                            ),
+                        };
+                        return (mcp_reply(id, tool_result(message, true)), outcome);
+                    }
+                };
+                let Some(directory) = directory else {
+                    return (
+                        mcp_reply(
+                            id,
+                            tool_result("This team directory read is no longer available.", true),
+                        ),
+                        CallbackOutcome::Continue(None),
+                    );
+                };
+                let result = directory.execute(&call_id, args.clone()).await;
+                let (content, success, tool_result_map) = match result {
+                    Ok(outcome) => {
+                        self.recorded += 1;
+                        let success = outcome.succeeded();
+                        let content = outcome.content();
+                        let data = if success {
+                            serde_json::from_str(content).ok()
+                        } else {
+                            None
+                        };
+                        (content.to_owned(), success, data)
+                    }
+                    Err(InferenceError::BudgetExhausted) => {
+                        ("The Deep tool budget is exhausted.".into(), false, None)
+                    }
+                    Err(_) => (
+                        "This team directory read is no longer available.".into(),
+                        false,
+                        None,
+                    ),
+                };
+                let message = AIMessage {
+                    message_type: MessageType::Tool,
+                    tool_name: Some(read.name().into()),
+                    tool_arguments: Some(args),
+                    tool_result: tool_result_map,
+                    tool_call_external_id: Some(call_id.clone()),
+                    stream_mode: StreamMode::Snapshot,
+                    stream_complete: Some(true),
+                    success,
+                    ..AIMessage::text(content.clone(), format!("tool:{call_id}"))
+                };
+                return (
+                    mcp_reply(id, tool_result(&content, !success)),
+                    CallbackOutcome::Continue(Some(message)),
+                );
+            }
+            _ => {
+                return (
+                    json!({"jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32601, "message": "This MCP method is unavailable."
+                    }}),
+                    CallbackOutcome::Continue(None),
+                );
+            }
+        };
+        (mcp_reply(id, result), CallbackOutcome::Continue(None))
+    }
+}
+
+fn mcp_reply(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn tool_result(text: &str, is_error: bool) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::services::team_directory;
+
+    #[test]
+    fn callback_requires_the_exact_observed_tool_arguments_once() {
+        let mut state = ToolCallbacks::default();
+        let hook = json!({"tool_use_id": "toolu_admitted", "input": {
+            "hook_event_name": "PreToolUse", "tool_name": team_directory::WIRE_NAME,
+            "tool_use_id": "toolu_admitted", "tool_input": {"search": "Team", "limit": 2},
+        }});
+        let request = json!({"params": {"name": team_directory::NAME, "arguments": {"limit": 2, "search": "Team"},
+            "_meta": {"claudecode/toolUseId": "toolu_admitted"}}});
+        let mut history = ToolCallbacks::with_history(["toolu_admitted".to_owned()]);
+        assert_ne!(
+            history.pre_tool(&hook, true, DirectoryReads::LIST),
+            json!({})
+        );
+        assert!(history.take_call(&request, true).is_none());
+        assert!(state.take_call(&request, true).is_none());
+        assert_ne!(
+            state.pre_tool(&hook, false, DirectoryReads::LIST),
+            json!({})
+        );
+        assert_eq!(state.pre_tool(&hook, true, DirectoryReads::LIST), json!({}));
+        let mut changed = request.clone();
+        changed["params"]["arguments"]["limit"] = json!(3);
+        assert!(state.take_call(&changed, true).is_none());
+        changed = request.clone();
+        changed["params"]["name"] = json!("team_members");
+        assert!(state.take_call(&changed, true).is_none());
+        assert!(state.take_call(&request, true).is_some());
+        assert!(state.take_call(&request, true).is_none());
+    }
+}

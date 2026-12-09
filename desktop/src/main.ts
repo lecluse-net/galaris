@@ -1,11 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session } from 'electron'
-import { autoUpdater } from 'electron-updater'
+import { AppImageUpdater, autoUpdater } from 'electron-updater'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readServer, writeServer } from './preferences.ts'
 import { partitionFor, remotePreferences, sameOrigin, serverOrigin } from './policy.ts'
 import { Workspace, tabsURL } from './workspace.ts'
 import { configureUpdates } from './updates.ts'
+import { discoverDesktopUpdate } from './updateFeed.ts'
 import type { DesktopState, Locale } from './contracts.ts'
 import messages from '../renderer/messages.json'
 import { writeFailure } from './diagnostics.ts'
@@ -145,11 +146,8 @@ async function connect(input: unknown): Promise<void> {
     icon: app.isPackaged ? path.join(process.resourcesPath, 'icon.png') : path.join(__dirname, '../../front/public/pwa/icon-512.png'),
     webPreferences: { ...remotePreferences, session: launcher.webContents.session }
   })
-  const win = new Workspace(window, origin, configureSession(origin), t, () => {
-    if (quitting || installing) return
-    state.error = 'unsavedChanges'
-    showLauncher()
-  }, () => { if (remote === win) { state.error = 'connectionFailed'; showLauncher() } },
+  const win = new Workspace(window, origin, configureSession(origin), t,
+  () => { if (remote === win) { state.error = 'connectionFailed'; showLauncher() } },
   () => {
     if (remote === win) app.quit()
     else if (candidate === win) cancel()
@@ -170,7 +168,12 @@ async function connect(input: unknown): Promise<void> {
     await win.load()
     if (attempt !== generation || window.isDestroyed()) return
     if (remote && !remote.window.isDestroyed() && !await remote.close()) {
-      if (attempt === generation) { candidate = undefined; state.connecting = false; showLauncher() }
+      if (attempt === generation) {
+        candidate = undefined
+        state.connecting = false
+        state.error = 'unloadBlocked'
+        showLauncher()
+      }
       win.destroy()
       return
     }
@@ -220,7 +223,7 @@ function buildMenu(): void {
     { role: 'editMenu' },
     { label: t('tabs'), submenu: [
       { label: t('newTab'), accelerator: 'CmdOrCtrl+T', click: () => { void remote?.open() } },
-      { label: t('closeTab'), accelerator: 'CmdOrCtrl+W', click: () => { void remote?.closeTab() } },
+      { label: t('closeTab'), accelerator: 'CmdOrCtrl+W', click: () => remote?.closeTab() },
       { label: t('nextTab'), accelerator: 'Ctrl+Tab', click: () => remote?.cycle(1) },
       { label: t('previousTab'), accelerator: 'Ctrl+Shift+Tab', click: () => remote?.cycle(-1) }
     ] },
@@ -305,14 +308,17 @@ async function start(): Promise<void> {
     if (typeof id === 'string' && typeof enabled === 'boolean') return relay.setSharing(id, enabled, getWorkspaceAccess)
   })
   const enabled = app.isPackaged && (process.platform === 'win32' || (process.platform === 'linux' && Boolean(process.env.APPIMAGE)))
-  autoUpdater.logger = null
-  autoUpdater.on('error', error => {
+  // The shared Linux build directory can leave a Debian package marker inside the AppImage.
+  const updater = enabled && process.platform === 'linux' ? new AppImageUpdater() : autoUpdater
+  updater.logger = null
+  const updateFailed = (error: unknown) => {
     recordFailure(`update:${state.update.status}`, error)
     if (state.update.status === 'ready') { state.error = 'updateFailed'; showLauncher() }
-  })
-  updates = configureUpdates(autoUpdater, enabled ? 'idle' : app.isPackaged ? 'manual' : 'disabled', update => {
-    state.update = update; broadcast()
-  }, () => { updatePromptPending = true; offerUpdate() })
+  }
+  updates = configureUpdates(updater, enabled ? 'idle' : app.isPackaged ? 'manual' : 'disabled',
+    () => discoverDesktopUpdate(app.getVersion(), net.fetch), update => {
+      state.update = update; broadcast()
+    }, () => { updatePromptPending = true; offerUpdate() }, updateFailed)
   buildMenu()
   await relay.load()
   await launcher.loadURL(launcherURL)
@@ -352,7 +358,7 @@ async function confirmInstall(): Promise<void> {
       workspace.window.show()
       workspace.window.focus()
       await dialog.showMessageBox(workspace.window, {
-        type: 'warning', title: t('updates'), message: t('unsavedChanges'), buttons: [t('later')]
+        type: 'warning', title: t('updates'), message: t('unloadBlocked'), buttons: [t('later')]
       })
       return
     }

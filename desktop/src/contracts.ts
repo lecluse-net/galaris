@@ -8,7 +8,7 @@ export interface DesktopState {
   settingsPage: 'server' | 'mcp'
   locale: Locale
   version: string
-  error: '' | 'invalidServer' | 'connectionFailed' | 'saveFailed' | 'unsavedChanges' | 'updateFailed'
+  error: '' | 'invalidServer' | 'connectionFailed' | 'saveFailed' | 'unloadBlocked' | 'updateFailed'
   connecting: boolean
   diagnosticsFailed: boolean
   update: { status: UpdateStatus; percent: number; version: string }

@@ -23,6 +23,21 @@ les conversations texte `CONVERSATION_ACCESS`/`CONVERSATION_CONTROL`, la voix
 et les processus `PROCESS_READ`/`PROCESS_ADMIN`. L’écran ouvre un onglet autorisé et adapte
 ses commandes au rôle actif. Consulter une activité ne donne pas accès aux autres historiques.
 
+Sur une instance de développement en mode Rust, les droits équivalents sont
+`WORK_ACCESS` et `WORK_EDIT`. L’onglet affiche aussi les travaux migrés depuis
+Python et leur dernière tentative. Les références copiées utilisent `galaris://work/`.
+Consulter une ancienne tentative ne la relance pas.
+
+En mode Rust, le budget d’un travail comptabilise également les appels de sa
+lignée archivés dans le journal. Si le budget empêche de démarrer la phase
+suivante, le travail attend sans relancer la décision de dispatch. La suppression
+définitive des travaux traités nécessite `WORK_PURGE` et conserve les résultats
+encore nécessaires à un autre travail.
+
+Le suivi d’un travail repris depuis Python affiche les jalons historiques et la
+durée des appels effectivement journalisés. Si aucun jalon n’a été enregistré,
+le suivi ne remplace pas l’information manquante par une estimation.
+
 Après la purge d’une trace LLM, le détail de l’appel affiche jusqu’à 500 caractères de son prompt.
 L’archivage manuel retire l’appel du journal. Son coût continue de compter dans les totaux
 d’**Activité → Appels LLM** et dans le bilan du travail.

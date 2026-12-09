@@ -51,6 +51,17 @@ services:
       test: [CMD-SHELL, pg_isready -U synthetic -d synthetic]
       interval: 2s
       retries: 30
+  dbadmin:
+    extends: {file: compose.test-dbadmin.yaml, service: dbadmin}
+    environment:
+      APP_ENV: dev
+      ENCRYPTION_MASTER_KEY: synthetic-code-encryption-key-0001
+      POSTGRES_USER: synthetic
+      POSTGRES_PASSWORD: synthetic
+      POSTGRES_HOST: db
+      POSTGRES_DB: synthetic
+    depends_on:
+      db: { condition: service_healthy }
   gateway:
     <<: *backend-qualification
     environment:
@@ -66,9 +77,9 @@ services:
       POSTGRES_HOST: db
       POSTGRES_DB: synthetic
     depends_on:
-      db: { condition: service_healthy }
+      dbadmin: { condition: service_completed_successfully }
       fixture: { condition: service_healthy }
-    command: [bash, -ec, "python -m core.dbadmin synchronize --mode test >/tmp/code-dbadmin.log; exec python /qualification/gateway_fixture.py"]
+    command: [python, /qualification/gateway_fixture.py]
     networks:
       default:
         aliases: [code-qualification-back]

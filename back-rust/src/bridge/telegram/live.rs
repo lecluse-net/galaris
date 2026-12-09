@@ -1,0 +1,291 @@
+//! Connect the Bot API adapter to the active account and canonical inbox.
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use chrono::{DateTime, Utc};
+use sqlx::{PgPool, Postgres, Transaction};
+use subtle::ConstantTimeEq;
+
+use crate::{
+    app::{
+        connection::messenger_account::messenger_values_in,
+        messenger::external_ingress::{self, IngressError, ObservedText, RoomKind, Scope},
+    },
+    core::{http::AppState, params::crypto::Encryption},
+};
+
+use super::{
+    inbound::{Incoming, Policy},
+    polling::{Authority, BotApi, Error, Journal, poll_once},
+};
+
+mod response;
+pub(crate) use response::reply_to_admitted;
+
+const ROLES: &[&str] = &[
+    "token",
+    "allowed_user_ids",
+    "allowed_chat_ids",
+    "require_group_mention",
+];
+const TIMEOUT: &str = "MESSENGER_TELEGRAM_POLL_TIMEOUT_S";
+const AGE_LIMIT: &str = "MESSENGER_TELEGRAM_UPDATE_MAX_AGE_SECONDS";
+const FILE_LIMIT: &str = "MESSENGER_CONTENT_MAX_MB";
+
+struct Snapshot {
+    fingerprint: [u8; 32],
+    policy: Policy,
+    timeout: u64,
+}
+
+impl Snapshot {
+    fn matches(&self, current: &Self) -> bool {
+        bool::from(self.fingerprint.ct_eq(&current.fingerprint))
+            && self.timeout == current.timeout
+            && self.policy == current.policy
+    }
+}
+
+fn ingress_error(error: IngressError) -> Error {
+    match error {
+        IngressError::Revoked => Error::NoLongerAuthorized,
+        IngressError::CursorMoved(_) => Error::CursorMoved,
+        IngressError::Invalid => Error::BadResponse,
+        IngressError::Storage(_) => Error::Journal,
+    }
+}
+
+fn number(
+    settings: &BTreeMap<String, Option<String>>,
+    name: &str,
+    default: u64,
+    bounds: std::ops::RangeInclusive<u64>,
+) -> Result<u64, Error> {
+    let value = match settings.get(name).and_then(Option::as_deref) {
+        Some(raw) => raw.parse().map_err(|_| Error::Configuration)?,
+        None => default,
+    };
+    bounds
+        .contains(&value)
+        .then_some(value)
+        .ok_or(Error::Configuration)
+}
+
+fn group_mention(value: Option<&str>) -> Result<bool, Error> {
+    match value.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("true" | "yes" | "on" | "1" | "t" | "y") => Ok(true),
+        Some("false" | "no" | "off" | "0" | "f" | "n") => Ok(false),
+        Some(_) => Err(Error::Configuration),
+    }
+}
+
+async fn load(
+    db: &mut Transaction<'_, Postgres>,
+    scope: Scope,
+    encryption: &Encryption,
+) -> Result<(Snapshot, String), Error> {
+    external_ingress::lock_scope(db, scope)
+        .await
+        .map_err(ingress_error)?;
+    let account = messenger_values_in(
+        &mut **db,
+        scope.connection_id,
+        scope.service_id,
+        scope.agent_id,
+        scope.protocol,
+        ROLES,
+    )
+    .await
+    .map_err(|_| Error::Journal)?
+    .ok_or(Error::NoLongerAuthorized)?;
+    let fingerprint = account
+        .fingerprint(encryption)
+        .map_err(|_| Error::Configuration)?;
+    let value = |role| {
+        account
+            .value(role, Some(encryption))
+            .map_err(|_| Error::Configuration)
+    };
+    let token = value("token")?.ok_or(Error::Configuration)?;
+    let user_allowlist = value("allowed_user_ids")?.unwrap_or_default();
+    let chat_allowlist = value("allowed_chat_ids")?.unwrap_or_default();
+    let group_policy = value("require_group_mention")?;
+    let mention = group_mention(group_policy.as_deref())?;
+
+    // Keep the accepted age/size policy stable until the observation commits.
+    // Global activation, service and account locks were taken by Messenger.
+    let settings = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT name, value FROM public.params WHERE name=ANY($1) ORDER BY name FOR SHARE",
+    )
+    .bind(&[TIMEOUT, AGE_LIMIT, FILE_LIMIT][..])
+    .fetch_all(&mut **db)
+    .await
+    .map_err(|_| Error::Journal)?
+    .into_iter()
+    .collect();
+    let timeout = number(&settings, TIMEOUT, 30, 1..=50)?;
+    let age = number(&settings, AGE_LIMIT, 300, 0..=u64::MAX)?;
+    let maximum_bytes = number(&settings, FILE_LIMIT, 1000, 1..=1000)? * 1_000_000;
+    let policy = Policy::new(
+        &user_allowlist,
+        &chat_allowlist,
+        mention,
+        age,
+        maximum_bytes,
+    )?;
+    Ok((
+        Snapshot {
+            fingerprint,
+            policy,
+            timeout,
+        },
+        token,
+    ))
+}
+
+struct AccountJournal {
+    pool: PgPool,
+    scope: Scope,
+    encryption: Arc<Encryption>,
+    authority: Snapshot,
+}
+
+impl AccountJournal {
+    async fn fenced(&self) -> Result<Transaction<'_, Postgres>, Error> {
+        let mut db = self.pool.begin().await.map_err(|_| Error::Journal)?;
+        let (live, _) = load(&mut db, self.scope, &self.encryption).await?;
+        if !self.authority.matches(&live) {
+            return Err(Error::NoLongerAuthorized);
+        }
+        Ok(db)
+    }
+
+    async fn bind_bot(&self, id: &str) -> Result<Option<i64>, Error> {
+        let mut db = self.fenced().await?;
+        external_ingress::bind_polling_identity(&mut db, self.scope, id)
+            .await
+            .map_err(ingress_error)?;
+        let cursor = external_ingress::fetch_cursor(&mut db, self.scope)
+            .await
+            .map_err(ingress_error)?;
+        db.commit().await.map_err(|_| Error::Journal)?;
+        Ok(cursor)
+    }
+}
+
+impl Authority for AccountJournal {
+    async fn check(&self) -> Result<(), Error> {
+        self.fenced()
+            .await?
+            .commit()
+            .await
+            .map_err(|_| Error::Journal)
+    }
+}
+
+impl Journal for AccountJournal {
+    async fn commit(
+        &self,
+        expected: Option<i64>,
+        next: i64,
+        input: Option<Incoming>,
+    ) -> Result<(), Error> {
+        // Do not convert a Telegram file into text or advance past it until
+        // Messenger can persist its canonical provider binding in this tx.
+        if input.as_ref().is_some_and(|input| !input.files.is_empty()) {
+            return Err(Error::MediaPending);
+        }
+        let mut db = self.fenced().await?;
+        let observed = input
+            .as_ref()
+            .map(|message| {
+                let observed_at =
+                    DateTime::from_timestamp(message.timestamp, 0).ok_or(Error::BadResponse)?;
+                Ok::<_, Error>(ObservedText {
+                    remote_id: &message.remote_message_id,
+                    room_id: &message.room_id,
+                    room_label: &message.room_label,
+                    room_kind: if message.direct {
+                        RoomKind::Direct
+                    } else {
+                        RoomKind::Group
+                    },
+                    sender_id: &message.sender_id,
+                    sender_label: &message.sender_name,
+                    sender_profile: &message.sender_profile,
+                    recipient_id: &message.recipient_id,
+                    recipient_label: &message.recipient_name,
+                    text: &message.text,
+                    reply_to: message.reply_to.as_deref(),
+                    observed_at,
+                })
+            })
+            .transpose()?;
+        external_ingress::record(&mut db, self.scope, expected, next, observed)
+            .await
+            .map_err(ingress_error)?;
+        db.commit().await.map_err(|_| Error::Journal)?;
+        Ok(())
+    }
+}
+
+async fn setup(state: &AppState, scope: Scope) -> Result<(AccountJournal, String), Error> {
+    if scope.protocol != "telegram" {
+        return Err(Error::NoLongerAuthorized);
+    }
+    let encryption = state.encryption.clone().ok_or(Error::Configuration)?;
+    let mut db = state.pool.begin().await.map_err(|_| Error::Journal)?;
+    let (authority, token) = load(&mut db, scope, &encryption).await?;
+    db.commit().await.map_err(|_| Error::Journal)?;
+    Ok((
+        AccountJournal {
+            pool: state.pool.clone(),
+            scope,
+            encryption,
+            authority,
+        },
+        token,
+    ))
+}
+
+/// A single exact connection's receiver, to be owned by a Messenger listener
+/// registry. The journal stores observations, not admitted rounds or Work.
+pub(crate) async fn receive_connection(state: &AppState, scope: Scope) -> Result<(), Error> {
+    tokio::select! {
+        biased;
+        _ = state.shutdown.cancelled() => Ok(()),
+        result = async {
+            let (journal, token) = setup(state, scope).await?;
+            let api = BotApi::new(&token)?;
+            drop(token);
+            run(api, journal).await
+        } => result,
+    }
+}
+
+async fn run(api: BotApi, journal: AccountJournal) -> Result<(), Error> {
+    let bot = api.get_me(&journal).await?;
+    // Verify that a stored cursor belongs to this Bot API identity before
+    // deleting the webhook or making any getUpdates acknowledgement.
+    let mut cursor = journal.bind_bot(&bot.id().to_string()).await?;
+    api.prepare_polling(&journal).await?;
+    loop {
+        let next = poll_once(
+            &api,
+            &journal,
+            &bot,
+            &journal.authority.policy,
+            cursor,
+            journal.authority.timeout,
+            || Utc::now().timestamp(),
+        )
+        .await?;
+        if next == cursor {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        cursor = next;
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -173,16 +173,25 @@ works before `make install` or with local changes. A Git checkout and remote acc
 SearXNG follows the version pinned in `compose.yaml`, preserving
 existing configuration. A pull failure stops the update while keeping running services.
 
+After preparing the images, the update stops the frontend and both APIs, then runs
+native Rust DbAdmin once in coexistence mode to converge schema, migration actions,
+reference data, and privileges. Readiness is checked through the frontend after both
+backends start. No setting chooses a different convergence engine. Bundles without
+the exact qualified Rust companion are rejected before stopping services.
+
+Take a verified pre-upgrade backup and keep its encryption keys and matching file store.
+Failed convergence leaves application services stopped. Diagnose it using the update
+journal, then retry with a corrected candidate. To return to an earlier release, first
+restore the pre-upgrade database and files. Never start the older image on migrated data.
+
 Each attempt writes a private `artifacts/updates/update-*.log` file and prints its path.
-It retains stages, exit codes, startup command output and all backend logs since the
+It retains stages, exit codes, the one-off migration output, image identities and both backend logs since the
 attempt began, without a tail limit. Fatal and nonfatal DbAdmin errors remain available
 in that file even when the backend cannot start or the next attempt recreates its
 container. Recognized secrets are redacted before writing; the latest 100 journals
 are retained. Send this file when reporting a failure; no SQL query is needed to read
 these errors. Incomplete collection is reported and fails an otherwise successful
-update, while preserving any original failure. At the next startup, DbAdmin also
-prints the recorded causes of unfinished actions before retrying them, allowing
-an earlier failure to appear in the new journal after the old container was replaced.
+update, while preserving any original failure.
 Older journals containing only stage
 metadata cannot reconstruct output they did not record.
 

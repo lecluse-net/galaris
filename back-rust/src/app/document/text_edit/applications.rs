@@ -1,0 +1,201 @@
+//! Static Document App validation. Storing a declaration does not grant access
+//! to its Dataset. The runtime binds separate reader consent to a revision.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::core::editorial::fragment::{Element, Fragment};
+
+const MAX_APPS: usize = 10;
+const RAW_ID: &str = "document-html";
+
+#[derive(Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+enum Access {
+    #[default]
+    Read,
+    Write,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    uri: String,
+    #[serde(default)]
+    access: Access,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Application {
+    id: String,
+    title: String,
+    #[serde(default)]
+    html: String,
+    #[serde(default)]
+    css: String,
+    #[serde(default)]
+    javascript: String,
+    #[serde(default)]
+    datasets: BTreeMap<String, Binding>,
+}
+
+#[derive(Default)]
+struct Apps {
+    ids: BTreeSet<String>,
+    count: usize,
+    duplicate_id: bool,
+    raw: bool,
+    bindings: BTreeMap<String, Binding>,
+}
+
+pub(super) fn validate(
+    fragment: &Fragment,
+    html: &str,
+    protected: bool,
+) -> Result<(), &'static str> {
+    let mut apps = Apps::default();
+    for element in fragment.elements() {
+        apps.scan(element, 0, None)?;
+    }
+    if apps.raw {
+        if html.chars().count() > 2_000_000 {
+            return Err("The Document application exceeds its HTML limit.");
+        }
+        validate_bindings(&apps.bindings)?;
+        apps.id(RAW_ID.to_owned());
+    }
+    if apps.count > MAX_APPS {
+        return Err("A document supports at most 10 application blocks.");
+    }
+    if apps.duplicate_id {
+        return Err("Application identifiers must be unique within a document.");
+    }
+    if protected && apps.count != 0 {
+        return Err("Managed editorial documents cannot contain applications.");
+    }
+    Ok(())
+}
+
+impl Apps {
+    fn id(&mut self, id: String) {
+        self.duplicate_id |= !self.ids.insert(id);
+        self.count += 1;
+    }
+
+    fn scan(
+        &mut self,
+        element: Element<'_>,
+        depth: usize,
+        parent: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let tag = element.tag();
+        let attrs = element.attributes();
+        if tag == "code"
+            && attrs.get("class").is_some_and(|class| {
+                class
+                    .split_whitespace()
+                    .any(|name| name == "language-galaris-app")
+            })
+        {
+            if depth != 1 || parent != Some("pre") {
+                return Err("Application blocks must be top-level pre/code blocks.");
+            }
+            let source = element
+                .text_only()
+                .ok_or("Application JSON must be escaped text inside its code block.")?;
+            let json: serde_json::Value =
+                serde_json::from_str(&source).map_err(|_| "Invalid document application JSON.")?;
+            let app: Application =
+                serde_json::from_value(json).map_err(|_| "Invalid document application JSON.")?;
+            if !identifier(&app.id)
+                || app.title.is_empty()
+                || app.title.chars().count() > 120
+                || app.html.chars().count() > 2_000_000
+                || app.css.chars().count() > 50_000
+                || app.javascript.chars().count() > 100_000
+            {
+                return Err("Invalid document application fields.");
+            }
+            validate_bindings(&app.datasets)?;
+            self.id(app.id);
+        }
+        self.raw |= matches!(
+            tag,
+            "script" | "style" | "form" | "canvas" | "svg" | "input" | "button" | "div" | "section"
+        ) || attrs.keys().any(|name| name.starts_with("on"));
+        if let Some(uri) = attrs.get("data-dataset").filter(|uri| !uri.is_empty()) {
+            let alias = attrs
+                .get("data-dataset-alias")
+                .filter(|alias| !alias.is_empty())
+                .map_or("entries", String::as_str);
+            let access = match attrs
+                .get("data-dataset-access")
+                .filter(|access| !access.is_empty())
+                .map(String::as_str)
+            {
+                Some("read") => Access::Read,
+                Some("write") => Access::Write,
+                None if tag == "form" => Access::Write,
+                None => Access::Read,
+                _ => return Err("Invalid Dataset access declaration."),
+            };
+            let binding = Binding {
+                uri: uri.clone(),
+                access,
+            };
+            validate_binding(&binding)?;
+            if self
+                .bindings
+                .get(alias)
+                .is_some_and(|other| other != &binding)
+            {
+                return Err("Conflicting Dataset declarations.");
+            }
+            self.bindings.insert(alias.to_owned(), binding);
+            self.raw = true;
+        }
+        for child in element.elements() {
+            self.scan(child, depth + 1, Some(tag))?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_bindings(bindings: &BTreeMap<String, Binding>) -> Result<(), &'static str> {
+    if bindings.len() > 10 {
+        return Err("A document application supports at most 10 Dataset bindings.");
+    }
+    for (alias, binding) in bindings {
+        if !identifier(alias) {
+            return Err("Dataset aliases must be short lowercase identifiers.");
+        }
+        validate_binding(binding)?;
+    }
+    Ok(())
+}
+
+fn validate_binding(binding: &Binding) -> Result<(), &'static str> {
+    let id = binding
+        .uri
+        .strip_prefix("data://")
+        .or_else(|| binding.uri.strip_prefix("document://"));
+    let valid = id.is_some_and(|value| {
+        Uuid::parse_str(value)
+            .is_ok_and(|id| id.hyphenated().encode_lower(&mut Uuid::encode_buffer()) == value)
+    });
+    valid
+        .then_some(())
+        .ok_or("Invalid Dataset URI declaration.")
+}
+
+fn identifier(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    value.len() <= 40
+        && bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+}

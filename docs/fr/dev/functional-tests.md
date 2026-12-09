@@ -32,8 +32,10 @@ baseline frontend. Ces garanties ne remplacent pas les E2E de l'application asse
 Le catalogue de services et le YAML autonome sont couverts par
 `app/services/tests/test_service_catalog.py` : icônes SVG/PNG/GIF, ancien YAML, absence de
 secrets distribués, compatibilité et actualisation atomique avec repli hors ligne.
-`app/services/tests/test_naming_migration.py` vérifie les identités, connexions, secrets et
-droits ainsi que convergence Atlas, interruption et reprise.
+`app/services/tests/test_naming_migration.py` vérifie les identités, les connexions, les
+secrets et les droits. `back-rust/tests/dbadmin/service-naming.sh` couvre la convergence
+native, les échecs et le rejeu. Le test de configuration de la messagerie vérifie que changer
+le driver n'actualise pas le catalogue des Services.
 `front/browser-tests/service-catalog.spec.mjs` couvre la copie, la reprise après échec de
 sauvegarde, la conservation des paramètres et les permissions. À l'import YAML, il vérifie
 l'aperçu, la confirmation de remplacement, la reprise avec le même fichier et l'isolation d'une réponse tardive après
@@ -185,9 +187,10 @@ arguments explicitement ; les nouveaux cas couvrent leur omission et les vraies 
 `app/goal/tests/test_autonomous_goal.py` vérifie avec PostgreSQL la poursuite sans revue ni
 pause automatique, la conservation du suivi et du résultat Work, les décisions périmées,
 les baux, les pauses humaines et le retrait des anciennes pauses de supervision.
-`test_review_retirement.py` vérifie avec PostgreSQL et le vrai Atlas la suppression du lien
-de revue, le nettoyage idempotent des marqueurs, le rollback et la conservation de toutes les
-travaux et de leur état. Les anciens tests d'annulation des revues sont retirés : ces travaux
+`test_review_retirement.py` vérifie avec PostgreSQL le nettoyage idempotent des anciens
+marqueurs et la conservation des travaux et de leur état. La contraction du lien de revue
+appartient aux [essais de l'ancien moteur](../../../back/tests/dbadmin-cutover-coverage.md).
+Les anciens tests d'annulation des revues sont retirés : ces travaux
 ne sont plus pilotées par les objectifs. Le schéma de synthèse générative inutilisé et ses
 tests spécifiques sont retirés ; les mises à jour du suivi et l'adaptateur JSON générique
 conservent leur couverture.
@@ -1452,16 +1455,12 @@ l'absence de Document créé pour conserver les entrées synthétiques.
 `app/goal/tests/test_goal_runner.py` vérifie la description HTML dans le Goal, l'unique document
 de suivi et les conflits avec un jugement périmé. `test_content_upgrade.py` vérifie le transfert
 de la description récente, son rejeu et le rollback sur source manquante, sans toucher au suivi.
-Il exerce aussi l'expansion/contraction Atlas réelle, le rollback d'un lot partiellement traité,
-la reprise et les objectifs supprimés logiquement, en comparant le suivi, ses révisions, ses droits
-et son classement avant/après. `e2e/specs/goal-content.spec.mjs` vérifie l'enregistrement de la
+`e2e/specs/goal-content.spec.mjs` vérifie l'enregistrement de la
 description depuis l'interface, la réouverture du suivi et son classement personnel après renommage.
-Le scénario de contraction différée crée un nouvel objectif et modifie une description
-déjà transférée, puis vérifie que la reprise conserve ces écritures. La migration Agent
-dans `app/agent/tests/test_column_retirement.py` protège de même le HTML d'un agent créé
-pendant cette période, ainsi que le diagnostic précis d'un profil historique refusé.
-Il retire aussi une appartenance après transfert et vérifie qu'elle reste révoquée
-après reprise et contraction. `app/agent/tests/test_dbadmin.py` couvre le premier import
+Les scénarios de contraction différée des Objectifs et des Agents restent reproductibles dans
+les [essais de l'ancien moteur](../../../back/tests/dbadmin-cutover-coverage.md), qui contrôlent les
+écritures après transfert, les historiques et les révocations durant une reprise.
+`app/agent/tests/test_dbadmin.py` couvre le premier import
 et celui déjà terminé par un binaire publié, même après remise en attente du journal.
 `app/document/tests/test_goal_folders.py` remplace les anciennes garanties de classement
 automatique par la présence en liste non classée, l'absence de placement dans l'arbre,
@@ -1755,11 +1754,10 @@ Les droits indépendants, les consentements liés à la révision et les quotas 
 JSON invalide : Annuler est sélectionné par défaut, conserve le brouillon, et l'abandon permet
 de rouvrir le dernier contenu enregistré sur mobile comme sur ordinateur.
 
-`app/share/tests/test_upgrade.py` vérifie les interruptions et la reprise Atlas sur plus
-d'un lot de processus historiques, avec droits agents/utilisateurs/équipes et tombstones.
-La séparation des Documents et la conversion Données sont couvertes par les deux suites
-de migration documentaire ci-dessous ; les anciennes ACL sont aussi reconstruites dans
-`app/share/tests/test_sharing.py`. Les parcours `library-roots.spec.mjs` et `library-icons.spec.mjs`
+`app/share/tests/test_sharing.py` reconstruit les anciennes ACL. Le rejeu par lots de
+processus historiques avec leurs droits et tombstones relève des
+[essais de l'ancien moteur](../../../back/tests/dbadmin-cutover-coverage.md).
+Les parcours `library-roots.spec.mjs` et `library-icons.spec.mjs`
 utilisent la bibliothèque documentaire commune plutôt que l'écran Dataset retiré.
 
 `app/document/tests/test_typed_documents.py` vérifie la bibliothèque commune filtrée par
@@ -1769,21 +1767,13 @@ préservent contenus, révisions, auteurs, partage et résumés ; le rejeu ne r�
 droit révoqué et un ancien classement de projection ne doit pas élargir les accès.
 Les collisions avec un document Texte indépendant sont refusées sans perte de contenu.
 
-`test_typed_document_upgrade.py` reconstruit un ancien schéma PostgreSQL puis exécute le
-vrai pipeline Atlas/DbAdmin, avec interruption entre expansion et finalisation, reprise
-et rejeu. Les lignes d'un document Texte sont comparées intégralement avant et après,
-hors changement explicite de type et nouvelles colonnes : HTML Unicode et applicatif,
-révisions, résumé manuel, mots-clés, métadonnées, droits, classement, provenance,
-URL et pièces jointes. Les octets du fichier joint et des archives restent identiques.
-Les colonnes ajoutées après 0.2.0 sont réellement absentes avant expansion ; l'archive
-précède la copie et un journal d'échec au checksum publié en 0.3.0 reste reprenable.
 `make tests-upgrade` peuple l'ancien binaire avec un document Texte, ses droits et sa pièce
 jointe, ainsi qu'un Dataset et sa révision. Il vérifie les API et refus d'accès après
-convergence, une seconde synchronisation et la restauration avec l'ancien binaire.
-`test_independence_upgrade.py` combine aussi la séparation historique Memory avec
-l'unification des types. Le test vérifie la restauration d'une ancienne version sans
-perdre son original ni les métadonnées courantes. Il vérifie aussi la rétention des fichiers binaires encore référencés par une
-révision. `front/browser-tests/typed-documents.spec.mjs` exerce le menu des types et
+convergence Rust, une seconde synchronisation et la restauration avec l'ancien binaire.
+La qualification des schémas intermédiaires, de la séparation Memory et des interruptions
+après expansion reste documentée dans les [essais de l'ancien moteur](../../../back/tests/dbadmin-cutover-coverage.md).
+`test_typed_document_upgrade.py` vérifie encore la rétention d'un fichier binaire référencé
+par une révision. `front/browser-tests/typed-documents.spec.mjs` exerce le menu des types et
 l'éditeur JSON commun sur mobile et bureau : aucun enregistrement avant confirmation,
 brouillon invalide préservé, sauvegarde JSON et réouverture.
 
@@ -1817,14 +1807,10 @@ d'édition JSON passent désormais par DocumentEditor avec sa contribution Donn�
 Les tests HTML vérifient aussi la lecture d'une valeur native actuelle sous ses droits propres.
 
 `app/dataset/tests` couvre le codec commun, le JSON libre à chaque écriture, les alias
-vérifiés, les droits, les révisions et la restauration. `test_schema_removal.py` vérifie la
-contraction DbAdmin et son rejeu sur une base synthétique peuplée, sans perte de contenus,
-d'historique, de droits ou de PJ. `e2e/specs/datasets.spec.mjs` exerce l'éditeur assemblé.
-`test_upgrade.py` reconstruit l'absence des tables Dataset avec les anciennes références
-documentaires et le cycle Process ajouté dans le même delta. Le vrai pipeline Atlas/DbAdmin
-doit préserver JSON, historique, droits, consentements et quotas, puis converger au rejeu,
-y compris après interruption entre expansion et transfert. Le scénario reproduit l'erreur
-`42P01` avant la correction de la politique d'expansion.
+vérifiés, les droits, les révisions et la restauration. `e2e/specs/datasets.spec.mjs` exerce
+l'éditeur assemblé. La contraction des anciennes tables Dataset, les références
+documentaires et l'interruption avec un cycle Process relèvent des
+[essais de l'ancien moteur](../../../back/tests/dbadmin-cutover-coverage.md).
 Les suites Memory et Process conservent les contrôles de consentement, quotas concurrents,
 révocation des droits, profils historiques et intégration moteur.
 La saisie et la collecte HTML restent couvertes par les tests des applications documentaires.
@@ -3211,7 +3197,7 @@ explicite. Les fichiers `*.spec.mjs` se trouvent sous `front/browser-tests/`.
 | Chat et document | Ouvrir et modifier dans l’éditeur complet ; enregistrer avant l’envoi et transmettre l’URL au prompt seulement si le document est affiché ; conserver sélection et curseur après passage au champ de message, transmettre un extrait borné de la zone visible et invalider les repères obsolètes, en HTML ; préserver le brouillon en cas d’échec ; réserver le panneau intégré au desktop (≥ 1024 px), avec ses commandes dans la barre du titre du document ; ouvrir une modale sur mobile ; redimensionner les deux dispositions desktop à la souris, au toucher et au clavier sans perdre l’édition ; garantir au document en colonne au moins 560 px, avec passage automatique en disposition empilée si la place manque ; garder la colonne de droite visible sur desktop et conserver contenu et discussion après reconnexion | `front/browser-tests/chat-document-workspace.spec.mjs`, `back/app/conversation/tests/test_service.py`, `back/app/chat/tests/test_native_facade.py`, `back/app/memory/tests/test_document_library.py`, `back/app/memory/tests/test_document_grants.py` |
 | `voice` | Démarrer/annuler un appel, traiter le tour dans le bon canal, fermer les médias | `test_session.py`, `test_multichannel_routing.py`, `test_realtime_engine.py`, `voice.spec.mjs` |
 | `memory` | Rechercher, créer et restaurer les souvenirs privés et les documents ; partager les documents sans perte de contenu, de révision ni de droits | `test_document_library.py`, `test_document_grants.py`, `test_editorial_html.py`, `test_semantic_search.py`, `memory.spec.mjs` |
-| Séparation documents/mémoire | Sauvegarder avant expansion, vérifier l'archive immuable, transférer depuis celle-ci puis retirer les colonnes uniquement après validation ; conserver l'archive et ses ressources après oubli ; préserver contenus, URI, historiques et droits après rollback et rejeu ; distinguer contenu documentaire et synthèse, leurs révisions et l’ancienneté ; rechercher les deux dans un seul résultat et masquer les deux après révocation ; conserver les souvenirs autonomes privés sans titre éditable ; ouvrir, sauvegarder, supprimer et miniaturiser le contenu documentaire complet via son contrat distinct, même avec une synthèse vide | `back/app/memory/tests/test_document_split.py` (PostgreSQL et Atlas réels), `test_document_retrieval.py`, `front/browser-tests/memory.spec.mjs`, `document-deletion.spec.mjs`, `document-resources.spec.mjs`, `document-thumbnails.spec.mjs`, `execution.spec.mjs`, `e2e/specs/editorial-html.spec.mjs`, `file-indexing.spec.mjs`, `session-races.spec.mjs` |
+| Séparation documents/mémoire | Protéger les archives historiques, distinguer contenu et synthèse, leurs révisions et l’ancienneté, masquer les deux après révocation, garder les souvenirs personnels privés et manipuler le contenu documentaire sans synthèse | `app/document/tests/test_migration_preservation.py`, `app/memory/tests/test_document_retrieval.py`, `front/browser-tests/memory.spec.mjs`, `document-deletion.spec.mjs`, `document-resources.spec.mjs`, `document-thumbnails.spec.mjs`, [qualification historique de la contraction](../../../back/tests/dbadmin-cutover-coverage.md) |
 | Retrait des types de mémoire | Nettoyer les champs système sans modifier mots-clés, contenus JSON, valeurs testées ou expériences Lab d'autres mécanismes ; préserver rollback et idempotence | `back/tests/test_memory_snapshot_normalization.py` |
 | Actions Dream à la demande | Déclenchement manuel indépendant du scheduler ; propriété et droits ; brouillons et éditions concurrentes préservés ; régénération des miniatures existantes des fichiers, pièces jointes et documents HTML ; ancien cache conservé après échec ; résultats en toasts, relance et réponses tardives sur mobile/bureau | `back/app/memory/tests/test_manual_dream.py`, `test_file_catalogue.py`, `test_document_thumbnails.py`, `front/browser-tests/memory.spec.mjs`, `e2e/specs/memory-graph.spec.mjs` |
 | Recherche mémoire unifiée | Liste réunit souvenirs sans date filtrés par pertinence et correspondances temporelles indépendantes ; les souvenirs datés hors période ne passent pas par le rappel ordinaire ; pagination et tri après filtrage ; ouverture et oubli des résultats, repli lexical explicite | `test_browse_filters.py`, `test_semantic_search.py`, `front/browser-tests/memory.spec.mjs` |
@@ -3385,7 +3371,7 @@ installation existante après actualisation du WebAPK.
 | Inscription publique | Premier compte administrateur unique même en concurrence ; inscriptions suivantes fermées par défaut et réglables sans octroyer de droits ; page fermée, erreurs réseau et réponses tardives | `back/core/user/tests/test_registration_policy.py`, `back/core/params/tests/test_runtime_preferences.py`, `front/browser-tests/registration.spec.mjs` |
 | `core.authorize` | Les droits du router et des ressources refusent réellement les accès ; JSON, query et formulaire ne peuvent remplacer les règles serveur ni les identités du chemin, y compris pour la création de credentials MCP | `back/core/authorize/tests/test_route_security.py`, `test_resource_rules.py`, `test_assertions.py`, `test_guard_policy_parameters.py` |
 | `core.params` | Conserver une personnalisation ou adopter explicitement un nouveau défaut ; retrouver tous les réglages après dépliage, préserver les brouillons et les droits dans les préférences sur ordinateur et mobile | `back/core/params/tests/test_services.py`, `test_dbadmin.py`, `front/browser-tests/preferences.spec.mjs`, `params-layout.spec.mjs` |
-| `core.dbadmin` | Converger sans perte de données ; reprendre, respecter dépendances et contributions indépendantes ; contrôler les enums avant nettoyage, préserver défauts/propriétaires/droits, annuler le lot et reprendre après interruption ou expiration d'un verrou | `back/core/dbadmin/tests/test_postgresql_transitions.py`, `test_enum_safety.py`, `test_actions.py`, `test_registry.py`, `make tests-upgrade` |
+| DbAdmin Rust | Converger sans perte de données, respecter les dépendances, préserver les défauts, propriétaires et droits, reprendre après échec ou contention de verrou | `make tests-rust-dbadmin`, `make tests-rust-deployment`, `make tests-upgrade` |
 | Civilités initiales | Peupler une base neuve une seule fois ; préserver ensuite renommages, genres, ajouts et suppressions, même de toutes les lignes | `back/app/agent/tests/test_dbadmin.py` |
 | Civilités traduites | Traduire les clés initiales côté frontend, les conserver à l’enregistrement sans renommage et préserver les libellés personnalisés | `front/browser-tests/agents.spec.mjs` |
 | DB / runtime | Sessions isolées, concurrence, timeout et arrêt sans abandon de ressources | `back/core/tests/test_database_context.py`, `test_runtime_timeouts.py`, `back/tests/test_durable_concurrency.py` |
@@ -3678,8 +3664,7 @@ réel : authentification, délai et statuts serveur gardent leur sens sans divul
 - `e2e/specs/resource-sharing.spec.mjs` : partage Documents/Processus entre deux sessions,
   destinataire sans privilège administrateur, lecture puis écriture sans droit de repartager,
   rechargement mobile, réouverture et révocation. `app/share/tests/test_concurrency.py`
-  vérifie les conflits entre connexions PostgreSQL et l'indépendance des ressources ;
-  `test_upgrade.py` migre un ancien schéma peuplé, interrompt le transfert et vérifie sa reprise.
+  vérifie les conflits entre connexions PostgreSQL et l'indépendance des ressources.
 - `front/browser-tests/document-deletion.spec.mjs` : suppression confirmée retirée immédiatement
   de la bibliothèque desktop/mobile, même pendant une lecture lente ; les réponses capturées
   avant suppression ne réintroduisent pas le document et les notifications se regroupent en
@@ -4030,7 +4015,8 @@ fichier canonique, aux capacités du harnais et à la projection. Il couvre isol
 seuils, affaiblissement, confirmations de travaux distinctes, rejeu, édition humaine concurrente,
 désactivation conservée et échec de commit sans fichier ni preuve orpheline.
 `test_learning_upgrade.py` vérifie le transfert des preuves et des suspensions, les collisions de
-noms, la reprise après échec de stockage et la contraction DbAdmin avec le véritable Atlas.
+noms et la reprise après échec de stockage. La contraction du schéma ancien relève des
+[essais de l'ancien moteur](../../../back/tests/dbadmin-cutover-coverage.md).
 Les anciennes assertions sur une troisième collection injectée et sur le Markdown des listes
 `learned` sont retirées : ces garanties passent par les packages personnels, leurs tests de lecture
 API et `front/browser-tests/skills.spec.mjs` (preuves et édition du même package sur mobile/bureau).
@@ -4060,12 +4046,13 @@ Le parcours MCP desktop découvre une configuration Codex synthétique, vérifie
 partage explicite, appelle un vrai MCP `stdio` et suspend le relais après un changement
 de configuration. `app/services/tests/test_desktop_relay.py` couvre l’inscription RBAC,
 l’isolation des secrets, le passage des appels entre connexions PostgreSQL et la révocation.
-Les parcours de fermeture de la fenêtre, du menu Quitter et du dernier onglet vérifient
-la confirmation en présence de modifications non enregistrées. Annuler préserve les
+Les parcours de fermeture de la fenêtre et du menu Quitter vérifient la confirmation en
+présence de modifications non enregistrées. Annuler préserve les
 brouillons ouverts et confirmer quitte le processus. Un éditeur modifié peut toujours
 interrompre un changement de serveur ou un redémarrage d’installation.
 Les onglets conservent leurs brouillons, partagent les cookies du serveur, ouvrent les liens
-internes et respectent les raccourcis et le refus de fermeture d’une page modifiée.
+internes et se ferment sans confirmation via leur bouton ou leur raccourci, même si la
+page refuse le déchargement. Fermer le dernier onglet quitte le client sans confirmation.
 Un rechargement automatique refusé par un éditeur préserve le brouillon sans ouvrir le
 sélecteur de serveur. Le bouton de rechargement cible l’onglet actif.
 `page-title.spec.mjs` vérifie les titres de navigation traduits, les en-têtes spécifiques,

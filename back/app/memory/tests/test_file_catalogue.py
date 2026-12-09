@@ -740,7 +740,7 @@ async def test_catalogue_descriptor_cleanup_preserves_useful_content_and_history
     from core.storage import get_storage
     from core.dbadmin import DbAdminRegistry
     from core.util import visible_text
-    from modules import load_dbadmin_contributions
+    from tests.dbadmin_registration import load_dbadmin_contributions
 
     owner, _ = agents
     uri = "synthetic-share://reports/" if directory else "synthetic-share://reports/image.jpg"

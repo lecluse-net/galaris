@@ -3,13 +3,12 @@
 from copy import deepcopy
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import select, text
 
 from app.goal import dbadmin
 from app.goal.tests.test_autonomous_goal import setup_cycle
 from app.work import Work, WorkCreate, WorkStatus, work_service
-from core.database import get_db_session
-from core.dbadmin import DbAdminRegistry, DbAdminVerdict, SchemaTransitionSet
+from core.dbadmin import SchemaTransitionSet
 
 
 DELTA = SchemaTransitionSet(removed_columns=frozenset({"goal_cycles.review_work_id"}))
@@ -77,34 +76,3 @@ async def test_metadata_retirement_is_atomic_idempotent_and_preserves_work_state
         expected_data.pop("goal_review", None)
         expected_data["retention_reasons"] = ["synthetic_other_owner"]
         assert after[identity]["data"] == expected_data
-
-
-@pytest.mark.asyncio
-async def test_real_dbadmin_contraction_drops_reference_but_keeps_every_work(committed_database, monkeypatch):
-    from core.dbadmin import orchestrator
-    from core.dbadmin._internal import atlas
-
-    factory = committed_database
-    isolated_engine = factory.kw["bind"]
-    monkeypatch.setattr(orchestrator, "engine", isolated_engine)
-    monkeypatch.setattr(atlas, "engine", isolated_engine)
-    monkeypatch.setattr(atlas.settings, "POSTGRES_DB", isolated_engine.url.database)
-    monkeypatch.setattr(orchestrator, "_load_contributions", lambda _registry: None)
-    registry = DbAdminRegistry()
-    dbadmin.register_dbadmin(registry)
-    async with get_db_session() as session:
-        source_id, retired_ids = await legacy_graph(session)
-        before = await work_snapshots(session, [source_id, *retired_ids])
-        count = await session.scalar(select(func.count()).select_from(Work))
-    result = await orchestrator.synchronize_database(target_registry=registry)
-    assert result.verdict is DbAdminVerdict.CONVERGED, result.issues
-    assert "goal_cycles.review_work_id" in result.transitions.removed_columns
-    async with factory() as session:
-        assert not await dbadmin._review_reference_exists(session)
-        assert await dbadmin.review_retirement_complete(session, DELTA)
-        assert await session.scalar(select(func.count()).select_from(Work)) == count
-        after = await work_snapshots(session, [source_id, *retired_ids])
-        assert after[source_id] == before[source_id]
-        assert all(after[identity]["row"] == before[identity]["row"] for identity in retired_ids)
-    repeated = await orchestrator.synchronize_database(target_registry=registry)
-    assert repeated.verdict is DbAdminVerdict.CONVERGED, repeated.issues

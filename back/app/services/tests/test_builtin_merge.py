@@ -12,7 +12,8 @@ from app.services.builtin_merge import merge_builtin_services, merge_media_and_s
 from app.services.contracts import CHAT_CHANNEL_PARAM, VOICE_AUTO_ANSWER_PARAM
 from app.services.dbadmin import move_galaris_function_policies
 from app.services.facade import administration_scope
-from app.services.mandatory_services import sync_integrated_service_connections, sync_mandatory_services
+from app.services.mandatory_services import sync_integrated_service_connections
+from app.services.tests.dbadmin_fixtures import sync_mandatory_services
 from app.services.models import Service
 from core.user import UserModel
 

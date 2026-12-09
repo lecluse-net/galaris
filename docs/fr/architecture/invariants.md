@@ -19,7 +19,7 @@ contrat, les tests et cette documentation.
 | INV-09 | La déduplication durable d’un message inclut connexion, identifiant distant et direction. | Contrainte du journal messenger |
 | INV-10 | Les transitions de process sont monotones ; un état terminal ne rouvre pas. | `process_service.TRANSITIONS` |
 | INV-11 | Un chemin temporaire matérialisé par le serveur est borné, nettoyé et ne devient jamais une URI. `console://` est le seul système de fichiers local visible, uniquement avec une console active. | Transports `app.file_share` |
-| INV-12 | `core.dbadmin` fait converger tout le schéma PostgreSQL `public` depuis les modèles avec Atlas encapsulé ; aucun autre schéma ni aucune migration Alembic ne coexiste dans ce périmètre. | `core.dbadmin`, `make update`, `make sync-db` |
+| INV-12 | DbAdmin Rust fait converger le catalogue de coexistence, les données de référence et les privilèges avant le démarrage des API. Le runtime Python ne synchronise pas la base. | `core.dbadmin`, `make update`, `make sync-db` |
 | INV-13 | Le backend impose le RBAC ; la navigation frontend n’est qu’une représentation. | Routers et tests d’accès |
 | INV-14 | Toute chaîne visible conserve la parité anglaise/française. | Contrôles i18n de `make typecheck` |
 | INV-15 | Tout outil qui échange un fichier reçoit et rend une URI `app.file_share`; un besoin local est satisfait par une matérialisation temporaire bornée et nettoyée, sans copie persistante imposée à l'appelant. | `resource_service.materialize_resource`, outils image/audio/Messenger |

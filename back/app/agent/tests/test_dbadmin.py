@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import delete, select, text, update
 from app.agent.models import Agent, AgentGroup, Title
 from app.agent.models import AgentTeam
-from core.dbadmin.actions import run_actions, stage_actions
+from tests.dbadmin_actions import run_actions, stage_actions
 from core.dbadmin.models import DbAdminActionRecord
 
 

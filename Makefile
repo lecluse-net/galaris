@@ -20,7 +20,7 @@ export APP_NAME
 APP_HOST ?= http://localhost:8484
 WEBRTC_TURN_MODE ?= embedded
 POSTGRES_MODE ?= embedded
-override GALARIS_BUILD_VERSION := $(shell git describe --tags --exact-match 2>/dev/null || git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || printf unknown)
+override GALARIS_BUILD_VERSION := $(shell git describe --tags --exact-match --exclude 'desktop-*' 2>/dev/null || git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || printf unknown)
 export GALARIS_BUILD_VERSION
 override GALARIS_BUILD_REVISION := $(shell git rev-parse HEAD 2>/dev/null || printf unknown)
 export GALARIS_BUILD_REVISION
@@ -242,8 +242,7 @@ build: ## Build current images with cache without changing containers
 .PHONY: build
 
 
-# Both backend startup paths run DbAdmin before Uvicorn. Wait for readiness so
-# startup failures also fail the update command.
+# Both update paths run DbAdmin before serving and wait for application readiness.
 update: ## Build current sources; VERSION selects any tag/branch, RELEASE_DIR deploys qualified images
 ifneq ($(filter VERSIONS,$(MAKECMDGOALS)),)
 ifneq ($(strip $(VERSION)$(RELEASE_DIR)),)
@@ -305,8 +304,13 @@ sync-db: ## Development only: synchronize schema and reference data without rest
 		exit 2; \
 	fi
 	@echo "Synchronizing database schema and datasets with DbAdmin..."
-	@bash -c 'source bin/update-journal.sh; update_maintenance_lock || exit $$?; exec docker compose "$$@" exec backend python -m core.dbadmin synchronize --mode development' bash $(COMPOSE_FILES)
+	@bash -c 'source bin/update-journal.sh; update_maintenance_lock || exit $$?; exec docker compose "$$@" exec -T rust-backend galaris-backend dbadmin synchronize --python-coexist --mode development' bash $(COMPOSE_FILES)
 .PHONY: sync-db
+
+generate-accessors: ## Development only: regenerate Python/TypeScript privilege and parameter accessors
+	@test "$(APP_ENV)" = dev || { echo "make generate-accessors is reserved for APP_ENV=dev."; exit 2; }
+	docker compose $(COMPOSE_FILES) exec -T backend python -c 'from core.authorize.privilege_service import PrivilegeService; service = PrivilegeService(); service.generate_definitions_files(service.get_code_privileges())'
+.PHONY: generate-accessors
 
 rebuild-source-memory: ## Rebuild Agent/Goal memory projections (ARGS='--all|--recreate --provider code')
 	docker compose $(COMPOSE_FILES) exec backend sh -c 'python scripts/rebuild_source_memories.py $(ARGS)'
@@ -429,6 +433,64 @@ tests: ## Run backend tests in an isolated, ephemeral PostgreSQL environment
 	@bash bin/test-back.sh $(TEST_ARGS_BACK) $(ARGS)
 .PHONY: tests
 
+# Load the whole runner before the tests start so concurrent edits cannot move Bash's file position.
+tests-rust: ## Test the Rust backend with an independent, disposable PostgreSQL instance
+	@bash -c 'source "$$0"' bin/test-back-rust.sh
+.PHONY: tests-rust
+
+tests-rust-dbadmin: ## Test Rust DbAdmin and its integration with the backend on disposable PostgreSQL
+	@bash -o pipefail -c 'source "$$0" --dbadmin 2>&1 | awk -f bin/bound-rust-test-output.awk' bin/test-back-rust.sh
+.PHONY: tests-rust-dbadmin
+
+tests-rust-upgrade: ## Rehearse a populated Python-to-Rust upgrade using RUST_DBADMIN_LEGACY_IMAGE
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --upgrade
+.PHONY: tests-rust-upgrade
+
+tests-rust-deployment: ## Qualify make update from Python data using local legacy and Rust runtime images
+	@bash bin/test-rust-deployment.sh
+.PHONY: tests-rust-deployment
+
+tests-rust-document: ## Qualify the Rust Document HTTP journeys against disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --document
+.PHONY: tests-rust-document
+
+tests-rust-agent: ## Test Rust agent inference, Chat, and Claude Agent with synthetic providers
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --agentic
+.PHONY: tests-rust-agent
+
+tests-rust-work: ## Test the Rust Work domain against disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --work
+.PHONY: tests-rust-work
+
+tests-rust-calendar: ## Test the Rust Calendar, its connections and its synchronization against disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --calendar
+.PHONY: tests-rust-calendar
+
+tests-rust-console: ## Qualify the Rust Console transport against an isolated OpenSSH server
+	docker build --target console-tests \
+		--build-context skills_source=./back/app/skill/system_skills \
+		--build-context galaris_exec_source=./galaris-exec -f back-rust/Dockerfile back-rust
+.PHONY: tests-rust-console
+tests-rust-console-admin: ## Qualify Rust Console administration with isolated PostgreSQL and the SSH executor
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --console-admin
+.PHONY: tests-rust-console-admin
+
+tests-rust-checkout: ## Qualify Chat Deep with PostgreSQL, OpenSSH and the pinned Claude Agent CLI
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --checkout
+.PHONY: tests-rust-checkout
+
+tests-rust-auth: ## Test the Rust account and session HTTP journeys on disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --auth
+.PHONY: tests-rust-auth
+
+tests-inference-parity: ## Compare Python and Rust inference against synthetic providers
+	@bash bin/test-agent-inference-parity.sh
+.PHONY: tests-inference-parity
+
+rust-migration-status: ## Report the Rust/Python footprint and functional progress by module
+	@bash bin/rust-migration-status.sh
+.PHONY: rust-migration-status
+
 PROCESS_TEST_PATHS := app/process/tests app/lab/tests bridge/n8n/tests \
 	app/chat/tests/test_attachment_http.py \
 	app/conversation/tests/test_direct_process_inputs.py \
@@ -488,10 +550,6 @@ tests-embedded-harness-image: ## Run Claude, Pydantic and a routing rollback on 
 tests-providers: ## Verify provider parameter contracts without external subscriptions or API calls
 	@PYTEST_ADDOPTS= $(MAKE) tests TEST_ARGS_BACK= ARGS='tests/test_provider_parameters.py tests/test_provider_catalog.py tests/test_pydantic_ai_internal_model.py tests/test_codex_provider.py tests/test_llm_call_trace.py app/llm/tests/test_structured_service.py app/conversation/tests/test_work_objective.py app/conversation/tests/test_work_admission.py app/conversation/tests/test_service.py --junitxml=/repo/artifacts/provider-contracts.xml'
 .PHONY: tests-providers
-
-tests-dbadmin-load: ## Qualify nullable staging, backfill and indexing on 100k rows in isolation
-	DBADMIN_LOAD_TEST=1 $(MAKE) tests ARGS='core/dbadmin/tests/test_volume_transitions.py -v'
-.PHONY: tests-dbadmin-load
 
 tests-load: ## Exercise mixed local WebRTC, HTTP and file load with a sustained lease heartbeat
 	MIXED_LOAD_SECONDS=60 $(MAKE) tests ARGS='tests/test_durable_concurrency.py -k buffered_saturation -s'

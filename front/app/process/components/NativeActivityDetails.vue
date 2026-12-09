@@ -31,7 +31,7 @@
           :default-opened="index === detail.attempts.length - 1">
           <div class="q-pa-sm q-gutter-y-md">
             <q-banner v-if="attempt.error" role="alert">{{ attempt.error }}</q-banner>
-            <q-btn v-if="attempt.work_uri && canReadWorkItems" color="primary" outline icon="task_alt"
+            <q-btn v-if="attempt.work_uri && canReadWorkItems" color="primary" outline icon="psychology"
               :label="t('nativeProcesses.execution.work')" @click="workTarget = richLinkTarget(attempt.work_uri)" />
             <q-btn color="primary" v-if="attempt.child_run_id" outline icon="account_tree" :label="t('nativeProcesses.execution.childRun')" :to="`/process/internal/run/${attempt.child_run_id}`" />
             <q-expansion-item v-if="attempt.prompt" icon="description" :label="t('nativeProcesses.execution.prompt')">

@@ -1,0 +1,404 @@
+//! Governed retirement of private Memory sealed to a Contact.
+
+use sqlx::{Acquire, PgConnection, Postgres, Transaction};
+use std::{error::Error, fmt, ops::AsyncFnOnce};
+use uuid::Uuid;
+
+use crate::core::{authorize, user::Actor};
+
+use super::{
+    legacy_cleanup::{canonical_ref, enqueue},
+    managed_cleanup,
+    projection::digest,
+};
+
+#[derive(Debug)]
+pub(crate) enum ContactForgetError {
+    Forbidden,
+    NotFound,
+    Conflict,
+    UnsupportedStorage,
+    Database(sqlx::Error),
+    Rollback {
+        operation: Box<ContactForgetError>,
+        rollback: sqlx::Error,
+    },
+}
+
+impl fmt::Display for ContactForgetError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Forbidden => {
+                out.write_str("Contact forgetting requires CONTACT_EDIT and MEMORY_EDIT")
+            }
+            Self::NotFound => out.write_str("Contact not found in the current agent scope"),
+            Self::Conflict => out.write_str(
+                "A Contact seal points outside its private, independently forgettable Memory scope",
+            ),
+            Self::UnsupportedStorage => {
+                out.write_str("A linked resource requires the canonical external storage cleanup")
+            }
+            Self::Database(error) => fmt::Display::fmt(error, out),
+            Self::Rollback { operation, .. } => write!(
+                out,
+                "Could not roll back Contact forgetting after {operation}"
+            ),
+        }
+    }
+}
+
+impl Error for ContactForgetError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::Rollback { rollback, .. } => Some(rollback),
+            _ => None,
+        }
+    }
+}
+
+impl From<sqlx::Error> for ContactForgetError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ContactForgetOutcome<T> {
+    pub(crate) forgotten_memories: usize,
+    pub(crate) resources_deleted: i64,
+    pub(crate) legacy_cleanup_jobs: Vec<Uuid>,
+    pub(crate) managed_cleanup_jobs: Vec<Uuid>,
+    pub(crate) cleared: T,
+}
+
+/// Run the Memory effects and the source owner's reference cleanup under one
+/// savepoint. The caller owns the outer transaction. The callback is only for
+/// PostgreSQL writes on this connection, not external effects. A repeat after
+/// a committed forget returns NotFound without calling the callback again.
+pub(crate) async fn forget_contact_memories<T>(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    contact: Uuid,
+    clear: impl AsyncFnOnce(&mut PgConnection, i32, Uuid) -> Result<T, sqlx::Error>,
+) -> Result<ContactForgetOutcome<T>, ContactForgetError> {
+    let mut scoped = tx.begin().await?;
+    match forget(&mut scoped, actor, contact, clear).await {
+        Ok(result) => {
+            scoped.commit().await?;
+            Ok(result)
+        }
+        Err(operation) => match scoped.rollback().await {
+            Ok(()) => Err(operation),
+            Err(rollback) => Err(ContactForgetError::Rollback {
+                operation: Box::new(operation),
+                rollback,
+            }),
+        },
+    }
+}
+
+async fn forget<T>(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    contact: Uuid,
+    clear: impl AsyncFnOnce(&mut PgConnection, i32, Uuid) -> Result<T, sqlx::Error>,
+) -> Result<ContactForgetOutcome<T>, ContactForgetError> {
+    let user = actor.user.id;
+    for privilege in ["CONTACT_EDIT", "MEMORY_EDIT"] {
+        if !authorize::lock_any(tx, user, actor.role_id, &[privilege]).await? {
+            return Err(ContactForgetError::Forbidden);
+        }
+    }
+    let global = authorize::lock_any(tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let agent = sqlx::query_scalar::<_, i32>(
+        "SELECT a.id FROM public.agents a JOIN public.memory_items contact
+           ON contact.owner_agent_id=a.id
+         WHERE contact.id=$1 AND contact.deleted_at IS NULL AND contact.source_managed
+           AND contact.managed_source_kind='messenger_contact' AND a.deleted_at IS NULL
+           AND (a.user_id=$2 OR $3) FOR SHARE OF a",
+    )
+    .bind(contact)
+    .bind(user)
+    .bind(global)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(ContactForgetError::NotFound)?;
+
+    // Same transaction lock as Contact create/update/merge. Lock the actual
+    // Contact and scopes too: their FK key-share locks serialize new seals.
+    sqlx::query("SELECT pg_advisory_xact_lock(38172,$1)")
+        .bind(agent)
+        .execute(&mut **tx)
+        .await?;
+    let contact_hash = sqlx::query_scalar::<_, String>(
+        "SELECT content_hash FROM public.memory_items WHERE id=$1 AND owner_agent_id=$2
+           AND deleted_at IS NULL AND source_managed AND managed_source_kind='messenger_contact'
+         FOR UPDATE",
+    )
+    .bind(contact)
+    .bind(agent)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(ContactForgetError::NotFound)?;
+    let sealed = lock_sealed(&mut **tx, agent, contact).await?;
+    let ids: Vec<_> = sealed.iter().map(|(item, _)| *item).collect();
+    let (resources_deleted, files) = inventory_storage(&mut **tx, contact, &ids).await?;
+
+    let cleared = clear(&mut **tx, agent, contact).await?;
+    let hashes: Vec<_> = sealed.iter().map(|(_, hash)| hash.as_str()).collect();
+    if !ids.is_empty() {
+        retain_forget_receipts(&mut **tx, agent, contact, &ids, &hashes).await?;
+        scrub_private_memory(&mut **tx, user, &ids).await?;
+    }
+    scrub_candidates(&mut **tx, &[contact], &[&contact_hash], "retention").await?;
+    delete_index_jobs(&mut **tx, &[contact]).await?;
+    sqlx::query("DELETE FROM public.memory_graph_positions WHERE node_key=$1")
+        .bind(contact)
+        .execute(&mut **tx)
+        .await?;
+    // The Contact projection has no independent lifetime. Its FK-owned
+    // identities, memberships, revision copies and graph links disappear.
+    let removed = sqlx::query("DELETE FROM public.memory_items WHERE id=$1")
+        .bind(contact)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+    if removed != 1 {
+        return Err(ContactForgetError::Conflict);
+    }
+    let legacy_cleanup_jobs = enqueue(&mut **tx, &files.legacy).await?;
+    let managed_cleanup_jobs = managed_cleanup::enqueue(&mut **tx, &files.managed).await?;
+    super::realtime::invalidate_agent(&mut **tx, agent).await?;
+
+    Ok(ContactForgetOutcome {
+        forgotten_memories: ids.len(),
+        resources_deleted,
+        legacy_cleanup_jobs,
+        managed_cleanup_jobs,
+        cleared,
+    })
+}
+
+async fn lock_sealed(
+    db: &mut PgConnection,
+    agent: i32,
+    contact: Uuid,
+) -> Result<Vec<(Uuid, String)>, ContactForgetError> {
+    let scopes: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT id,owner_agent_id FROM public.memory_topic_contact_scopes
+         WHERE contact_item_id=$1 ORDER BY id FOR UPDATE",
+    )
+    .bind(contact)
+    .fetch_all(&mut *db)
+    .await?;
+    let direct: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT item_id,owner_agent_id FROM public.memory_contact_items
+         WHERE contact_item_id=$1 ORDER BY item_id FOR UPDATE",
+    )
+    .bind(contact)
+    .fetch_all(&mut *db)
+    .await?;
+    if scopes
+        .iter()
+        .chain(&direct)
+        .any(|(_, owner)| *owner != agent)
+    {
+        return Err(ContactForgetError::Conflict);
+    }
+    let scopes: Vec<_> = scopes.into_iter().map(|(id, _)| id).collect();
+    let mut ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT item_id FROM public.memory_topic_contact_items WHERE scope_id=ANY($1)
+         ORDER BY item_id,id FOR UPDATE",
+    )
+    .bind(&scopes)
+    .fetch_all(&mut *db)
+    .await?;
+    ids.extend(direct.into_iter().map(|(id, _)| id));
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.contains(&contact) {
+        return Err(ContactForgetError::Conflict);
+    }
+
+    // Lock the entire active set in one order before inspecting backing data
+    // or touching any of its dependents. Legacy dead seals are only detached.
+    let rows: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT id,content_hash,coalesce(owner_agent_id=$2 AND node_kind='memory'
+           AND NOT source_managed AND NOT deletion_protected,false)
+         FROM public.memory_items WHERE id=ANY($1) AND deleted_at IS NULL ORDER BY id FOR UPDATE",
+    )
+    .bind(&ids)
+    .bind(agent)
+    .fetch_all(&mut *db)
+    .await?;
+    if rows.iter().any(|(_, _, eligible)| !eligible) {
+        return Err(ContactForgetError::Conflict);
+    }
+    let ids: Vec<_> = rows.iter().map(|(id, _, _)| *id).collect();
+    // A cross-contact legacy seal violates the canonical single-owner rule.
+    // Never "resolve" corrupted memberships by dropping another Contact's note.
+    let foreign: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.memory_contact_items
+                   WHERE item_id=ANY($1) AND (contact_item_id<>$2 OR owner_agent_id<>$3))
+             OR EXISTS(SELECT FROM public.memory_topic_contact_items item
+                   JOIN public.memory_topic_contact_scopes scope ON scope.id=item.scope_id
+                   WHERE item.item_id=ANY($1) AND (scope.contact_item_id<>$2 OR scope.owner_agent_id<>$3))",
+    )
+    .bind(&ids)
+    .bind(contact)
+    .bind(agent)
+    .fetch_one(db)
+    .await?;
+    if foreign {
+        return Err(ContactForgetError::Conflict);
+    }
+
+    Ok(rows.into_iter().map(|(id, hash, _)| (id, hash)).collect())
+}
+
+async fn inventory_storage(
+    db: &mut PgConnection,
+    contact: Uuid,
+    ids: &[Uuid],
+) -> Result<(i64, managed_cleanup::Files), ContactForgetError> {
+    let supported: bool = sqlx::query_scalar(include_str!("forgetting/storage.sql"))
+        .bind(contact)
+        .bind(ids)
+        .fetch_one(&mut *db)
+        .await?;
+    if !supported {
+        return Err(ContactForgetError::UnsupportedStorage);
+    }
+    // Revision and current content may share the same locator. Count once
+    // inside each forgotten Memory as in the Python resource contract.
+    let inline = sqlx::query_scalar(
+        "SELECT count(*) FROM (
+            SELECT id,resource_id FROM public.memory_items
+                WHERE (id=$2 OR id=ANY($1)) AND resource_id<>'' AND content IS NOT NULL
+            UNION
+            SELECT item_id,resource_id FROM public.memory_revisions
+                WHERE (item_id=$2 OR item_id=ANY($1)) AND resource_id<>'' AND content IS NOT NULL
+         ) inline",
+    )
+    .bind(ids)
+    .bind(contact)
+    .fetch_one(&mut *db)
+    .await?;
+    // Contact snapshots copy generated locators and projection hashes. Neither
+    // the head nor its snapshots can establish ownership of a managed file.
+    let external: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT resource_id, CASE WHEN id<>$2 THEN content_hash END FROM public.memory_items
+            WHERE (id=$2 OR id=ANY($1)) AND content IS NULL AND resource_id<>''
+         UNION
+         SELECT resource_id,CASE WHEN item_id<>$2 THEN content_hash END FROM public.memory_revisions
+            WHERE (item_id=$2 OR item_id=ANY($1)) AND content IS NULL AND resource_id<>''",
+    )
+    .bind(ids)
+    .bind(contact)
+    .fetch_all(&mut *db)
+    .await?;
+    let pointers = external
+        .into_iter()
+        .map(|(value, hash)| {
+            Ok((canonical_ref(&value).ok_or(ContactForgetError::UnsupportedStorage)?, hash))
+        })
+        .collect::<Result<_, ContactForgetError>>()?;
+    let files = managed_cleanup::inventory(db, contact, ids, pointers)
+        .await?
+        .ok_or(ContactForgetError::UnsupportedStorage)?;
+    Ok((inline, files))
+}
+
+async fn retain_forget_receipts(
+    db: &mut PgConnection,
+    agent: i32,
+    contact: Uuid,
+    ids: &[Uuid],
+    hashes: &[&str],
+) -> Result<(), sqlx::Error> {
+    scrub_candidates(db, ids, hashes, "explicit").await?;
+    // Some historical seals carry provenance without a corresponding
+    // memory_sources row. Retain the same kind/ref guard for that evidence.
+    sqlx::query(include_str!("forgetting/receipts.sql"))
+        .bind(ids)
+        .bind(hashes)
+        .bind(agent)
+        .bind(contact)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+async fn scrub_candidates(
+    db: &mut PgConnection,
+    ids: &[Uuid],
+    hashes: &[&str],
+    kind: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE public.memory_candidates c
+           SET title='Forgotten memory',content='[forgotten]',keywords='[]'::jsonb,
+               status='rejected',metadata=jsonb_build_object('forget_kind',$3::text,'forgotten_content_hash',f.hash)
+         FROM unnest($1::uuid[],$2::text[]) AS f(id,hash) WHERE c.target_item_id=f.id",
+    )
+    .bind(ids)
+    .bind(hashes)
+    .bind(kind)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn delete_index_jobs(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), sqlx::Error> {
+    let ids: Vec<_> = ids.iter().map(Uuid::to_string).collect();
+    sqlx::query(
+        "DELETE FROM public.memory_automation_jobs WHERE kind='semantic_index'
+          AND payload->>'item_id'=ANY($1)",
+    )
+    .bind(&ids)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn scrub_private_memory(
+    db: &mut PgConnection,
+    user: i32,
+    ids: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE public.memory_items SET deleted_at=statement_timestamp(),deleted_by=$2,
+          title='Forgotten memory',search_text='',content_hash=$3,semantic_fingerprint='',
+          content='',size_bytes=0,keywords='[]'::jsonb,metadata='{}'::jsonb,primary_url=NULL,
+          file_sha256=NULL,file_media_type=NULL,file_size_bytes=NULL,resource_id='forgotten'
+         WHERE id=ANY($1)",
+    )
+    .bind(ids)
+    .bind(user)
+    .bind(digest(""))
+    .execute(&mut *db)
+    .await?;
+    for statement in [
+        "DELETE FROM public.memory_embedding_manifests WHERE item_id=ANY($1)",
+        "DELETE FROM public.memory_embedding_chunks WHERE item_id=ANY($1)",
+        "DELETE FROM public.memory_revisions WHERE item_id=ANY($1)",
+        "DELETE FROM public.memory_sources WHERE item_id=ANY($1)",
+        "DELETE FROM public.memory_usages WHERE item_id=ANY($1)",
+        "DELETE FROM public.memory_urls WHERE memory_node_id=ANY($1)",
+        "DELETE FROM public.memory_links WHERE source_item_id=ANY($1) OR target_item_id=ANY($1)",
+        "DELETE FROM public.memory_associations WHERE item_a_id=ANY($1) OR item_b_id=ANY($1)",
+        "DELETE FROM public.memory_context_edges WHERE item_id=ANY($1)",
+        "DELETE FROM public.memory_graph_positions WHERE node_key=ANY($1)",
+        "UPDATE public.memory_findings SET details='{}'::jsonb,
+            status=CASE WHEN status='pending' THEN 'obsolete' ELSE status END,
+            resolved_at=CASE WHEN status='pending' THEN statement_timestamp() ELSE resolved_at END
+         WHERE primary_item_id=ANY($1) OR related_item_id=ANY($1)",
+    ] {
+        sqlx::query(statement).bind(ids).execute(&mut *db).await?;
+    }
+    delete_index_jobs(db, ids).await
+}
+
+#[cfg(test)]
+mod tests;

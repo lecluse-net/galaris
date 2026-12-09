@@ -1,0 +1,7 @@
+{
+  "protocol_sources": {
+    "alpha": [{"id": 1, "label": "fallback"}],
+    "beta": [{"id": 1, "label": "file"}],
+    "cleared": [{"id": 2, "label": "fallback"}]
+  }
+}

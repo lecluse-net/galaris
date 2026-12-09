@@ -43,9 +43,10 @@ le frame principal et l’URL exacte, avec des autorisations distinctes pour les
 Les onglets distants sont des `WebContentsView` sans preload ; seule la barre locale en
 possède un. Chaque vue conserve son état pendant la sélection d’une autre vue, avec une
 partition serveur commune. Les nouvelles fenêtres de même origine deviennent des onglets ;
-les aperçus blob/data restent des fenêtres isolées. Les vues sont fermées explicitement
-avec `beforeunload` avant de détruire la fenêtre, y compris pour un changement de serveur
-ou une installation. Un refus conserve la vue concernée. Lorsqu’on quitte l’application,
+les aperçus blob/data restent des fenêtres isolées. Une commande de fermeture d’onglet
+ferme directement la vue, même pour le dernier onglet. La fermeture de la fenêtre,
+le changement de serveur et l’installation continuent de respecter `beforeunload`.
+Un refus conserve la vue concernée. Lorsqu’on quitte l’application,
 le premier refus ouvre une confirmation native sur la fenêtre principale. **Annuler**
 conserve les onglets encore ouverts. **Quitter sans enregistrer** les ferme tous et termine
 le processus. Aucune liste d’onglets n’est persistée.
@@ -119,12 +120,14 @@ invalident les demandes en cours.
 
 ## Distribution et mises à jour
 
-`electron-builder` produit NSIS Windows, AppImage et Debian Linux. `electron-updater`
-consulte exclusivement les publications publiques `lecluse-net/galaris`, avec des tags
-SemVer sans `v`. L’URL du serveur choisi ne peut pas modifier le canal de mise à jour.
-Windows et AppImage téléchargent automatiquement et proposent un redémarrage explicite ;
-la fermeture seule n’installe rien. Le paquet Debian reste une mise à niveau manuelle.
-Les sessions utilisateur sont conservées pendant une mise à jour.
+`electron-builder` produit NSIS Windows, AppImage et Debian Linux. Le client repère
+le tag stable `desktop-X.Y.Z` le plus élevé au-dessus de sa version dans les publications
+publiques de `lecluse-net/galaris`. Il ignore les tags serveur, les brouillons et les
+préversions, puis confie le flux `latest.yml` ou `latest-linux.yml` de cette publication à
+`electron-updater`. L’URL du serveur choisi ne peut pas modifier ce flux. Windows et
+AppImage téléchargent automatiquement et proposent un redémarrage explicite. La fermeture
+seule n’installe rien. Le paquet Debian reste une mise à niveau manuelle. Les sessions
+utilisateur sont conservées pendant une mise à jour.
 
 Les échecs de mise à jour et de démarrage sont conservés localement dans
 `desktop-update.log`, à côté de `server.json`, avec étape, version, cause, code d’erreur,
@@ -134,15 +137,27 @@ stockage du diagnostic est signalée dans le lanceur sans masquer l’erreur ini
 Aucune télémétrie externe n’est ajoutée par le client.
 
 Le workflow `Desktop client` vérifie et construit des aperçus sur les runners natifs Linux
-et Windows. Le workflow gardé `Publish release` qualifie le commit exact avec `release-check`,
-puis construit les deux plateformes à ce commit. Il utilise la version du tag
-comme version du client, attache les installateurs, blockmaps et `latest*.yml` à un brouillon,
-puis le publie seulement lorsque tous les fichiers sont présents. Un échec conserve un
-brouillon non publié ; une publication existante reste inchangée. Aucun build ne publie
-directement via electron-builder.
+et Windows. `Publish release` continue de publier les sources du serveur à partir des
+tags `X.Y.Z`, avec le changelog du serveur. Il ne construit pas les installateurs Desktop.
 
-Les tests fonctionnels restent dans `Desktop client`, séparément de la publication des
-sources ; ils n’ajoutent pas de verrou fonctionnel à son garde de sécurité.
+Pour publier Desktop, choisir une version indépendante, supérieure à la plus haute version
+Desktop publiée. Garder `desktop/package.json` et les deux champs de version racine de
+`desktop/package-lock.json` synchronisés. Exécuter `make release-check RELEASE_REF=<commit>`
+sur le commit final avant de créer ou de pousser le tag `desktop-X.Y.Z` correspondant.
+Le tag déclenche le workflow gardé `Publish desktop`, qui peut aussi être lancé manuellement
+pour un tag existant. Il qualifie à nouveau le commit exact, construit NSIS Windows, AppImage
+et Debian x64 à partir de ces sources et ajoute les trois installateurs, le blockmap NSIS et
+les deux manifestes de mise à jour à un seul brouillon. Il vérifie que le transfert est complet
+avant de publier, sans définir cette version comme dernière release du dépôt. Les téléchargements
+officiels sont joints à la publication `desktop-X.Y.Z` dans les
+[Releases GitHub](https://github.com/lecluse-net/galaris/releases).
+
+Si le transfert échoue après création du brouillon, il reste privé. Vérifier avec
+`gh release view desktop-X.Y.Z --json isDraft`. S’il s’agit toujours d’un brouillon,
+le supprimer avec `gh release delete desktop-X.Y.Z` sans `--cleanup-tag`, puis relancer
+le workflow pour le tag inchangé. Ne pas modifier ni supprimer une publication existante.
+Aucun build ne publie directement via electron-builder. Les tests fonctionnels restent
+dans `Desktop client`, séparément des deux workflows de publication.
 
 Pour une publication Windows signée, configurer les secrets GitHub
 `DESKTOP_WINDOWS_CERTIFICATE` (PFX encodé base64 ou URL reconnue par electron-builder) et

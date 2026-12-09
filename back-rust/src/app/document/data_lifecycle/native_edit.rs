@@ -1,0 +1,414 @@
+//! The common Document editor, not the Dataset compatibility UI.
+
+use std::collections::HashSet;
+
+use axum::{
+    Json, Router,
+    body::to_bytes,
+    extract::{Path, Query, Request, State, rejection::JsonRejection},
+    http::{HeaderMap, StatusCode},
+    routing::{patch, post},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use caseless::Caseless;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{PgConnection, Postgres, Transaction, types::Json as DbJson};
+use uuid::Uuid;
+
+use crate::core::{
+    authorize,
+    editorial::safe_text,
+    http::{ApiError, AppState},
+    user::Actor,
+};
+
+use super::{
+    Dataset, Metadata, conflict, forbidden, invalid, notice, replace_with_author, request_limit,
+    scoped_transaction, unavailable, validated_title, write_metadata,
+};
+
+const EDIT: &[&str] = &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
+
+pub(in crate::app::document) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/documents/{document_id}", patch(save))
+        .route(
+            "/api/documents/{document_id}/content-revisions/{revision}/restore",
+            post(restore),
+        )
+}
+
+#[derive(Deserialize)]
+struct Context {
+    actor_agent_id: Option<i32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::app::document) struct Edit {
+    pub(in crate::app::document) expected_revision: Option<i32>,
+    pub(in crate::app::document) expected_lock_version: Option<i32>,
+    pub(in crate::app::document) title: Option<String>,
+    pub(in crate::app::document) keywords: Option<Vec<String>>,
+    pub(in crate::app::document) payload: Option<Payload>,
+    pub(in crate::app::document) content_type: Option<String>,
+    pub(in crate::app::document) media_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Restore {
+    expected_revision: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::app::document) struct Payload {
+    text: Option<String>,
+    base64: Option<String>,
+}
+
+impl Payload {
+    pub(in crate::app::document) fn into_source(self, format: &str) -> Result<String, ApiError> {
+        let invalid_payload = || {
+            invalid(format!(
+                "Provide exactly one UTF-8 text or base64 {format} payload."
+            ))
+        };
+        match (self.text, self.base64) {
+            (Some(source), None) => Ok(source),
+            (None, Some(source)) => {
+                let bytes = STANDARD.decode(source).map_err(|_| invalid_payload())?;
+                String::from_utf8(bytes).map_err(|_| invalid_payload())
+            }
+            _ => Err(invalid_payload()),
+        }
+    }
+}
+
+async fn save(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(context): Query<Context>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
+    if context.actor_agent_id.is_some_and(|id| id < 1) {
+        return Err(invalid("Invalid acting Agent identity."));
+    }
+    let quota = request_limit(&state.pool).await?;
+    let raw = to_bytes(request.into_body(), quota)
+        .await
+        .map_err(|_| invalid("Document request exceeds its byte limit."))?;
+    let mut edit: Edit =
+        serde_json::from_slice(&raw).map_err(|_| invalid("Invalid document edit."))?;
+    drop(raw);
+    if edit.payload.is_some()
+        && headers
+            .get("x-editorial-profile-version")
+            .and_then(|value| value.to_str().ok())
+            != Some("1")
+    {
+        return Err(conflict(
+            "Editorial HTML profile 1 is required. Reload the application and preserve your draft before retrying.",
+        ));
+    }
+    if [edit.expected_revision, edit.expected_lock_version]
+        .into_iter()
+        .flatten()
+        .any(|version| version < 1)
+    {
+        return Err(invalid("Invalid document revision or lock version."));
+    }
+    let selected = context.actor_agent_id;
+    let text = super::super::text_edit::prepare(&state, &actor, id, selected, &mut edit).await?;
+    let mut tx = scoped_transaction(&state, &actor, &headers, EDIT, true).await?;
+    let global = if let Some(agent) = selected {
+        super::super::create::lock_managed_agent(&mut tx, &actor, agent).await?
+    } else {
+        false
+    };
+    let editor = Editor {
+        user: actor.user.id,
+        selected,
+        global,
+    };
+    if let Some(text) = text {
+        super::super::text_edit::publish(&mut tx, &actor, &editor, id, edit, text).await?;
+        let output = editor.public(&mut tx, id).await?;
+        tx.commit().await?;
+        return Ok(Json(output));
+    }
+    let format_version = lock_native_data(&mut tx, id).await?;
+    let mut row = editor.record(&mut tx, id).await?;
+    if !row.can_write {
+        return Err(forbidden("Document write access denied."));
+    }
+    if edit
+        .expected_revision
+        .is_some_and(|version| version != row.revision)
+        || edit
+            .expected_lock_version
+            .is_some_and(|version| version != row.lock_version)
+    {
+        return Err(conflict(
+            "The document changed while it was being edited; reload and retry.",
+        ));
+    }
+    if !matches!(edit.media_type.as_deref(), None | Some("application/json"))
+        || !matches!(edit.content_type.as_deref(), None | Some("text"))
+    {
+        return Err(conflict("A Data document remains JSON."));
+    }
+    let title = edit.title.as_deref().map(validated_title).transpose()?;
+    if title.is_some_and(|value| !safe_text(value)) {
+        return Err(invalid(
+            "The document title contains unsupported sensitive text.",
+        ));
+    }
+    if row.deletion_protected && title.is_some_and(|value| value != row.title) {
+        return Err(forbidden(
+            "The title of a protected document cannot be changed.",
+        ));
+    }
+    let keywords = edit.keywords.map(normalize_keywords).transpose()?;
+    let metadata = Metadata {
+        title: title.filter(|value| *value != row.title).map(str::to_owned),
+        keywords: keywords.filter(|values| json!(values) != row.keywords),
+        ..Metadata::default()
+    };
+    let saved = if let Some(payload) = edit.payload {
+        if edit.expected_revision.is_none() || format_version != 1 {
+            return Err(conflict(
+                "Read the current Data document revision with a compatible editor before writing.",
+            ));
+        }
+        let source = payload.into_source("Data")?;
+        if !safe_text(&source) {
+            return Err(invalid(
+                "The document source contains unsupported sensitive text.",
+            ));
+        }
+        // The existing Document HTTP contract attributes editor revisions to
+        // the human acting directly, not the manager acting as an Agent.
+        replace_with_author(&mut tx, &actor, &mut row, &source, editor.author_user()).await?
+    } else {
+        false
+    };
+    let edited = write_metadata(&mut tx, &actor, &row, metadata, !saved).await?;
+    finish(tx, &editor, id, saved || edited).await
+}
+
+async fn restore(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path((id, revision)): Path<(Uuid, i32)>,
+    body: Result<Json<Restore>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = scoped_transaction(&state, &actor, &headers, EDIT, true).await?;
+    let Json(input) = body.map_err(|_| invalid("Invalid Data document restoration."))?;
+    if input.expected_revision < 1 || revision < 1 {
+        return Err(invalid("Invalid document revision."));
+    }
+    let format_version = lock_native_data(&mut tx, id).await?;
+    let editor = Editor::for_restore(&mut tx, &actor, id).await?;
+    let mut row = editor.record(&mut tx, id).await?;
+    if row.revision != input.expected_revision {
+        return Err(conflict(
+            "The document changed while its revision was being restored; reload and retry.",
+        ));
+    }
+    let version = editor.sealed_revision(&mut tx, id, revision).await?;
+    let source = version.into_source(format_version)?;
+    let changed = if source == row.content {
+        false
+    } else {
+        if !safe_text(&source) {
+            return Err(invalid(
+                "The historical source contains unsupported sensitive text.",
+            ));
+        }
+        replace_with_author(&mut tx, &actor, &mut row, &source, editor.author_user()).await?
+    };
+    finish(tx, &editor, id, changed).await
+}
+
+async fn lock_native_data(db: &mut PgConnection, id: Uuid) -> Result<i32, ApiError> {
+    sqlx::query_scalar(
+        "SELECT d.format_version FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
+         WHERE d.id=$1 AND d.document_format='data' AND d.provider_code='native'
+            AND d.storage_kind='text' AND d.content_type='text' AND d.media_type='application/json'
+            AND d.deleted_at IS NULL AND s.deleted_at IS NULL FOR UPDATE OF d,s",
+    )
+    .bind(id).fetch_optional(db).await?.ok_or_else(unavailable)
+}
+
+async fn finish(
+    mut tx: Transaction<'static, Postgres>,
+    editor: &Editor,
+    id: Uuid,
+    changed: bool,
+) -> Result<Json<Value>, ApiError> {
+    if changed {
+        let updated = editor.record(&mut tx, id).await?;
+        notice(&mut tx, &updated, false).await?;
+    }
+    let output = editor.public(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(output))
+}
+
+#[cfg(test)]
+mod tests;
+
+pub(in crate::app::document) fn normalize_keywords(
+    values: Vec<String>,
+) -> Result<Vec<String>, ApiError> {
+    if values.len() > 50
+        || values
+            .iter()
+            .any(|keyword| keyword.contains('\0') || !safe_text(keyword))
+    {
+        return Err(invalid("Invalid document keywords."));
+    }
+    let mut seen = HashSet::new();
+    Ok(values
+        .into_iter()
+        .filter_map(|raw| {
+            let keyword: String = raw.trim().chars().take(100).collect();
+            (!keyword.is_empty()
+                && seen.insert(keyword.chars().default_case_fold().collect::<String>()))
+            .then_some(keyword)
+        })
+        .collect())
+}
+
+pub(in crate::app::document) struct Editor {
+    pub(in crate::app::document) user: i32,
+    pub(in crate::app::document) selected: Option<i32>,
+    pub(in crate::app::document) global: bool,
+}
+
+impl Editor {
+    // The historical endpoint does not take an Agent selector. Like Python,
+    // prefer the human if they can write, then the first writable managed Agent.
+    async fn for_restore(
+        tx: &mut Transaction<'_, Postgres>,
+        actor: &Actor,
+        id: Uuid,
+    ) -> Result<Self, ApiError> {
+        let writer = super::super::managed_write::find(tx, actor, id, false)
+            .await?
+            .ok_or_else(unavailable)?;
+        Ok(Self {
+            user: writer.user,
+            selected: writer.agent,
+            global: writer.global,
+        })
+    }
+
+    fn author_user(&self) -> Option<i32> {
+        self.selected.is_none().then_some(self.user)
+    }
+
+    async fn record(&self, db: &mut PgConnection, id: Uuid) -> Result<Dataset, ApiError> {
+        // Unlike the Dataset compatibility list, this endpoint never borrows
+        // access from another managed Agent when the actor did not select one.
+        sqlx::query_as(concat!(
+            include_str!("../access.sql"),
+            include_str!("authorized.sql"),
+            include_str!("record.sql")
+        ))
+        .bind(id)
+        .bind(self.user)
+        .bind(self.selected)
+        .bind(false)
+        .bind(self.global)
+        .bind(false)
+        .bind(false)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(|| forbidden("Document write access denied."))
+    }
+
+    async fn public(&self, db: &mut PgConnection, id: Uuid) -> Result<Value, ApiError> {
+        super::super::managed_write::public(db, id, self.user, self.selected, self.global, false)
+            .await
+    }
+
+    async fn sealed_revision(
+        &self,
+        db: &mut PgConnection,
+        id: Uuid,
+        revision: i32,
+    ) -> Result<SealedRevision, ApiError> {
+        // Use the canonical historical read predicate. It accepts a sealed
+        // legacy Work version, but never a draft or an unsealed autosave.
+        sqlx::query_as::<_, SealedRevision>(concat!(
+            include_str!("../access.sql"),
+            include_str!("../history-detail.sql"),
+        ))
+        .bind(id)
+        .bind(self.user)
+        .bind(self.selected)
+        .bind(false)
+        .bind(self.global)
+        .bind(false)
+        .bind(revision)
+        .fetch_optional(db)
+        .await?
+        .filter(|row| row.metadata.is_some())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "Document content revision not found.",
+            )
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct SealedMetadata {
+    format_version: i32,
+    content_hash: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct SealedRevision {
+    metadata: Option<DbJson<SealedMetadata>>,
+    provider_code: Option<String>,
+    content_type: Option<String>,
+    media_type: Option<String>,
+    file_id: Option<Uuid>,
+    content: Option<String>,
+}
+
+impl SealedRevision {
+    fn into_source(self, current_format: i32) -> Result<String, ApiError> {
+        let incompatible = || conflict("This historical version is not a compatible Data source.");
+        let Some(DbJson(metadata)) = self.metadata else {
+            return Err(incompatible());
+        };
+        if current_format != 1
+            || metadata.format_version != current_format
+            || self.provider_code.as_deref() != Some("native")
+            || self.content_type.as_deref() != Some("text")
+            || self.media_type.as_deref() != Some("application/json")
+            || self.file_id.is_some()
+        {
+            return Err(incompatible());
+        }
+        let source = self.content.ok_or_else(incompatible)?;
+        if hex::encode(Sha256::digest(source.as_bytes())) != metadata.content_hash {
+            return Err(conflict(
+                "The historical source no longer matches its content hash.",
+            ));
+        }
+        Ok(source)
+    }
+}

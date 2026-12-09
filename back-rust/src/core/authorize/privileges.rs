@@ -1,0 +1,15 @@
+pub const READ_PRIVILEGE: &str = "READ_PRIVILEGE";
+pub const MANAGE_PRIVILEGE: &str = "MANAGE_PRIVILEGE";
+pub const READ_ROLE: &str = "READ_ROLE";
+pub const MANAGE_ROLE: &str = "MANAGE_ROLE";
+pub const READ_ASSIGNMENT: &str = "READ_ASSIGNMENT";
+pub const MANAGE_ASSIGNMENT: &str = "MANAGE_ASSIGNMENT";
+
+pub const DEFINITIONS: &[&str] = &[
+    READ_PRIVILEGE,
+    MANAGE_PRIVILEGE,
+    READ_ROLE,
+    MANAGE_ROLE,
+    READ_ASSIGNMENT,
+    MANAGE_ASSIGNMENT,
+];

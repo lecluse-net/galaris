@@ -1,0 +1,23 @@
+{
+  "sources": [
+    {"kind": "inline", "tables": {"protocol_sources": {
+      "alpha": [{"id": 1, "label": "inline"}],
+      "beta": null,
+      "cleared": []
+    }}},
+    {"kind": "file", "path": "optional.json"},
+    {"kind": "file", "path": "secondary.json"},
+    {"kind": "query", "tables": {"protocol_sources": {"gamma": "SELECT NULL::jsonb"}}},
+    {"kind": "directory", "path": "tables"},
+    {"kind": "query", "tables": {"protocol_sources": {
+      "resolved": "SELECT jsonb_build_array(jsonb_build_object('id', id, 'label', label || ':' || $1::text)) FROM alpha WHERE id = 1"
+    }}}
+  ],
+  "tables": [
+    {"dataset": {"schema": "protocol_sources", "table": "alpha"}},
+    {"dataset": {"schema": "protocol_sources", "table": "cleared", "removal": "delete"}},
+    {"dataset": {"schema": "protocol_sources", "table": "beta"}},
+    {"dataset": {"schema": "protocol_sources", "table": "gamma"}},
+    {"actions": ["update"], "dataset": {"schema": "protocol_sources", "table": "resolved"}}
+  ]
+}

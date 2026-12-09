@@ -1,18 +1,15 @@
-from datetime import datetime, timezone
 from uuid import uuid4
 from xml.etree import ElementTree
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 
-from app.agent import Agent
-from app.agent.models import Title
 from app.process import native_engine, process_service, registry
 from app.process.bpmn import BPMN, GALARIS, XPATH, ExclusiveGateway, Flow, MultiInstanceCardinality, MultiInstanceCollection, Node, Workflow, compile_bpmn, to_bpmn, validate_graph
 from app.process.bpmn_document import edit_document_graph
 from app.process.bpmn_event_data import EventExpression
 from app.process.bpmn_schema import validate_bpmn_schema
-from app.process.models import ProcessDefinition, ProcessNodeAttempt, ProcessNodeRun, ProcessRun, ProcessSignalDelivery, ProcessSignalStartDelivery
+from app.process.models import ProcessNodeAttempt, ProcessNodeRun, ProcessRun, ProcessSignalDelivery, ProcessSignalStartDelivery
 from app.process.native_definitions import create
 from app.process.native_runs import control_run, inspect_run
 from app.process.run_data import integrate_workflow_values
@@ -20,12 +17,7 @@ from app.process.run_resources import read_run_data
 from app.process.signal_dispatch import deliver_process_signals, deliver_process_signal_starts
 from app.process.values import Variable, unwrap
 from app.process.wait_events import ProcessSignal, scope_messages, signal_run
-from app.services import ServiceModel
 from app.work import WorkStatus, work_service
-from core import settings
-from core.dbadmin import DbAdminRegistry, DbAdminVerdict, orchestrator
-from core.dbadmin._internal import atlas
-from core.user import UserModel
 
 from .test_native_bpmn import finish_run, native as native, tick_run
 
@@ -287,58 +279,6 @@ async def test_invalid_complex_condition_does_not_commit_an_earlier_signal(db, n
     run = await finish_run(db, started.run_id)
     assert run.status == "error" and "must return a Boolean" in run.error_message
     assert await db.scalar(select(ProcessSignalDelivery.id).limit(1)) is None
-
-
-@pytest.mark.asyncio
-async def test_signal_schema_upgrade_preserves_pending_rows_and_allows_additional_emissions(committed_database, monkeypatch):
-    engine = committed_database.kw["bind"]
-    monkeypatch.setattr(orchestrator, "engine", engine)
-    monkeypatch.setattr(atlas, "engine", engine)
-    monkeypatch.setattr(settings, "POSTGRES_DB", engine.url.database)
-    monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
-    ref = {"namespace": "urn:synthetic:legacy", "id": "Progress"}
-    payload = {"type": "int", "value": 17}
-    async with committed_database() as db:
-        owner = Agent(user=UserModel(email="synthetic-signal-owner@example.test", hashed_password="unused", is_active=True),
-            title=Title(label="Synthetic Signal owner", gender="X"), code="synthetic-signal-owner",
-            first_name="Synthetic", last_name="Signal", agent_driver="internal")
-        db.add(owner)
-        service = await db.scalar(select(ServiceModel.id).where(ServiceModel.code == "galaris"))
-        definition = ProcessDefinition(service_id=service, label="Synthetic historical Signal", engine_process_id="legacy")
-        db.add(definition)
-        await db.flush()
-        run = ProcessRun(process_id=definition.id, launcher_agent_id=owner.id, engine_code="galaris",
-            correlation_id="synthetic-legacy-signal", callback_token="synthetic-legacy-token")
-        db.add(run)
-        await db.flush()
-        nodes = [ProcessNodeRun(run_id=run.id, node_key=key, occurrence=key) for key in ("source", "target")]
-        db.add_all(nodes)
-        await db.flush()
-        shared = {"source_occurrence_id": nodes[0].id, "target_node_key": "target", "reference": ref,
-            "payload": payload, "emitted_at": datetime.now(timezone.utc)}
-        receiver = ProcessSignalDelivery(target_occurrence_id=nodes[1].id, **shared)
-        starter = ProcessSignalStartDelivery(target_process_id=definition.id, **shared)
-        db.add_all([receiver, starter])
-        await db.flush()
-        identities = receiver.id, starter.id
-        targets = nodes[1].id, definition.id
-        for table, target in (("process_signal_deliveries", "target_occurrence_id"),
-                              ("process_signal_start_deliveries", "target_process_id")):
-            await db.execute(text(f"ALTER TABLE {table} DROP COLUMN emission_index, "
-                f"ADD UNIQUE (source_occurrence_id, {target}, target_node_key)"))
-        await db.commit()
-
-    result = await orchestrator.synchronize_database(target_registry=DbAdminRegistry())
-    assert result.verdict is DbAdminVerdict.CONVERGED, result.issues
-    async with committed_database() as db:
-        for model, identity in zip((ProcessSignalDelivery, ProcessSignalStartDelivery), identities, strict=True):
-            delivery = await db.get(model, identity)
-            assert delivery is not None and delivery.payload == payload and delivery.settled_at is None and delivery.emission_index == 0
-        db.add_all([ProcessSignalDelivery(target_occurrence_id=targets[0], emission_index=1, **shared),
-            ProcessSignalStartDelivery(target_process_id=targets[1], emission_index=1, **shared)])
-        await db.commit()
-        assert list(await db.scalars(select(ProcessSignalDelivery.emission_index).order_by(ProcessSignalDelivery.emission_index))) == [0, 1]
-        assert list(await db.scalars(select(ProcessSignalStartDelivery.emission_index).order_by(ProcessSignalStartDelivery.emission_index))) == [0, 1]
 
 
 @pytest.mark.parametrize("behavior", ["One", "None"])

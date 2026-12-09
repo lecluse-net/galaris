@@ -655,6 +655,7 @@ Monitor work in **Monitor → Activity** (`/work`):
 
 There is no separate sidebar menu for work items or conversation histories: these are tabs
 inside **Activity**. **Chat** is for interaction; **Activity** is for monitoring executions.
+The thinking-head icon marks **Work items**, including in **Activity** and **Chat**.
 Access to the screen does not grant access to every conversation or agent.
 
 Work, conversation round and voice turn references open their details in a dialog on the
