@@ -120,15 +120,12 @@ utilisateur/dépôt/mode. Les autres connexions actives restent indépendantes.
 Le chemin interne est `/var/lib/galaris-code/sessions/<uuid>/profile/`, dans le volume
 `code_profiles` de la Console embarquée ou `profiles` du runtime distant.
 
-Après une expiration, **Réessayer** revérifie les droits, la famille de connexion et
-l'identité du dépôt, relance au besoin le même profil et renouvelle le cookie sans
-remplacer l'iframe. Si le processus IDE a été arrêté, le panneau garde cette fenêtre et
-ouvre une fenêtre de récupération sur le même profil. Le client natif ne rétablit pas
-ses anciennes connexions IPC après un redémarrage complet. L'utilisateur peut retrouver
-et copier ses brouillons depuis la fenêtre précédente. Une nouvelle panne exige une
-confirmation avant remplacement de la fenêtre de récupération, jamais de l'originale ;
-il y a au plus deux iframes par dépôt ouvert. Une panne réseau conserve le buffer ;
-un droit retiré reste refusé.
+La reprise automatique et **Réessayer** revérifient les droits, la famille de connexion
+et l’identité du dépôt, et reprennent le même profil. La reprise automatique ne prolonge
+pas la limite de 24 heures. Le client natif ne rétablit pas ses anciennes connexions
+IPC après un redémarrage complet. En édition, le panneau garde une seule fenêtre et
+demande confirmation avant de la recharger. L’utilisateur peut annuler pour enregistrer
+ou copier ses modifications. Un droit retiré reste refusé, y compris au moment du rechargement.
 
 ### Archiver et récupérer un profil
 

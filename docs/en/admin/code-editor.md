@@ -111,14 +111,12 @@ session or a stopped profile for the same user/repository/mode. Other live login
 remain independent. The internal path is `/var/lib/galaris-code/sessions/<uuid>/profile/`,
 in the embedded Console's `code_profiles` volume or the external runtime's `profiles` volume.
 
-After expiry, **Retry** rechecks grants, login family and repository identity, resumes
-the same profile if necessary and renews the cookie without replacing the iframe.
-If the IDE process stopped, the pane retains this window and opens a recovery window
-on the same profile. The native client cannot restore its old IPC connections after
-a complete server restart. Users can access and copy drafts from the previous window.
-Another restart requires confirmation before replacing only the recovery window;
-the original stays retained and there are at most two iframes per open repository.
-Network failures preserve the buffer; revoked access stays denied.
+Automatic recovery and **Retry** recheck grants, login family and repository identity
+and reuse the same profile. Automatic recovery does not extend the 24-hour limit.
+The native client cannot restore its old IPC connections after a complete server restart.
+In edit mode the pane keeps one window and asks for confirmation before reloading it.
+Users can cancel to save or copy unsaved changes. Revoked access remains denied, including
+when the user confirms a reload.
 
 ### Archive and recover a profile
 

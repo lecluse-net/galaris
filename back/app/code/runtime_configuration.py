@@ -19,7 +19,7 @@ async def prepare_runtime_configuration(reference: CodeConnection, discover: Cal
     for workspace in workspaces:
         try:
             target = await discover(workspace.root)
-        except (ValueError, PermissionError, FileNotFoundError):
+        except (ValueError, PermissionError, FileNotFoundError, TimeoutError):
             continue
         if target.generation == workspace.generation:
             verified[workspace.id] = target
@@ -68,7 +68,7 @@ async def finish_runtime_configuration(reference: CodeConnection, verified: dict
             continue
         try:
             current = await discover(workspace.root)
-        except (ValueError, PermissionError, FileNotFoundError):
+        except (ValueError, PermissionError, FileNotFoundError, TimeoutError):
             continue
         identity = ("home", "root", "git_paths", "root_identity", "git_identities")
         if any(getattr(previous, field) != getattr(current, field) for field in identity):
