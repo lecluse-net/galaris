@@ -104,7 +104,8 @@ The **+** button after the last tab or **Ctrl+T** opens another Galaris page. **
 tab; **Ctrl+Tab** and **Ctrl+Shift+Tab** switch tabs. Internal links opened with Ctrl+click,
 the middle button or “Open link in new tab” stay in the window. Each page retains its
 navigation and drafts when switching tabs. Tabs share the server session; restarting
-reopens only its home page. Closing the last tab closes the window.
+reopens only its home page. Closing a tab is immediate, even with VS Code open.
+Closing the last tab closes the window without confirmation.
 Each tab shows the title of its current page and follows page and language
 changes. This information comes from the Galaris server interface: the server must also
 be updated to replace the previous uniform “Galaris” title.

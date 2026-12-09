@@ -3787,11 +3787,12 @@ The desktop MCP journey discovers a synthetic Codex configuration, verifies expl
 sharing, calls a real `stdio` MCP, and pauses the relay when the configuration changes.
 `app/services/tests/test_desktop_relay.py` covers RBAC registration, credential isolation,
 dispatch across PostgreSQL connections, and revocation.
-Closing the main window, using the Quit menu, and closing the last tab exercise the
+Closing the main window and using the Quit menu exercise the
 confirmation for unsaved changes. Cancel preserves open drafts and confirming exits the
 process. A dirty editor can still interrupt a server switch or installation restart.
-Tabs retain drafts, share server cookies, open internal links and honor shortcuts and
-dirty-page close vetoes.
+Tabs retain drafts, share server cookies and open internal links. The close button and
+shortcut dismiss tabs even if the page vetoes unload. Closing the last tab exits the
+client without confirmation.
 `page-title.spec.mjs` verifies translated navigation titles, specific page headings,
 restoration and revoked access; Electron verifies background tab titles.
 Spellchecking coverage verifies fr/en-US configuration and native menus with synthetic

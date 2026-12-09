@@ -14,7 +14,6 @@ export class Workspace {
   private shells = new Map<number, ShellLayout>()
   private activeId = 0
   private closing: Promise<boolean> | undefined
-  private readonly pendingCloses = new WeakMap<Electron.WebContents, Promise<boolean>>()
   private destroying = false
 
   constructor(
@@ -22,7 +21,6 @@ export class Workspace {
     readonly origin: string,
     private readonly session: Electron.Session,
     private readonly t: Translate,
-    private readonly blocked: () => void,
     private readonly failed: () => void,
     private readonly requestQuit: () => void,
     chromePreferences: Electron.WebPreferences
@@ -93,8 +91,7 @@ export class Workspace {
     if (this.active?.navigationHistory.canGoForward()) { this.active.navigationHistory.goForward(); this.active.focus() }
   }
   reload(): void {
-    const contents = this.active
-    if (!this.closing && contents && !this.pendingCloses.has(contents)) contents.reload()
+    if (!this.closing) this.active?.reload()
   }
   showMenu(): void {
     this.active?.focus()
@@ -165,9 +162,7 @@ export class Workspace {
   }
   private closeContents(contents: Electron.WebContents): Promise<boolean> {
     if (contents.isDestroyed()) return Promise.resolve(true)
-    const pending = this.pendingCloses.get(contents)
-    if (pending) return pending
-    const close = new Promise<boolean>(resolve => {
+    return new Promise<boolean>(resolve => {
       const cleanup = () => { contents.removeListener('destroyed', closed); contents.removeListener('will-prevent-unload', blocked) }
       const closed = () => { cleanup(); resolve(true) }
       // Navigation and automatic reloads can also be vetoed by beforeunload.
@@ -175,22 +170,20 @@ export class Workspace {
         cleanup()
         resolve(false)
         this.select(contents.id)
-        this.blocked()
       }
       contents.once('destroyed', closed)
       contents.once('will-prevent-unload', blocked)
+      contents.close({ waitForBeforeUnload: true })
     })
-    this.pendingCloses.set(contents, close)
-    contents.close({ waitForBeforeUnload: true })
-    void close.then(() => this.pendingCloses.delete(contents))
-    return close
   }
-  async closeTab(id = this.activeId): Promise<void> {
+  closeTab(id = this.activeId): void {
     if (this.closing) return
     const contents = this.views.get(id)?.webContents
     if (!contents) return
-    if (this.views.size === 1) this.requestQuit()
-    else await this.closeContents(contents)
+    const lastTab = this.views.size === 1
+    // A page may register beforeunload without having any unsaved edits.
+    contents.close()
+    if (lastTab) this.requestQuit()
   }
   close(): Promise<boolean> {
     if (this.closing) return this.closing
@@ -224,7 +217,7 @@ export class Workspace {
         event.preventDefault()
         if (!input.isAutoRepeat) {
           if (key === 't') void this.open()
-          else void this.closeTab()
+          else this.closeTab()
         }
       } else if (input.control && !input.alt && ['tab', 'pageup', 'pagedown'].includes(key)) {
         event.preventDefault()

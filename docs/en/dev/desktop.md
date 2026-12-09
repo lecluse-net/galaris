@@ -42,9 +42,10 @@ launcher and tab operations; each invocation verifies the window, main frame and
 with separate authorization for the two interfaces. Remote tabs are `WebContentsView`
 instances without a preload; only the local tab bar has one. Each view retains its state
 while another is selected, sharing a server partition. Same-origin new windows become tabs;
-blob/data previews remain isolated windows. Views are explicitly closed with `beforeunload`
-before destroying their window, including server switches and installation. A veto retains
-the affected view. When quitting, the first veto opens a native confirmation on the main
+blob/data previews remain isolated windows. An explicit tab close dismisses the view
+directly, including the last tab. Closing the window, switching servers and installing
+an update still respect `beforeunload`. A veto retains the affected view. When quitting,
+the first veto opens a native confirmation on the main
 window. **Cancel** keeps the tabs that are still open. **Quit without saving** closes them all
 and exits the process. No tab list is persisted.
 The session enables the `fr` and `en-US` Hunspell dictionaries on Windows/Linux; words are

@@ -4046,12 +4046,13 @@ Le parcours MCP desktop découvre une configuration Codex synthétique, vérifie
 partage explicite, appelle un vrai MCP `stdio` et suspend le relais après un changement
 de configuration. `app/services/tests/test_desktop_relay.py` couvre l’inscription RBAC,
 l’isolation des secrets, le passage des appels entre connexions PostgreSQL et la révocation.
-Les parcours de fermeture de la fenêtre, du menu Quitter et du dernier onglet vérifient
-la confirmation en présence de modifications non enregistrées. Annuler préserve les
+Les parcours de fermeture de la fenêtre et du menu Quitter vérifient la confirmation en
+présence de modifications non enregistrées. Annuler préserve les
 brouillons ouverts et confirmer quitte le processus. Un éditeur modifié peut toujours
 interrompre un changement de serveur ou un redémarrage d’installation.
 Les onglets conservent leurs brouillons, partagent les cookies du serveur, ouvrent les liens
-internes et respectent les raccourcis et le refus de fermeture d’une page modifiée.
+internes et se ferment sans confirmation via leur bouton ou leur raccourci, même si la
+page refuse le déchargement. Fermer le dernier onglet quitte le client sans confirmation.
 Un rechargement automatique refusé par un éditeur préserve le brouillon sans ouvrir le
 sélecteur de serveur. Le bouton de rechargement cible l’onglet actif.
 `page-title.spec.mjs` vérifie les titres de navigation traduits, les en-têtes spécifiques,

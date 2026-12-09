@@ -14,8 +14,9 @@ sender authorization. Every IPC invocation validates its sender and main-frame U
 Server tabs use `WebContentsView` instances sharing the server partition; switching views
 retains each page's state. Same-origin new-window links become tabs, while blob/data
 previews remain separate windows. New internal tabs have no opener relationship, matching
-the server interface's `noopener` links. The owner closes each view with its unload protection
-before closing itself, switching servers or installing an update. A veto retains that view.
+the server interface's `noopener` links. Explicit tab closure ignores unload vetoes,
+including for the last tab. The owner honors unload protection when closing the window,
+switching servers or installing an update. A veto retains that view.
 When quitting, the first veto opens a native confirmation. Cancelling keeps the remaining
 open tabs. Confirming discards their unsaved changes and exits. Tabs are not persisted across
 restarts.

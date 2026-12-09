@@ -43,9 +43,10 @@ le frame principal et l’URL exacte, avec des autorisations distinctes pour les
 Les onglets distants sont des `WebContentsView` sans preload ; seule la barre locale en
 possède un. Chaque vue conserve son état pendant la sélection d’une autre vue, avec une
 partition serveur commune. Les nouvelles fenêtres de même origine deviennent des onglets ;
-les aperçus blob/data restent des fenêtres isolées. Les vues sont fermées explicitement
-avec `beforeunload` avant de détruire la fenêtre, y compris pour un changement de serveur
-ou une installation. Un refus conserve la vue concernée. Lorsqu’on quitte l’application,
+les aperçus blob/data restent des fenêtres isolées. Une commande de fermeture d’onglet
+ferme directement la vue, même pour le dernier onglet. La fermeture de la fenêtre,
+le changement de serveur et l’installation continuent de respecter `beforeunload`.
+Un refus conserve la vue concernée. Lorsqu’on quitte l’application,
 le premier refus ouvre une confirmation native sur la fenêtre principale. **Annuler**
 conserve les onglets encore ouverts. **Quitter sans enregistrer** les ferme tous et termine
 le processus. Aucune liste d’onglets n’est persistée.

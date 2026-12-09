@@ -145,11 +145,8 @@ async function connect(input: unknown): Promise<void> {
     icon: app.isPackaged ? path.join(process.resourcesPath, 'icon.png') : path.join(__dirname, '../../front/public/pwa/icon-512.png'),
     webPreferences: { ...remotePreferences, session: launcher.webContents.session }
   })
-  const win = new Workspace(window, origin, configureSession(origin), t, () => {
-    if (quitting || installing) return
-    state.error = 'unsavedChanges'
-    showLauncher()
-  }, () => { if (remote === win) { state.error = 'connectionFailed'; showLauncher() } },
+  const win = new Workspace(window, origin, configureSession(origin), t,
+  () => { if (remote === win) { state.error = 'connectionFailed'; showLauncher() } },
   () => {
     if (remote === win) app.quit()
     else if (candidate === win) cancel()
@@ -170,7 +167,12 @@ async function connect(input: unknown): Promise<void> {
     await win.load()
     if (attempt !== generation || window.isDestroyed()) return
     if (remote && !remote.window.isDestroyed() && !await remote.close()) {
-      if (attempt === generation) { candidate = undefined; state.connecting = false; showLauncher() }
+      if (attempt === generation) {
+        candidate = undefined
+        state.connecting = false
+        state.error = 'unloadBlocked'
+        showLauncher()
+      }
       win.destroy()
       return
     }
@@ -220,7 +222,7 @@ function buildMenu(): void {
     { role: 'editMenu' },
     { label: t('tabs'), submenu: [
       { label: t('newTab'), accelerator: 'CmdOrCtrl+T', click: () => { void remote?.open() } },
-      { label: t('closeTab'), accelerator: 'CmdOrCtrl+W', click: () => { void remote?.closeTab() } },
+      { label: t('closeTab'), accelerator: 'CmdOrCtrl+W', click: () => remote?.closeTab() },
       { label: t('nextTab'), accelerator: 'Ctrl+Tab', click: () => remote?.cycle(1) },
       { label: t('previousTab'), accelerator: 'Ctrl+Shift+Tab', click: () => remote?.cycle(-1) }
     ] },
@@ -352,7 +354,7 @@ async function confirmInstall(): Promise<void> {
       workspace.window.show()
       workspace.window.focus()
       await dialog.showMessageBox(workspace.window, {
-        type: 'warning', title: t('updates'), message: t('unsavedChanges'), buttons: [t('later')]
+        type: 'warning', title: t('updates'), message: t('unloadBlocked'), buttons: [t('later')]
       })
       return
     }

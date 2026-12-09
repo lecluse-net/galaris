@@ -107,7 +107,8 @@ courant ; **Ctrl+Tab** et **Ctrl+Maj+Tab** changent d’onglet. Les liens intern
 avec Ctrl+clic, le bouton central ou « Ouvrir le lien dans un nouvel onglet » restent dans
 la fenêtre. Chaque page conserve sa navigation et ses brouillons pendant les changements
 d’onglet. Les onglets partagent la session du serveur ; au redémarrage, seule sa page
-d’accueil est rouverte. La fermeture du dernier onglet ferme la fenêtre.
+d’accueil est rouverte. Fermer un onglet est immédiat, même avec VS Code ouvert.
+Le dernier onglet ferme la fenêtre sans confirmation.
 Chaque onglet affiche le titre de sa page courante et suit les changements
 de page et de langue. Cette information vient de l’interface servie par Galaris : le
 serveur doit aussi être à jour pour remplacer l’ancien titre uniforme « Galaris ».
