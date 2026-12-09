@@ -14,6 +14,20 @@ services:
       args:
         GALARIS_BUILD_VERSION: ${RELEASE_BUILD_REF}
         GALARIS_BUILD_REVISION: ${RELEASE_BUILD_REF}
+  rust-backend:
+    image: galaris-release-rust-back:${RELEASE_BUILD_REF}
+    build:
+      context: ${RELEASE_BUILD_SOURCE:?required}/back-rust
+      additional_contexts:
+        galaris_exec_source: ${RELEASE_BUILD_SOURCE}/galaris-exec
+        code_executor: ${RELEASE_BUILD_SOURCE}/code-executor
+        skills_source: ${RELEASE_BUILD_SOURCE}/back/app/skill/system_skills
+        product_docs: ${RELEASE_BUILD_SOURCE}/docs
+        project_docs: ${RELEASE_BUILD_SOURCE}/project
+      args:
+        GALARIS_BUILD_VERSION: ${RELEASE_BUILD_REF}
+        GALARIS_BUILD_REVISION: ${RELEASE_BUILD_REF}
+      target: runtime
   frontend:
     image: galaris-release-front:${RELEASE_BUILD_REF}
     build:

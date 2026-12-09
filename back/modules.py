@@ -144,24 +144,3 @@ def configure_dream_media() -> None:
     from app.image import describe_image
 
     register_attachment_media(image_reader=describe_image, audio_normalizer=normalize_for_transcription_chunks_isolated)
-
-
-def load_dbadmin_contributions(registry: object) -> None:
-    """Load optional DbAdmin contributions at the composition boundary."""
-
-    import importlib
-
-    load_llm_provider_modules()
-    for module_name in MODULES:
-        try:
-            contribution = importlib.import_module(f"{module_name}.dbadmin")
-        except ModuleNotFoundError as exc:
-            if exc.name in {module_name, f"{module_name}.dbadmin"}:
-                continue
-            raise
-        register = getattr(contribution, "register_dbadmin", None)
-        if register is not None:
-            register(registry)
-
-    composition = importlib.import_module("dbadmin_composition")
-    composition.register_dbadmin(registry)

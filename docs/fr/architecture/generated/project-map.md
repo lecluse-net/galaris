@@ -11,7 +11,7 @@ tests restent l’autorité sur le comportement.
 
 - 80 modules backend déclarés ;
 - 41 modules frontend déclarés ;
-- 664 arêtes de dépendance backend ;
+- 663 arêtes de dépendance backend ;
 - 230 arêtes de dépendance frontend ;
 - 311 arêtes entre domaines `app`/`bridge` ;
 - 30 paires de domaines directement bidirectionnelles ;
@@ -773,15 +773,14 @@ tests restent l’autorité sur le comportement.
 | `core.api` | `core.rate_limit` | `back/core/api.py` |
 | `core.api` | `core.user` | `back/core/api.py` |
 | `core.api` | `core.util` | `back/core/api.py` |
-| `core.authorize` | `core.database` | `back/core/authorize/admin_guard.py`, `back/core/authorize/assignment_service.py`, `back/core/authorize/guard_provider.py`, `back/core/authorize/model_scanner.py`, `back/core/authorize/models.py`, `back/core/authorize/router.py`, `back/core/authorize/update_admin_role.py` |
-| `core.authorize` | `core.dbadmin` | `back/core/authorize/dbadmin.py`, `back/core/authorize/default_lists.py`, `back/core/authorize/domain_projection.py`, `back/core/authorize/functional_projection.py`, `back/core/authorize/update_admin_role.py` |
+| `core.authorize` | `core.database` | `back/core/authorize/admin_guard.py`, `back/core/authorize/assignment_service.py`, `back/core/authorize/guard_provider.py`, `back/core/authorize/model_scanner.py`, `back/core/authorize/models.py`, `back/core/authorize/router.py` |
+| `core.authorize` | `core.dbadmin` | `back/core/authorize/dbadmin.py`, `back/core/authorize/default_lists.py`, `back/core/authorize/domain_projection.py`, `back/core/authorize/functional_projection.py` |
 | `core.authorize` | `core.i18n` | `back/core/authorize/admin_guard.py`, `back/core/authorize/assignment_service.py`, `back/core/authorize/guard_provider.py`, `back/core/authorize/router.py` |
 | `core.authorize` | `core.params` | `back/core/authorize/functional_projection.py`, `back/core/authorize/privilege_service.py` |
 | `core.authorize` | `core.user` | `back/core/authorize/admin_guard.py`, `back/core/authorize/assertions.py`, `back/core/authorize/assignment_service.py`, `back/core/authorize/authorize_service.py`, `back/core/authorize/guard_provider.py`, `back/core/authorize/logic.py`, `back/core/authorize/models.py`, `back/core/authorize/router.py`, `back/core/authorize/schemas.py` |
 | `core.database` | `core.user` | `back/core/database/history.py` |
 | `core.database` | `core.util` | `back/core/database/vector.py` |
-| `core.dbadmin` | `core.database` | `back/core/dbadmin/_internal/atlas.py`, `back/core/dbadmin/_internal/target.py`, `back/core/dbadmin/actions.py`, `back/core/dbadmin/journal.py`, `back/core/dbadmin/models.py`, `back/core/dbadmin/orchestrator.py`, `back/core/dbadmin/snapshot.py` |
-| `core.dbadmin` | `core.update_diagnostics` | `back/core/dbadmin/actions.py` |
+| `core.dbadmin` | `core.database` | `back/core/dbadmin/models.py` |
 | `core.document` | `core.preview` | `back/core/document/pdf_export.py` |
 | `core.document` | `core.util` | `back/core/document/pdf_export.py`, `back/core/document/pdf_page.py` |
 | `core.i18n` | `core.params` | `back/core/i18n/i18n_service.py` |
@@ -793,7 +792,7 @@ tests restent l’autorité sur le comportement.
 | `core.observability` | `core.util` | `back/core/observability.py` |
 | `core.params` | `core.authorize` | `back/core/params/router.py` |
 | `core.params` | `core.database` | `back/core/params/internal_secrets.py`, `back/core/params/models.py`, `back/core/params/params_service.py`, `back/core/params/router.py` |
-| `core.params` | `core.dbadmin` | `back/core/params/dbadmin.py`, `back/core/params/params_service.py` |
+| `core.params` | `core.dbadmin` | `back/core/params/dbadmin.py` |
 | `core.params` | `core.i18n` | `back/core/params/router.py` |
 | `core.params` | `core.secrets` | `back/core/params/internal_secrets.py`, `back/core/params/params_service.py` |
 | `core.params` | `core.settings` | `back/core/params/middleware.py`, `back/core/params/runtime_settings.py` |
@@ -2902,6 +2901,6 @@ Aucune composante cyclique détectée.
 ## Configuration
 
 - Settings déclarés : 39.
-- Variables dans `.env.example` : 57.
+- Variables dans `.env.example` : 52.
 - Settings sans entrée `.env.example` : —.
-- Entrées `.env.example` sans champ direct dans `Settings` : `BACK_MODE`, `BROWSER_EXECUTOR_CPUS`, `BROWSER_EXECUTOR_MEMORY_LIMIT`, `DEV_DEBUGPY_PORT`, `DEV_HOST_USER_ID`, `GALARIS_RUST_FILE_GID`, `GALARIS_RUST_FILE_STORE`, `GALARIS_RUST_FILE_UID`, `GALARIS_RUST_MEMORY_STORE`, `POSTGRES_MODE`, `SSH_EXECUTOR_CPUS`, `SSH_EXECUTOR_MEMORY_LIMIT`, `TZ`, `WEBRTC_TURN_CPUS`, `WEBRTC_TURN_IMAGE`, `WEBRTC_TURN_MAX_PORT`, `WEBRTC_TURN_MEMORY_LIMIT`, `WEBRTC_TURN_MIN_PORT`.
+- Entrées `.env.example` sans champ direct dans `Settings` : `BROWSER_EXECUTOR_CPUS`, `BROWSER_EXECUTOR_MEMORY_LIMIT`, `DEV_DEBUGPY_PORT`, `DEV_HOST_USER_ID`, `POSTGRES_MODE`, `SSH_EXECUTOR_CPUS`, `SSH_EXECUTOR_MEMORY_LIMIT`, `TZ`, `WEBRTC_TURN_CPUS`, `WEBRTC_TURN_IMAGE`, `WEBRTC_TURN_MAX_PORT`, `WEBRTC_TURN_MEMORY_LIMIT`, `WEBRTC_TURN_MIN_PORT`.

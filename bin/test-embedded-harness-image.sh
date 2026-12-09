@@ -15,6 +15,7 @@ report=${EMBEDDED_HARNESS_REPORT_DIR:-"$PWD/artifacts/embedded-harness-image/$pr
 mkdir -p "$report"
 owns_network=false
 owns_database=false
+owns_rust_image=false
 managed_environment=()
 cleanup() {
   local status=$?
@@ -33,6 +34,7 @@ cleanup() {
     docker rm -f "$project-db" >/dev/null 2>&1 || true
   fi
   if "$owns_network"; then docker network rm "$project" >/dev/null 2>&1 || true; fi
+  if "$owns_rust_image"; then docker image rm "$project-dbadmin" >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -56,6 +58,18 @@ if ! "$ready"; then
   docker logs "$project-db" >&2
   exit 1
 fi
+
+if [[ -n ${EMBEDDED_HARNESS_RUST_IMAGE:-} ]]; then
+  rust_image=$(docker image inspect --format '{{.Id}}' "$EMBEDDED_HARNESS_RUST_IMAGE")
+else
+  docker compose -p "$project" -f compose.test-dbadmin.yaml build dbadmin
+  owns_rust_image=true
+  rust_image=$(docker image inspect --format '{{.Id}}' "$project-dbadmin")
+fi
+docker run --rm --pull never --network "$project" \
+  -e APP_ENV=test -e POSTGRES_HOST=embedded-harness-db -e POSTGRES_USER=testuser -e POSTGRES_DB=test_db \
+  -e POSTGRES_PASSWORD=synthetic-test-password -e ENCRYPTION_MASTER_KEY=embedded-harness-qualification-encryption-key \
+  "$rust_image" dbadmin synchronize --python-coexist --mode test
 
 if [[ -n ${EMBEDDED_HARNESS_CODEX_IMAGE:-} || -n ${EMBEDDED_HARNESS_DSH_IMAGE:-} ]]; then
   gateway=http://embedded-harness-backend:8000/api
@@ -94,6 +108,6 @@ docker run --rm --name "$project-backend" --network "$project" --network-alias e
   -e "QUALIFICATION_BATCH_SIZE=${EMBEDDED_HARNESS_LOAD_ROOMS:-0}" \
   -e "CLAUDE_MAX_PROCESSES=${CLAUDE_MAX_PROCESSES:-4}" \
   "${managed_environment[@]}" \
-  --entrypoint bash "$image" -c 'python -m core.dbadmin synchronize --mode test && exec python /probe.py' \
+  --entrypoint python "$image" /probe.py \
   2>&1 | tee "$report/qualification.log"
 printf 'Embedded harness image evidence: %s\n' "$report/qualification.log"

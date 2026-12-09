@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::core::{
     authorize, database, dbadmin, health,
-    http::AppState,
+    http::{AppState, coexist_limit::CoexistRateLimit},
     params::{self, crypto::Encryption},
     settings::Settings,
     user, websocket,
@@ -373,10 +373,12 @@ async fn serve_pilot(pool: PgPool, settings: &Settings) -> Result<ExitCode, Box<
         false,
     )?);
     params::auth_key(&pool, &encryption).await?;
+    let rate_limit = CoexistRateLimit::load(&pool, settings).await?;
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 8000)).await?;
     let mut stop = signal::unix::signal(signal::unix::SignalKind::terminate())?;
     let shutdown = CancellationToken::new();
     let (runtime, monitor) = health::Runtime::start(shutdown.clone());
+    let rate_refresh = tokio::spawn(rate_limit.clone().refresh(pool.clone(), shutdown.clone()));
     let app = health::coexist::routes(pool.clone(), runtime)?.merge(
         app::dashboard::routes()
             .merge(app::incident::routes())
@@ -389,19 +391,27 @@ async fn serve_pilot(pool: PgPool, settings: &Settings) -> Result<ExitCode, Box<
                 secure_cookies: settings.app_host.to_ascii_lowercase().starts_with("https://"),
                 shutdown: shutdown.clone(),
             }),
-    );
+    )
+    .route_layer(axum::middleware::from_fn_with_state(
+        rate_limit,
+        CoexistRateLimit::enforce,
+    ));
     let signal_shutdown = shutdown.clone();
-    let outcome = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = signal::ctrl_c() => {},
-                _ = stop.recv() => {},
-            }
-            signal_shutdown.cancel();
-        })
-        .await;
+    let outcome = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = signal::ctrl_c() => {},
+            _ = stop.recv() => {},
+        }
+        signal_shutdown.cancel();
+    })
+    .await;
     shutdown.cancel();
     monitor.await?;
+    rate_refresh.await?;
     pool.close().await;
     outcome?;
     Ok(ExitCode::SUCCESS)

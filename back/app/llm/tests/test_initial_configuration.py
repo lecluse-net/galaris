@@ -9,7 +9,7 @@ from app.llm.dbadmin import register_dbadmin
 from app.llm.profile_models import LlmProfile, PROFILE_MODEL_FIELDS
 from app.llm.provider_models import LLM, LLMProvider
 from core.dbadmin import DbAdminActionStatus, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
-from core.dbadmin.actions import run_actions, run_datasets
+from tests.dbadmin_actions import run_actions, run_datasets
 
 
 FRESH = SchemaTransitionSet(added_tables=frozenset({"llm_providers", "llms", "llm_profiles"}))

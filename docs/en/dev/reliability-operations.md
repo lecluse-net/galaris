@@ -414,11 +414,7 @@ alerts in their monitoring service; committing the file does not deploy remote a
 Local admission delay is separate from provider latency and is not a billing ceiling.
 
 `make tests-load` runs one minute of local WebRTC, authenticated HTTP, encoding, saturated
-admission, file copying and lease renewal. `make tests-dbadmin-load` uses 100,000 rows and
-concurrent writes to test interruption under a lock, nullable expansion, backfill, tightening
-and indexing. `DBADMIN_LOAD_ROWS` accepts 1,000–1,000,000 rows. Both use ephemeral databases.
-CHECK/exclusion expressions are recorded directly from PostgreSQL; semantic SQL equivalence
-and destructive transformations are not inferred from these observations.
+admission, file copying and lease renewal on an ephemeral database. `make tests-rust-dbadmin` covers native schema transitions and recovery on disposable PostgreSQL.
 
 Generic webhooks accept `Idempotency-Key` (1–255 characters). Replaying the same payload
 for the same connection returns the original Work. Reusing that key with another payload
@@ -472,9 +468,4 @@ SQL queries, Python allocations and time, checks ACLs and prevents revision load
 projection. Report: `artifacts/memory-library-benchmark.json`. Python allocations are not
 whole-process RSS.
 
-`make tests-dbadmin-load` measures inspection, nullable expansion, backfill, contraction,
-index creation and replay separately over 100,000 rows. A concurrent writer records its
-latency; an actual lock wait is observed in `pg_stat_activity` before interrupting and
-resuming Atlas. Convergence timings include inspection and planning, not just DDL SQL.
-Report: `artifacts/dbadmin-volume-benchmark.json`. These tests use the ephemeral database
-exclusively and do not modify development volumes.
+The former Python/Atlas volume benchmark is historical. Use `make tests-rust-dbadmin` for native convergence and `make tests-rust-deployment` for lock contention, replay and restore on an isolated database.

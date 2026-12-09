@@ -2139,7 +2139,7 @@ souvenirs partagés deviennent des documents ; les anciens titres privés rejoig
 Une sauvegarde SQL vérifiée précède le transfert et reste conservée avec les ressources référencées ;
 elle ne remplace pas la sauvegarde des fichiers. Voir la
 [décision d’indépendance](../../../project/decisions/0223-memory-document-independence.md) et les
-[garanties de conservation](../../../back/app/document/tests/test_independence_upgrade.py).
+[tests historiques de conservation](../../../back/tests/dbadmin-cutover-coverage.md).
 
 La recherche utilise le contenu courant complet des documents et leur synthèse, ainsi que les
 souvenirs autonomes. Elle renvoie un seul résultat par couple document/synthèse et applique les

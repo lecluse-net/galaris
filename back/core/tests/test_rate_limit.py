@@ -52,3 +52,14 @@ async def test_invalid_login_fields_cannot_bypass_the_login_quota(client, enable
     for _ in range(10):
         assert (await client.post("/api/auth/login-json", json={"email": "invalid"})).status_code == 422
     assert (await client.post("/api/auth/login-json", json={"email": "invalid"})).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_internal_readiness_does_not_consume_the_public_quota(client, enabled_limiter, monkeypatch):
+    monkeypatch.setattr(runtime_settings, "HTTP_RATE_LIMIT_PER_MINUTE", 1)
+    path = "/api/health/ready"
+    for _ in range(2):
+        assert (await client.get(path, headers={"host": "localhost"})).status_code in {200, 503}
+    proxy_headers = {"host": "localhost", "x-forwarded-for": "198.51.100.11"}
+    assert (await client.get(path, headers=proxy_headers)).status_code in {200, 503}
+    assert (await client.get(path, headers=proxy_headers)).status_code == 429

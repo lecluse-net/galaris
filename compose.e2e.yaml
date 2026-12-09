@@ -33,7 +33,6 @@ services:
       POSTGRES_PASSWORD: testpassword
       POSTGRES_HOST: db-e2e
       POSTGRES_DB: test_db
-      AUTH_SECRET_KEY: e2e-auth-secret-only-for-isolated-tests
       ENCRYPTION_MASTER_KEY: e2e-encryption-only-for-isolated-tests
       PYTHONPATH: /repo/back
       PYTHONFAULTHANDLER: '1'
@@ -46,10 +45,10 @@ services:
       - /data:uid=1000,gid=1000,mode=0700
       - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec
     working_dir: /repo/back
-    command: [ bash, -c, "python -m core.dbadmin synchronize --mode test && exec uvicorn tests.e2e_app:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'" ]
+    command: [ uvicorn, "tests.e2e_app:app", --host, "0.0.0.0", --port, "8000", --proxy-headers, --forwarded-allow-ips, "*" ]
     networks:
       default:
-        aliases: [ galaris-back ]
+        aliases: [ galaris-back, python-back ]
     depends_on:
       db-e2e:
         condition: service_healthy
@@ -60,6 +59,34 @@ services:
       interval: 3s
       timeout: 3s
       retries: 80
+  rust-backend:
+    build:
+      context: ./back-rust
+      additional_contexts:
+        galaris_exec_source: ./galaris-exec
+        code_executor: ./code-executor
+        skills_source: ./back/app/skill/system_skills
+        product_docs: ./docs
+        project_docs: ./project
+      target: runtime
+    command: [serve-pilot]
+    read_only: true
+    environment:
+      APP_ENV: test
+      APP_HOST: http://localhost:8484
+      POSTGRES_USER: testuser
+      POSTGRES_PASSWORD: testpassword
+      POSTGRES_HOST: db-e2e
+      POSTGRES_DB: test_db
+      ENCRYPTION_MASTER_KEY: e2e-encryption-only-for-isolated-tests
+    depends_on:
+      db-e2e:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, http://127.0.0.1:8000/api/health/live]
+      interval: 2s
+      timeout: 3s
+      retries: 30
   browser-executor:
     build: ./browser-executor
     init: true
@@ -84,6 +111,8 @@ services:
       - pwa-site:/usr/share/nginx/html
     depends_on:
       backend:
+        condition: service_healthy
+      rust-backend:
         condition: service_healthy
     healthcheck:
       test: [ CMD, wget, -q, --spider, http://127.0.0.1:8484/ ]

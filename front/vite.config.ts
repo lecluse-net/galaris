@@ -9,6 +9,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import { developmentWorkerRecovery } from './pwa/developmentWorkerRecovery'
 import { documentRuntimeLibraries } from './documentRuntimeLibraries'
 import { localeCatalogs } from './localeCatalogs'
+import { coexistProxy, coexistProxyTarget } from './coexistProxy'
 
 interface RouteFolder {
     src: string
@@ -84,6 +85,7 @@ export default defineConfig({
         assetsInlineLimit: filePath => filePath.includes('/mathlive/fonts/') ? false : undefined,
     },
     plugins: [
+        coexistProxy(),
         localeCatalogs(),
         documentRuntimeLibraries(),
         developmentWorkerRecovery(),
@@ -183,6 +185,7 @@ export default defineConfig({
             clientPort: 443,
         },
         proxy: {
+            ...coexistProxyTarget,
             '/api/code/gateway/': {
                 target: backendUrl,
                 changeOrigin: false,

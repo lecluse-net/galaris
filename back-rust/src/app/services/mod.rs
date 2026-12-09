@@ -20,6 +20,13 @@ mod conversation_policy_migration;
 pub(crate) mod deferred;
 mod definition_update;
 pub(crate) mod delegated_connections;
+mod legacy_service_administration;
+mod legacy_service_families;
+mod legacy_service_migration;
+mod legacy_service_names;
+mod legacy_work_policies;
+pub(crate) use legacy_service_migration::{administration_transferred, prepare_administration};
+pub(crate) use legacy_service_names::move_conversation_policies as move_legacy_conversation_policies;
 mod mandatory;
 pub(crate) mod management_read;
 mod models;
@@ -72,4 +79,9 @@ pub(crate) const MODULE: Module = Module {
         SchemaProjection::RenameAliases(naming_migration::ALIASES),
     )],
     ..Module::new("app.services")
+};
+
+pub(crate) const PYTHON_COEXIST_MODULE: Module = Module {
+    dataset: Some(|context| Box::pin(legacy_service_migration::synchronize_catalogue(context.connection))),
+    ..MODULE
 };

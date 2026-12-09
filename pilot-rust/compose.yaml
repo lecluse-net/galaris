@@ -50,6 +50,9 @@ services:
     frontend:
         image: ${PILOT_FRONT_IMAGE:?}
         pull_policy: never
+        # This isolated native pilot deliberately sends every API request to
+        # its single backend rather than using the standard coexistence map.
+        tmpfs: [/etc/nginx/galaris-routes]
         environment:
             APP_NAME: galaris-rust-pilot
         ports:

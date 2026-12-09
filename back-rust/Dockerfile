@@ -97,6 +97,8 @@ RUN zip -q -X /console-legacy-removal.pyz __main__.py editor_native.py editor_su
 
 FROM debian:trixie-slim AS runtime
 ARG GALARIS_BUILD_VERSION=unknown
+ARG GALARIS_BUILD_REVISION=unknown
+LABEL org.opencontainers.image.revision=$GALARIS_BUILD_REVISION
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg libgssapi-krb5-2 libssl3t64 poppler-utils \
     && rm -rf /var/lib/apt/lists/* \

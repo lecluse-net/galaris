@@ -15,6 +15,7 @@ from app.llm.profile_models import LlmProfile
 from app.llm.provider_models import LLM, LLMProvider
 from app.llm.provider_schemas import LLMCreate, LLMUpdate
 from core.params import Param, Params, params_service
+from tests.dbadmin_actions import apply_legacy_parameter_dataset
 
 
 pytestmark = pytest.mark.asyncio
@@ -526,11 +527,11 @@ async def test_seed_tolerates_a_missing_param_row(db: AsyncSession) -> None:
     await db.commit()
     await params_service.refresh()
 
-    # Defensive path (sync() not run yet): no exception, no silent success.
+    # Before parameter initialization, report the missing row instead of silent success.
     assert await profile_service.seed_current_profile_id(profile_id) is False
 
-    # Once sync() re-declares the row, the seed succeeds.
-    await params_service.sync()
+    # The seed succeeds once the parameter dataset declares the row.
+    await apply_legacy_parameter_dataset()
     await params_service.refresh()
     assert await profile_service.seed_current_profile_id(profile_id) is True
     assert await profile_service.get_current_profile_id() == profile_id

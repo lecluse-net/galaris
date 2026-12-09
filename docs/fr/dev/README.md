@@ -102,7 +102,7 @@ Stack principale :
 
 - Python 3.14, FastAPI, Pydantic 2, SQLAlchemy 2 async et asyncpg ;
 - Pydantic AI pour le harnais interne ;
-- PostgreSQL 17 avec pgvector, schéma déclaratif Atlas ;
+- PostgreSQL 17 avec pgvector, DbAdmin Rust natif ;
 - Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 et TypeScript ;
 - MCP/FastMCP pour les outils ;
 - Playwright/Chromium dans un sidecar isolé pour le Service navigateur ;
@@ -147,37 +147,7 @@ natif vérifie sa révision. Le client sélectionne `/api/work` en mode Rust et
 conserve `/api/tasks` pour le backend Python de cette branche. Cela ne qualifie
 pas encore la reprise d’une tentative Python dans le scheduler Rust.
 
-Pour examiner le socle derrière le proxy d’une instance de développement isolée, définissez
-`BACK_MODE=rust` dans son `.env`, puis lancez `make start`. Si le mode change, cette
-commande déclenche la mise à jour et DbAdmin Rust converge avant le démarrage du
-backend et du frontend. La readiness vérifie ensuite la connectivité PostgreSQL.
-Pour revenir à Python, restaurez d’abord la sauvegarde d’avant la bascule avec les
-réglages correspondants. Voir le [parcours de mise à jour Rust](dbadmin.md#dbadmin-rust).
-
-Le Compose de coexistence sous `pilot-rust/` est une recette distincte sur une
-base isolée. Avec une image `serve-pilot` compatible, Nginx envoie par défaut
-`GET /api/onboarding/overview` à Rust. C’est la seule route backend d’Onboarding.
-Le login, les réglages et la confirmation de la page Welcome restent dans leurs
-modules habituels, sur Python. Rust sert aussi l’unique route HTTP du Dashboard.
-L’activité en direct passe toujours par le transport Python. Le démarrage
-standard (`BACK_MODE=python`) est inchangé.
-
-Dans le serveur Rust natif, `GALARIS_RUST_MEMORY_STORE` active l’oubli Contact
-avec reprise des nettoyages arrêtés. Indiquer le chemin existant de
-`data/memory` et définir aussi `GALARIS_RUST_FILE_STORE`. Les deux volumes
-doivent être distincts et inscriptibles par le backend. Le montage média seul
-reste en lecture seule. Cette option ne modifie pas les routes du pilote de
-coexistence. Conserver le marqueur `.memory-store-uuid` avec le volume historique
-et restaurer ce volume avec sa base. Un répertoire vide de remplacement n’est
-pas une preuve que les anciens fichiers sont déjà effacés.
-Le même pilote sert avec Rust les six routes HTTP du Journal des incidents.
-Les outils MCP, la capture par Python et la rétention conservent leur chemin
-actuel. Vérifier la purge uniquement sur un journal synthétique jetable.
-Les deux routes de réglages et diagnostic n8n passent également par Rust dans
-ce pilote. Sauvegarder les réglages et exécuter des workflows restent sur Python.
-Rust sert aussi les trois sondes HTTP publiques du pilote. La disponibilité
-reste en échec si Rust ou Python n’est pas prêt. Les sondes Docker de chaque
-backend conservent leur chemin local.
+La pile standard utilise Rust pour les routes HTTP qualifiées du Tableau de bord, de l’accueil, du Journal des incidents, de la configuration n8n et des sondes publiques. Python conserve le login, l’enregistrement des réglages, les workflows, les WebSockets et les traitements de fond. La sonde publique de disponibilité vérifie les deux runtimes. Les piles sous `pilot-rust/` servent aux expérimentations sur des bases séparées.
 
 `make tests-rust-console-admin` exerce les routes Console dans le backend Rust
 avec PostgreSQL, le socket du gestionnaire et un exécuteur OpenSSH jetable.
@@ -198,21 +168,7 @@ SFTP des reçus terminaux v2/v3 sans relancer de commande. Le branchement de ces
 reçus à la reprise des Travaux, le dispatch gouverné des outils MCP Console et
 le proxy Code pour le navigateur restent à migrer.
 
-Pour utiliser une image déjà publiée dans un salon privé, indiquez le répertoire
-du stockage de fichiers existant dans `GALARIS_RUST_FILE_STORE`. Make le monte
-en lecture seule sous `/data/files`. Si les fichiers appartiennent à un autre
-compte, renseignez son UID et son GID non root dans `GALARIS_RUST_FILE_UID` et
-`GALARIS_RUST_FILE_GID`. Le parcours accepte un PNG ou JPEG par tour de texte
-avec un modèle OpenAI Responses compatible. Claude Deep accepte aussi un
-PNG ou JPEG de 1 Mo maximum dans un tour natif sans outil.
-
-Dans une instance Rust de développement isolée, `make sync-db` appelle le DbAdmin Rust
-pour les modèles déclarés des modules activés. DbAdmin lit les catalogues PostgreSQL
-et compare les objets à la cible générée depuis ces modèles. Les datasets préservent les valeurs administrées,
-dont les secrets Fernet chiffrés avec `ENCRYPTION_MASTER_KEY`. Pour afficher le résumé
-du dernier run, exécutez `galaris-backend dbadmin status --latest` dans ce conteneur.
-Le portage des routes, des actions de montée de version et des paramètres est partiel.
-Les bundles de livraison utilisent Python.
+`make sync-db` utilise le service Rust et le schéma de coexistence. Les bundles de livraison contiennent les deux images de backend.
 
 Depuis le conteneur Rust, `galaris-backend dbadmin ddl export SCHEMA...` exporte la
 DDL JSON des schémas sélectionnés. `dbadmin ddl diff FICHIER` prévisualise les
@@ -1178,68 +1134,9 @@ Le parcours d’interface se trouve dans le [guide opérateur](../user/lab-ai.md
 
 ## 5. Base de données et synchronisation
 
-Les modèles SQLAlchemy constituent la cible déclarative de tout le schéma `public`.
-`core.dbadmin` calcule les transitions puis utilise Atlas en interne ; n’ajoutez pas Alembic,
-n’appelez pas Atlas directement et n’écrivez pas de DDL manuel dans un démarrage d’application.
-Le cycle complet, les actions conditionnelles et les patrons de transformation sont décrits dans
-la documentation dédiée [`core.dbadmin`](dbadmin.md).
+DbAdmin Rust est responsable du schéma PostgreSQL, des données de référence et des privilèges du déploiement. Si un consommateur Python demeure, gardez son modèle SQLAlchemy aligné avec le catalogue de coexistence. Déclarez les tables, les jeux de données et les actions conditionnelles dans leur module Rust propriétaire. L’entrypoint Python ne synchronise jamais la base.
 
-Après un changement de modèle :
-
-```bash
-make sync-db
-git diff -- back/core/authorize/definitions.py front/core/authorize/definitions.ts
-```
-
-Une nouvelle colonne `NOT NULL` sans défaut est automatiquement ajoutée nullable, puis resserrée
-dès que son backfill est complet. Une évolution destructive d’ENUM exige un mapping total déclaré
-par le développeur.
-
-### Actions conditionnelles a-versionnées
-
-DbAdmin ne rejoue pas une suite de migrations numérotées. À chaque synchronisation, il compare la
-base présente à la cible SQLAlchemy de la branche courante et produit un `SchemaTransitionSet`.
-Une `DbAdminAction` idempotente utilise son prédicat pour décider si ce delta courant la concerne.
-Les phases avant/après Atlas, les tables de sauvegarde hors `public`, la reprise et les tests sont
-décrits dans la [documentation dédiée à `core.dbadmin`](dbadmin.md).
-
-> **Limite de sécurité actuelle :** une erreur d’action `required=True` produit un verdict fatal,
-> mais n’interrompt pas immédiatement l’orchestrateur. La première application Atlas peut donc
-> encore retirer une ancienne table ou colonne après l’échec de sa sauvegarde `BEFORE_EXPAND`.
-> Tant que l’orchestrateur ne bloque pas Atlas dans ce cas, ne pas utiliser ce patron comme unique
-> protection d’une contraction destructive. Une telle évolution doit conserver l’ancien objet
-> dans la cible déclarative ou être livrée en plusieurs étapes non destructives.
-
-Toute donnée permanente provient d’une `DbAdminDataSource` enregistrée depuis le fichier
-`<module>.dbadmin`. Sa factory produit un ou plusieurs `DbAdminDataset`, chacun avec une clé stable,
-une table, une clé naturelle, des lignes statiques ou calculées et des `depends_on` explicites.
-DbAdmin compile les sources de tous les modules actifs, refuse les collisions et cycles, puis
-applique le merge générique : validation, `INSERT`, mise à jour des colonnes possédées, restauration
-`HistoryMixin` et retrait opt-in.
-
-Les fournisseurs de lignes sont évalués juste avant leur dataset. Le dataset des connexions
-intégrées peut ainsi résoudre les vrais identifiants des tools et agents après le merge des tools.
-Les `column_mergers` couvrent les rares politiques par colonne, par exemple ajouter les nouveaux
-paramètres globaux d’un tool sans écraser les valeurs administrateur.
-
-Les privilèges, rôle et grants administrateur, paramètres, profils LLM, tools imposés, connexions
-intégrées, compétences et matrices d’affectation sont de vrais datasets tabulaires. Les projections
-mémoire, contacts Messenger et traitements de compatibilité Hermès sont nommés
-`DbAdminReconciler`, car ils reconstruisent un état dérivé et ne constituent pas des datasets. Le
-lifespan FastAPI ne resynchronise aucune de ces données.
-
-Pour une transformation métier plus large, contribuer une action DbAdmin idempotente avec
-prédicat et postcondition :
-
-1. ajouter la nouvelle table ou colonne ;
-2. dual-write si nécessaire ;
-3. backfill idempotent avec métriques, sans secrets dans les logs ;
-4. vérifier la postcondition et basculer les lectures ;
-5. retirer l’ancien objet dans une livraison distincte après preuve de convergence, tant que la
-   barrière sur les actions requises documentée ci-dessus n’est pas implémentée.
-
-La migration de configuration Hermès suit ce modèle. Les champs plats historiques ne sont
-pas supprimés dans cette version.
+En développement, utilisez `make sync-db` pour appliquer le catalogue natif. En déploiement, `make update` arrête l’application avant la migration, puis attend les deux runtimes. Le [guide DbAdmin](dbadmin.md) décrit les phases des actions, la reprise et les vérifications.
 
 Chaque service écrit dans la transaction de son appelant. N’ouvrez pas une nouvelle session
 pour contourner une transaction métier, sauf worker explicitement autonome.
@@ -1261,8 +1158,9 @@ Les routeurs restent minces. Ils valident, autorisent, appellent un service et s
 réponse. Les erreurs HTTP visibles doivent passer par le catalogue i18n lorsqu’elles sont
 destinées à l’utilisateur.
 
-Déclarez les privilèges avec des codes stables. `make sync-db` régénère et synchronise les
-définitions backend/frontend. Ne renommez pas un code existant comme une simple traduction :
+Déclarez les privilèges avec des codes stables. `make generate-accessors` régénère les définitions
+Python et frontend sans accès à la base. `make sync-db` applique le catalogue de privilèges Rust
+à PostgreSQL. Ne renommez pas un code existant comme une simple traduction :
 les codes sont des identifiants persistés, les libellés sont traduisibles.
 
 Les familles fonctionnelles et les réglages se délèguent séparément ; voir le

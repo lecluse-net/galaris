@@ -16,9 +16,10 @@ mkdir -p "$restore_root/source/data" "$restore_root/restored" "$restore_root/bac
 umask 077
 rehearsal_started=$SECONDS
 "${compose[@]}" up --detach --wait db-test
+"${compose[@]}" run --rm --build --no-deps dbadmin
 "${compose[@]}" run --rm --no-deps --user "$(id -u):$(id -g)" \
   -v "$restore_root/source/data:/data" -v "$restore_root/source:/restore" backend \
-  bash -c 'python -m core.dbadmin synchronize --mode test >/tmp/restore-dbadmin.log && python tests/restore_probe.py seed'
+  python tests/restore_probe.py seed
 # Exercise independent DB/file writers before taking the documented quiescence
 # boundary. Await complete operations before pg_dump and the filesystem archive.
 "${compose[@]}" run --rm --no-deps --user "$(id -u):$(id -g)" \

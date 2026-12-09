@@ -626,37 +626,6 @@ def mandatory_service_rows() -> list[dict[str, Any]]:
     return rows
 
 
-async def sync_mandatory_services() -> list[ServiceModel]:
-    """Apply the module DataSource through the DbAdmin merge engine."""
-    from core.dbadmin import reconcile_dataset
-    from .builtin_merge import (
-        merge_builtin_services, merge_conversation_into_chat, merge_media_and_search_services,
-        rename_chat_tools, rename_domain_tools,
-    )
-    from .dbadmin import datasets, move_galaris_function_policies
-
-    db = get_db()
-    for dataset in datasets():
-        await reconcile_dataset(db, dataset)
-    await move_galaris_function_policies(db)
-    await merge_builtin_services(db)
-    await merge_conversation_into_chat(db)
-    await rename_chat_tools(db)
-    await rename_domain_tools(db)
-    await merge_media_and_search_services(db)
-    await db.flush()
-    codes = tuple(str(row["code"]) for row in mandatory_service_rows())
-    synced = list(
-        (
-            await db.scalars(
-                select(ServiceModel).where(ServiceModel.code.in_(codes))
-            )
-        ).all()
-    )
-    logger.info("System tools synchronized through DbAdmin: {}", ", ".join(codes))
-    return synced
-
-
 async def legacy_builtin_services_pending() -> bool:
     """Detect an unfinished transfer before granting defaults to a newly seeded assistant."""
     from .builtin_merge import FAMILY_MERGES, MERGES

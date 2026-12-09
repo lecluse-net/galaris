@@ -58,7 +58,14 @@ for ((index=1; index <= $#; index++)); do
   fi
 done
 case " $* " in
-  *' run '*)
+  *' rust-backend dbadmin synchronize --python-coexist --mode test '*)
+    mkdir -p "$E2E_PROOF_DIR/migrated"
+    touch "$E2E_PROOF_DIR/migrated/$project"
+    ;;
+  *' up '*frontend' '*)
+    test -f "$E2E_PROOF_DIR/migrated/$project"
+    ;;
+  *' run '*runner' '*)
     mkdir -p "$E2E_PROOF_DIR/started"
     touch "$E2E_PROOF_DIR/started/$project"
     # A serial implementation cannot reach this barrier.

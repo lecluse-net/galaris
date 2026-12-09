@@ -14,6 +14,46 @@ from core.dbadmin.contracts import DbAdminPhase
 
 
 @pytest.mark.asyncio
+async def test_dataset_reconciliation_is_idempotent_and_restores_history(db):
+    await db.execute(text("""
+        CREATE TEMP TABLE dataset_history_probe (
+            id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            code text NOT NULL UNIQUE,
+            label text NOT NULL,
+            deleted_at timestamptz,
+            deleted_by integer
+        ) ON COMMIT DROP
+    """))
+    table = Table(
+        "dataset_history_probe", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("code", String),
+        Column("label", String),
+        Column("deleted_at", DateTime(timezone=True)),
+        Column("deleted_by", Integer),
+    )
+    await db.execute(table.insert(), [
+        {"code": "alpha", "label": "Old alpha", "deleted_at": datetime.now(timezone.utc), "deleted_by": 7},
+        {"code": "obsolete", "label": "Obsolete", "deleted_at": None, "deleted_by": None},
+    ])
+    definition = DbAdminDataset(
+        key="dataset.history_probe", table=table, natural_key=("code",),
+        rows=({"code": "alpha", "label": "Alpha"}, {"code": "beta", "label": "Beta"}),
+        delete_missing=True,
+    )
+
+    assert await reconcile_dataset(db, definition) == DbAdminDatasetResult(
+        inserted=1, updated=1, restored=1, removed=1,
+    )
+    assert await reconcile_dataset(db, definition) == DbAdminDatasetResult()
+    rows = {row.code: row for row in await db.execute(select(table))}
+    assert rows["alpha"].label == "Alpha"
+    assert rows["alpha"].deleted_at is None and rows["alpha"].deleted_by is None
+    assert rows["beta"].deleted_at is None
+    assert rows["obsolete"].deleted_at is not None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("delete_missing", [False, True])
 async def test_empty_dataset_preserves_removal_policy_and_runs_callback(db, delete_missing):
     await db.execute(text("CREATE TEMP TABLE empty_dataset_test (id integer PRIMARY KEY) ON COMMIT DROP"))
@@ -87,7 +127,7 @@ def test_unresolvable_reconciler_dependencies_stop_before_execution(fault):
 @pytest.mark.parametrize("kind", ["dataset", "reconciler"])
 @pytest.mark.parametrize("required", [False, True])
 async def test_failed_contribution_is_reported_and_independent_contribution_still_runs(db, kind, required):
-    from core.dbadmin.actions import run_datasets, run_reconcilers
+    from tests.dbadmin_actions import run_datasets, run_reconcilers
     from core import settings
     completed = []
     async def fail(session):

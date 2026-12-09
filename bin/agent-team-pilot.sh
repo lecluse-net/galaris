@@ -87,7 +87,7 @@ source_hashes() {
   find back front e2e -type d \( -name node_modules -o -name .venv -o -name __pycache__ -o -name dist -o -name test-results \) -prune -o \
     -type f \( -name '*.py' -o -name '*.json' -o -name '*.mjs' -o -name '*.md' -o -name '*.vue' -o -name '*.ts' -o -name '*.toml' -o -name '*.lock' -o -name '*.css' -o -name '*.scss' \) -print0 \
     | sort -z | xargs -0 sha256sum
-  sha256sum Makefile bin/agent-team-pilot*.sh compose.agent-team.yaml
+  sha256sum Makefile bin/agent-team-pilot*.sh compose.agent-team.yaml compose.test-dbadmin.yaml
 }
 source_hashes > "$TEAM_PILOT_ARTIFACTS/source-files.sha256"
 stage=backend-preparation
@@ -98,13 +98,13 @@ cleanup() {
   printf '%s\n' "$original" > "$TEAM_PILOT_ARTIFACTS/primary-exit-status.txt"
   printf '%s\n' "$stage" > "$TEAM_PILOT_ARTIFACTS/last-stage.txt"
   # Preserve primary failure and its evidence even when diagnostics/cleanup fail.
-  if ! "${compose[@]}" logs --no-color backend db-team 2>&1 | \
+  if ! "${compose[@]}" logs --no-color backend dbadmin rust-backend db-team 2>&1 | \
       "${compose[@]}" run --rm --no-deps -T observer python -m tests.agent_team_pilot.diagnostics; then
     echo 'Service diagnostics could not be persisted.' >&2
     printf 'Service diagnostic collection failed.\n' > "$TEAM_PILOT_ARTIFACTS/diagnostics-error.txt"
     if [[ "$original" == 0 ]]; then original=1; fi
   fi
-  if ! "${compose[@]}" down --volumes --remove-orphans > "$TEAM_PILOT_ARTIFACTS/cleanup.log" 2>&1; then
+  if ! "${compose[@]}" down --volumes --remove-orphans --rmi local > "$TEAM_PILOT_ARTIFACTS/cleanup.log" 2>&1; then
     echo "Pilot cleanup failed; inspect $TEAM_PILOT_ARTIFACTS/cleanup.log" >&2
     if [[ "$original" == 0 ]]; then original=1; fi
   fi
@@ -122,6 +122,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 "${compose[@]}" run --rm --no-deps --user 0 -T backend sh -c 'chown "$1:$2" /data && chmod 700 /data' sh "$TEAM_PILOT_UID" "$TEAM_PILOT_GID"
+"${compose[@]}" build dbadmin
 "${compose[@]}" up -d --wait backend
 stage=api-preflight
 "${compose[@]}" run --rm --no-deps observer python -m tests.agent_team_pilot.runner --preflight

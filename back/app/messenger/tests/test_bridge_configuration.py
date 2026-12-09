@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.messenger import available_bridges
@@ -19,6 +20,26 @@ from app.services import (
 from app.services import router as tool_router
 from app.services.secrets import runtime_messenger_config
 from core.util import SECRET_MASK, get_encryption_service
+
+
+@pytest.mark.asyncio
+async def test_messenger_preference_changes_routing_without_reconciling_other_services(db, monkeypatch):
+    from app.messenger.service import register_messaging
+    from app.services import ServiceModel
+    from core.params import Params, params_service, runtime_settings
+
+    monkeypatch.setattr(runtime_settings, "MESSENGER_DRIVER", "nextcloud_talk")
+    unrelated = await db.scalar(select(ServiceModel).where(ServiceModel.code == "chat"))
+    assert unrelated is not None
+    unrelated.label = "Synthetic unchanged Chat label"
+    await db.flush()
+    register_messaging()
+
+    assert await params_service.set(Params.MESSENGER_DRIVER, "matrix")
+
+    assert runtime_settings.MESSENGER_DRIVER == "matrix"
+    await db.refresh(unrelated)
+    assert unrelated.label == "Synthetic unchanged Chat label"
 
 
 @pytest.mark.asyncio

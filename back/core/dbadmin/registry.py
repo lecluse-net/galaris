@@ -188,6 +188,3 @@ class DbAdminRegistry:
 
     def enum_mapping(self, enum_name: str) -> DbAdminEnumMapping | None:
         return self._enum_mappings.get(enum_name)
-
-
-registry = DbAdminRegistry()

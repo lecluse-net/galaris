@@ -56,6 +56,9 @@ Ces commandes utilisent les fichiers Compose sélectionnés pour l'environnement
 
 ## Développement et maintenance
 
+`make generate-accessors` régénère les accesseurs Python et TypeScript en développement.
+La commande ne synchronise pas PostgreSQL.
+
 | Cible | Rôle |
 |---|---|
 | `sync-db` | Synchroniser schéma et datasets sans redémarrage, uniquement avec `APP_ENV=dev`. |
@@ -107,7 +110,6 @@ Voir [Tester les comportements](testing.md).
 | `tests-harness-contracts` | Contrats de harnais, adaptateurs et intégration travail. |
 | `tests-harness-runtimes` | SDK réels épinglés avec modèle déterministe isolé. |
 | `tests-providers` | Contrats fournisseurs sans appels API externes. |
-| `tests-dbadmin-load` | Transitions de schéma et indexation sur 100 000 lignes isolées. |
 | `tests-load` | Charge mixte locale WebRTC, HTTP et fichiers avec maintien du lease. |
 | `tests-browser` | Tests unitaires de l'exécuteur navigateur. |
 | `tests-executor` | Concurrence du registre SSH et permissions Unix réelles. |

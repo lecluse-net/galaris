@@ -9,13 +9,24 @@ while Rust reaches parity by independently testable journeys. Modules retain the
 and DbAdmin contributions. Compiled model metadata supplies the target schema to
 the Rust DbAdmin. Its PostgreSQL engine compares catalogues directly and exchanges
 declarative DDL as JSON. Unicaen BddAdmin is the functional reference for this engine.
-The running Python backend uses its current DbAdmin implementation until the Rust
-upgrade and rollback paths are qualified. Rig Core is the target LLM integration.
+Rig Core is the target LLM integration.
 
-`BACK_MODE` selects the backend for the whole application instance. It defaults to
-`python`. Both modes use the Compose service named `backend`. Make recreates the
-backend on a change of mode. Tests use an independent Compose project and a disposable
-PostgreSQL database, so qualification runs concurrently with the live development stack.
+Standard deployment uses fixed coexistence. The Rust `rust-backend` service serves
+the qualified Dashboard, Onboarding, Incident, n8n setup and health routes. The
+Python `backend` service keeps the other routes, WebSockets, workers and data mounts.
+Public readiness requires both backends. On failure of a Rust route the proxy does
+not retry on Python.
+
+Only native Rust DbAdmin, using its coexistence catalogue, converges PostgreSQL schema,
+migration actions, reference datasets and privileges. It runs from the candidate image
+after application traffic stops and before either API starts. Exact-image bundles must
+include both backends. Neither an old environment selector nor the Python entrypoint
+can select another convergence engine. Historical fixture images can populate their
+own databases using their original tooling. Recovery uses a verified pre-upgrade backup
+and matching images and files, never an old backend on a migrated database.
+
+Tests use an independent Compose project and disposable PostgreSQL, so qualification
+can run concurrently with the live development stack.
 
 Rust readiness checks PostgreSQL connectivity. Account cutover has its own HTTP
 qualification with `make tests-rust-auth`. Both runtimes use the same persistent

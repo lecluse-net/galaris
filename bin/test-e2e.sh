@@ -49,19 +49,24 @@ release_mode=false
 if [[ -n "${RELEASE_DIR:-}" ]]; then
   release_directory=$(realpath "$RELEASE_DIR")
   (cd "$release_directory" && sha256sum --check SHA256SUMS)
+  unset GALARIS_RELEASE_BACKEND_IMAGE GALARIS_RELEASE_RUST_IMAGE GALARIS_RELEASE_FRONTEND_IMAGE
   while read -r expected_id image_tag; do
     test "$(docker image inspect --format '{{.Id}}' "$image_tag")" = "$expected_id"
     case "$image_tag" in
       galaris-release-back:*) export GALARIS_RELEASE_BACKEND_IMAGE="$expected_id" ;;
+      galaris-release-rust-back:*) export GALARIS_RELEASE_RUST_IMAGE="$expected_id" ;;
       galaris-release-front:*) export GALARIS_RELEASE_FRONTEND_IMAGE="$expected_id" ;;
     esac
   done < "$release_directory/IMAGE_IDS"
+  : "${GALARIS_RELEASE_BACKEND_IMAGE:?Release is missing the Python image}"
+  : "${GALARIS_RELEASE_RUST_IMAGE:?Release is missing the Rust companion image}"
+  : "${GALARIS_RELEASE_FRONTEND_IMAGE:?Release is missing the frontend image}"
   compose+=(-f compose.release-e2e.yaml)
   release_mode=true
 fi
 mkdir -p "$GALARIS_E2E_ARTIFACT_DIR"
 cleanup() {
-  "${compose[@]}" logs --no-color backend frontend > "$GALARIS_E2E_ARTIFACT_DIR/services.log" 2>&1 || true
+  "${compose[@]}" logs --no-color backend rust-backend frontend > "$GALARIS_E2E_ARTIFACT_DIR/services.log" 2>&1 || true
   "${compose[@]}" down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -69,18 +74,28 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 if "$release_mode"; then
   "${compose[@]}" build runner browser-executor
+else
+  "${compose[@]}" build
+fi
+"${compose[@]}" up -d --no-build --wait db-e2e
+"${compose[@]}" run --rm --no-deps -T --interactive=false --pull never \
+  rust-backend dbadmin synchronize --python-coexist --mode test
+if "$release_mode"; then
   "${compose[@]}" up -d --no-build --pull never --wait frontend
-  for service in backend frontend; do
+  for service in backend rust-backend frontend; do
     container=$("${compose[@]}" ps -q "$service")
     case "$service" in
       backend) expected="$GALARIS_RELEASE_BACKEND_IMAGE" ;;
+      rust-backend) expected="$GALARIS_RELEASE_RUST_IMAGE" ;;
       frontend) expected="$GALARIS_RELEASE_FRONTEND_IMAGE" ;;
     esac
     test "$(docker inspect --format '{{.Image}}' "$container")" = "$expected"
   done
+  # Qualify the exact packaged proxy against both active APIs.
+  readiness=$("${compose[@]}" exec -T frontend wget -q -O - http://127.0.0.1:8484/api/health/ready)
+  [[ "$readiness" == *'"python_backend"'* && "$readiness" == *'"rust_database"'* ]]
 else
-  "${compose[@]}" build
-  "${compose[@]}" up -d --wait frontend
+  "${compose[@]}" up -d --no-build --wait frontend
 fi
 # The exact running backend must contain readable, searchable FR/EN documentation.
 "${compose[@]}" exec -T backend python -m app.documentation refresh

@@ -368,21 +368,6 @@ def declared_rows() -> tuple[dict[str, object], ...]:
     return tuple(rows)
 
 
-async def sync() -> None:
-    """Apply the module DataSource through the DbAdmin merge engine."""
-    from core.dbadmin import reconcile_dataset
-    from .dbadmin import datasets
-
-    db = get_db()
-    result = await reconcile_dataset(db, datasets()[0])
-    await db.commit()
-    logger.info(
-        "Parameter dataset synchronized: {} inserted, {} removed",
-        result.inserted,
-        result.removed,
-    )
-
-
 async def get_all_with_metadata() -> Sequence[Param]:
     """Return all parameter names and values sorted by name."""
     result = await get_db().execute(select(Param).order_by(Param.name))

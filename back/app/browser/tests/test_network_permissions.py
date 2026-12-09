@@ -116,7 +116,7 @@ async def test_configuration_precedes_saved_grants_and_public_get_needs_no_choic
 @pytest.mark.asyncio
 @pytest.mark.parametrize("saved_mode", [None, "ask", "allow"])
 async def test_upgrade_preserves_existing_browser_site_policy(db, saved_mode):
-    from app.services import mandatory_services
+    from app.services.tests.dbadmin_fixtures import sync_mandatory_services
 
     agents, _, connections = await setup_scope(db, public_access_mode=None)
     browser = await db.get(Service, connections[0].service_id)
@@ -129,7 +129,7 @@ async def test_upgrade_preserves_existing_browser_site_policy(db, saved_mode):
     request = NetworkRequest(owner={"agent_id": agents[0].id}, url="https://upgrade.example.test/",
                              method="POST", addresses=["93.184.215.14"])
     for _ in range(2):
-        await mandatory_services.sync_mandatory_services()
+        await sync_mandatory_services()
         await db.refresh(browser)
         assert browser.global_params["public_access_mode"] == {
             "value": expected_mode, "forced": saved_mode is not None,

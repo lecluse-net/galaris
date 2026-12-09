@@ -9,7 +9,7 @@ use sqlx::PgConnection;
 
 use crate::core::dbadmin::DbAdminError;
 
-const RETIRING: &[&str] = &[
+const LEGACY_SERVICES: &[&str] = &[
     "agenda",
     "agent_admin",
     "audio",
@@ -22,6 +22,7 @@ const RETIRING: &[&str] = &[
     "search",
     "service_admin",
     "skill_management",
+    "tool_admin",
     "voice",
 ];
 const CONNECTIONS: &[&str] = &[
@@ -50,6 +51,13 @@ pub(super) async fn synchronize_optional_catalogue(
     if legacy_pending(db).await? {
         return Ok(());
     }
+    seed_missing_optional_services(db, None).await
+}
+
+pub(super) async fn seed_missing_optional_services(
+    db: &mut PgConnection,
+    codes: Option<&[&str]>,
+) -> Result<(), DbAdminError> {
     // Normal mandatory-Service synchronization owns the namespace lock and its
     // own definitions. Restore only missing optional identities here.
     sqlx::query(
@@ -58,9 +66,10 @@ pub(super) async fn synchronize_optional_catalogue(
          FROM jsonb_to_recordset($1::text::jsonb) AS optional(
            code text,label text,description text,capabilities jsonb,connection_schema jsonb,global_params jsonb
          )
-         WHERE true ON CONFLICT (code) DO NOTHING",
+         WHERE ($2::text[] IS NULL OR optional.code = ANY($2)) ON CONFLICT (code) DO NOTHING",
     )
     .bind(include_str!("assistant_optional_services.json"))
+    .bind(codes)
     .execute(db)
     .await?;
     Ok(())
@@ -68,9 +77,26 @@ pub(super) async fn synchronize_optional_catalogue(
 
 async fn legacy_pending(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.services WHERE code=ANY($1))")
-        .bind(RETIRING)
+        .bind(LEGACY_SERVICES)
         .fetch_one(db)
         .await
+}
+
+/// No supported historical Service may silently survive coexistence convergence.
+pub(super) async fn verify_legacy_services_retired(db: &mut PgConnection) -> Result<(), DbAdminError> {
+    let pending = sqlx::query_scalar::<_, String>(
+        "SELECT code FROM public.services WHERE code=ANY($1) ORDER BY code",
+    )
+    .bind(LEGACY_SERVICES)
+    .fetch_all(db)
+    .await?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    Err(DbAdminError::Plan(format!(
+        "Cannot converge the Python-compatible Service catalogue: legacy Services remain: {}",
+        pending.join(", ")
+    )))
 }
 const OWN_SCOPE: &[&str] = &["calendar", "contact", "document", "goal", "process", "work"];
 const CONFIGURED_MESSENGERS: &[&str] = &[

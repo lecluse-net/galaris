@@ -244,6 +244,7 @@ if [[ "$scope" == "--auth" ]]; then
             printf "%s\n" "$result" | grep -q "^test result: ok\. 1 passed; 0 failed;"
         ' sh core::user::accounts::tests::account_lifecycle_observer_sees_only_committed_changes
     "${compose[@]}" exec -T postgres psql -X -v ON_ERROR_STOP=1 -U rust_test -d rust_test -c 'CREATE DATABASE rust_cutover' >/dev/null
+    "${compose[@]}" run --rm --no-deps rust-cutover dbadmin synchronize --python-coexist --mode test >/dev/null
     "${compose[@]}" up --no-build --detach python-reference
     "${compose[@]}" exec -T backend galaris-backend dbadmin synchronize --mode test >/dev/null
     source back-rust/tests/auth.sh

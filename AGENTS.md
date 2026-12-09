@@ -178,10 +178,11 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
 - The backend and frontend support hot reload: do not restart after a simple edit.
 - Backend tests use an ephemeral PostgreSQL database. Never run `pytest` in the development
   container.
-- The `public` schema is declarative and derived from SQLAlchemy models by `core.dbadmin`,
-  which wraps Atlas. There is no Alembic, handwritten migration, or `make migration` target.
-  In development, `make sync-db` applies changes without restarting the stack; in production,
-  `make update` applies them when the backend restarts and waits until it is healthy.
+- Native Rust DbAdmin owns the `public` schema, migration actions, reference datasets and
+  privileges. Maintain compatibility with the SQLAlchemy models still read or written by Python.
+  In development, `make sync-db` calls the Rust companion. `make update` stops application
+  traffic and runs native convergence before starting Rust, Python and the frontend. There is
+  no Atlas, Alembic, or deployment mode selector.
 - `make clean` deletes volumes and is never a routine diagnostic step.
 
 Reference stack: Python 3.14, FastAPI, Pydantic 2, SQLAlchemy 2 async, PostgreSQL 17 and

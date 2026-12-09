@@ -6701,8 +6701,7 @@
           "back/core/authorize/guard_provider.py",
           "back/core/authorize/model_scanner.py",
           "back/core/authorize/models.py",
-          "back/core/authorize/router.py",
-          "back/core/authorize/update_admin_role.py"
+          "back/core/authorize/router.py"
         ],
         "source": "core.authorize",
         "target": "core.database"
@@ -6712,8 +6711,7 @@
           "back/core/authorize/dbadmin.py",
           "back/core/authorize/default_lists.py",
           "back/core/authorize/domain_projection.py",
-          "back/core/authorize/functional_projection.py",
-          "back/core/authorize/update_admin_role.py"
+          "back/core/authorize/functional_projection.py"
         ],
         "source": "core.authorize",
         "target": "core.dbadmin"
@@ -6767,23 +6765,10 @@
       },
       {
         "files": [
-          "back/core/dbadmin/_internal/atlas.py",
-          "back/core/dbadmin/_internal/target.py",
-          "back/core/dbadmin/actions.py",
-          "back/core/dbadmin/journal.py",
-          "back/core/dbadmin/models.py",
-          "back/core/dbadmin/orchestrator.py",
-          "back/core/dbadmin/snapshot.py"
+          "back/core/dbadmin/models.py"
         ],
         "source": "core.dbadmin",
         "target": "core.database"
-      },
-      {
-        "files": [
-          "back/core/dbadmin/actions.py"
-        ],
-        "source": "core.dbadmin",
-        "target": "core.update_diagnostics"
       },
       {
         "files": [
@@ -6868,8 +6853,7 @@
       },
       {
         "files": [
-          "back/core/params/dbadmin.py",
-          "back/core/params/params_service.py"
+          "back/core/params/dbadmin.py"
         ],
         "source": "core.params",
         "target": "core.dbadmin"
@@ -27488,7 +27472,6 @@
       "APP_HOST",
       "APP_NAME",
       "BACK_ALLOWED_HOSTS",
-      "BACK_MODE",
       "BROWSER_EXECUTOR_CPUS",
       "BROWSER_EXECUTOR_MEMORY_LIMIT",
       "CLAUDE_MAX_PROCESSES",
@@ -27504,10 +27487,6 @@
       "DEV_DEBUGPY_PORT",
       "DEV_HOST_USER_ID",
       "ENCRYPTION_MASTER_KEY",
-      "GALARIS_RUST_FILE_GID",
-      "GALARIS_RUST_FILE_STORE",
-      "GALARIS_RUST_FILE_UID",
-      "GALARIS_RUST_MEMORY_STORE",
       "LOG_LEVEL",
       "PLUGIN_CATALOG_DIRECTORY",
       "PLUGIN_CATALOG_REMOTE_PUBLIC_KEY",
@@ -27541,15 +27520,10 @@
       "WEBRTC_TURN_TTL_SECONDS"
     ],
     "env_only": [
-      "BACK_MODE",
       "BROWSER_EXECUTOR_CPUS",
       "BROWSER_EXECUTOR_MEMORY_LIMIT",
       "DEV_DEBUGPY_PORT",
       "DEV_HOST_USER_ID",
-      "GALARIS_RUST_FILE_GID",
-      "GALARIS_RUST_FILE_STORE",
-      "GALARIS_RUST_FILE_UID",
-      "GALARIS_RUST_MEMORY_STORE",
       "POSTGRES_MODE",
       "SSH_EXECUTOR_CPUS",
       "SSH_EXECUTOR_MEMORY_LIMIT",

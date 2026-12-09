@@ -1,7 +1,0 @@
-# Use after compose.rust.yaml in development only. Runtime source stays packaged.
-services:
-    backend:
-        volumes:
-            - ./docs:/opt/galaris-documentation/docs:ro
-            - ./project/decisions:/opt/galaris-documentation/project/decisions:ro
-            - ./project/plans:/opt/galaris-documentation/project/plans:ro

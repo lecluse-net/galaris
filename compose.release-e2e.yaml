@@ -12,6 +12,9 @@ services:
     tmpfs: !override
       - /data:mode=1777
       - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec
+  rust-backend:
+    image: ${GALARIS_RELEASE_RUST_IMAGE:?required}
+    build: !reset null
   frontend:
     image: ${GALARIS_RELEASE_FRONTEND_IMAGE:?required}
     build: !reset null

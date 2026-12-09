@@ -236,7 +236,7 @@ expiration. Reuse after the short concurrency window is treated as a replay and 
 entire family. Logging out revokes the current session; changing a password or disabling the
 account revokes all of the user's persistent sessions.
 
-During an update, `make update` automatically creates the declarative table with Atlas before
+During an update, `make update` automatically creates the declarative table with Rust DbAdmin before
 making the backend available. The provided `nginx.conf` prevents durable caching of `sw.js`
 and the manifest; preserve these rules in any proxy that replaces it. The user-facing instructions
 are in the [PWA guide](../user/pwa.md).
@@ -358,8 +358,7 @@ When no corresponding line exists in `.env`, the backend uses these defaults:
 Commented lines or values matching these defaults can be removed without changing
 behavior. Startup overrides remain available when needed: database connections and
 DbAdmin operations must work before preferences can be read. SQL and lock deadlines
-bound individual operations, not entire agent runs; Atlas and target materialization
-use the separate DbAdmin deadline.
+bound individual operations, not entire agent runs; Database convergence uses the separate DbAdmin deadline.
 
 ### Language and Search
 
@@ -531,9 +530,9 @@ make update
 make logs-back
 ```
 
-The backend entrypoint is idempotent. Before starting the API, it:
+Before starting the two APIs, `make update` runs Rust DbAdmin. It:
 
-- compares the SQLAlchemy models with the PostgreSQL schema using Atlas;
+- compares the Rust coexistence catalogue with the PostgreSQL schema;
 - applies the declarative evolution;
 - synchronizes privileges, settings, and system Services;
 - synchronizes reference data and repairable projections.
@@ -1221,7 +1220,7 @@ compatibility with the Galaris deployments that consume it.
 ### Changes after 0.3.0
 
 To move from 0.3.0 to the current code, follow the normal backup procedure and run
-`make update`. DbAdmin applies schema and dataset changes at startup. These points also
+`make update`. Rust DbAdmin applies schema and dataset changes before startup. These points also
 cover work still in development; they do not identify a new published release.
 
 - Legacy Mail and Calendar connections become custom provider Services, preserving
@@ -1306,7 +1305,7 @@ a Hermes configuration containing a key.
 
 - `make clean` deletes Docker volumes and therefore potentially PostgreSQL.
 - a restore overwrites data; validate the target and backup.
-- manually reducing a schema bypasses Atlas and may make the models incompatible.
+- manually reducing a schema bypasses DbAdmin and may make the models incompatible.
 - running pytest directly in the development container is rejected: use
   `make tests`, which creates an isolated ephemeral database.
 

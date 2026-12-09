@@ -1,10 +1,7 @@
 use crate::core::dbadmin::model::{Column as C, Index as I, Model};
 
-pub(super) const MODELS: &[&Model] = &models(&LLM_PROVIDERS);
-pub(super) const PYTHON_COEXIST_MODELS: &[&Model] = &models(&PYTHON_COEXIST_PROVIDERS);
-
-const fn models(providers: &'static Model) -> [&'static Model; 14] {
-    [
+macro_rules! models {
+    ($providers:ident $(, $extra:ident)*) => { &[
         &LLM_CALL_EVENTS,
         &LLM_CALLS,
         &LLM_CREDIT_GRANTS,
@@ -15,12 +12,17 @@ const fn models(providers: &'static Model) -> [&'static Model; 14] {
         &LLM_INFERENCES,
         &LLM_PROFILES,
         &LLM_PROVIDER_PERMITS,
-        providers,
+        &$providers,
         &LLM_USER_BUDGETS,
         &LLMS,
         &USER_LLM_PREFERENCES,
-    ]
+        $(&$extra,)*
+    ] };
 }
+
+pub(super) const MODELS: &[&Model] = models!(LLM_PROVIDERS);
+pub(super) const PYTHON_COEXIST_MODELS: &[&Model] =
+    models!(PYTHON_COEXIST_PROVIDERS, PYTHON_COEXIST_CHATGPT_SETTINGS);
 
 const LLM_CALL_EVENTS: Model = Model {
     table: "llm_call_events",
@@ -430,6 +432,21 @@ const LLM_PROVIDER_PERMITS: Model = Model {
 
 // Only the hybrid schema keeps the Python provider storage contract.
 // Rust provider HTTP and workers are not started in coexistence mode.
+const PYTHON_COEXIST_CHATGPT_SETTINGS: Model = Model {
+    table: "llm_chatgpt_settings",
+    columns: &[
+        C::required("id", "integer"),
+        C::required("max_concurrent_calls", "integer"),
+    ],
+    constraints: &[
+        "PRIMARY KEY (id)",
+        "CONSTRAINT ck_llm_chatgpt_settings_singleton CHECK (id = 1)",
+        "CONSTRAINT ck_llm_chatgpt_settings_concurrency CHECK (max_concurrent_calls >= 0)",
+    ],
+    foreign_keys: &[],
+    indexes: &[],
+};
+
 macro_rules! provider_model {
     (columns: [$($column:expr),*], indexes: [$($index:expr),*]) => { Model {
     table: "llm_providers",

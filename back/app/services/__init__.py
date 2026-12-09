@@ -73,7 +73,7 @@ from .agent_registry import (
     get_disabled_internal_function_names,
     get_enabled_integrated_service_codes,
 )
-from .mandatory_services import sync_integrated_service_connections, sync_mandatory_services
+from .mandatory_services import sync_integrated_service_connections
 from .mandatory_services import initialize_admin_agent_connections, legacy_builtin_services_pending
 from .admin_access import GALARIS_ADMIN_SERVICE_CODE, has_galaris_admin_access, require_galaris_admin_access, has_process_admin_access
 from .admin_access import has_documentation_access, require_documentation_access
@@ -183,5 +183,4 @@ __all__ = [
     "get_disabled_internal_function_names",
     "get_enabled_integrated_service_codes",
     "sync_integrated_service_connections",
-    "sync_mandatory_services",
 ]

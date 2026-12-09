@@ -155,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$BASE" ]] && git cat-file -e "${BASE}^{commit}" && git diff --quiet "$BASE" HEAD -- \
-            .github/workflows/quality.yml compose.release-build.yaml back/Dockerfile back/pyproject.toml back/uv.lock \
+            .github/workflows/quality.yml compose.release-build.yaml back-rust back/Dockerfile back/pyproject.toml back/uv.lock \
             back/app/agent back/app/conversation back/app/file_share back/app/harness back/app/llm back/app/mcp \
             back/app/services back/app/task back/core back/scripts/qualify_embedded_harness_image.py \
             bin/test-embedded-harness-image.sh; then
@@ -165,12 +165,13 @@ jobs:
           fi
       - name: Build the backend image
         if: steps.changes.outputs.run == 'true'
-        run: RELEASE_BUILD_SOURCE="$PWD" RELEASE_BUILD_REF="$GITHUB_SHA" docker compose -f compose.release-build.yaml build backend
+        run: RELEASE_BUILD_SOURCE="$PWD" RELEASE_BUILD_REF="$GITHUB_SHA" docker compose -f compose.release-build.yaml build backend rust-backend
       - name: Exercise a Claude Task and its physical provider trace
         if: steps.changes.outputs.run == 'true'
         env:
           EMBEDDED_HARNESS_MODE: smoke
           EMBEDDED_HARNESS_IMAGE: galaris-release-back:${{ github.sha }}
+          EMBEDDED_HARNESS_RUST_IMAGE: galaris-release-rust-back:${{ github.sha }}
           EMBEDDED_HARNESS_REVISION: ${{ github.sha }}
         run: make tests-embedded-harness-image
       - name: Preserve the smoke test evidence

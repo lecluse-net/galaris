@@ -1,4 +1,8 @@
-"""Execution and durable tracking of registered DbAdmin contributions."""
+"""Exercise individual historical Python contributions on isolated test data.
+
+The deployed application has no runner for these contributions. This helper
+keeps their data handling testable without mounting an old release or running DDL.
+"""
 
 from __future__ import annotations
 
@@ -8,10 +12,10 @@ from loguru import logger
 from sqlalchemy import select, text
 
 from core import settings
-from core.database import get_db_session
+from core.database import get_db, get_db_session
 from core.update_diagnostics import diagnostic_text
 
-from .contracts import (
+from core.dbadmin.contracts import (
     DbAdminActionResult,
     DbAdminActionStatus,
     DbAdminFatalError,
@@ -19,9 +23,18 @@ from .contracts import (
     DbAdminPhase,
     SchemaTransitionSet,
 )
-from .dataset import reconcile_dataset
-from .models import DbAdminActionRecord, DbAdminActionRevision
-from .registry import DbAdminAction, DbAdminRegistry
+from core.dbadmin.dataset import reconcile_dataset
+from core.dbadmin.models import DbAdminActionRecord, DbAdminActionRevision
+from core.dbadmin.registry import DbAdminAction, DbAdminRegistry
+
+
+async def apply_legacy_parameter_dataset() -> None:
+    """Recreate a historical parameter transition within a test."""
+    from core.params.dbadmin import datasets
+
+    db = get_db()
+    await reconcile_dataset(db, datasets()[0])
+    await db.commit()
 
 
 def _bounded_error(exc: Exception) -> str:

@@ -26,6 +26,7 @@ mod privileges;
 pub(crate) mod profile_admin;
 pub(crate) mod profile_selection;
 mod provider_admin;
+mod provider_catalog_index;
 pub(crate) mod provider_catalog;
 pub(crate) mod provider_pricing;
 pub(crate) mod provider_resources;
@@ -57,5 +58,10 @@ pub(crate) const MODULE: Module = Module {
 
 pub(crate) const PYTHON_COEXIST_MODULE: Module = Module {
     models: models::PYTHON_COEXIST_MODELS,
+    actions: &[
+        &provider_catalog_index::PERSONAL_CODEX_UNIQUENESS,
+        &provider_seed::INITIAL_CONFIGURATION,
+        &provider_seed::PROFILE_CODES,
+    ],
     ..MODULE
 };

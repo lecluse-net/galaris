@@ -241,7 +241,7 @@ traitée comme un rejeu et révoque toute la famille. La déconnexion révoque l
 un changement de mot de passe ou la désactivation du compte révoque toutes les sessions
 persistantes de l’utilisateur.
 
-Lors d’une mise à jour, `make update` crée automatiquement la table déclarative avec Atlas avant
+Lors d’une mise à jour, `make update` crée automatiquement la table déclarative avec DbAdmin Rust avant
 de rendre le backend disponible. Le `nginx.conf` fourni empêche la mise en cache durable de `sw.js`
 et du manifeste ; conservez ces règles dans tout proxy qui les remplace. Le mode d’emploi côté
 utilisateur se trouve dans le [guide PWA](../user/pwa.md).
@@ -367,8 +367,8 @@ Sans ligne correspondante dans le `.env`, le backend applique les valeurs suivan
 Les lignes commentées ou égales à ces valeurs peuvent être retirées sans changer le
 fonctionnement. Les surcharges restent disponibles en cas de besoin, au démarrage :
 la connexion et les opérations DbAdmin doivent fonctionner avant de lire les préférences.
-Les délais SQL et de verrou bornent chaque opération, pas la durée totale d’un agent ;
-Atlas et la matérialisation de sa cible disposent du délai DbAdmin séparé.
+Les délais SQL et de verrou bornent chaque opération, pas la durée totale d’un agent.
+La convergence du catalogue utilise le délai DbAdmin séparé.
 
 ### Langue et recherche
 
@@ -547,9 +547,9 @@ make update
 make logs-back
 ```
 
-L’entrypoint du backend est idempotent. Avant de lancer l’API, il :
+Avant de démarrer les deux API, `make update` lance DbAdmin Rust. Il :
 
-- compare les modèles SQLAlchemy au schéma PostgreSQL avec Atlas ;
+- compare le catalogue Rust de coexistence au schéma PostgreSQL ;
 - applique l’évolution déclarative ;
 - synchronise les privilèges, paramètres et outils système ;
 - synchronise les données de référence et les projections réparables.
@@ -864,7 +864,7 @@ restent dans leurs connexions chiffrées.
 Pour Nextcloud Talk, configurez au minimum l’URL de base et le mode entrant (`polling` ou
 `signaling`). Les réglages généraux de voix se trouvent dans **Préférences → Voix**.
 
-Les services intégrés sont synchronisés au démarrage du backend. Galaris, Chat, Documents, Memory, Partage de fichiers, Agenda, Contact et Travaux gardent leurs définitions
+Les services intégrés sont synchronisés pendant la convergence DbAdmin. Galaris, Chat, Documents, Memory, Partage de fichiers, Agenda, Contact et Travaux gardent leurs définitions
 et connexions actives protégées ; un humain peut
 configurer les modes Actif, Bloqué et Sur demande de leurs fonctions. Les connexions optionnelles
 restent activables et désactivables par agent dans l’interface. Un driver n’obtient une fonction native
@@ -1133,7 +1133,7 @@ Galaris applique un RBAC à trois niveaux :
 2. un rôle regroupe des privilèges ;
 3. une affectation lie un utilisateur et un rôle.
 
-Les privilèges sont générés depuis le code puis synchronisés au démarrage du backend. Après une
+Les privilèges sont générés depuis le code puis synchronisés pendant la convergence DbAdmin. Après une
 mise à jour, vérifiez toujours le rôle administrateur et les rôles personnalisés. Accordez
 les privilèges de gestion des connexions avec prudence : ils donnent accès à la modification
 de secrets, même si les valeurs ne sont pas retournées en clair.
@@ -1260,7 +1260,7 @@ explicitement la compatibilité avec les déploiements Galaris qui le consomment
 ### Évolutions après 0.3.0
 
 Pour passer de 0.3.0 au code actuel, utiliser la procédure normale de sauvegarde puis
-`make update`. DbAdmin applique les évolutions de schéma et de données au démarrage.
+`make update`. DbAdmin Rust applique les évolutions avant le démarrage.
 Ces points concernent aussi les changements encore en développement ; ils ne désignent
 pas une nouvelle version publiée.
 
@@ -1352,7 +1352,7 @@ une configuration Hermès contenant une clé.
 
 - `make clean` supprime les volumes Docker, donc potentiellement PostgreSQL.
 - une restauration écrase des données ; validez la cible et la sauvegarde.
-- réduire un schéma manuellement contourne Atlas et peut rendre les modèles incompatibles.
+- réduire un schéma manuellement contourne DbAdmin et peut rendre les modèles incompatibles.
 - exécuter pytest directement dans le conteneur de développement est refusé : utilisez
   `make tests`, qui crée une base éphémère isolée.
 

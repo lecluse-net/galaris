@@ -1,18 +1,12 @@
 # Preserve an explicit shell override across the defaults loaded from .env.
 GALARIS_APP_ENV_ORIGIN := $(origin APP_ENV)
 GALARIS_REQUESTED_APP_ENV := $(APP_ENV)
-GALARIS_BACK_MODE_ORIGIN := $(origin BACK_MODE)
-GALARIS_REQUESTED_BACK_MODE := $(BACK_MODE)
 -include .env
 ifeq ($(GALARIS_APP_ENV_ORIGIN),environment)
 APP_ENV := $(GALARIS_REQUESTED_APP_ENV)
 endif
-ifeq ($(GALARIS_BACK_MODE_ORIGIN),environment)
-BACK_MODE := $(GALARIS_REQUESTED_BACK_MODE)
-endif
 APP_ENV ?= prod
-BACK_MODE ?= python
-export APP_ENV BACK_MODE
+export APP_ENV
 # VERSION is passed as an environment value, never interpolated into shell code.
 export VERSION
 GALARIS_BACKUP_ARCHIVE := $(if $(FILE),$(FILE),$(if $(filter restore,$(firstword $(MAKECMDGOALS))),$(word 2,$(MAKECMDGOALS))))
@@ -62,28 +56,6 @@ GALARIS_DEV_SOURCE_GID ?= $(shell id -g)
 export GALARIS_DEV_SOURCE_GID
 	COMPOSE_FILES += -f compose.dev.yaml
 	COMPOSE_STOP_FILES += -f compose.dev.yaml
-endif
-
-ifeq ($(BACK_MODE),rust)
-COMPOSE_FILES += -f compose.rust.yaml
-COMPOSE_STOP_FILES += -f compose.rust.yaml
-ifeq ($(APP_ENV),dev)
-COMPOSE_FILES += -f compose.rust-dev.yaml
-COMPOSE_STOP_FILES += -f compose.rust-dev.yaml
-endif
-ifneq ($(strip $(GALARIS_RUST_FILE_STORE)),)
-COMPOSE_FILES += -f compose.rust-media.yaml
-COMPOSE_STOP_FILES += -f compose.rust-media.yaml
-export GALARIS_RUST_FILE_STORE GALARIS_RUST_FILE_UID GALARIS_RUST_FILE_GID
-endif
-ifneq ($(strip $(GALARIS_RUST_MEMORY_STORE)),)
-COMPOSE_FILES += -f compose.rust-memory.yaml
-COMPOSE_STOP_FILES += -f compose.rust-memory.yaml
-export GALARIS_RUST_MEMORY_STORE
-endif
-BACKEND_START_PATH := /api/health/ready
-else ifneq ($(BACK_MODE),python)
-$(error BACK_MODE must be 'python' or 'rust')
 endif
 
 # Remove only disabled optional services, without loading their Compose files or
@@ -150,7 +122,7 @@ start: ## Start existing containers; run a full update if missing or failed
 	elif [ "$$status" -ne 0 ]; then \
 		exit "$$status"; \
 	fi
-	@echo "Open $(APP_HOST)$(BACKEND_START_PATH) in your browser."
+	@echo "Open $(APP_HOST) in your browser."
 .PHONY: start
 
 
@@ -282,7 +254,6 @@ else
 	@test -f .env || { echo "Run make install, configure .env, then run make update."; exit 2; }
 ifneq ($(strip $(RELEASE_DIR)),)
 	@test -z "$${VERSION:-}" || { echo "VERSION and RELEASE_DIR cannot be combined."; exit 2; }
-	@test "$(BACK_MODE)" = python || { echo "Release bundles currently contain a Python backend. Use a source build for BACK_MODE=rust."; exit 2; }
 ifeq ($(APP_ENV),dev)
 	@echo "RELEASE_DIR is reserved for prod-like environments."; exit 2
 else
@@ -296,7 +267,7 @@ ifneq ($(if $(filter 0,$(GIT_UPDATE)),,$(strip $(VERSION))),)
 else
 	@bash bin/update-runtime.sh $(COMPOSE_FILES)
 	@echo "✅ Update complete ($(APP_ENV))."
-	@echo "Open $(APP_HOST)$(BACKEND_START_PATH) in your browser."
+	@echo "Open $(APP_HOST) in your browser."
 endif
 endif
 endif
@@ -333,12 +304,13 @@ sync-db: ## Development only: synchronize schema and reference data without rest
 		exit 2; \
 	fi
 	@echo "Synchronizing database schema and datasets with DbAdmin..."
-ifeq ($(BACK_MODE),rust)
-	@bash -c 'source bin/update-journal.sh; update_maintenance_lock || exit $$?; exec docker compose "$$@" exec -T backend galaris-backend dbadmin synchronize --mode development' bash $(COMPOSE_FILES)
-else
-	@bash -c 'source bin/update-journal.sh; update_maintenance_lock || exit $$?; exec docker compose "$$@" exec backend python -m core.dbadmin synchronize --mode development' bash $(COMPOSE_FILES)
-endif
+	@bash -c 'source bin/update-journal.sh; update_maintenance_lock || exit $$?; exec docker compose "$$@" exec -T rust-backend galaris-backend dbadmin synchronize --python-coexist --mode development' bash $(COMPOSE_FILES)
 .PHONY: sync-db
+
+generate-accessors: ## Development only: regenerate Python/TypeScript privilege and parameter accessors
+	@test "$(APP_ENV)" = dev || { echo "make generate-accessors is reserved for APP_ENV=dev."; exit 2; }
+	docker compose $(COMPOSE_FILES) exec -T backend python -c 'from core.authorize.privilege_service import PrivilegeService; service = PrivilegeService(); service.generate_definitions_files(service.get_code_privileges())'
+.PHONY: generate-accessors
 
 rebuild-source-memory: ## Rebuild Agent/Goal memory projections (ARGS='--all|--recreate --provider code')
 	docker compose $(COMPOSE_FILES) exec backend sh -c 'python scripts/rebuild_source_memories.py $(ARGS)'
@@ -578,10 +550,6 @@ tests-embedded-harness-image: ## Run Claude, Pydantic and a routing rollback on 
 tests-providers: ## Verify provider parameter contracts without external subscriptions or API calls
 	@PYTEST_ADDOPTS= $(MAKE) tests TEST_ARGS_BACK= ARGS='tests/test_provider_parameters.py tests/test_provider_catalog.py tests/test_pydantic_ai_internal_model.py tests/test_codex_provider.py tests/test_llm_call_trace.py app/llm/tests/test_structured_service.py app/conversation/tests/test_work_objective.py app/conversation/tests/test_work_admission.py app/conversation/tests/test_service.py --junitxml=/repo/artifacts/provider-contracts.xml'
 .PHONY: tests-providers
-
-tests-dbadmin-load: ## Qualify nullable staging, backfill and indexing on 100k rows in isolation
-	DBADMIN_LOAD_TEST=1 $(MAKE) tests ARGS='core/dbadmin/tests/test_volume_transitions.py -v'
-.PHONY: tests-dbadmin-load
 
 tests-load: ## Exercise mixed local WebRTC, HTTP and file load with a sustained lease heartbeat
 	MIXED_LOAD_SECONDS=60 $(MAKE) tests ARGS='tests/test_durable_concurrency.py -k buffered_saturation -s'

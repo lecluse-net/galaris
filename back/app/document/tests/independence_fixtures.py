@@ -1,17 +1,14 @@
-"""The real DbAdmin/Atlas pipeline preserves a populated pre-separation schema."""
-from dataclasses import replace
+"""Synthetic pre-separation Document and Memory rows for preservation tests."""
+
 from hashlib import sha256
 from uuid import uuid4
-import pytest
-from sqlalchemy import select,text
-from app.agent.models import Agent,Title
-from app.document import Document,DocumentRevision,DocumentTag,DocumentTagAssignment,DocumentURL
-from app.memory.models import MemoryItem,MemoryRevision,MemoryURL
-from app.share import ShareConfig,ShareGrant
-from app.document.independence import register_independence,transfer_complete
-from core import settings
-from core.dbadmin import DbAdminReconciler,DbAdminRegistry,DbAdminVerdict,SchemaTransitionSet,orchestrator
-from core.dbadmin._internal import atlas
+
+from sqlalchemy import text
+
+from app.agent.models import Agent, Title
+from app.document import Document, DocumentRevision, DocumentTag, DocumentTagAssignment
+from app.memory.models import MemoryItem, MemoryRevision, MemoryURL
+from app.share import ShareConfig, ShareGrant
 from core.user import UserModel
 
 
@@ -115,80 +112,3 @@ async def old_schema(session):
         await session.execute(text(f'ALTER TABLE documents DROP COLUMN "{column}" CASCADE'))
     await session.commit()
     return expected
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("interrupted",[False,True,"nullable-policy","reconciler"])
-async def test_real_upgrade_preserves_current_summary_content_history_policies_and_replay(committed_database,monkeypatch,interrupted):
-    engine=committed_database.kw["bind"]
-    monkeypatch.setattr(orchestrator,"engine",engine)
-    monkeypatch.setattr(atlas,"engine",engine)
-    monkeypatch.setattr(settings,"POSTGRES_DB",engine.url.database)
-    monkeypatch.setattr(orchestrator,"_load_contributions",lambda registry:None)
-    async with committed_database() as session:
-        expected=await old_schema(session)
-    registry=DbAdminRegistry();register_independence(registry)
-    from app.document.unification import register as register_typed_documents
-    register_typed_documents(registry)
-    from app.messenger.dbadmin import _reconcile_contacts
-    registry.register_reconciler(DbAdminReconciler(key="synthetic.upgrade_contacts", handler=_reconcile_contacts))
-    if interrupted is True or interrupted == "nullable-policy":
-        failing_key = (
-            "app.document.independence_memory_policy_nullable"
-            if interrupted == "nullable-policy" else "app.document.independence_transfer"
-        )
-        interrupted_registry=DbAdminRegistry()
-        for action in registry.actions:
-            if action.key==failing_key:
-                original=action.handler
-                async def fail_before_commit(session,delta):
-                    await original(session,delta)
-                    raise RuntimeError("Synthetic failure after handler, before commit")
-                action=replace(action,handler=fail_before_commit)
-            interrupted_registry.register_action(action)
-        result=await orchestrator.synchronize_database(target_registry=interrupted_registry)
-        assert result.verdict is DbAdminVerdict.FATAL
-        assert any(issue.object_name == failing_key for issue in result.issues)
-        async with committed_database() as session:
-            assert await session.scalar(text("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='memory_items' AND column_name='share_id')"))
-            assert await session.scalar(text("SELECT resource_id FROM memory_items WHERE id=:id"),{"id":expected["id"]})==expected["summary_pointer"]
-            if interrupted == "nullable-policy":
-                assert await session.scalar(text("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='memory_items' AND column_name IN ('share_id','share_kind') AND is_nullable='NO'")) == 2
-    elif interrupted == "reconciler":
-        previous_registry = DbAdminRegistry()
-        for action in registry.actions:
-            if action.key != "app.document.independence_memory_policy_nullable":
-                previous_registry.register_action(action)
-        previous_registry.register_reconciler(DbAdminReconciler(
-            key="synthetic.upgrade_contacts", handler=_reconcile_contacts))
-        result = await orchestrator.synchronize_database(target_registry=previous_registry)
-        assert result.verdict is DbAdminVerdict.FATAL
-        async with committed_database() as session:
-            assert await transfer_complete(session, SchemaTransitionSet())
-            assert await session.scalar(text("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='memory_items' AND column_name IN ('share_id','share_kind') AND is_nullable='NO'")) == 2
-    for _ in range(2):
-        result=await orchestrator.synchronize_database(target_registry=registry)
-        assert result.verdict is DbAdminVerdict.CONVERGED
-        async with committed_database() as session:
-            document=await session.get(Document,expected["id"])
-            assert document is not None
-            assert (document.content,document.resource_id,document.revision)==(expected["content"],expected["body_pointer"],2)
-            assert document.format_version == 1
-            assert set(await session.scalars(select(DocumentRevision.format_version).where(DocumentRevision.document_id == document.id))) == {1}
-            assert (document.owner_agent_id,document.keywords,document.metadata_)==(expected["owner"],["retained"],{"synthetic":True})
-            assert (document.summary_content,document.summary_resource_id)==(expected["summary"],expected["summary_pointer"])
-            assert document.share_id==expected["document_policy"]
-            assert await session.scalar(select(DocumentTag.share_id).where(DocumentTag.id==expected["folder"]))==expected["folder_policy"]
-            assert set(await session.scalars(select(DocumentRevision.id).where(DocumentRevision.document_id==document.id)))==set(expected["revisions"])
-            assert await session.scalar(text("SELECT to_regclass('public.document_summary_revisions')")) is None
-            assert not await session.scalar(text("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='documents' AND column_name='summary_document_revision')"))
-            assert await session.scalar(select(MemoryItem.memory_content).where(MemoryItem.id==expected["private"]))=="<p>Private synthetic memory.</p>"
-            assert not await session.scalar(text("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='memory_items' AND column_name IN ('share_id','share_kind'))"))
-            assert await transfer_complete(session,SchemaTransitionSet())
-            assert await session.scalar(select(DocumentURL.url).where(DocumentURL.id==expected["url"]))=="https://example.test/synthetic-source"
-            assert await session.scalar(select(ShareGrant.can_write).where(ShareGrant.share_id==document.share_id,ShareGrant.agent_id==expected["reader"])) is False
-            from app.messenger import Message
-            contact_id = await session.scalar(select(Message.contact_memory_item_id).where(Message.id == expected["message"]))
-            assert contact_id is not None
-            contact = await session.get(MemoryItem, contact_id)
-            assert contact.owner_agent_id == expected["owner"] and contact.node_kind == "memory"

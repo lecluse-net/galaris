@@ -10,12 +10,10 @@ RUN npm ci
 # Accept build args for Vite environment variables
 ARG VITE_APP_ENV=prod
 ARG VITE_APP_NAME
-ARG VITE_BACK_MODE=python
 ARG GALARIS_BUILD_VERSION=unknown
 ENV GALARIS_BUILD_VERSION=${GALARIS_BUILD_VERSION}
 ENV VITE_APP_ENV=${VITE_APP_ENV}
 ENV VITE_APP_NAME=${VITE_APP_NAME}
-ENV VITE_BACK_MODE=${VITE_BACK_MODE}
 
 # Change ownership to node user (UID 1000)
 RUN chown -R node:node /app
@@ -36,12 +34,10 @@ COPY . .
 # Accept build args for Vite environment variables
 ARG VITE_APP_ENV=prod
 ARG VITE_APP_NAME
-ARG VITE_BACK_MODE=python
 ARG GALARIS_BUILD_VERSION=unknown
 ENV GALARIS_BUILD_VERSION=${GALARIS_BUILD_VERSION}
 ENV VITE_APP_ENV=${VITE_APP_ENV}
 ENV VITE_APP_NAME=${VITE_APP_NAME}
-ENV VITE_BACK_MODE=${VITE_BACK_MODE}
 RUN npm run build
 
 # Production stage
@@ -50,6 +46,7 @@ RUN apk upgrade --no-cache
 ENV APP_NAME=galaris
 COPY --from=build-stage /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/templates/default.conf.template
+COPY coexist-routes.conf /etc/nginx/galaris-routes/coexist.conf
 
 # Support running as non-root
 RUN chown -R nginx:nginx /var/cache/nginx && \

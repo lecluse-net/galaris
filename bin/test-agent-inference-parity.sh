@@ -69,18 +69,16 @@ if ! docker run --rm --network none "${reference_source[@]}" --entrypoint python
         --build-context project_docs=./project ./back
     owned_python_image=true
 fi
-if [[ "$reference_only" == false ]]; then
-    if [[ -z "${GALARIS_AGENT_PARITY_RUST_IMAGE:-}" ]]; then
-        docker build --target runtime --tag "$rust_image" \
-            --build-context galaris_exec_source=./galaris-exec \
-            --build-context skills_source=./back/app/skill/system_skills \
-            --build-context product_docs=./docs \
-            --build-context project_docs=./project \
-            --build-context code_executor=./code-executor ./back-rust
-        owned_rust_image=true
-    else
-        docker image inspect "$rust_image" >/dev/null
-    fi
+if [[ -z "${GALARIS_AGENT_PARITY_RUST_IMAGE:-}" ]]; then
+    docker build --target runtime --tag "$rust_image" \
+        --build-context galaris_exec_source=./galaris-exec \
+        --build-context skills_source=./back/app/skill/system_skills \
+        --build-context product_docs=./docs \
+        --build-context project_docs=./project \
+        --build-context code_executor=./code-executor ./back-rust
+    owned_rust_image=true
+else
+    docker image inspect "$rust_image" >/dev/null
 fi
 
 postgres_user=parity
@@ -117,9 +115,8 @@ python_options=(
     -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/reference/back -e LOGURU_LEVEL=INFO
 )
 python_test=/reference/tooling/agent-inference-parity/parity.py
-docker run --rm --name "$project-python-dbadmin" "${python_options[@]}" \
-    -e POSTGRES_DB=python_reference --entrypoint python "$python_image" \
-    -m core.dbadmin synchronize --mode test
+docker run --rm "${network[@]}" "${environment[@]}" -e POSTGRES_DB=python_reference \
+    "$rust_image" dbadmin synchronize --python-coexist --mode test
 docker volume create "$reference_files" >/dev/null
 docker run --rm "${python_options[@]}" -e POSTGRES_DB=python_reference --user 0:0 \
     --mount "type=volume,source=$reference_files,target=/data/files" \

@@ -55,6 +55,9 @@ These commands use the Compose files selected for the current environment.
 
 ## Development and maintenance
 
+`make generate-accessors` regenerates the Python and TypeScript accessors in development.
+It does not synchronize PostgreSQL.
+
 | Target | Purpose |
 |---|---|
 | `sync-db` | Synchronize schema and datasets without restarting, only with `APP_ENV=dev`. |
@@ -106,7 +109,6 @@ See [Testing behavior](testing.md).
 | `tests-harness-contracts` | Harness contracts, adapters and Work integration. |
 | `tests-harness-runtimes` | Real pinned SDKs with an isolated deterministic model. |
 | `tests-providers` | Provider contracts without external API calls. |
-| `tests-dbadmin-load` | Schema transitions and indexing on 100,000 isolated rows. |
 | `tests-load` | Mixed local WebRTC, HTTP and file load while maintaining the lease. |
 | `tests-browser` | Browser executor unit tests. |
 | `tests-executor` | SSH registry concurrency and real Unix permissions. |

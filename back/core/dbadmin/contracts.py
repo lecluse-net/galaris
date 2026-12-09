@@ -3,25 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from enum import StrEnum
-
-
-class DbAdminMode(StrEnum):
-    """Execution context; it never changes the desired database state."""
-
-    DEVELOPMENT = "development"
-    TEST = "test"
-    PRODUCTION = "production"
-
-
-class DbAdminVerdict(StrEnum):
-    """Terminal synchronization verdict decided by DbAdmin."""
-
-    CONVERGED = "converged"
-    STAGED = "staged"
-    DEGRADED = "degraded"
-    FATAL = "fatal"
 
 
 class DbAdminPhase(StrEnum):
@@ -111,27 +93,6 @@ class DbAdminActionResult:
     phase: DbAdminPhase
     status: DbAdminActionStatus
     message: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class DbAdminResult:
-    """Complete, bounded result of one synchronization run."""
-
-    run_id: str
-    mode: DbAdminMode
-    verdict: DbAdminVerdict
-    started_at: datetime
-    finished_at: datetime
-    scope_fingerprint: str
-    target_fingerprint: str
-    transitions: SchemaTransitionSet = SchemaTransitionSet()
-    action_results: tuple[DbAdminActionResult, ...] = ()
-    issues: tuple[DbAdminIssue, ...] = ()
-
-    @property
-    def exit_code(self) -> int:
-        # Partial progress is resumable evidence, never permission to serve traffic.
-        return 0 if self.verdict is DbAdminVerdict.CONVERGED else 1
 
 
 class DbAdminFatalError(RuntimeError):

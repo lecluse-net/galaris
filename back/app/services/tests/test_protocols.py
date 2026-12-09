@@ -223,7 +223,7 @@ async def test_provider_composes_mail_calendar_and_keeps_connections_isolated(db
 
 @pytest.mark.asyncio
 async def test_protocol_upgrade_preserves_legacy_connections_secrets_and_calendar_history(db):
-    from app.services.mandatory_services import sync_mandatory_services
+    from app.services.tests.dbadmin_fixtures import sync_mandatory_services
 
     transitions = SchemaTransitionSet(added_columns=frozenset({"services.mail_config", "services.calendar_config"}))
     assert _introduces_protocols(transitions)
@@ -287,7 +287,7 @@ async def test_protocol_upgrade_preserves_legacy_connections_secrets_and_calenda
             service="nextcloud", base_url="https://files.example.test")))
     assert legacy_mail.file_share_config is None
     await service.update_service(legacy_mail.id, ServiceUpdate(label="Renamed provider", mail_config=None))
-    from app.services.mandatory_services import sync_mandatory_services
+    from app.services.tests.dbadmin_fixtures import sync_mandatory_services
     await sync_mandatory_services()
     await db.refresh(legacy_mail)
     assert legacy_mail.label == "Renamed provider" and legacy_mail.mail_config is None

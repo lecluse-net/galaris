@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import Column, Integer, MetaData, Table
 
 from core.dbadmin import DbAdminDataSource, DbAdminDataset, DbAdminRegistry
-from modules import load_dbadmin_contributions
+from tests.dbadmin_registration import load_dbadmin_contributions
 
 
 _TABLE = Table("registry_probe", MetaData(), Column("id", Integer, primary_key=True))

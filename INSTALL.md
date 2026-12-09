@@ -19,8 +19,9 @@ make install
 make start
 ```
 
-The first start builds the current sources, initializes the database and requires complete
-schema convergence. Any Git branch or tag can be installed, independently of `APP_ENV`.
+The first start builds both backends and requires Rust DbAdmin to converge PostgreSQL
+before starting the application. Rust serves qualified HTTP routes. Python retains
+authentication, unported APIs, WebSockets and background workers.
 Qualified immutable bundles are also supported; follow
 [image qualification](docs/en/dev/reliability-operations.md) to prepare one.
 
@@ -34,7 +35,7 @@ is needed after account creation.
 
 ## UPDATE
 
-Build and deploy the current checkout, on any branch or detached tag:
+Build and deploy the current compatible checkout, on a branch or detached tag:
 
 ```bash
 make update
@@ -49,7 +50,20 @@ make update VERSION=<reference>
 
 `APP_ENV` selects application behavior and Compose configuration; it never restricts Git
 branches or source deployment. After configuration changes, run `make update`.
-To deploy a qualified bundle without rebuilding, use `make update RELEASE_DIR=<directory>`.
+To deploy without rebuilding, use `make update RELEASE_DIR=<directory>` with a qualified
+bundle that contains both backend images. Existing `BACK_MODE` values no longer select
+the backend or database engine.
+
+Before upgrading an older installation, take a verified backup and save the matching file
+store and encryption keys. The update stops application traffic, runs the candidate Rust
+DbAdmin and waits for both backends to become ready. If convergence fails, the application
+stays stopped. Read the redacted journal in `artifacts/updates/` before retrying. To go back,
+restore the pre-upgrade backup and matching files before starting the previous version.
+Never connect an older release to the migrated database. Selecting a source reference
+that predates Rust DbAdmin coexistence from this updater is refused before checkout.
+The historical Service transfers now run in the existing `public` schema. The full
+DbAdmin update still uses a temporary comparison schema and can require an archive schema.
+See the [database administration guide](docs/en/dev/dbadmin.md) for details.
 
 ## BACKUP AND RESTORE
 

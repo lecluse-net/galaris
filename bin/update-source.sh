@@ -7,6 +7,14 @@ fail() {
     exit 1
 }
 
+require_rust_dbadmin() {
+    # This updater must not hand the installed database to a historical
+    # checkout whose backend entrypoint can start the Python/Atlas updater.
+    if ! git grep -Eq 'io\.galaris\.deployment: coexistence-v[0-9]+' "$1" -- compose.yaml; then
+        fail 'This reference predates Rust-only database upgrades. Restore the matching offline backup before starting an older release separately.'
+    fi
+}
+
 main() {
     local version=${VERSION:-} branch remote target local_ref changes fetch_specs spec refs
     local tracked=false
@@ -51,11 +59,13 @@ main() {
 
     target="refs/tags/$version"
     if git show-ref --verify --quiet "$target"; then
+        require_rust_dbadmin "$target"
         git checkout --detach --no-overwrite-ignore "$target"
         return
     fi
     target="refs/remotes/$remote/$version"
     git show-ref --verify --quiet "$target" || fail "No tag or remote branch named '$version'."
+    require_rust_dbadmin "$target"
     local_ref="refs/heads/$version"
     if git show-ref --verify --quiet "$local_ref"; then
         git merge-base --is-ancestor "$local_ref" "$target" || \

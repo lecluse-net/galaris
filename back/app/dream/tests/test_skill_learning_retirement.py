@@ -10,8 +10,9 @@ from app.dream import DreamReceipt
 from app.dream.dbadmin import register_dbadmin
 from app.dream.registry import mechanisms, register_default_mechanisms
 from core.dbadmin import DbAdminRegistry
-from core.params import Param, Params, params_service, runtime_settings
+from core.params import Param, Params, runtime_settings
 from core.params.access import parameter_privileges
+from tests.dbadmin_actions import apply_legacy_parameter_dataset
 
 
 @pytest.mark.asyncio
@@ -43,7 +44,7 @@ async def test_upgrade_retires_dream_work_and_preserves_skill_thresholds(db, mon
     register_dbadmin(registry)
     retirement = next(item for item in registry.reconcilers if item.key.endswith("retire_skill_learning_receipts"))
     for _ in range(2):
-        await params_service.sync()
+        await apply_legacy_parameter_dataset()
         await retirement.handler(db)
         await db.commit()
 

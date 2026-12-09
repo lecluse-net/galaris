@@ -31,3 +31,8 @@ pub(crate) const MODULE: Module = Module {
     actions: &[&conversation_migration::MERGE_LEGACY_CONVERSATION],
     ..Module::new("app.chat")
 };
+
+pub(crate) const PYTHON_COEXIST_MODULE: Module = Module {
+    actions: &[&conversation_migration::MERGE_COEXIST_CONVERSATION],
+    ..MODULE
+};

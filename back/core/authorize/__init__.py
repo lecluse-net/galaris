@@ -25,7 +25,6 @@ from .decorators import authorize, independent_auth, public
 # Services
 from .authorize_service import AuthorizeService
 from .privilege_service import PrivilegeService
-from .update_admin_role import update_admin_role
 from .logic import check_privilege, privilege_clause, check_assigned_privilege
 from .admin_guard import AdministratorConflictError, preserve_administrator
 from .assignment_service import assign_initial_roles, assigned_roles_by_user
@@ -69,7 +68,6 @@ __all__ = [
     "public",
     "AuthorizeService",
     "PrivilegeService",
-    "update_admin_role",
     "check_privilege", "check_assigned_privilege",
     "privilege_clause",
     "GuardProvider",

@@ -100,7 +100,7 @@ Main stack:
 
 - Python 3.14, FastAPI, Pydantic 2, async SQLAlchemy 2, and asyncpg;
 - Pydantic AI for the internal harness;
-- PostgreSQL 17 with pgvector, Atlas declarative schema;
+- PostgreSQL 17 with pgvector, native Rust DbAdmin;
 - Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11, and TypeScript;
 - MCP/FastMCP for tools;
 - Playwright/Chromium in an isolated sidecar for the browser Service;
@@ -144,35 +144,7 @@ agent scope. Edits to native drafts check the Work revision. The browser selects
 `/api/work` in Rust mode and keeps `/api/tasks` for this branch's Python backend.
 This does not yet qualify resuming a Python attempt in the Rust scheduler.
 
-To inspect the core through an isolated development instance's proxy, set
-`BACK_MODE=rust` in its `.env` and run `make start`. A mode change triggers the update.
-Rust DbAdmin converges before the backend and frontend start. The readiness probe
-then checks PostgreSQL connectivity. To return to Python, first restore the
-pre-cutover backup and matching settings. See the [Rust update path](dbadmin.md#dbadmin-rust).
-
-The coexistence Compose setup under `pilot-rust/` is a separate pilot with an
-isolated database. With a compatible `serve-pilot` image, Nginx sends
-`GET /api/onboarding/overview` to Rust by default. This is Onboarding's only
-backend route. Login, settings, and Welcome dismissal remain with their existing
-modules on Python. Rust also serves Dashboard's only HTTP route. Live activity
-still uses Python's realtime transport. The standard startup (`BACK_MODE=python`)
-is unchanged.
-
-On the native Rust server, `GALARIS_RUST_MEMORY_STORE` enables Contact forgetting
-and resumes interrupted cleanup. Set it to the existing `data/memory` path and
-also set `GALARIS_RUST_FILE_STORE`. The two mounts must be separate and writable
-by the backend. The standalone media mount remains read-only. This option does
-not change the coexistence pilot's routes. Keep the `.memory-store-uuid` marker
-with the legacy volume and restore that volume with its database. An empty
-replacement directory does not prove that earlier files have been erased.
-The same pilot uses Rust for all six HTTP routes of the incident journal.
-MCP tools, incident capture by Python, and retention stay on their existing
-paths. Test journal cleanup only against a disposable synthetic journal.
-The two n8n setup and diagnostic routes also use Rust in this pilot. Saving
-settings and running workflows still go through Python.
-Rust also serves the pilot’s three public HTTP health probes. Public readiness
-fails if either Rust or Python is not ready. Each backend keeps its local
-Docker health check.
+The standard stack uses Rust for the qualified HTTP routes for Dashboard, Onboarding, Incidents, n8n setup and public health. Python still handles login, settings writes, workflows, WebSockets and background work. Public readiness checks both runtimes. The standalone stacks in `pilot-rust/` are for experiments on separate databases.
 
 `make tests-rust-console-admin` exercises the Console routes through the Rust
 backend, PostgreSQL, the manager socket and a disposable OpenSSH executor.
@@ -190,19 +162,8 @@ Starting an interactive session still requires the browser proxy.
 terminal v2/v3 receipts without replaying commands. Work recovery integration,
 governed Console MCP dispatch, and the Code browser proxy still need migration.
 
-To use an image already published in a private Chat room, set
-`GALARIS_RUST_FILE_STORE` to the existing file store directory. Make mounts it
-read-only at `/data/files`. If another account owns the files, set its non-root
-UID and GID through `GALARIS_RUST_FILE_UID` and `GALARIS_RUST_FILE_GID`. A text
-turn accepts one PNG or JPEG with a compatible OpenAI Responses model.
-Claude Deep also accepts one PNG or JPEG up to 1 MB in a native turn with tools disabled.
-
-In an isolated Rust development instance, `make sync-db` invokes Rust DbAdmin for the
-models declared by the active modules. DbAdmin compares PostgreSQL catalogues with the target
-generated from those models. Datasets preserve operator-managed values, including Fernet
-secrets encrypted with `ENCRYPTION_MASTER_KEY`. Run `galaris-backend dbadmin status --latest`
-in that container to read the last run summary. Route, upgrade action and parameter coverage
-is partial. Release bundles use Python.
+`make sync-db` uses the Rust companion and the coexistence schema. Release bundles
+contain both backend images.
 
 Inside the Rust container, `galaris-backend dbadmin ddl export SCHEMA...` exports
 the specified schemas as JSON. `dbadmin ddl diff FILE` previews the operations.
@@ -1142,68 +1103,9 @@ The interface flow is available in the [operator guide](../user/lab-ai.md).
 
 ## 5. Database and Synchronization
 
-SQLAlchemy models are the declarative target for the entire `public` schema.
-`core.dbadmin` calculates transitions and then uses Atlas internally; do not add Alembic,
-call Atlas directly, or write manual DDL during application startup.
-The complete cycle, conditional actions, and transformation patterns are described in
-the dedicated [`core.dbadmin`](dbadmin.md) documentation.
+Rust DbAdmin is the deployment authority for PostgreSQL, reference data and privileges. When a Python consumer remains, keep its SQLAlchemy model aligned with the coexistence catalogue. Declare new tables, datasets and conditional actions in the owning Rust module. The Python entrypoint never converges the database.
 
-After a model change:
-
-```bash
-make sync-db
-git diff -- back/core/authorize/definitions.py front/core/authorize/definitions.ts
-```
-
-A new `NOT NULL` column without a default is automatically added as nullable, then tightened
-as soon as its backfill is complete. A destructive ENUM evolution requires a complete mapping
-declared by the developer.
-
-### Unversioned Conditional Actions
-
-DbAdmin does not replay a sequence of numbered migrations. On each synchronization, it compares
-the current database with the SQLAlchemy target of the current branch and produces a
-`SchemaTransitionSet`. An idempotent `DbAdminAction` uses its predicate to decide whether the
-current delta concerns it. The phases before/after Atlas, backup tables outside `public`, retry,
-and tests are described in the [dedicated `core.dbadmin` documentation](dbadmin.md).
-
-> **Current security limitation:** an action error with `required=True` produces a fatal verdict,
-> but does not immediately stop the orchestrator. The first Atlas application may therefore
-> still remove an old table or column after its `BEFORE_EXPAND` backup fails.
-> Until the orchestrator blocks Atlas in this case, do not use this pattern as the sole
-> protection for a destructive contraction. Such an evolution must retain the old object
-> in the declarative target or be delivered in several non-destructive stages.
-
-All permanent data comes from a registered `DbAdminDataSource` in the
-`<module>.dbadmin` file. Its factory produces one or more `DbAdminDataset`s, each with a stable key,
-a table, a natural key, static or computed rows, and explicit `depends_on` entries.
-DbAdmin compiles sources from all active modules, rejects collisions and cycles, then
-applies the generic merge: validation, `INSERT`, update of owned columns, `HistoryMixin`
-restoration, and opt-in removal.
-
-Row providers are evaluated immediately before their dataset. The integrated connections
-dataset can therefore resolve the real tool and agent IDs after tool merging. The
-`column_mergers` cover rare per-column policies, such as adding new global parameters for a tool
-without overwriting administrator values.
-
-Privileges, roles and administrator grants, parameters, LLM profiles, mandatory tools, integrated
-connections, skills, and assignment matrices are real tabular datasets. Memory projections,
-Messenger contacts, and Hermes compatibility processing are named
-`DbAdminReconciler`s because they rebuild derived state and are not datasets. The
-FastAPI lifespan does not resynchronize any of this data.
-
-For a broader business transformation, contribute an idempotent DbAdmin action with
-a predicate and postcondition:
-
-1. add the new table or column;
-2. dual-write if necessary;
-3. perform an idempotent backfill with metrics and no secrets in logs;
-4. verify the postcondition and switch reads;
-5. remove the old object in a separate delivery after convergence is proven, as long as the
-   barrier on required actions documented above has not been implemented.
-
-Hermes configuration migration follows this model. Historical flat fields are not
-removed in this version.
+In development, run `make sync-db` to apply the native catalogue. For deployment use `make update`, which stops the application before migration and waits for both runtimes afterward. See the [DbAdmin guide](dbadmin.md) for action phases, failure recovery and verification.
 
 Each service writes within its caller's transaction. Do not open a new session
 to bypass a business transaction, except for an explicitly autonomous worker.
@@ -1224,8 +1126,9 @@ tests/          domain tests
 Routers remain thin. They validate, authorize, call a service, and serialize the
 response. Visible HTTP errors must pass through the i18n catalog when intended for the user.
 
-Declare privileges with stable codes. `make sync-db` regenerates and synchronizes backend/frontend
-definitions. Do not rename an existing code as a simple translation:
+Declare privileges with stable codes. `make generate-accessors` regenerates the Python and
+frontend definitions without touching the database. `make sync-db` applies the Rust privilege
+catalogue to PostgreSQL. Do not rename an existing code as a simple translation:
 codes are persisted identifiers; labels are translatable.
 
 Functional domains and settings are delegated separately; see the

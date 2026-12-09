@@ -29,8 +29,8 @@ bash pilot-rust/pilot.sh stop        # Conserve le volume PostgreSQL du pilote
 ```
 
 Le premier démarrage utilise les images locales de qualification. On peut
-indiquer `PILOT_BACK_IMAGE` (runtime Rust) et `PILOT_FRONT_IMAGE` (frontal construit
-avec `VITE_BACK_MODE=rust`) avant de lancer `start`. Les IDs des images et les
+indiquer `PILOT_BACK_IMAGE` (runtime Rust) et `PILOT_FRONT_IMAGE` (frontal)
+avant de lancer `start`. Les IDs des images et les
 identifiants du pilote sont ensuite conservés dans `pilot-rust/.local/`, ignoré par
 Git. Pour remplacer seulement l’image backend du pilote, exécuter
 `PILOT_BACK_IMAGE=<image-locale> bash pilot-rust/pilot.sh start`.
@@ -64,7 +64,7 @@ copie ainsi que les valeurs de signature et Web Push en base. Python continue
 exactement les colonnes et index fournisseurs requis par Python, sans activer
 les API ni les workers Rust de ce domaine.
 
-La commande de démarrage Python court-circuite l’entrypoint Atlas. Compose
+Le pilote lance directement Uvicorn, y compris avec une ancienne image Python. Compose
 attend PostgreSQL, puis le succès de DbAdmin, puis la disponibilité des deux
 serveurs HTTP avant de démarrer Nginx. Utiliser un projet et des volumes dédiés :
 
@@ -106,8 +106,8 @@ ne pas remplacer le catalogue hybride par le catalogue Rust seul sur la même
 base. Avant toute évolution ultérieure, arrêter les backends, sauvegarder et
 répéter la convergence sur une copie isolée avant de redémarrer les API.
 
-Cette recette ne remplace ni `make update` ni le Compose standard. Atlas reste
-présent pour les voies historiques hors hybride. Avant production, qualifier
+Cette recette ne remplace ni `make update` ni le Compose standard. Atlas n’est
+utilisé que dans les anciennes images des fixtures. Avant production, qualifier
 le couple exact d’images, une copie représentative, les services annexes, le
 TLS et les cookies `Secure`, ainsi que sauvegarde/restauration. Pour toutes les
 routes pilotes, qualifier aussi la limite HTTP par IP et la langue des erreurs

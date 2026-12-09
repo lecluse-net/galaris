@@ -176,18 +176,28 @@ redémarrage. La version SearXNG suit celle épinglée
 dans `compose.yaml`, sans effacer la configuration existante. Un échec de récupération
 arrête la mise à jour en conservant les services actifs.
 
+Une fois les images préparées, la mise à jour arrête le frontend et les deux API,
+puis lance une seule synchronisation avec DbAdmin Rust en mode coexistence pour
+le schéma, les migrations de données, les données de référence et les privilèges.
+La disponibilité est vérifiée à travers le frontend après le démarrage des deux
+backends. Aucun réglage ne choisit un autre moteur. Un bundle sans l’image Rust
+exacte et qualifiée est refusé avant l’arrêt des services.
+
+Conservez une sauvegarde vérifiée d’avant migration, ses clés de chiffrement et le
+stockage de fichiers correspondant. Si la convergence échoue, les services restent
+arrêtés. Consultez le journal avant de relancer avec un candidat corrigé. Pour
+revenir à une version précédente, restaurez d’abord la base et les fichiers
+d’avant migration. Ne démarrez jamais l’ancienne image sur une base migrée.
+
 Chaque tentative écrit un fichier privé `artifacts/updates/update-*.log`, dont le chemin
 est affiché au terminal. Il conserve les étapes, les codes de sortie, la sortie de la
-commande de démarrage et l'ensemble des logs du backend depuis le début de la tentative,
+migration, les identités d’image et les logs des deux backends depuis le début de la tentative,
 sans limite aux dernières lignes. Les erreurs DbAdmin fatales et non fatales restent ainsi
 consultables dans ce fichier, même si le backend ne démarre pas ou si la tentative suivante
 recrée son conteneur. Les secrets reconnus sont masqués avant écriture et les 100 derniers
 journaux sont conservés. En cas d'échec, transmettre ce fichier suffit pour consulter ces
 erreurs ; aucune requête SQL n'est nécessaire. Une collecte incomplète est signalée et
 fait échouer une mise à jour autrement réussie, sans remplacer une erreur initiale.
-Au démarrage suivant, DbAdmin réaffiche aussi les causes enregistrées des actions
-inachevées avant de les retenter : une erreur antérieure peut donc être retrouvée
-dans le nouveau journal même si l'ancien conteneur a été recréé.
 Les anciens journaux qui ne contiennent que les étapes ne peuvent pas reconstituer les
 sorties qu'ils n'ont pas enregistrées.
 
