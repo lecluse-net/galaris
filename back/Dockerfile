@@ -5,8 +5,8 @@ COPY --from=galaris_exec_source Cargo.toml Cargo.lock build-linux.sh ./
 COPY --from=galaris_exec_source src/ src/
 RUN sh build-linux.sh /bundle
 
-FROM --platform=linux/amd64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS vscode-amd64
-FROM --platform=linux/arm64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS vscode-arm64
+FROM --platform=linux/amd64 ghcr.io/coder/code-server:4.149.1@sha256:1f1b0f56afa94fff5296af7e691b8590be72642c0723f9a9c4315c2906628baa AS vscode-amd64
+FROM --platform=linux/arm64 ghcr.io/coder/code-server:4.149.1@sha256:1f1b0f56afa94fff5296af7e691b8590be72642c0723f9a9c4315c2906628baa AS vscode-arm64
 FROM --platform=linux/amd64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vscode-node-amd64
 FROM --platform=linux/arm64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vscode-node-arm64
 FROM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vscode-deps
