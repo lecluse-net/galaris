@@ -1,5 +1,9 @@
 use crate::modules::Module;
 
+mod catalogue_binding;
+mod catalogue_probe;
+pub(crate) use catalogue_binding::catalogue_entries_sql;
+pub(crate) use catalogue_probe::{CatalogueEntry, CatalogueProbeError, probe_catalogue};
 mod console_browser;
 pub(crate) mod console_proof;
 pub(crate) mod documentation_navigation;

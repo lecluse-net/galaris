@@ -1,10 +1,10 @@
 WITH RECURSIVE readable_documents AS MATERIALIZED (
     SELECT candidate.id, candidate.topic_id, acl.can_write,
-           (/* source check */ false) AS requires_source_check
+           (source_proof.decision = 2) AS requires_source_check
     FROM (
         SELECT d.id, d.topic_id, d.document_format, d.owner_agent_id, d.owner_user_id, d.share_id,
                d.read_only, s.global_access, s.group_access,
-               d.metadata->>'evidence_validator' AS evidence_validator,
+               d.metadata ?| ARRAY['evidence_validator', 'source_evidence'] AS evidence_marked,
                d.document_format = 'process'
                  AND NOT EXISTS (SELECT FROM public.agents a WHERE a.id = d.owner_agent_id AND a.deleted_at IS NULL)
                  AND NOT EXISTS (SELECT FROM public.users u WHERE u.id = d.owner_user_id AND u.is_active) AS orphan_process
@@ -13,6 +13,8 @@ WITH RECURSIVE readable_documents AS MATERIALIZED (
         WHERE d.deleted_at IS NULL AND s.deleted_at IS NULL
     ) candidate
     JOIN LATERAL (/* exact agent ACL */) acl ON acl.allowed
+    JOIN LATERAL (SELECT (/* source decision */ 1) AS decision) source_proof
+      ON source_proof.decision > 0
 ), folders AS (
     SELECT tag.id, tag.parent_id, tag.memory_item_id, d.requires_source_check
     FROM public.document_tags tag

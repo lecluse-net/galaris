@@ -16,6 +16,7 @@ use crate::core::{
 mod library_state;
 mod filter_options;
 mod browse;
+mod dream_sources;
 
 #[test]
 fn exact_recall_does_not_intercept_federated_or_filtered_requests() {

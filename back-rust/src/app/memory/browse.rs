@@ -2,6 +2,8 @@
 
 mod request;
 
+use std::collections::BTreeMap;
+
 use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},
@@ -9,11 +11,15 @@ use axum::{
     routing::post,
 };
 use chrono::Utc;
+use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::{PgConnection, types::Json as DbJson};
+use uuid::Uuid;
 
 use crate::{
-    app::document,
+    app::{document, dream, file_share::{self, CatalogueEntry, CatalogueProbeError}},
     core::{
+        authorize,
         http::{ApiError, AppState, localized},
         params,
         user::Actor,
@@ -62,10 +68,14 @@ fn statement(input: &BrowseRequest) -> String {
     let calendar_first = if input.sort_by.is_none() { "(f.match_at IS NULL)," } else { "" };
     let ordering = format!("{calendar_first} {order} {direction} {nulls_last},
                            (f.item->>'created_at')::timestamptz DESC, f.id");
+    let evidence = dream::evidence_source_sql();
+    let memory = include_str!("browse/memory_candidates.sql")
+        .replace("/* source admission */", &evidence);
     include_str!("browse/read.sql")
-        .replace("/* live Document graph references */", &document::agent_browse_graph_references_sql())
+        .replace("/* live Document graph references */", &document::agent_browse_graph_references_sql(&evidence))
         .replace("/* Document candidates */", &document::agent_browse_documents_sql())
-        .replace("/* Memory candidates */", include_str!("browse/memory_candidates.sql"))
+        .replace("/* Memory candidates */", &memory)
+        .replace("/* current file catalogue */", file_share::catalogue_entries_sql())
         .replace("/* page order */", &ordering)
 }
 
@@ -73,7 +83,48 @@ fn statement(input: &BrowseRequest) -> String {
 struct Page {
     total: i64,
     needs_provider: bool,
-    hits: Value,
+    hits: DbJson<Vec<PageHit>>,
+    catalogue: DbJson<Vec<CatalogueEntry>>,
+}
+
+#[derive(Deserialize)]
+struct PageHit {
+    id: Uuid,
+    fingerprint: Option<String>,
+    hit: Value,
+}
+
+impl PageHit {
+    fn same_source_as(&self, fresh: &Self) -> bool {
+        let before = &self.hit["item"];
+        let after = &fresh.hit["item"];
+        self.fingerprint == fresh.fingerprint
+            && ["node_kind", "revision", "lock_version", "content_hash", "document_revision",
+                "owner_agent_id", "owner_user_id", "managed_source_kind", "managed_source_ref"]
+                .iter()
+                .all(|key| before[*key] == after[*key])
+            && before["metadata"]["document_summary_hash"] == after["metadata"]["document_summary_hash"]
+    }
+}
+
+async fn select_page(
+    db: &mut PgConnection,
+    sql: &str,
+    input: &BrowseRequest,
+    criteria: &Value,
+    mail: bool,
+    checked: Option<(&[Uuid], &[CatalogueEntry])>,
+) -> Result<Page, sqlx::Error> {
+    sqlx::query_as::<_, Page>(sql)
+        .bind(input.agent_id)
+        .bind(criteria)
+        .bind(if checked.is_some() { 0 } else { input.offset })
+        .bind(input.limit)
+        .bind(mail)
+        .bind(checked.map(|(ids, _)| ids))
+        .bind(json!(checked.map(|(_, entries)| entries).unwrap_or_default()))
+        .fetch_one(db)
+        .await
 }
 
 async fn browse(
@@ -100,7 +151,7 @@ async fn browse(
     {
         return Err(unported(&headers));
     }
-    let criteria = json!({
+    let mut criteria = json!({
         "now": now,
         "target": window.as_ref().map(|window| window.start),
         "timezone": window.as_ref().map(|window| window.timezone.as_str()),
@@ -119,23 +170,51 @@ async fn browse(
         "exclude_managed": input.exclude_source_managed,
     });
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    let page = sqlx::query_as::<_, Page>(&statement(&input))
-        .bind(input.agent_id)
-        .bind(criteria)
-        .bind(input.offset)
-        .bind(input.limit)
-        .fetch_one(&mut *db)
-        .await?;
+    let sql = statement(&input);
+    let mail = authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["MAIL_ACCESS", "MAIL_EDIT"]).await?;
+    let page = select_page(&mut db, &sql, &input, &criteria, mail, None).await?;
     if page.needs_provider {
         return Err(unported(&headers));
     }
     db.commit().await?;
+    let total = page.total;
+    let hits: Vec<_> = if page.catalogue.is_empty() {
+        page.hits.0.into_iter().map(|candidate| candidate.hit).collect()
+    } else {
+        let confirmed = file_share::probe_catalogue(&state.pool, state.encryption.as_deref(),
+            input.agent_id, mail, &page.catalogue).await.map_err(|error| match error {
+                CatalogueProbeError::Database(error) => error.into(),
+                CatalogueProbeError::Unsupported => unported(&headers),
+                CatalogueProbeError::Unavailable => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, localized(&headers, [
+                    "A Memory file provider is unavailable.",
+                    "Un fournisseur de fichiers de la Mémoire est indisponible.",
+                    "记忆文件提供方暂时不可用。",
+                ])),
+            })?;
+        // Never hold the earlier locks or a PostgreSQL snapshot over network I/O.
+        // Admit the original slots in a new statement against fresh rights and bindings.
+        let mut current = state.pool.begin().await?;
+        require_read(&mut current, &actor, &headers).await?;
+        require_agent_scope(&mut current, &actor, input.agent_id, &headers).await?;
+        let mail = authorize::lock_any(&mut current, actor.user.id, actor.role_id, &["MAIL_ACCESS", "MAIL_EDIT"]).await?;
+        criteria["now"] = json!(Utc::now());
+        let ids: Vec<_> = page.hits.iter().map(|candidate| candidate.id).collect();
+        sqlx::query("SET LOCAL jit = off").execute(&mut *current).await?;
+        let fresh = select_page(&mut current, &sql, &input, &criteria, mail,
+            Some((&ids, &confirmed))).await?;
+        current.commit().await?;
+        let fresh: BTreeMap<_, _> = fresh.hits.0.into_iter().map(|candidate| (candidate.id, candidate)).collect();
+        page.hits.0.into_iter().filter_map(|initial| {
+            fresh.get(&initial.id).filter(|candidate| initial.same_source_as(candidate))
+                .map(|candidate| candidate.hit.clone())
+        }).collect()
+    };
     Ok(Json(json!({
         "query": "",
         "temporal_window": window,
-        "hits": page.hits,
-        "total": page.total,
-        "has_more": input.offset.saturating_add(input.limit) < page.total,
+        "hits": hits,
+        "total": total,
+        "has_more": input.offset.saturating_add(input.limit) < total,
         "recall_truncated": false,
         "degradation_reason": null,
     })))

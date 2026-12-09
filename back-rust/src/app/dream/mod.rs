@@ -5,6 +5,9 @@ use sqlx::PgPool;
 
 mod models;
 mod privileges;
+mod source_admission;
+
+pub(crate) use source_admission::evidence_source_sql;
 
 pub(crate) const ROOM: RoomPolicy = RoomPolicy {
     kind: "DreamRoom",

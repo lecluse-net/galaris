@@ -25,8 +25,9 @@ SELECT m.id,
            )
        ) AS item,
        (coalesce(structure.requires_source_check, false)
-        OR coalesce(m.managed_source_kind IN ('file_catalogue', 'media_analysis'), false)
-        OR (m.metadata->>'evidence_validator' IS NOT NULL AND NOT sources.independent)) AS requires_source_check
+        OR coalesce(m.managed_source_kind = 'media_analysis', false)
+        OR (evidence.required
+            AND NOT sources.admitted AND sources.needs_provider)) AS requires_source_check
 FROM public.memory_items m
 LEFT JOIN document_refs structure ON m.node_kind IN ('attachment', 'folder')
    AND structure.id = m.id AND structure.node_kind = m.node_kind
@@ -35,20 +36,24 @@ CROSS JOIN LATERAL (
            m.source_managed AND m.owner_agent_id IS NULL AND m.owner_user_id IS NULL AS public_projection
 ) ownership
 CROSS JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE s.metadata->>'evidence_validator' IS NULL) > 0 AS independent,
-           count(*) FILTER (
-               WHERE s.metadata->>'evidence_validator' = 'conversation'
-                 AND CASE WHEN jsonb_typeof(s.metadata->'source_evidence') = 'array'
-                          THEN jsonb_array_length(s.metadata->'source_evidence') > 0
-                          ELSE false END
-           ) > 0 AS needs_conversation_check
-    FROM public.memory_sources s
-    WHERE s.item_id = m.id AND m.metadata->>'evidence_validator' IS NOT NULL
+    SELECT m.metadata ?| ARRAY['evidence_validator', 'source_evidence']
+        OR EXISTS (
+            SELECT FROM public.memory_sources marked
+            WHERE marked.item_id = m.id
+              AND marked.metadata ?| ARRAY['evidence_validator', 'source_evidence']
+        ) AS required
+) evidence
+CROSS JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE proof.decision = 1) > 0 AS admitted,
+           count(*) FILTER (WHERE proof.decision = 2) > 0 AS needs_provider
+    FROM public.memory_sources source
+    CROSS JOIN LATERAL (/* source admission */) proof
+    WHERE source.item_id = m.id AND evidence.required
 ) sources
 WHERE m.deleted_at IS NULL AND m.node_kind <> 'document'
+  AND (m.managed_source_kind IS DISTINCT FROM 'file_catalogue'
+       OR EXISTS (SELECT FROM visible_catalogue entry WHERE entry.node_id = m.id))
   AND CASE WHEN m.node_kind IN ('attachment', 'folder') THEN structure.id IS NOT NULL
            ELSE ownership.owned OR ownership.public_projection
       END
-  -- Unknown-only evidence fails closed. Conversation presence just selects
-  -- the appropriate future validator and never grants access by itself.
-  AND (m.metadata->>'evidence_validator' IS NULL OR sources.independent OR sources.needs_conversation_check)
+  AND (NOT evidence.required OR sources.admitted OR sources.needs_provider)
