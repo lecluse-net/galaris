@@ -21,6 +21,13 @@ pub(crate) mod native_room_list;
 mod privileges;
 pub(crate) mod setup_status;
 
+/// Project the live Messenger evidence for a stored part in a lateral query.
+/// The caller supplies the JSON part as part.value and the selected Agent as $1.
+/// Results contain only hashes and an attachment check, never the message body.
+pub(crate) fn conversation_evidence_part_sql() -> &'static str {
+    include_str!("conversation_evidence.sql")
+}
+
 pub(crate) async fn notify_message(
     db: &mut Transaction<'_, Postgres>,
     room: Uuid,

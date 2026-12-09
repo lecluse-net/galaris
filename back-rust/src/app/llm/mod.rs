@@ -39,6 +39,15 @@ pub(crate) mod rig;
 pub(crate) mod store;
 pub(crate) mod worker;
 
+/// Match a retained analysis and its local evidence version. The caller must
+/// still recheck provider access and source version before granting admission.
+///
+/// The SQL expression reads the evidence JSON in `part.value` and uses `$1`
+/// as the authorized Agent.
+pub(crate) fn document_evidence_identity_sql() -> &'static str {
+    include_str!("document_evidence_identity.sql")
+}
+
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,
     privileges: privileges::DEFINITIONS,

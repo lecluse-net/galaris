@@ -7,6 +7,20 @@ WITH criteria AS (
         exclude_topic boolean, exclude_agent boolean, exclude_managed boolean
     )
 ), document_refs AS MATERIALIZED (/* live Document graph references */),
+catalogue AS MATERIALIZED (/* current file catalogue */),
+visible_catalogue AS MATERIALIZED (
+    SELECT entry.* FROM catalogue entry
+    WHERE $6::uuid[] IS NULL OR EXISTS (
+        SELECT FROM jsonb_to_recordset($7) AS checked(
+            id uuid, node_id uuid, connection_id integer, binding_stamp text, uri text,
+            runtime text, generation integer, service_code text, indexing_mode text
+        )
+        WHERE (checked.id, checked.node_id, checked.connection_id, checked.binding_stamp,
+               checked.uri, checked.runtime, checked.generation, checked.service_code, checked.indexing_mode)
+            = (entry.id, entry.node_id, entry.connection_id, entry.binding_stamp,
+               entry.uri, entry.runtime, entry.generation, entry.service_code, entry.indexing_mode)
+    )
+),
 candidates AS (
     /* Memory candidates */
     UNION ALL
@@ -16,7 +30,8 @@ candidates AS (
            CASE WHEN candidate.item->>'node_kind' = 'document' THEN
                (candidate.item->>'topic_id')::uuid END AS canonical_topic
     FROM candidates candidate CROSS JOIN criteria c
-    WHERE (candidate.item->>'valid_from' IS NULL OR (candidate.item->>'valid_from')::timestamptz <= c.now)
+    WHERE ($6::uuid[] IS NULL OR (candidate.id = ANY($6) AND NOT candidate.requires_source_check))
+      AND (candidate.item->>'valid_from' IS NULL OR (candidate.item->>'valid_from')::timestamptz <= c.now)
       AND (candidate.item->>'valid_until' IS NULL OR (candidate.item->>'valid_until')::timestamptz > c.now)
       AND (NOT c.exclude_managed OR NOT (candidate.item->>'source_managed')::boolean)
       AND (NOT c.exclude_topic OR candidate.item->'metadata'->>'memory_role' IS DISTINCT FROM 'topic')
@@ -125,6 +140,9 @@ candidates AS (
                 UNION ALL
                 SELECT u.url FROM public.memory_urls u
                 WHERE p.item->>'node_kind' <> 'document' AND u.memory_node_id = p.id
+                  AND (p.item->>'managed_source_kind' IS DISTINCT FROM 'file_catalogue' OR EXISTS (
+                      SELECT FROM visible_catalogue e WHERE e.node_id = p.id AND e.uri = u.url
+                  ))
             ) l ORDER BY l.url COLLATE "C"
         ) AS list
     ) urls
@@ -141,6 +159,9 @@ candidates AS (
     ) refs
 )
 SELECT summary.*, coalesce((SELECT jsonb_agg(jsonb_build_object(
+    'id', p.id,
+    'fingerprint', (SELECT m.semantic_fingerprint FROM public.memory_items m WHERE m.id = p.id),
+    'hit', jsonb_build_object(
     'item', p.item || jsonb_build_object('urls', p.urls, 'primary_url',
         CASE WHEN p.item->>'primary_url' = ANY(p.urls) THEN p.item->>'primary_url' END),
     'excerpt', CASE WHEN char_length(p.excerpt_text) > 800 THEN
@@ -149,5 +170,9 @@ SELECT summary.*, coalesce((SELECT jsonb_agg(jsonb_build_object(
     'score', 0.1, 'source_refs', p.source_refs, 'temporal_match_at', p.match_at,
     'semantic_similarity', NULL, 'structural_path', '[]'::jsonb, 'retrieval_sources', '[]'::jsonb,
     'conflicts', '[]'::jsonb, 'passages', '[]'::jsonb
-) ORDER BY p.slot) FROM hydrated p), '[]'::jsonb) AS hits
+    )
+) ORDER BY p.slot) FROM hydrated p), '[]'::jsonb) AS hits,
+coalesce((SELECT jsonb_agg(to_jsonb(entry))
+    FROM visible_catalogue entry JOIN page p ON p.id = entry.node_id
+    WHERE p.item->>'managed_source_kind' = 'file_catalogue'), '[]'::jsonb) AS catalogue
 FROM summary

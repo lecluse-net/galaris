@@ -18,6 +18,7 @@ mod rename;
 
 const MAX_TREE_ENTRIES: usize = 10_000;
 const MAX_TREE_DEPTH: usize = 64;
+const MAX_CATALOGUE_METADATA_PATHS: usize = 1_000;
 const OPERATION_TIME: Duration = Duration::from_secs(60);
 const CHUNK: usize = 64 * 1024;
 const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
@@ -210,8 +211,7 @@ impl ConsoleFiles {
         limit: u64,
     ) -> Result<FileEntry, FileError> {
         self.operate(move |files| {
-            let (absolute, stat) = files.resolve(&path, false)?;
-            let mut entry = files.entry(&absolute, &stat)?;
+            let mut entry = files.metadata(&path)?;
             if include_sha256 && !entry.is_dir {
                 let mut hash = Sha256::new();
                 let mut source = files.open(&path, false)?;
@@ -224,6 +224,21 @@ impl ConsoleFiles {
             Ok(entry)
         })
         .await
+    }
+
+    /// Fetch metadata in input order using one authenticated session and operation deadline.
+    pub(crate) async fn catalogue_file_infos(
+        &self,
+        paths: Vec<String>,
+    ) -> Result<Vec<Result<FileEntry, FileError>>, FileError> {
+        if paths.len() > MAX_CATALOGUE_METADATA_PATHS {
+            return Err(ReadError::TooLarge.into());
+        }
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.operate(move |files| Ok(paths.iter().map(|path| files.metadata(path)).collect()))
+            .await
     }
 
     pub(crate) async fn file_read_text(
@@ -708,6 +723,11 @@ impl Files<'_> {
             truncated,
             next_cursor,
         })
+    }
+
+    fn metadata(&self, path: &str) -> Result<FileEntry, FileError> {
+        let (absolute, stat) = self.resolve(path, false)?;
+        self.entry(&absolute, &stat)
     }
 
     fn entry(&self, candidate: &Path, stat: &FileStat) -> Result<FileEntry, FileError> {

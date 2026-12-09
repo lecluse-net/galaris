@@ -164,6 +164,17 @@ async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
     sqlx::query(r#"UPDATE public.documents
         SET metadata=metadata || '{"evidence_validator":"conversation"}'::jsonb WHERE id=$1"#)
         .bind(doc_id).execute(&pool).await?;
+    let mut evidence_tx = pool.begin().await?;
+    let proof = super::dream_sources::seed_external_analysis_evidence(&mut evidence_tx, agent).await?;
+    sqlx::query(
+        "INSERT INTO public.document_sources(id,document_id,source_kind,source_ref,metadata)
+         VALUES(gen_random_uuid(),$1,'synthetic','synthetic:provider-analysis',$2)",
+    )
+    .bind(doc_id)
+    .bind(proof)
+    .execute(&mut *evidence_tx)
+    .await?;
+    evidence_tx.commit().await?;
     let attachment: Uuid = sqlx::query_scalar(
         "INSERT INTO public.memory_items(id,owner_agent_id,node_kind,resource_id,title,source_managed,
            managed_source_kind,managed_source_ref,read_only,content_hash)
