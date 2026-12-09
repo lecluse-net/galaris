@@ -1748,9 +1748,9 @@ def test_native_function_software_defaults():
         "voice_call_start", "voice_call_stop", "contact_create", "documentation_catalog",
         "documentation_search", "memory_forget", "memory_remember", "memory_summarize",
         "audio_listen", "audio_transcribe", "image_read", "video_read", "file_to_pdf",
-        "topic_create", "work_pause", "work_resume", "work_update", "work_cancel",
+        "topic_create", "work_pause", "work_resume", "work_update", "work_cancel", "work_run",
     }
-    ask = {"chat_round_get", "chat_screenshot", "voice_turn_get", "browser_navigate", "browser_open", "work_run"}
+    ask = {"chat_round_get", "chat_screenshot", "voice_turn_get", "browser_navigate", "browser_open"}
     assert {name: defaults[name] for name in enabled | ask} == dict.fromkeys(enabled, "enabled") | dict.fromkeys(ask, "ask")
     assert canonical_service_call("work_stop", {})[0] == "work_cancel"
 

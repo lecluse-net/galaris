@@ -34,9 +34,16 @@ indépendant pour chaque connexion. La portée personnelle est la valeur par dé
 Les outils Documents vérifient le propriétaire d'un document natif et ses droits de lecture
 ou d'écriture. Un agent délégué peut administrer le partage d'un document d'agent dans
 son périmètre s'il détient un droit d'écriture sur ce document.
-Les outils Travaux et les vues agentiques `galaris://work/` utilisent la portée Travaux.
-L'agent peut lire les travaux qu'il a demandées. Une cible distincte pour `work_run` exige la
-portée équipe ou globale.
+Pour **Travaux**, la portée de gestion `services.management_scope` reste **Personnel** par défaut.
+Elle n’accorde aucun droit sur les travaux des collègues. L’agent demandeur peut toutefois suivre,
+modifier et arrêter le travail précis qu’il a demandé, selon son état, sans accéder aux autres
+travaux de l’exécutant.
+
+Le choix de la cible d’un nouveau `work_run` dépend de **Délégation de travaux**
+(`services.work_delegation_scope`), réglé séparément sur la connexion de l’agent demandeur.
+**Équipe** est le défaut. **Agent seul** interdit la délégation à un collègue et **Tous les agents
+éligibles** autorise les cibles hors équipe. Ce réglage n’étend pas la gestion et ne remplace ni
+les autorisations de fonction ni les protections de partage de ressources.
 
 Dans **Services → Connexions**, le bouton **Tester** vérifie les paramètres enregistrés de la
 connexion sans modifier son activation ni ses autorisations. Enregistrer les modifications
@@ -571,8 +578,11 @@ Chaque fonction native déclare son défaut logiciel. `chat_round_get`, `voice_t
 `chat_screenshot`, `browser_open` et `browser_navigate` sont **Sur demande**. L’autorisation
 de `chat_screenshot` précède la sélection et le consentement de partage sur le poste d’origine.
 L’arrêt d’un travail (`work_cancel`, anciennement `work_stop`) est **Actif** par défaut.
-`work_run` est **Sur demande** par défaut. Le même réglage couvre la soumission dans le
-Chat et la délégation. `work_resume` couvre la reprise après une pause utilisateur et la
+`work_run` est **Actif** par défaut pour une connexion qui hérite du défaut logiciel. Le même
+réglage couvre la soumission dans le Chat et la délégation. Une règle de fonction explicite et
+le périmètre Travaux continuent de s’appliquer. Une demande `work_run` en attente ou approuvée
+avant le changement du défaut ne peut pas être reprise avec l’ancienne autorisation.
+`work_resume` couvre la reprise après une pause utilisateur et la
 relance des échecs stabilisés ou des blocages relançables. À la mise à niveau, DbAdmin retient l'autorisation
 la plus restrictive pour les outils fusionnés, transfère les réglages de suivi vers
 `work_update` et invalide les confirmations en attente pour les noms retirés.

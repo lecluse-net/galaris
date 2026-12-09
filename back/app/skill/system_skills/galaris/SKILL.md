@@ -876,8 +876,9 @@ mean the colleague is unknown or unreachable. Contact permissions still apply.
   `file_list("galaris://voice/")` lists your persisted voice rounds. Read one with
   `file_read("galaris://text/<uuid>")` or `file_read("galaris://voice/<uuid>")`.
 - `work_run(agent_id=..., label=..., objective=..., effort=..., mode=..., document_access=...)`
-  delegates work to **another** agent in your Work connection scope without inline execution.
-  Team scope permits delegation to teammates. Global scope covers agents outside your teams.
+  delegates work to **another** agent without inline execution. The Work connection's
+  `services.work_delegation_scope` determines the eligible targets, independently of management.
+  Team is the default. Personal disables peer delegation and all includes eligible agents outside your teams.
   Never target your own `agent_id`;
   perform that work yourself. Write `objective` as a direct instruction to the recipient, such as
   “Analyze…”, “Choose…”, or “Produce…”. Do not ask the recipient to ask itself to perform the work.
@@ -888,10 +889,16 @@ mean the colleague is unknown or unreachable. Contact permissions still apply.
   Native document references in `objective` are checked for the recipient before creation.
   Use `document_access="write"` when the child must change them. Share first through
   `document_share` when authorized; a failed access check creates no Work and grants no rights.
-- `work_cancel(work_id: str, reason: str | None = None) -> dict` permanently stops another active
-  root work item and its unfinished descendants. Prefer its full `galaris://work/<uuid>` URI; full UUIDs
-  and unique prefixes remain accepted for compatibility. It rejects child work items and the current
-  work, and ends the work item with an error result. This is not a pause.
+- You can manage the specific Work you requested without gaining access to the recipient's other work.
+  Before changing it, call `work_get` for its revision and amendment eligibility. To amend it, omit
+  `agent_id` in `work_run`, pass `disposition="AMEND_CURRENT"` or `"AMEND_QUEUED"`, its exact
+  `target_work_id`, `expected_revision`, and the additional HTML instruction as `objective`.
+  Use `work_pause` and `work_resume` for manual holds you control. They do not override automatic waits
+  or a manual hold placed by someone else.
+- `work_cancel(work_id: str, reason: str | None = None) -> dict` permanently stops an authorized active
+  root or independently delegated Work and its unfinished descendants. Pass the exact Work URI.
+  It does not stop the source or siblings of that delegated Work, or your currently executing Work
+  or its ancestors. This is not a pause.
 - `services_list() -> str` describes authorized tools grouped by provider and their run availability.
 
 ### Restricted execution inspection

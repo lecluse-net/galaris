@@ -496,7 +496,7 @@ import {
   getWorkOperationalColor,
   getWorkOperationalIcon,
   getWorkStatusTone,
-  isUserPaused,
+  isManuallyPaused,
   pauseBadge,
   shouldAnimateWorkStatus
 } from '../services/workStatusService'
@@ -540,20 +540,20 @@ const terminalStatuses = new Set(['SUCCESS', 'ERROR'])
 const canRun = computed(() => {
     if (!work.value) return false
     if (!executionExpected.value) return false
-    return !isUserPaused(work.value) && !terminalStatuses.has(work.value.status)
+    return !isManuallyPaused(work.value) && !terminalStatuses.has(work.value.status)
         && (work.value.status === 'CREATE' || work.value.paused)
 })
 // PAUSE is available for every live work that is not already user-paused.
 const canPause = computed(() => {
     if (!work.value) return false
     if (!executionExpected.value) return false
-    return !isUserPaused(work.value) && !terminalStatuses.has(work.value.status)
+    return !isManuallyPaused(work.value) && !terminalStatuses.has(work.value.status)
 })
 // RESUME is available only for user-paused work items.
 const canResume = computed(() => {
     if (!work.value) return false
     if (!executionExpected.value) return false
-    return isUserPaused(work.value) && !terminalStatuses.has(work.value.status)
+    return isManuallyPaused(work.value) && !terminalStatuses.has(work.value.status)
 })
 const canForceTerminate = computed(() => {
     return Boolean(work.value && !terminalStatuses.has(work.value.status))

@@ -46,7 +46,7 @@ for (const [action, label, initial, next] of [
   ['retry', 'Retry', { status: 'ERROR' }, { status: 'EXEC' }],
   ['retry', 'Retry', { status: 'SUCCESS', outcome: 'BLOCKED' }, { status: 'EXEC', outcome: 'EXEC' }],
   ['pause', 'Pause this work item and its delegated work items', { status: 'EXEC' }, { status: 'EXEC', paused: true, data: { pause_reasons: ['user'] } }],
-  ['resume', 'Resume this work item and its delegated work items', { status: 'EXEC', paused: true, data: { pause_reasons: ['user'] } }, { status: 'EXEC', paused: false, data: {} }],
+  ['resume', 'Resume this work item and its delegated work items', { status: 'EXEC', paused: true, data: { pause_reasons: ['agent:7:00000000-0000-4000-8000-000000000001'] } }, { status: 'EXEC', paused: false, data: {} }],
 ]) test(`chat work menu executes ${action}${initial.outcome === 'BLOCKED' ? ' for an unmet objective' : ''} and reconciles the returned state`, async ({ page }, testInfo) => {
   const items = [{ ...work(1), ...initial }]
   const commands = []

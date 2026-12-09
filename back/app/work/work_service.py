@@ -32,7 +32,7 @@ from loguru import logger
 from core import websocket
 from core.database import get_db
 from core.i18n import current_language, is_supported, render_prompt, tr
-from app.agent.contracts import ReasoningEffort
+from app.agent.contracts import ExecutionResult, ReasoningEffort
 from app.agent import AgentManagementScope, prepare_run_retry
 from .models import Work, WorkAttempt, WorkAttemptStatus, WorkStatus
 from .schemas import WorkChildSummary, WorkUpdate, WorkCreate, Work as WorkSchema, WorkOverview
@@ -49,10 +49,10 @@ _ACTIVE_STATUSES = (
 # Unified suspension model
 # A suspended work has ``paused=True`` regardless of the reason, while ``status`` remains the
 # resume phase. The scheduler only checks ``paused``. Additive reasons in
-# ``data['pause_reasons']`` identify who can resume the work item: ``user`` requires a human action,
-# while other reasons clear automatically when their dependency resolves. A work item can combine a
-# user hold with one or more automatic reasons.
+# ``data['pause_reasons']`` identify who can resume the work item. Agents release only their own
+# hold. A human with management rights can release manual holds, not automatic waits.
 PAUSE_USER = "user"        # Human hold cleared by resume_tree.
+_PAUSE_AGENT_PREFIX = "agent:"
 PAUSE_AWAIT = "await"      # Waiting for a peer response.
 PAUSE_PLAN = "plan"        # Waiting for a plan child work item.
 PAUSE_CLARIFY = "clarify"  # Waiting for a clarification response.
@@ -96,7 +96,17 @@ def is_paused_for(work: Work, reason: str) -> bool:
 
 
 def is_held_by_user(work: Work) -> bool:
-    return PAUSE_USER in pause_reasons(work)
+    """Historical name used by the scheduler for a manual human or agent hold."""
+    return any(_is_manual_pause(reason) for reason in pause_reasons(work))
+
+
+def _is_manual_pause(reason: str) -> bool:
+    return reason == PAUSE_USER or reason.startswith(_PAUSE_AGENT_PREFIX)
+
+
+def _agent_pause_reason(agent_id: int, command_root: UUID) -> str:
+    # One actor can pause overlapping subtrees. Each command owns its own hold.
+    return f"{_PAUSE_AGENT_PREFIX}{agent_id}:{command_root}"
 
 
 def has_terminal_outcome(work: Work) -> bool:
@@ -913,6 +923,26 @@ async def request_cancellation(work: Work) -> None:
     clear_pauses(work)
 
 
+async def stop_agent_tree(root: Work, feedback: str) -> list[UUID]:
+    """Commit an agent-commanded stop of the already locked subtree as one effect."""
+    active = [work for work in await _collect_locked_control_tree(root)
+              if work.status not in _TERMINAL_STATUSES]
+    if not active:
+        return []
+    stopped = [work.id for work in active]
+    for work in active:
+        transition(work, WorkEvent.FAIL)
+        clear_pauses(work)
+        work.feedback = feedback
+        work.cancel_requested = work.lease_token is not None
+        work.set_execution_result(ExecutionResult(prompt=work.objective or "", result=feedback,
+                                                   success=False, cost=0.0))
+    await get_db().commit()
+    for work in active:
+        await publish_updated(work)
+    return stopped
+
+
 async def stop_activity_work(work_id: UUID) -> bool:
     """Stop a workflow-owned Work and confirm any suspended managed actor has stopped."""
     from app.agent import cancel as cancel_agent_run
@@ -1211,21 +1241,27 @@ async def apply_topic_lineage(
             return
 
 
-async def pause_tree(work_id: UUID) -> Optional[Work]:
+async def pause_tree(work_id: UUID, *, actor_agent_id: int | None = None) -> Optional[Work]:
     """Pause a work item and all unfinished descendants."""
-    return await _set_tree_paused(work_id, paused=True)
+    return await _set_tree_paused(work_id, paused=True, actor_agent_id=actor_agent_id)
 
 
-async def resume_tree(work_id: UUID) -> Optional[Work]:
+async def resume_tree(work_id: UUID, *, actor_agent_id: int | None = None) -> Optional[Work]:
     """Resume a work item and all unfinished descendants without changing their phase."""
-    return await _set_tree_paused(work_id, paused=False)
+    return await _set_tree_paused(work_id, paused=False, actor_agent_id=actor_agent_id)
 
 
-async def resume_or_retry(work: Work) -> tuple[Work | None, Literal["resumed", "retried", "unchanged"]]:
+async def resume_or_retry(work: Work, *, actor_agent_id: int | None = None) -> tuple[Work | None, Literal["resumed", "retried", "unchanged"]]:
     """Continue a work item whose row the caller has already locked."""
     reasons = pause_reasons(work)
-    if work.status not in _TERMINAL_STATUSES and (PAUSE_USER in reasons or (work.paused and not reasons)):
-        return await resume_tree(work.id), "resumed"
+    hold = _agent_pause_reason(actor_agent_id, work.id) if actor_agent_id is not None else None
+    can_release = hold in reasons if hold is not None else is_held_by_user(work) or (work.paused and not reasons)
+    if work.status not in _TERMINAL_STATUSES and can_release:
+        return await resume_tree(work.id, actor_agent_id=actor_agent_id), "resumed"
+    # Historical ERROR rows do not reliably distinguish failed execution from
+    # explicitly stopped work. The agent-side command only resumes its hold.
+    if actor_agent_id is not None:
+        return work, "unchanged"
     if work.lease_token is None and (work.status == WorkStatus.ERROR or can_retry_blocked(work)):
         return await retry(work.id, work.revision), "retried"
     return work, "unchanged"
@@ -1291,26 +1327,30 @@ async def preempt_running_agent_work_items(
     return preempted
 
 
-async def _set_tree_paused(work_id: UUID, *, paused: bool) -> Optional[Work]:
+async def _set_tree_paused(work_id: UUID, *, paused: bool, actor_agent_id: int | None) -> Optional[Work]:
     db = get_db()
     root = await get_by_id(work_id, for_update=True)
     if root is None:
         return None
 
-    work_items = await _collect_tree(root, set(), for_update=True)
+    work_items = await _collect_locked_control_tree(root)
     changed: list[Work] = []
+    hold = _agent_pause_reason(actor_agent_id, root.id) if actor_agent_id is not None else PAUSE_USER
     for work in work_items:
         if paused and work.status in _TERMINAL_STATUSES:
             continue
         before = (work.paused, tuple(pause_reasons(work)), work.status)
         if paused:
-            suspend(work, PAUSE_USER)
+            suspend(work, hold)
             _interrupt_running_action(work)
         else:
-            release(work, PAUSE_USER)
+            if actor_agent_id is None:
+                _write_reasons(work, [reason for reason in pause_reasons(work) if not _is_manual_pause(reason)])
+            else:
+                release(work, hold)
             # If a plan child completed during a human hold, also clear the plan reason. The
             # parent-resume callback was intentionally skipped during the hold.
-            if _plan_current_child_is_terminal(work, work_items):
+            if not is_held_by_user(work) and _plan_current_child_is_terminal(work, work_items):
                 release(work, PAUSE_PLAN)
         if (work.paused, tuple(pause_reasons(work)), work.status) != before:
             changed.append(work)
@@ -1329,6 +1369,19 @@ async def _set_tree_paused(work_id: UUID, *, paused: bool) -> Optional[Work]:
                 None,
             )
     return root
+
+
+async def _collect_locked_control_tree(root: Work) -> list[Work]:
+    # The root is already locked. Peer admission locks its source until the child commits.
+    # A traversal blocked on that source can miss the new child in its original snapshot.
+    # Take a fresh snapshot after locking the visible descendants and stop once none are new.
+    seen: set[UUID] = set()
+    while True:
+        current: set[UUID] = set()
+        work_items = await _collect_tree(root, current, for_update=True)
+        if current.issubset(seen):
+            return work_items
+        seen.update(current)
 
 
 async def _collect_tree(work: Work, seen: set[UUID], *, for_update: bool = False) -> list[Work]:

@@ -43,7 +43,7 @@ const { t, te } = useI18n()
 const parameters = computed(() => sortedConnectionParamEntries(service.connection_schema.params).map(([name, definition]) => {
   const options = connectionParamOptions(service.code, name, definition, t, te)
   const global = service.global_params[name]
-  const scope = name === 'services.management_scope'
+  const scope = name === 'services.management_scope' || name === 'services.work_delegation_scope'
   const displayValue = (value: string): string => options.find(option => option.value === value)?.label ?? value
   const defaultValue = definition.default && definition.type !== 'password'
     ? displayValue(definition.default)

@@ -243,7 +243,7 @@ import {
   getWorkDisplayStatus,
   getWorkOperationalColor,
   getWorkOperationalIcon,
-  isUserPaused,
+  isManuallyPaused,
   pauseBadge,
   shouldAnimateWorkStatus,
   WorkDetail,
@@ -425,13 +425,13 @@ function executionExpected(work: Work): boolean {
 
 function canPauseWork(work: Work): boolean {
   return executionExpected(work)
-    && !isUserPaused(work)
+    && !isManuallyPaused(work)
     && !['SUCCESS', 'ERROR'].includes(work.status)
 }
 
 function canResumeWork(work: Work): boolean {
   return executionExpected(work)
-    && isUserPaused(work)
+    && isManuallyPaused(work)
     && !['SUCCESS', 'ERROR'].includes(work.status)
 }
 

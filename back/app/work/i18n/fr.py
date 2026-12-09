@@ -33,7 +33,7 @@ default: dict[str, object] = {
         "selector_required": "work_get nécessite work_id ou uuid",
         "invalid_uuid": "URI ou UUID de travail invalide : ${work_id}",
         "ambiguous_uuid_prefix": "Préfixe d’UUID ambigu : ${work_id}",
-        "root_only": "work_cancel ne peut arrêter qu’un travail racine de niveau 1.",
+        "root_only": "Cette commande exige un travail racine ou délégué à un collègue, pas une étape du plan.",
         "self_stop": "Auto-arrêt refusé : la cible est le travail courant.",
         "stopped_by": "Travail arrêté définitivement par ${stopper}.",
         "stopped_by_with_reason": "Travail arrêté définitivement par ${stopper}. Motif : ${reason}",

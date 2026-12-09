@@ -103,7 +103,7 @@ async def test_work_run_refuses_cross_context_arguments(monkeypatch) -> None:
         await conversation_mcp.work_run(chat, objective="Delegate", label="Synthetic", agent_id=8)
     with pytest.raises(ToolArgumentsRejectedError, match="Omit agent_id only"):
         await conversation_mcp.work_run(work, objective="Submit")
-    with pytest.raises(ToolArgumentsRejectedError, match="only available in conversation"):
+    with pytest.raises(ToolArgumentsRejectedError, match="omit agent_id"):
         await conversation_mcp.work_run(work, objective="Amend", label="Synthetic",
                                         agent_id=8, disposition="AMEND_CURRENT")
     submit.assert_not_awaited()

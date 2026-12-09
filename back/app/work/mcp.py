@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -21,7 +22,7 @@ from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
 from core.database import get_db
 from core.i18n import default_language, is_supported, render_prompt, t
 from core.util import as_dict, visible_text
-from .access import agent_work_filter, require_agent_work_access, work_management_scope
+from .access import agent_work_filter, is_peer_delegated_child, require_agent_work_access, require_work_delegation
 from app.agent import objective_blocker
 
 _OBJECTIVES_LIMIT = 4_000
@@ -191,8 +192,6 @@ async def mcp_run_work(
         raise ValueError(blocked)
     from app.agent import require_peer_interaction
     await require_peer_interaction(ctx.agent_id, agent_id)
-    scope = await work_management_scope(ctx.agent_id)
-    scope.require(agent_id)
     if not await _delegation_target_exists(agent_id):
         language = await _context_language(ctx)
         raise ValueError(
@@ -892,24 +891,10 @@ async def stop_work(
     work_id: str,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """Stop an active root work item and all unfinished descendants."""
-    language = await _context_language(ctx)
-    target = await _resolve_work(work_id, language=language, actor_agent_id=ctx.agent_id, manage=True)
-    if target is None:
-        raise PermissionError(
-            _message("work_not_found", language, work_id=work_id)
-        )
-    await require_agent_work_access(target, ctx.agent_id, manage=True)
-    if target.parent_id is not None:
-        raise ValueError(
-            _message("root_only", await _context_language(ctx, fallback=target))
-        )
+    """Stop an active root or delegated subtree without touching its ancestors."""
+    from . import scheduler, work_service
 
-    current_root_id = await _current_root_id(ctx)
-    if current_root_id is not None and target.id == current_root_id:
-        raise ValueError(
-            _message("self_stop", await _context_language(ctx, fallback=target))
-        )
+    target = await _manageable_execution_target(ctx, work_id)
 
     if target.status in _TERMINAL_STATUSES:
         return {
@@ -934,8 +919,7 @@ async def stop_work(
             reason=clean_reason,
         )
 
-    stopped_ids = await _stop_work_tree(target, feedback)
-    from app.work import scheduler
+    stopped_ids = await work_service.stop_agent_tree(target, feedback)
 
     cancelled = [str(tid) for tid in stopped_ids if scheduler.cancel(tid)]
     scheduler.wake()
@@ -953,6 +937,65 @@ async def stop_work(
             count=len(stopped_ids),
         ),
     }
+
+
+async def _manageable_execution_target(ctx: McpToolContext, work_id: str) -> Work:
+    language = await _context_language(ctx)
+    target = await _resolve_work(work_id, language=language, actor_agent_id=ctx.agent_id, manage=True, lock=True)
+    if target is None:
+        raise PermissionError(_message("work_not_found", language, work_id=work_id))
+    await require_agent_work_access(target, ctx.agent_id, manage=True)
+    if target.parent_id is not None and not is_peer_delegated_child(target):
+        raise ValueError(_message("root_only", await _context_language(ctx, fallback=target)))
+    current = await _resolve_work(ctx.work_id) if ctx.work_id is not None else await _infer_current_work(ctx)
+    seen: set[UUID] = set()
+    while current is not None and current.id not in seen:
+        if current.id == target.id:
+            raise ValueError(_message("self_stop", await _context_language(ctx, fallback=target)))
+        seen.add(current.id)
+        current = await _resolve_work(current.parent_id) if current.parent_id is not None else None
+    return target
+
+
+async def control_agent_work(ctx: McpToolContext, work_id: str, *, command: Literal["pause", "resume"]) -> dict[str, Any]:
+    from . import work_service
+    from .runner import go_next
+
+    target = await _manageable_execution_target(ctx, work_id)
+    if command == "pause":
+        changed = await work_service.pause_tree(target.id, actor_agent_id=ctx.agent_id)
+        action = "paused" if changed is not None and changed.status not in _TERMINAL_STATUSES else "unchanged"
+    else:
+        changed, action = await work_service.resume_or_retry(target, actor_agent_id=ctx.agent_id)
+        if changed is not None and action != "unchanged" and not changed.paused:
+            go_next(changed.id, fast=True)
+    if changed is None:
+        raise ValueError("Work not found.")
+    return {**await get_work(changed.id, language=_work_language(changed)), "action": action}
+
+
+async def amend_agent_work(ctx: McpToolContext, work_id: str, *, expected_revision: int,
+                          objective: str, disposition: str, reason: str | None) -> dict[str, Any]:
+    from .amendment_service import amend_work
+    from .work_service import WorkEditConflict, WorkRevisionConflict
+
+    target = await _manageable_execution_target(ctx, work_id)
+    if target.agent_id is not None and target.agent_id != ctx.agent_id:
+        await _require_delegated_document_access(ctx.agent_id, target.agent_id, objective, "read")
+    source = _work_resource_uri(ctx.work_id) if ctx.work_id is not None else f"agent:{ctx.agent_id}"
+    key = hashlib.sha256(json.dumps(
+        [ctx.agent_id, source, str(target.id), expected_revision, objective, disposition, reason],
+    ).encode()).hexdigest()
+    try:
+        result = await amend_work(work_id=target.id, expected_revision=expected_revision,
+            instruction=objective, disposition=disposition, reason=reason,
+            source_kind="agent_work", source_id=source, idempotency_key=key)
+    except (WorkRevisionConflict, WorkEditConflict) as exc:
+        return {"created": False, "amended": False, "action": "CONFLICT", "conflict": str(exc),
+                **await get_work(target.id, language=_work_language(target))}
+    return {"created": False, "amended": result.created, "action": result.amendment.disposition,
+            "amendment_id": str(result.amendment.id), "deferred": result.deferred,
+            **await get_work(result.work.id, language=_work_language(result.work))}
 
 
 def _work_light_select() -> Any:
@@ -1016,12 +1059,15 @@ async def _resolve_work(
     language: str | None = None,
     actor_agent_id: int | None = None,
     manage: bool = False,
+    lock: bool = False,
 ) -> Work | None:
     """Resolve a work item by canonical URI, full UUID, or unique UUID prefix."""
     db = get_db()
     statement = select(Work)
     if actor_agent_id is not None:
         statement = statement.where(await agent_work_filter(actor_agent_id, manage=manage))
+    if lock:
+        statement = statement.with_for_update(key_share=True).execution_options(populate_existing=True)
     selector = _work_selector(work_id)
     raw_id = str(selector).strip()
     try:
@@ -1102,46 +1148,6 @@ async def _context_language(
     except RuntimeError:
         # Some direct callers and unit tests intentionally run without a bound DB context.
         return _work_language(fallback)
-
-
-async def _children(parent_id: UUID) -> list[Work]:
-    db = get_db()
-    result = await db.execute(
-        Work.histo_filter(
-            select(Work)
-            .where(Work.parent_id == parent_id)
-            .order_by(Work.created_at.asc())
-        )
-    )
-    return list(result.scalars().all())
-
-
-async def _stop_work_tree(root: Work, feedback: str) -> list[UUID]:
-    """Mark a root and its unfinished descendants as ERROR."""
-    from app.work import work_service
-    stopped: list[UUID] = []
-    queue: list[Work] = [root]
-    while queue:
-        work = queue.pop(0)
-        queue.extend(await _children(work.id))
-        if work.status in _TERMINAL_STATUSES:
-            continue
-        from app.work.workflow import WorkEvent, transition
-
-        transition(work, WorkEvent.FAIL)
-        work_service.clear_pauses(work)
-        work.feedback = feedback
-        work.set_execution_result(
-            ExecutionResult(
-                prompt=work.objective or "",
-                result=feedback,
-                success=False,
-                cost=0.0,
-            )
-        )
-        await work_service.save(work)
-        stopped.append(work.id)
-    return stopped
 
 
 async def _get_agents_light(agent_ids: Any) -> dict[int, dict[str, Any]]:
@@ -1235,6 +1241,8 @@ async def create_work(
     mode: Optional[str] = None,
     source_work_id: Optional[UUID] = None,
     document_access: Literal["read", "write"] = "read",
+    *,
+    through_messenger: bool = False,
 ) -> UUID:
     """Add an AI work to the current session and return its UUID.
 
@@ -1245,9 +1253,17 @@ async def create_work(
     """
     from app.work import work_service
 
+    if not through_messenger:
+        await require_work_delegation(requester_agent_id, agent_id)
     await _require_delegated_document_access(
         requester_agent_id, agent_id, objective, document_access,
     )
+    if source_work_id is not None:
+        source = await work_service.get_by_id(source_work_id, for_update=True)
+        if source is None or source.agent_id != requester_agent_id:
+            raise PermissionError("The source work does not belong to the requesting agent.")
+        if source.status in _TERMINAL_STATUSES or work_service.is_held_by_user(source):
+            raise PermissionError("A terminal or manually held work cannot admit a peer request.")
 
     work_id = uuid4()
     forced_effort = _parse_forced_effort(effort)

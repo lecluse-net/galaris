@@ -13,7 +13,13 @@ from .access import agent_work_filter as agent_work_filter
 from .agent_adapter import authorize_internal_work_inference as authorize_internal_work_inference
 from .agent_adapter import authorize_work_inference as authorize_work_inference
 from .agent_adapter import authorize_work_tool_dispatch as authorize_work_tool_dispatch
-from .mcp import inspect_agent_work as inspect_agent_work, mcp_run_work as _run_work, stop_work as _stop_work
+from .mcp import (
+    amend_agent_work as amend_agent_work,
+    control_agent_work as control_agent_work,
+    inspect_agent_work as inspect_agent_work,
+    mcp_run_work as _run_work,
+    stop_work as _stop_work,
+)
 from .work_projection import (
     WorkWorkSnapshot as WorkWorkSnapshot,
     list_work_snapshots as list_work_snapshots,
@@ -201,6 +207,7 @@ async def request_peer_message(
         label=render_prompt(t("work_collab.request_label", language), peer=peer_name),
         objective=convert_to_html(message, "text/markdown"),
         source_work_id=source_work_id,
+        through_messenger=True,
     )
     runner.go_next(work_id, fast=True)
     return work_id

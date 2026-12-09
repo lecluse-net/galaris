@@ -5203,6 +5203,7 @@
       {
         "files": [
           "back/app/work/__init__.py",
+          "back/app/work/access.py",
           "back/app/work/activity_snapshot.py",
           "back/app/work/agent_adapter.py",
           "back/app/work/amendment_service.py",
@@ -9029,7 +9030,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "chat_choice_resolve",
-        "line": 938,
+        "line": 964,
         "module": "app.conversation",
         "name": "chat_choice_resolve",
         "namespace": "chat"
@@ -10381,7 +10382,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_pending",
-        "line": 997,
+        "line": 1023,
         "module": "app.conversation",
         "name": "process_pending",
         "namespace": "process"
@@ -10389,7 +10390,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_prepare",
-        "line": 1087,
+        "line": 1115,
         "module": "app.conversation",
         "name": "process_prepare",
         "namespace": "process"
@@ -10397,7 +10398,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_respond",
-        "line": 988,
+        "line": 1014,
         "module": "app.conversation",
         "name": "process_respond",
         "namespace": "process"
@@ -10485,7 +10486,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_start_conversation",
-        "line": 1120,
+        "line": 1148,
         "module": "app.conversation",
         "name": "process_start_conversation",
         "namespace": "process"
@@ -10765,7 +10766,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_cancel",
-        "line": 1070,
+        "line": 1098,
         "module": "app.conversation",
         "name": "work_cancel",
         "namespace": "work"
@@ -10773,7 +10774,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_get",
-        "line": 916,
+        "line": 942,
         "module": "app.conversation",
         "name": "work_get",
         "namespace": "work"
@@ -10781,7 +10782,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_list",
-        "line": 871,
+        "line": 897,
         "module": "app.conversation",
         "name": "work_list",
         "namespace": "work"
@@ -10789,7 +10790,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_pause",
-        "line": 1027,
+        "line": 1052,
         "module": "app.conversation",
         "name": "work_pause",
         "namespace": "work"
@@ -10797,7 +10798,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_resume",
-        "line": 1045,
+        "line": 1071,
         "module": "app.conversation",
         "name": "work_resume",
         "namespace": "work"
@@ -10805,7 +10806,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_run",
-        "line": 594,
+        "line": 610,
         "module": "app.conversation",
         "name": "work_run",
         "namespace": "work"
@@ -10813,7 +10814,7 @@
       {
         "file": "back/app/work/mcp.py",
         "handler": "mcp_work_update",
-        "line": 111,
+        "line": 112,
         "module": "app.work",
         "name": "work_update",
         "namespace": "work"
@@ -17548,7 +17549,7 @@
         "declared_path": "/connections/test-mcp-tools",
         "file": "back/app/connection/router.py",
         "handler": "test_mcp_tools",
-        "line": 685,
+        "line": 699,
         "method": "POST",
         "module": "app.connection"
       },
@@ -17584,7 +17585,7 @@
         "declared_path": "/connections/{connection_id}/capabilities",
         "file": "back/app/connection/router.py",
         "handler": "set_capability_policy",
-        "line": 817,
+        "line": 831,
         "method": "PUT",
         "module": "app.connection"
       },
@@ -17593,7 +17594,7 @@
         "declared_path": "/connections/{connection_id}/functions",
         "file": "back/app/connection/router.py",
         "handler": "list_connection_functions",
-        "line": 756,
+        "line": 770,
         "method": "GET",
         "module": "app.connection"
       },
@@ -17602,7 +17603,7 @@
         "declared_path": "/connections/{connection_id}/functions/{function_name}",
         "file": "back/app/connection/router.py",
         "handler": "set_connection_function",
-        "line": 765,
+        "line": 779,
         "method": "PUT",
         "module": "app.connection"
       },
@@ -17611,7 +17612,7 @@
         "declared_path": "/connections/{connection_id}/functions/{function_name}/global",
         "file": "back/app/connection/router.py",
         "handler": "set_connection_function_global",
-        "line": 779,
+        "line": 793,
         "method": "PUT",
         "module": "app.connection"
       },
@@ -17674,7 +17675,7 @@
         "declared_path": "/connections/{connection_id}/params",
         "file": "back/app/connection/router.py",
         "handler": "get_connection_params",
-        "line": 531,
+        "line": 545,
         "method": "GET",
         "module": "app.connection"
       },
@@ -17683,7 +17684,7 @@
         "declared_path": "/connections/{connection_id}/params",
         "file": "back/app/connection/router.py",
         "handler": "create_or_update_param",
-        "line": 578,
+        "line": 592,
         "method": "POST",
         "module": "app.connection"
       },
@@ -17692,7 +17693,7 @@
         "declared_path": "/connections/{connection_id}/params/bulk",
         "file": "back/app/connection/router.py",
         "handler": "create_or_update_params_bulk",
-        "line": 605,
+        "line": 619,
         "method": "POST",
         "module": "app.connection"
       },
@@ -17701,7 +17702,7 @@
         "declared_path": "/connections/{connection_id}/params/{param_name}",
         "file": "back/app/connection/router.py",
         "handler": "delete_param",
-        "line": 667,
+        "line": 681,
         "method": "DELETE",
         "module": "app.connection"
       },
@@ -17710,7 +17711,7 @@
         "declared_path": "/connections/{connection_id}/params/{param_name}",
         "file": "back/app/connection/router.py",
         "handler": "get_single_param",
-        "line": 551,
+        "line": 565,
         "method": "GET",
         "module": "app.connection"
       },
@@ -17719,7 +17720,7 @@
         "declared_path": "/connections/{connection_id}/params/{param_name}",
         "file": "back/app/connection/router.py",
         "handler": "update_connection_param",
-        "line": 632,
+        "line": 646,
         "method": "PATCH",
         "module": "app.connection"
       },
@@ -17728,7 +17729,7 @@
         "declared_path": "/connections/{connection_id}/test",
         "file": "back/app/connection/router.py",
         "handler": "test_connection",
-        "line": 746,
+        "line": 760,
         "method": "POST",
         "module": "app.connection"
       },
@@ -17737,6 +17738,15 @@
         "declared_path": "/connections/{connection_id}/voice-auto-answer",
         "file": "back/app/connection/router.py",
         "handler": "update_voice_auto_answer",
+        "line": 535,
+        "method": "PUT",
+        "module": "app.connection"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/connections/{connection_id}/work-delegation-scope",
+        "file": "back/app/connection/router.py",
+        "handler": "update_work_delegation_scope",
         "line": 521,
         "method": "PUT",
         "module": "app.connection"

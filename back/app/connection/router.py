@@ -494,8 +494,8 @@ async def delete_connection(connection_id: int):
 # =============================================================================
 
 async def _authorize_scope_parameter(request: Request, names: list[str]) -> bool:
-    from app.services.contracts import MANAGEMENT_SCOPE_PARAM
-    if MANAGEMENT_SCOPE_PARAM not in names:
+    from app.services.contracts import LOCAL_SCOPE_PARAMS
+    if not LOCAL_SCOPE_PARAMS.intersection(names):
         return False
     await require_web_session(request)
     if not (await current_management_scope()).is_global:
@@ -511,6 +511,20 @@ async def update_management_scope(connection_id: int, data: ManagementScopeUpdat
     authorized = await _authorize_scope_parameter(request, [MANAGEMENT_SCOPE_PARAM])
     try:
         await connection_service.set_management_scope(connection.id, data.value, authorized=authorized)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    await _refresh_agent_indexes([connection.agent_id])
+
+
+@router.put("/{connection_id}/work-delegation-scope", status_code=204, dependencies=[Depends(require_web_session)])
+@authorize(privileges=Privileges.CONNECTION_EDIT)
+async def update_work_delegation_scope(connection_id: int, data: ManagementScopeUpdate, request: Request) -> None:
+    from app.services.contracts import WORK_DELEGATION_SCOPE_PARAM
+
+    connection = await _managed_connection(connection_id)
+    authorized = await _authorize_scope_parameter(request, [WORK_DELEGATION_SCOPE_PARAM])
+    try:
+        await connection_service.set_work_delegation_scope(connection.id, data.value, authorized=authorized)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     await _refresh_agent_indexes([connection.agent_id])

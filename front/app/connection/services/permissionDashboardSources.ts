@@ -4,15 +4,17 @@ import { privileges, usePrivilegeStore } from '@/core/authorize'
 import type { AgentSelectionOption } from '@/app/agent'
 import type { Composer } from 'vue-i18n'
 import ActionAuthorizations from '../components/ActionAuthorizations.vue'
-import connectionService, { saveFunctionPolicy, type FunctionState, type EffectiveFunctionState } from './connectionService'
+import connectionService, { saveFunctionPolicy, saveConnectionScope, waitForConnectionScopeWrites, type FunctionState, type EffectiveFunctionState } from './connectionService'
 import { answerPermission, deletePermission, listPermissions, revokeRuntimePermission } from './permissionService'
 import { filterPermissionEntries, type PermissionControl, type PermissionEntry, type PermissionPanelDefinition, type PermissionQuery } from './permissionDashboard'
 
+interface ScopeSetting { value: string; configured: string | null; default: string; description: string; options: { value: string; label: string }[] }
 interface CatalogueConnection {
   service_id: number; service_code: string; service_label: string; description: string; connection_id: number | null
   active: boolean; can_disable: boolean; parameters: Record<string, string | null>
   parameter_sources?: Record<string, string>
-  management_scope?: { value: string; configured: string | null; default: string; description: string; options: { value: string; label: string }[] } | null
+  management_scope?: ScopeSetting | null
+  work_delegation_scope?: ScopeSetting | null
   voice_auto_answer?: boolean | null
 }
 interface CatalogueCapability {
@@ -43,8 +45,11 @@ export function createPermissionDashboard(t: Composer['t'], agents: AgentSelecti
   let catalogueKey = '', catalogueRequest: Promise<Catalogue> | undefined, controller: AbortController | undefined
   function invalidate() { controller?.abort(); catalogueRequest = undefined; catalogueKey = '' }
   async function catalogue(query: PermissionQuery): Promise<Catalogue> {
+    const previous = catalogueRequest
+    const scopeChanged = await waitForConnectionScopeWrites(query.agentId, connectionId)
+    query.signal.throwIfAborted()
     const key = `${sessionGeneration()}:${query.agentId}`
-    if (!catalogueRequest || key !== catalogueKey) {
+    if ((scopeChanged && catalogueRequest === previous) || !catalogueRequest || key !== catalogueKey) {
       invalidate(); catalogueKey = key; controller = new AbortController()
       const request = api.get<Catalogue>(`/services/agents/${query.agentId}/permissions`, {
         signal: controller.signal, params: connectionId === undefined ? undefined : { connection_id: connectionId },
@@ -70,20 +75,23 @@ export function createPermissionDashboard(t: Composer['t'], agents: AgentSelecti
             options: [{ value: 'enabled', label: t('connection.active') }, { value: 'disabled', label: t('connection.inactive') }],
             disabled: !canConfigure() || !row.can_disable,
             save: value => connectionService.updateConnection(row.connection_id!, { active: value === 'enabled' }) }]
-          const scope = row.management_scope
-          if (scope) controls.push({ id: 'scope', value: scope.configured ?? 'default',
-            label: t('permissions.dashboard.editManagementScope', { tool: row.service_label }),
-            hint: scope.description ? t(scope.description) : t('permissions.dashboard.managementScopeHint'),
-            options: [{ value: 'default', label: t('permissions.dashboard.defaultScope', { value: t(`permissions.dashboard.values.${scope.default}`) }) },
-              ...scope.options.map(option => ({ value: option.value, label: option.label ? t(option.label) : t(`permissions.dashboard.values.${option.value}`) }))],
-            disabled: !row.active || !canConfigure() || !authorize.hasPrivilege(privileges.AGENT_MANAGE_ALL),
-            save: value => api.put(`/connections/${row.connection_id}/management-scope`, { value: value === 'default' ? null : value }) })
+          const addScope = (scope: ScopeSetting | null | undefined, id: 'scope' | 'delegation-scope',
+            parameter: 'management-scope' | 'work-delegation-scope', label: string) => {
+            if (scope) controls.push({ id, label, value: scope.configured ?? 'default',
+              hint: scope.description ? t(scope.description) : t('permissions.dashboard.managementScopeHint'),
+              options: [{ value: 'default', label: t('permissions.dashboard.defaultScope', { value: t(`permissions.dashboard.values.${scope.default}`) }) },
+                ...scope.options.map(option => ({ value: option.value, label: option.label ? t(option.label) : t(`permissions.dashboard.values.${option.value}`) }))],
+              disabled: !row.active || !canConfigure() || !authorize.hasPrivilege(privileges.AGENT_MANAGE_ALL),
+              save: value => saveConnectionScope(row.connection_id!, query.agentId, parameter, value === 'default' ? null : value) })
+          }
+          addScope(row.management_scope, 'scope', 'management-scope', t('permissions.dashboard.editManagementScope', { tool: row.service_label }))
+          addScope(row.work_delegation_scope, 'delegation-scope', 'work-delegation-scope', t('services.connectionParamLabels.workDelegationScope'))
           if (typeof row.voice_auto_answer === 'boolean') controls.push({ id: 'voice-auto-answer',
             label: t('permissions.dashboard.voiceAutoAnswer'), value: row.voice_auto_answer ? 'enabled' : 'disabled',
             options: [{ value: 'enabled', label: t('connection.active') }, { value: 'disabled', label: t('connection.inactive') }],
             disabled: !row.active || !canConfigure(),
             save: value => api.put(`/connections/${row.connection_id}/voice-auto-answer`, { enabled: value === 'enabled' }) })
-          const parameters = Object.entries(row.parameters).filter(([key]) => (connectionId !== undefined || key !== 'services.management_scope')
+          const parameters = Object.entries(row.parameters).filter(([key]) => (connectionId !== undefined || !['services.management_scope', 'services.work_delegation_scope'].includes(key))
             && (!query.customizedOnly || row.parameter_sources?.[key] === 'connection')).map(([key, value]) => {
             const known = ['allow', 'ask', 'true', 'false', 'block', 'team', 'all', 'none', 'personal', 'usage']
             const display = value !== null && known.includes(value.toLowerCase()) ? t(`permissions.dashboard.values.${value.toLowerCase()}`) : value ?? '—'
@@ -91,7 +99,8 @@ export function createPermissionDashboard(t: Composer['t'], agents: AgentSelecti
             return `${t(`permissions.dashboard.parameters.${key.replaceAll('.', '_')}`)}: ${display}${source ? ` · ${t(`permissions.dashboard.origins.${source}`)}` : ''}`
           })
           return { id: String(row.service_id), toolId: row.service_id, title: row.service_label, scope: row.service_code,
-            customized: (!row.active && row.can_disable) || (scope?.configured != null && scope.configured !== scope.default),
+            customized: (!row.active && row.can_disable) || [row.management_scope, row.work_delegation_scope]
+              .some(scope => scope?.configured != null && scope.configured !== scope.default),
             description: parameters.join('\n'), state: row.active ? 'allowed' : 'denied',
             origin: t(row.can_disable ? 'permissions.dashboard.agentRule' : 'permissions.dashboard.systemRule'),
             note: row.active ? undefined : t('permissions.dashboard.connectionInactive'), controls }

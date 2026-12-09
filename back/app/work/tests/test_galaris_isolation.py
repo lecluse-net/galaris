@@ -80,7 +80,8 @@ async def test_mounted_tool_returns_an_explicit_permission_error(db, peers):
     assistant, peer, _human = peers
     service_id = await db.scalar(select(ServiceModel.id).where(ServiceModel.code == "work"))
     connection = await connections.get_or_create_connection(service_id, peer.id)
-    await connections.set_connection_function_state(connection.id, "work_run", "enabled", commit=False)
+    policy = await connections.resolve_function(connection, "work_run")
+    assert policy["effective_state"] == "enabled"
     await db.commit()
     server = await build_agent_galaris_fastmcp(peer.id, allowed_tool_names={"work_run"})
     async with Client(server) as client:

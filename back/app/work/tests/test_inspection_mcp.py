@@ -14,7 +14,7 @@ from app.llm import llm_call_service
 from app.llm.mcp import inspect_llm_calls, mcp_llm_call, mcp_llm_calls
 from app.llm.models import LLMCall
 from app.work.mcp import inspect_work_items, mcp_work, mcp_work_items
-from app.conversation.mcp import work_cancel, work_get
+from app.conversation.mcp import work_cancel, work_get, work_pause, work_resume, work_run
 from app.work.models import Work, WorkAmendment, WorkAttempt, WorkStatus
 from app.services.mcp_loader import McpToolContext
 
@@ -42,7 +42,7 @@ async def test_work_get_exposes_latest_attempt_while_work_is_running(db):
 
 
 @pytest.mark.asyncio
-async def test_work_access_separates_delegated_reads_from_management_and_live_admin(db):
+async def test_work_access_separates_other_agents_work_from_live_admin(db):
     from sqlalchemy import select
     from app.connection import Connection
     from app.services import ServiceModel
@@ -69,13 +69,6 @@ async def test_work_access_separates_delegated_reads_from_management_and_live_ad
             await work_cancel(ctx, selector)
     assert await read_work_resource(target.id, actor_agent_id=peer.id) is None
     assert await list_work_resources(actor_agent_id=peer.id) == []
-
-    target.requester_agent_id = peer.id
-    await db.flush()
-    assert (await work_get(ctx, uri))["id"] == str(target.id)
-    with pytest.raises(PermissionError):
-        await work_cancel(ctx, uri)
-    target.requester_agent_id = None
 
     tool = await db.scalar(select(ServiceModel).where(ServiceModel.code == "work"))
     connection = Connection(agent_id=peer.id, service_id=tool.id, active=False)
@@ -117,6 +110,86 @@ async def test_work_access_separates_delegated_reads_from_management_and_live_ad
     connection.active = False
     await db.flush()
     assert (await work_cancel(ctx, str(own_work.id)))["stopped"] is True
+
+
+@pytest.mark.asyncio
+async def test_requester_manages_only_its_delegated_subtree_and_respects_holds(db, monkeypatch):
+    from app.work import work_service
+    from app.work.resource_facade import list_work_resources
+    from app.services.contracts import ToolPermissionRejectedError
+
+    owner = await _agent(db)
+    requester = await _agent(db)
+    outsider = await _agent(db)
+    source = Work(agent_id=requester.id, label="Delegation source", status=WorkStatus.EXEC)
+    db.add(source)
+    await db.flush()
+    requested = Work(agent_id=owner.id, requester_agent_id=requester.id, parent_id=source.id,
+        source_work_id=source.id, data={"delegated": True}, label="Requested Work", objective="Review notes.")
+    private = Work(agent_id=owner.id, label="Unrelated Work")
+    db.add_all([requested, private])
+    await db.flush()
+    leaf = Work(agent_id=owner.id, parent_id=requested.id, label="Delegated Work leaf")
+    db.add(leaf)
+    await db.flush()
+    monkeypatch.setattr("app.work.runner.go_next", lambda *_args, **_kwargs: None)
+
+    ctx = McpToolContext(agent_id=requester.id, runtime="internal", work_id=source.id)
+    foreign_ctx = McpToolContext(agent_id=outsider.id, runtime="internal")
+    uri = f"galaris://work/{requested.id}"
+    private_uri = f"galaris://work/{private.id}"
+    assert {item["id"] for item in await list_work_resources(actor_agent_id=requester.id)} == {
+        str(source.id), str(requested.id),
+    }
+    for action in (work_get, work_cancel, work_pause, work_resume):
+        with pytest.raises(PermissionError):
+            await action(ctx, work_id=private_uri)
+        with pytest.raises(PermissionError):
+            await action(foreign_ctx, work_id=uri)
+    with pytest.raises(ToolPermissionRejectedError):
+        await work_run(foreign_ctx, disposition="AMEND_QUEUED", target_work_id=uri,
+                       expected_revision=requested.revision, objective="An unauthorized change.")
+
+    await work_service.pause_tree(requested.id)
+    paused = await work_pause(ctx, work_id=uri)
+    inherited_hold = f"agent:{requester.id}:{requested.id}"
+    assert set(paused["pause_reasons"]) == {"user", inherited_hold}
+    await work_service.pause_tree(leaf.id, actor_agent_id=requester.id)
+    assert set(work_service.pause_reasons(leaf)) == {"user", inherited_hold, f"agent:{requester.id}:{leaf.id}"}
+    await work_service.resume_tree(leaf.id, actor_agent_id=requester.id)
+    assert set(work_service.pause_reasons(leaf)) == {"user", inherited_hold}
+    owner_ctx = McpToolContext(agent_id=owner.id, runtime="internal")
+    assert (await work_resume(owner_ctx, work_id=uri))["action"] == "unchanged"
+    assert (await work_resume(ctx, work_id=uri))["pause_reasons"] == ["user"]
+    assert work_service.pause_reasons(leaf) == ["user"]
+    await work_service.resume_tree(requested.id)
+    assert (await work_pause(ctx, work_id=uri))["operational_state"] == "PAUSED"
+    assert (await work_resume(ctx, work_id=uri))["operational_state"] == "QUEUED"
+
+    visible = await work_get(ctx, uri)
+    assert visible["amendable"]
+    assert (await work_run(ctx, disposition="AMEND_QUEUED", target_work_id=uri,
+        expected_revision=visible["revision"] - 1, objective="Stale instruction."))["action"] == "CONFLICT"
+    arguments = dict(disposition="AMEND_QUEUED", target_work_id=uri,
+                     expected_revision=visible["revision"], objective="Also check the citations.")
+    amended = await work_run(ctx, **arguments)
+    repeated = await work_run(ctx, **arguments)
+    assert amended["amended"] and amended["id"] == str(requested.id)
+    assert not repeated["amended"] and repeated["amendment_id"] == amended["amendment_id"]
+    assert repeated["objectives"].count("Also check the citations.") == 1
+    assert (await work_cancel(ctx, work_id=uri))["stopped"] is True
+    assert requested.status == leaf.status == WorkStatus.ERROR
+    assert source.status == WorkStatus.EXEC and private.status == WorkStatus.CREATE
+    assert (await work_cancel(ctx, work_id=uri))["stopped"] is False
+    after_stop = await work_resume(ctx, work_id=uri)
+    assert after_stop["action"] == "unchanged" and after_stop["status"] == "ERROR"
+
+    human_cancelled = Work(agent_id=owner.id, requester_agent_id=requester.id, label="Human-cancelled Work")
+    db.add(human_cancelled)
+    await db.flush()
+    await work_service.cancel(human_cancelled.id, human_cancelled.revision)
+    after_human_cancel = await work_resume(ctx, work_id=f"galaris://work/{human_cancelled.id}")
+    assert after_human_cancel["action"] == "unchanged" and after_human_cancel["status"] == "ERROR"
 
 
 async def _agent(db: AsyncSession) -> Agent:

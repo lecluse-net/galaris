@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONPATH
 
 from app.connection import Connection
 from app.messenger import Message, Room
@@ -141,7 +142,12 @@ async def list_room_work_items_for_rounds(
                 # A manual pause alone does not add unrelated work to Chat.
                 or_(
                     Work.paused.is_(False),
-                    ~func.coalesce(Work.data["pause_reasons"].contains(["user"]), False),
+                    ~or_(
+                        func.coalesce(Work.data["pause_reasons"].contains(["user"]), False),
+                        func.coalesce(func.jsonb_path_exists(
+                            Work.data["pause_reasons"], cast('$[*] ? (@ like_regex "^agent:")', JSONPATH),
+                        ), False),
+                    ),
                 ),
             )
         )

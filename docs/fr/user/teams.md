@@ -126,8 +126,10 @@ rend pas automatiquement tous les documents accessibles.
    partez d'un travail actif et utilisez `user="agent:<ID>"` avec `channel="internal"`.
    L'URI de travail renvoyée permet de suivre la demande interne.
 
-Pour une délégation de travail avec `work_run`, le droit de délégation ordinaire exige
-une équipe commune, indépendamment des réglages de messagerie.
+Pour une délégation directe avec `work_run`, la connexion **Travaux** utilise **Délégation de travaux**,
+indépendamment des réglages de messagerie. Par défaut, la cible doit être dans une équipe commune.
+Un gestionnaire peut choisir **Agent seul** ou **Tous les agents éligibles**. Le demandeur reste
+habilité à gérer le travail qu’il a demandé, sans accéder aux autres travaux du collègue.
 
 ## Retrait d’un droit
 
@@ -149,7 +151,7 @@ facultative dans **Mon profil** indique seulement qu'un compte distant et un com
 appartiennent à la même personne. Pour Telegram, le [guide de configuration](../bridges/telegram-whatsapp.md)
 prépare l'outil puis explique la connexion propre à chaque agent et son token BotFather.
 Une permission n’active pas de nouveau canal : le Chat
-natif reste humain ↔ agent. Les délégations de travaux entre agents respectent aussi ces droits.
+natif reste humain ↔ agent. Les demandes de travail envoyées par messagerie respectent aussi ces droits.
 
 ## Privilèges
 

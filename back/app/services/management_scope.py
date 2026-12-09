@@ -62,3 +62,17 @@ async def administration_scope(agent_id: int, service_code: str) -> Administrati
 async def service_administration_scope(agent_id: int) -> AdministrationScope:
     """Use the Services connection for administration and execution inspection."""
     return await administration_scope(agent_id, EXECUTION_INSPECTION_SCOPE_SERVICE)
+
+
+async def work_delegation_scope(agent_id: int) -> AdministrationScope:
+    """Resolve eligible peer-assignment scope, never Work management authority."""
+    from app.connection.facade import get_work_delegation_scope
+
+    level = await get_work_delegation_scope(agent_id)
+    if level == "all":
+        return AdministrationScope(level, None)
+    if level == "team":
+        from app.agent.facade import team_agent_ids
+
+        return AdministrationScope(level, await team_agent_ids(agent_id) - {agent_id})
+    return AdministrationScope("personal", frozenset())

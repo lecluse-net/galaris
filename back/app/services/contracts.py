@@ -27,10 +27,14 @@ EditorToolSurface = Literal["document", "process"]
 FileIndexingMode = Literal["excluded", "known_uris", "recursive"]
 FILE_INDEXING_PARAM = "services.fileindexing"
 MANAGEMENT_SCOPE_PARAM = "services.management_scope"
+WORK_DELEGATION_SCOPE_PARAM = "services.work_delegation_scope"
+LOCAL_SCOPE_PARAMS = frozenset({MANAGEMENT_SCOPE_PARAM, WORK_DELEGATION_SCOPE_PARAM})
 CHAT_CHANNEL_PARAM = "chat.channel_enabled"
 VOICE_AUTO_ANSWER_PARAM = "voice.auto_answer"
 
 PERSONAL_MANAGEMENT_SCOPES = ("personal", "team", "all")
+WORK_DELEGATION_SCOPE_OPTIONS = PERSONAL_MANAGEMENT_SCOPES
+DEFAULT_WORK_DELEGATION_SCOPE = "team"
 OPTIONAL_MANAGEMENT_SCOPES = ("usage", *PERSONAL_MANAGEMENT_SCOPES)
 MANAGEMENT_SCOPE_OPTIONS = {
     "agent": ("usage", "team", "all"),

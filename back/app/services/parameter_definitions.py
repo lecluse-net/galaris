@@ -2,7 +2,8 @@
 
 from typing import Any
 
-from .contracts import FILE_INDEXING_PARAM, MANAGEMENT_SCOPE_PARAM, FileIndexingMode
+from .contracts import (DEFAULT_WORK_DELEGATION_SCOPE, FILE_INDEXING_PARAM, MANAGEMENT_SCOPE_PARAM,
+                        WORK_DELEGATION_SCOPE_OPTIONS, WORK_DELEGATION_SCOPE_PARAM, FileIndexingMode)
 
 
 def management_scope_parameter(scopes: tuple[str, ...], *, default: str = "usage") -> dict[str, Any]:
@@ -37,6 +38,16 @@ def with_standard_params(
 ) -> dict[str, Any]:
     """Supply server-owned indexing and peer communication parameters."""
     params = dict(schema.get("params") or {})
+    if code == "work":
+        params[WORK_DELEGATION_SCOPE_PARAM] = {
+            "type": "string", "required": False, "default": DEFAULT_WORK_DELEGATION_SCOPE, "builtin": True, "order": 1,
+            "label": "services.connectionParamLabels.workDelegationScope",
+            "description": "services.connectionParamDescriptions.workDelegationScope",
+            "options": [{"value": scope, "label": f"services.connectionParamOptions.workDelegationScope.{scope}"}
+                        for scope in WORK_DELEGATION_SCOPE_OPTIONS],
+        }
+    else:
+        params.pop(WORK_DELEGATION_SCOPE_PARAM, None)
     if messenger_config and messenger_config.get("service"):
         params[MANAGEMENT_SCOPE_PARAM] = {
             "type": "string", "required": False, "default": "team", "builtin": True,

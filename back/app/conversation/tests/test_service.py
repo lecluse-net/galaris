@@ -1443,6 +1443,8 @@ async def test_room_work_items_include_agent_work_outside_the_message_window(
         Work(label="Failed elsewhere", agent_id=agent.id, status=WorkStatus.ERROR),
         Work(label="Manually paused", agent_id=agent.id, status=WorkStatus.EXEC,
              paused=True, data={"pause_reasons": ["user"]}),
+        Work(label="Paused by an agent", agent_id=agent.id, status=WorkStatus.EXEC,
+             paused=True, data={"pause_reasons": [f"agent:{agent.id}:{uuid4()}"]}),
         Work(label="Deleted work", agent_id=agent.id, status=WorkStatus.EXEC,
              deleted_at=datetime.now(timezone.utc)),
     ]

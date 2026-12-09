@@ -31,6 +31,7 @@ from .management_scope import (
     administration_level as administration_level,
     administration_scope as administration_scope,
     service_administration_scope as service_administration_scope,
+    work_delegation_scope as work_delegation_scope,
 )
 from .assertions import service_can_edit as service_can_edit
 from .service_catalog import (

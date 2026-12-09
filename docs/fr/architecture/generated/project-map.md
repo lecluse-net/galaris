@@ -17,7 +17,7 @@ tests restent l’autorité sur le comportement.
 - 30 paires de domaines directement bidirectionnelles ;
 - 1 composantes fortement connexes ;
 - 0 paires frontend directement bidirectionnelles ;
-- 878 handlers HTTP/WebSocket détectés ;
+- 879 handlers HTTP/WebSocket détectés ;
 - 225 tables SQLAlchemy détectées ;
 - 290 outils MCP natifs détectés ;
 - 61 pages Vue détectées.
@@ -607,7 +607,7 @@ tests restent l’autorité sur le comportement.
 | `app.webhook` | `app.work` | `back/app/webhook/functions.py` |
 | `app.webhook` | `core.database` | `back/app/webhook/functions.py` |
 | `app.webhook` | `core.i18n` | `back/app/webhook/functions.py` |
-| `app.work` | `app.agent` | `back/app/work/__init__.py`, `back/app/work/activity_snapshot.py`, `back/app/work/agent_adapter.py`, `back/app/work/amendment_service.py`, `back/app/work/budget.py`, `back/app/work/call_recovery.py`, `back/app/work/checkpoint_storage.py`, `back/app/work/collab.py`, `back/app/work/execution_scope.py`, `back/app/work/facade.py`, `back/app/work/live_checkpoint.py`, `back/app/work/mcp.py`, `back/app/work/models.py`, `back/app/work/operational_state.py`, `back/app/work/outcome.py`, `back/app/work/replacement.py`, `back/app/work/router.py`, `back/app/work/run_events.py`, `back/app/work/runner.py`, `back/app/work/scheduler.py`, `back/app/work/schemas.py`, `back/app/work/work_service.py`, `back/app/work/work_tracking.py`, `back/app/work/working_set.py` |
+| `app.work` | `app.agent` | `back/app/work/__init__.py`, `back/app/work/access.py`, `back/app/work/activity_snapshot.py`, `back/app/work/agent_adapter.py`, `back/app/work/amendment_service.py`, `back/app/work/budget.py`, `back/app/work/call_recovery.py`, `back/app/work/checkpoint_storage.py`, `back/app/work/collab.py`, `back/app/work/execution_scope.py`, `back/app/work/facade.py`, `back/app/work/live_checkpoint.py`, `back/app/work/mcp.py`, `back/app/work/models.py`, `back/app/work/operational_state.py`, `back/app/work/outcome.py`, `back/app/work/replacement.py`, `back/app/work/router.py`, `back/app/work/run_events.py`, `back/app/work/runner.py`, `back/app/work/scheduler.py`, `back/app/work/schemas.py`, `back/app/work/work_service.py`, `back/app/work/work_tracking.py`, `back/app/work/working_set.py` |
 | `app.work` | `app.goal` | `back/app/work/models.py`, `back/app/work/router.py`, `back/app/work/work_service.py` |
 | `app.work` | `app.llm` | `back/app/work/activity_snapshot.py`, `back/app/work/budget.py`, `back/app/work/cost_report.py`, `back/app/work/mcp.py`, `back/app/work/scheduler.py`, `back/app/work/startup_timing.py`, `back/app/work/work_service.py` |
 | `app.work` | `app.messenger` | `back/app/work/collab.py`, `back/app/work/facade.py`, `back/app/work/scheduler.py`, `back/app/work/work_service.py` |
@@ -1504,28 +1504,29 @@ Aucune composante cyclique détectée.
 | POST | `/connections/refresh-tools` | `app.connection` | `refresh_connections_and_tool_catalogs` | oui | `back/app/connection/router.py:286` |
 | GET | `/connections/service-options` | `app.connection` | `connection_tool_options` | oui | `back/app/connection/router.py:124` |
 | POST | `/connections/sync-integrated` | `app.connection` | `sync_integrated_connections` | oui | `back/app/connection/router.py:298` |
-| POST | `/connections/test-mcp-tools` | `app.connection` | `test_mcp_tools` | oui | `back/app/connection/router.py:685` |
+| POST | `/connections/test-mcp-tools` | `app.connection` | `test_mcp_tools` | oui | `back/app/connection/router.py:699` |
 | DELETE | `/connections/{connection_id}` | `app.connection` | `delete_connection` | oui | `back/app/connection/router.py:482` |
 | GET | `/connections/{connection_id}` | `app.connection` | `get_connection` | oui | `back/app/connection/router.py:356` |
 | PATCH | `/connections/{connection_id}` | `app.connection` | `update_connection` | oui | `back/app/connection/router.py:412` |
-| PUT | `/connections/{connection_id}/capabilities` | `app.connection` | `set_capability_policy` | oui | `back/app/connection/router.py:817` |
-| GET | `/connections/{connection_id}/functions` | `app.connection` | `list_connection_functions` | oui | `back/app/connection/router.py:756` |
-| PUT | `/connections/{connection_id}/functions/{function_name}` | `app.connection` | `set_connection_function` | oui | `back/app/connection/router.py:765` |
-| PUT | `/connections/{connection_id}/functions/{function_name}/global` | `app.connection` | `set_connection_function_global` | oui | `back/app/connection/router.py:779` |
+| PUT | `/connections/{connection_id}/capabilities` | `app.connection` | `set_capability_policy` | oui | `back/app/connection/router.py:831` |
+| GET | `/connections/{connection_id}/functions` | `app.connection` | `list_connection_functions` | oui | `back/app/connection/router.py:770` |
+| PUT | `/connections/{connection_id}/functions/{function_name}` | `app.connection` | `set_connection_function` | oui | `back/app/connection/router.py:779` |
+| PUT | `/connections/{connection_id}/functions/{function_name}/global` | `app.connection` | `set_connection_function_global` | oui | `back/app/connection/router.py:793` |
 | PUT | `/connections/{connection_id}/management-scope` | `app.connection` | `update_management_scope` | oui | `back/app/connection/router.py:507` |
 | DELETE | `/connections/{connection_id}/oauth` | `app.connection` | `oauth_disconnect` | oui | `back/app/connection/router.py:221` |
 | GET | `/connections/{connection_id}/oauth` | `app.connection` | `oauth_status` | oui | `back/app/connection/router.py:177` |
 | POST | `/connections/{connection_id}/oauth/callback` | `app.connection` | `oauth_callback` | oui | `back/app/connection/router.py:197` |
 | POST | `/connections/{connection_id}/oauth/device` | `app.connection` | `oauth_device` | oui | `back/app/connection/router.py:208` |
 | POST | `/connections/{connection_id}/oauth/start` | `app.connection` | `oauth_start` | oui | `back/app/connection/router.py:187` |
-| GET | `/connections/{connection_id}/params` | `app.connection` | `get_connection_params` | oui | `back/app/connection/router.py:531` |
-| POST | `/connections/{connection_id}/params` | `app.connection` | `create_or_update_param` | oui | `back/app/connection/router.py:578` |
-| POST | `/connections/{connection_id}/params/bulk` | `app.connection` | `create_or_update_params_bulk` | oui | `back/app/connection/router.py:605` |
-| DELETE | `/connections/{connection_id}/params/{param_name}` | `app.connection` | `delete_param` | oui | `back/app/connection/router.py:667` |
-| GET | `/connections/{connection_id}/params/{param_name}` | `app.connection` | `get_single_param` | oui | `back/app/connection/router.py:551` |
-| PATCH | `/connections/{connection_id}/params/{param_name}` | `app.connection` | `update_connection_param` | oui | `back/app/connection/router.py:632` |
-| POST | `/connections/{connection_id}/test` | `app.connection` | `test_connection` | oui | `back/app/connection/router.py:746` |
-| PUT | `/connections/{connection_id}/voice-auto-answer` | `app.connection` | `update_voice_auto_answer` | oui | `back/app/connection/router.py:521` |
+| GET | `/connections/{connection_id}/params` | `app.connection` | `get_connection_params` | oui | `back/app/connection/router.py:545` |
+| POST | `/connections/{connection_id}/params` | `app.connection` | `create_or_update_param` | oui | `back/app/connection/router.py:592` |
+| POST | `/connections/{connection_id}/params/bulk` | `app.connection` | `create_or_update_params_bulk` | oui | `back/app/connection/router.py:619` |
+| DELETE | `/connections/{connection_id}/params/{param_name}` | `app.connection` | `delete_param` | oui | `back/app/connection/router.py:681` |
+| GET | `/connections/{connection_id}/params/{param_name}` | `app.connection` | `get_single_param` | oui | `back/app/connection/router.py:565` |
+| PATCH | `/connections/{connection_id}/params/{param_name}` | `app.connection` | `update_connection_param` | oui | `back/app/connection/router.py:646` |
+| POST | `/connections/{connection_id}/test` | `app.connection` | `test_connection` | oui | `back/app/connection/router.py:760` |
+| PUT | `/connections/{connection_id}/voice-auto-answer` | `app.connection` | `update_voice_auto_answer` | oui | `back/app/connection/router.py:535` |
+| PUT | `/connections/{connection_id}/work-delegation-scope` | `app.connection` | `update_work_delegation_scope` | oui | `back/app/connection/router.py:521` |
 | POST | `/console/connections/{connection_id}/generate-key` | `app.console` | `generate_connection_key` | oui | `back/app/console/router.py:99` |
 | DELETE | `/console/connections/{connection_id}/helper` | `app.console` | `uninstall_connection_galaris_exec` | oui | `back/app/console/router.py:162` |
 | POST | `/console/connections/{connection_id}/install-editor` | `app.console` | `install_connection_code_editor` | oui | `back/app/console/router.py:195` |
@@ -2459,7 +2460,7 @@ Aucune composante cyclique détectée.
 | `calendar_is_available` | `calendar` | `app.calendar` | `calendar_is_available` | `back/app/calendar/mcp.py:111` |
 | `calendar_list` | `calendar` | `app.calendar` | `calendar_list` | `back/app/calendar/mcp.py:53` |
 | `calendar_update_event` | `calendar` | `app.calendar` | `calendar_update_event` | `back/app/calendar/mcp.py:229` |
-| `chat_choice_resolve` | `chat` | `app.conversation` | `chat_choice_resolve` | `back/app/conversation/mcp.py:938` |
+| `chat_choice_resolve` | `chat` | `app.conversation` | `chat_choice_resolve` | `back/app/conversation/mcp.py:964` |
 | `chat_repository_show` | `chat` | `app.conversation` | `chat_repository_show` | `back/app/conversation/mcp.py:129` |
 | `chat_round_get` | `chat` | `app.conversation` | `chat_round_get` | `back/app/conversation/mcp.py:254` |
 | `chat_screenshot` | `chat` | `app.chat` | `chat_screenshot` | `back/app/chat/mcp.py:40` |
@@ -2628,9 +2629,9 @@ Aucune composante cyclique détectée.
 | `process_archive` | `process` | `app.process` | `process_archive` | `back/app/process/mcp.py:157` |
 | `process_create` | `process` | `app.process` | `process_create` | `back/app/process/mcp.py:115` |
 | `process_history` | `process` | `app.process` | `process_history` | `back/app/process/mcp.py:143` |
-| `process_pending` | `process` | `app.conversation` | `process_pending` | `back/app/conversation/mcp.py:997` |
-| `process_prepare` | `process` | `app.conversation` | `process_prepare` | `back/app/conversation/mcp.py:1087` |
-| `process_respond` | `process` | `app.conversation` | `process_respond` | `back/app/conversation/mcp.py:988` |
+| `process_pending` | `process` | `app.conversation` | `process_pending` | `back/app/conversation/mcp.py:1023` |
+| `process_prepare` | `process` | `app.conversation` | `process_prepare` | `back/app/conversation/mcp.py:1115` |
+| `process_respond` | `process` | `app.conversation` | `process_respond` | `back/app/conversation/mcp.py:1014` |
 | `process_restore` | `process` | `app.process` | `process_restore` | `back/app/process/mcp.py:151` |
 | `process_run_cancel` | `process` | `app.process` | `process_run_cancel` | `back/app/process/mcp.py:201` |
 | `process_run_children` | `process` | `app.process` | `process_run_children` | `back/app/process/mcp.py:172` |
@@ -2641,7 +2642,7 @@ Aucune composante cyclique détectée.
 | `process_run_signal` | `process` | `app.process` | `process_run_signal` | `back/app/process/mcp.py:209` |
 | `process_share` | `process` | `app.process` | `process_share` | `back/app/process/mcp.py:163` |
 | `process_start` | `process` | `app.process` | `process_start` | `back/app/process/mcp.py:242` |
-| `process_start_conversation` | `process` | `app.conversation` | `process_start_conversation` | `back/app/conversation/mcp.py:1120` |
+| `process_start_conversation` | `process` | `app.conversation` | `process_start_conversation` | `back/app/conversation/mcp.py:1148` |
 | `process_update` | `process` | `app.process` | `process_update` | `back/app/process/mcp.py:124` |
 | `process_validate` | `process` | `app.process` | `process_validate` | `back/app/process/mcp.py:134` |
 | `rest_request` | `rest` | `app.services` | `rest_request` | `back/app/services/mcp.py:43` |
@@ -2676,13 +2677,13 @@ Aucune composante cyclique détectée.
 | `skill_set_enabled` | `skills` | `app.skill` | `mcp_skill_set_enabled` | `back/app/skill/mcp.py:56` |
 | `skill_update` | `skills` | `app.skill` | `mcp_skill_update` | `back/app/skill/mcp.py:48` |
 | `skills_list` | `skills` | `app.skill` | `mcp_skills_list` | `back/app/skill/mcp.py:14` |
-| `work_cancel` | `work` | `app.conversation` | `work_cancel` | `back/app/conversation/mcp.py:1070` |
-| `work_get` | `work` | `app.conversation` | `work_get` | `back/app/conversation/mcp.py:916` |
-| `work_list` | `work` | `app.conversation` | `work_list` | `back/app/conversation/mcp.py:871` |
-| `work_pause` | `work` | `app.conversation` | `work_pause` | `back/app/conversation/mcp.py:1027` |
-| `work_resume` | `work` | `app.conversation` | `work_resume` | `back/app/conversation/mcp.py:1045` |
-| `work_run` | `work` | `app.conversation` | `work_run` | `back/app/conversation/mcp.py:594` |
-| `work_update` | `work` | `app.work` | `mcp_work_update` | `back/app/work/mcp.py:111` |
+| `work_cancel` | `work` | `app.conversation` | `work_cancel` | `back/app/conversation/mcp.py:1098` |
+| `work_get` | `work` | `app.conversation` | `work_get` | `back/app/conversation/mcp.py:942` |
+| `work_list` | `work` | `app.conversation` | `work_list` | `back/app/conversation/mcp.py:897` |
+| `work_pause` | `work` | `app.conversation` | `work_pause` | `back/app/conversation/mcp.py:1052` |
+| `work_resume` | `work` | `app.conversation` | `work_resume` | `back/app/conversation/mcp.py:1071` |
+| `work_run` | `work` | `app.conversation` | `work_run` | `back/app/conversation/mcp.py:610` |
+| `work_update` | `work` | `app.work` | `mcp_work_update` | `back/app/work/mcp.py:112` |
 
 ## Privilèges déclarés
 

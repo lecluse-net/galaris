@@ -271,7 +271,7 @@
 
           <q-card-section v-if="!previewLoading && !previewError" class="connection-dialog-body q-pt-md scroll">
             <ConnectionPermissions v-if="connectionTab === 'permissions' && showPermissionTab && currentConnection"
-              :key="currentConnection.id" :connection="currentConnection" />
+              :key="currentConnection.id" :connection="currentConnection" :edit-scope="!showSettings" />
             <div v-if="showSettings" v-show="connectionTab === 'settings'">
             <ConnectionForm
               :connection="currentConnection"

@@ -33,7 +33,7 @@ default: dict[str, object] = {
         "selector_required": "work_get requires work_id or uuid",
         "invalid_uuid": "Invalid Work URI or UUID: ${work_id}",
         "ambiguous_uuid_prefix": "Ambiguous UUID prefix: ${work_id}",
-        "root_only": "work_cancel can only stop a level-one root work item.",
+        "root_only": "This command requires a root or peer-delegated work item, not a plan leaf.",
         "self_stop": "Self-stop rejected: the target is the current work item.",
         "stopped_by": "Work permanently stopped by ${stopper}.",
         "stopped_by_with_reason": "Work permanently stopped by ${stopper}. Reason: ${reason}",
