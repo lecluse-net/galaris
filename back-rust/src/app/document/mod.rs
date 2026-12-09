@@ -3,6 +3,7 @@ use axum::Router;
 
 mod agent_library;
 mod attachment_metadata;
+mod browse_references;
 mod classification;
 mod create;
 pub(crate) mod data_lifecycle;
@@ -38,8 +39,10 @@ mod topic_assignment;
 mod text_attachments_test;
 
 pub(crate) use summary::generate_summary;
+pub(crate) use browse_references::agent_browse_documents_sql;
 pub(crate) use create::create_goal_tracking;
 pub(crate) use goal_tracking::{GoalTrackingSnapshot, load_goal_tracking_for_judgement};
+pub(crate) use live_acl::{agent_browse_graph_references_sql, agent_graph_references_sql};
 pub(crate) use manager_projection::{project_agent_archive, project_agent_manager_transfer};
 pub(crate) use topic_catalogue::{TopicResource, list_topic_resources, reassign_retired_topic};
 pub(crate) use topic_assignment::{

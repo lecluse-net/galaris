@@ -27,10 +27,10 @@ use crate::core::{
 
 use super::{
     items::{self, Draft, Head},
+    privileges::READ,
     projection::{digest, strip},
 };
 
-const READ: &[&str] = &["MEMORY_ACCESS", "MEMORY_EDIT", "MEMORY_ADMIN"];
 const EDIT: &[&str] = &["MEMORY_EDIT"];
 
 pub(super) fn routes() -> Router<AppState> {

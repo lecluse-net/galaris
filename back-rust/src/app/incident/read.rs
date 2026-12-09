@@ -46,10 +46,7 @@ pub(super) struct Incident {
     retry_limit: Option<i32>,
     will_retry: Option<bool>,
     recovered_at: Option<DateTime<Utc>>,
-    // The administrative HTTP client still uses the Python journal's legacy names.
-    #[serde(rename = "task_id")]
     work_id: Option<Uuid>,
-    #[serde(rename = "task_attempt_id")]
     work_attempt_id: Option<Uuid>,
     llm_call_id: Option<Uuid>,
     conversation_round_id: Option<Uuid>,

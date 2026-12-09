@@ -20,7 +20,7 @@ visible_calls AS NOT MATERIALIZED (
 ),
 work_counts AS (
     SELECT created_at >= $3 AS current, agent_id,
-           count(*) AS tasks,
+           count(*) AS work_items,
            count(*) FILTER (WHERE status = 'SUCCESS' AND data->>'objective_blocker' IS NULL) AS successes,
            count(*) FILTER (WHERE status = 'ERROR'
                AND (data @> '{"plan_skipped":true}') IS NOT TRUE) AS errors
@@ -47,9 +47,9 @@ call_counts AS (
 periods(current) AS (VALUES (true), (false)),
 headlines AS (
     SELECT periods.current,
-           coalesce(w.tasks, 0) AS tasks,
-           coalesce(w.successes, 0) AS successful_tasks,
-           coalesce(w.errors, 0) AS task_errors,
+           coalesce(w.work_items, 0) AS work_items,
+           coalesce(w.successes, 0) AS successful_work_items,
+           coalesce(w.errors, 0) AS work_errors,
            coalesce(c.calls, 0) AS llm_calls,
            coalesce(c.errors, 0) AS llm_errors,
            coalesce(w.errors, 0) + coalesce(c.errors, 0) AS incidents,
@@ -57,11 +57,11 @@ headlines AS (
            coalesce(c.cost, 0) AS cost,
            coalesce(c.inference_cost, 0) AS inference_cost,
            coalesce(c.duration / nullif(c.finished, 0), 0) AS average_llm_duration,
-           coalesce(100.0 * w.successes / nullif(w.tasks, 0), 0)::float8 AS task_success_rate,
+           coalesce(100.0 * w.successes / nullif(w.work_items, 0), 0)::float8 AS work_success_rate,
            coalesce(100.0 * (c.calls - c.errors) / nullif(c.calls, 0), 0)::float8 AS llm_success_rate
     FROM periods
     LEFT JOIN (
-        SELECT current, sum(tasks)::bigint AS tasks, sum(successes)::bigint AS successes,
+        SELECT current, sum(work_items)::bigint AS work_items, sum(successes)::bigint AS successes,
                sum(errors)::bigint AS errors
         FROM work_counts GROUP BY current
     ) w USING (current)
@@ -95,13 +95,13 @@ agent_usage AS (
            btrim(a.first_name || ' ' || a.last_name,
                  U&'\0009\000a\000b\000c\000d\001c\001d\001e\001f\0020\0085\00a0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200a\2028\2029\202f\205f\3000')
                  AS agent_name,
-           a.job_title, a.has_avatar, coalesce(w.tasks, 0) AS tasks,
-           coalesce(w.successes, 0) AS successful_tasks, coalesce(w.errors, 0) AS task_errors,
+           a.job_title, a.has_avatar, coalesce(w.work_items, 0) AS work_items,
+           coalesce(w.successes, 0) AS successful_work_items, coalesce(w.errors, 0) AS work_errors,
            coalesce(c.calls, 0) AS llm_calls, coalesce(c.errors, 0) AS llm_errors,
            coalesce(w.errors, 0) + coalesce(c.errors, 0) AS incidents,
            coalesce(c.tokens, 0) AS tokens, coalesce(c.cost, 0) AS cost,
            coalesce(c.duration / nullif(c.finished, 0), 0) AS average_llm_duration,
-           coalesce(100.0 * w.successes / nullif(w.tasks, 0), 0)::float8 AS task_success_rate
+           coalesce(100.0 * w.successes / nullif(w.work_items, 0), 0)::float8 AS work_success_rate
     FROM agents a
     LEFT JOIN work_counts w ON w.current AND w.agent_id = a.id
     LEFT JOIN call_counts c ON c.current AND c.report_agent_id = a.id
@@ -125,7 +125,7 @@ SELECT jsonb_build_object(
     ),
     'agents', coalesce(
         (SELECT jsonb_agg(to_jsonb(a) - 'first_name' - 'last_name'
-                         ORDER BY a.tasks DESC, a.llm_calls DESC, a.first_name, a.last_name)
+                         ORDER BY a.work_items DESC, a.llm_calls DESC, a.first_name, a.last_name)
          FROM agent_usage a), '[]'::jsonb
     )
 )

@@ -1,0 +1,206 @@
+use super::{library_state::seed_reader, *};
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
+-> Result<(), Box<dyn std::error::Error>> {
+    let settings = Settings::from_env()?;
+    assert_eq!(settings.app_env, "test");
+    assert_eq!(settings.database.name, "rust_test");
+    let pool = database::pool(&settings.database);
+    let mut tx = pool.begin().await?;
+    let (agent, owner, email) = seed_agent(&mut tx).await?;
+    let (foreign, _, _) = seed_agent(&mut tx).await?;
+    let role = seed_reader(&mut tx, owner, &["MEMORY_ACCESS", "DOCUMENT_EDIT"]).await?;
+    let plain = seed_memory(&mut tx, agent).await?;
+    let calendar = seed_memory(&mut tx, agent).await?;
+    let expired = seed_memory(&mut tx, agent).await?;
+    let _foreign_note = seed_memory(&mut tx, foreign).await?;
+    sqlx::query("UPDATE public.memory_items SET title='B regular',keywords='[\"fixture\"]' WHERE id=$1")
+        .bind(plain).execute(&mut *tx).await?;
+    sqlx::query(r#"UPDATE public.memory_items SET title='C calendar',
+        temporal='{"year":2026,"month":2,"day":2}' WHERE id=$1"#)
+        .bind(calendar).execute(&mut *tx).await?;
+    sqlx::query("UPDATE public.memory_items SET valid_until='2020-01-01T00:00:00Z' WHERE id=$1")
+        .bind(expired).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO public.memory_sources(id,item_id,source_kind,source_ref)
+         VALUES(gen_random_uuid(),$1,'synthetic','synthetic:observation')",
+    ).bind(plain).execute(&mut *tx).await?;
+    tx.commit().await?;
+
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")?;
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    let key = params::auth_key(&pool, &encryption).await?;
+    let token = encode(
+        &Header::default(),
+        &json!({"sub":email,"user_id":owner,"role_id":role,"exp":Utc::now().timestamp()+120}),
+        &EncodingKey::from_secret(key.as_bytes()),
+    )?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/api", listener.local_addr()?);
+    let state = AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: Some(encryption),
+        shutdown: CancellationToken::new(),
+    };
+    let server = tokio::spawn(async move {
+        let routes = crate::app::memory::routes().merge(crate::app::document::routes());
+        axum::serve(listener, routes.with_state(state)).await
+    });
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let documents = format!("{endpoint}/documents");
+    let browse = format!("{endpoint}/memory/browse");
+    let send = |body: Value| client.post(&browse).bearer_auth(&token).json(&body).send();
+    let target = "2026-02-02T09:30:15Z";
+    let request = json!({
+        "agent_id":agent,"hybrid":true,"query":"","temporal":{"target_at":target,"lookahead_hours":0},
+        "limit":2,"offset":0,"sort_by":"title","sort_desc":false,
+        "node_kinds":[],"keyword":null,"filter_topic_item_id":null,"filter_contact_item_id":null,
+    });
+    assert_eq!(client.post(&browse).json(&request).send().await?.status(), StatusCode::UNAUTHORIZED);
+    let doc: Value = client.post(&documents).bearer_auth(&token)
+        .json(&json!({"owner_kind":"user","owner_id":owner,"title":"A new document"}))
+        .send().await?.error_for_status()?.json().await?;
+    let doc_id: Uuid = serde_json::from_value(doc["id"].clone())?;
+    sqlx::query(
+        "INSERT INTO public.share_grants(id,share_id,agent_id,can_write)
+         SELECT gen_random_uuid(),share_id,$2,false FROM public.documents WHERE id=$1",
+    ).bind(doc_id).bind(agent).execute(&pool).await?;
+    sqlx::query(
+        "UPDATE public.documents SET metadata=jsonb_build_object('document_only','not a Memory field')
+         WHERE id=$1",
+    ).bind(doc_id).execute(&pool).await?;
+
+    let response = send(request.clone()).await?;
+    let status = response.status();
+    let first: Value = response.json().await?;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["total"], 3);
+    assert_eq!(first["has_more"], true);
+    assert_eq!(first["hits"][0]["item"]["id"], json!(doc_id));
+    assert_eq!(first["hits"][0]["item"]["access"], json!({"can_read":true,"can_write":false}));
+    assert!(first["hits"][0]["item"].get("payload").is_none());
+    assert!(first["hits"][0]["item"]["metadata"].get("document_only").is_none());
+    assert_eq!(first["hits"][1]["item"]["id"], json!(plain));
+    assert_eq!(first["hits"][1]["source_refs"], json!(["synthetic:observation"]));
+    let mut next = request.clone();
+    next["offset"] = json!(2);
+    let next: Value = send(next).await?.error_for_status()?.json().await?;
+    assert_eq!(next["total"], 3);
+    assert_eq!(next["has_more"], false);
+    assert_eq!(next["hits"][0]["item"]["id"], json!(calendar));
+    let matched: chrono::DateTime<Utc> = serde_json::from_value(next["hits"][0]["temporal_match_at"].clone())?;
+    assert_eq!(matched.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), target);
+
+    let mut keyword = request.clone();
+    keyword["keyword"] = json!("fixture");
+    let keyword: Value = send(keyword).await?.error_for_status()?.json().await?;
+    assert_eq!(keyword["total"], 2);
+    assert_eq!(keyword["hits"][0]["item"]["id"], json!(plain));
+    assert_eq!(keyword["hits"][1]["item"]["id"], json!(calendar));
+    let mut foreign_scope = request.clone();
+    foreign_scope["agent_id"] = json!(foreign);
+    assert_eq!(send(foreign_scope).await?.status(), StatusCode::NOT_FOUND);
+
+    // Both edit and ownership are live even if a historical index row remains.
+    sqlx::query(
+        "INSERT INTO public.memory_items(id,owner_agent_id,node_kind,resource_id,title,content_hash)
+         VALUES($1,$2,'document','legacy-document','Old copy',repeat('0',64))",
+    ).bind(doc_id).bind(agent).execute(&pool).await?;
+    let updated = client.patch(format!("{documents}/{doc_id}")).bearer_auth(&token)
+        .header("x-editorial-profile-version", "1")
+        .json(&json!({"title":"A updated document","expected_revision":1,"expected_lock_version":1,
+                      "payload":{"text":"<p>Synthetic revised document</p>"}}))
+        .send().await?;
+    let status = updated.status();
+    assert_eq!(status, StatusCode::OK, "{}", updated.text().await?);
+    let edited: Value = send(request.clone()).await?.error_for_status()?.json().await?;
+    assert_eq!(edited["hits"][0]["item"]["title"], "A updated document");
+    assert_eq!(edited["hits"][0]["item"]["document_revision"], 2);
+
+    let mut topic_nodes = Vec::new();
+    for label in ["Old fixture topic", "Current fixture topic"] {
+        let topic = Uuid::new_v4();
+        let node: Uuid = sqlx::query_scalar(
+            "WITH t AS (INSERT INTO public.topics(id,title) VALUES($1,$2) RETURNING id,title)
+             INSERT INTO public.memory_items
+               (id,topic_id,title,resource_id,source_managed,read_only,managed_source_kind,managed_source_ref,content_hash)
+             SELECT gen_random_uuid(),id,title,id::text,true,true,'topic','topic:'||id::text,repeat('0',64)
+             FROM t RETURNING id",
+        ).bind(topic).bind(label).fetch_one(&pool).await?;
+        sqlx::query("UPDATE public.topics SET memory_item_id=$1 WHERE id=$2")
+            .bind(node).bind(topic).execute(&pool).await?;
+        topic_nodes.push((topic, node));
+    }
+    sqlx::query("UPDATE public.documents SET topic_id=$2 WHERE id=$1")
+        .bind(doc_id).bind(topic_nodes[1].0).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type,projection_key,projection_version)
+         VALUES(gen_random_uuid(),$1,$2,'topic_contains','memory.topic_membership',1)",
+    ).bind(topic_nodes[0].1).bind(doc_id).execute(&pool).await?;
+    for (node, expected) in [(topic_nodes[0].1, 0), (topic_nodes[1].1, 1)] {
+        let page: Value = send(json!({"agent_id":agent,"node_kinds":["document"],"filter_topic_item_id":node}))
+            .await?.error_for_status()?.json().await?;
+        assert_eq!(page["total"], expected);
+    }
+
+    sqlx::query(
+        "DELETE FROM public.share_grants
+         WHERE agent_id=$1 AND share_id=(SELECT share_id FROM public.documents WHERE id=$2)",
+    ).bind(agent).bind(doc_id).execute(&pool).await?;
+    let revoked: Value = send(request.clone()).await?.error_for_status()?.json().await?;
+    // The two public Topic projections are also ordinary browse candidates.
+    assert_eq!(revoked["total"], 4);
+    assert_eq!(revoked["hits"][0]["item"]["id"], json!(plain));
+
+    // Filtering the parent out must not permit reading its attached reference.
+    sqlx::query(
+        "INSERT INTO public.share_grants(id,share_id,agent_id,can_write)
+         SELECT gen_random_uuid(),share_id,$2,false FROM public.documents WHERE id=$1",
+    ).bind(doc_id).bind(agent).execute(&pool).await?;
+    sqlx::query(r#"UPDATE public.documents
+        SET metadata=metadata || '{"evidence_validator":"conversation"}'::jsonb WHERE id=$1"#)
+        .bind(doc_id).execute(&pool).await?;
+    let attachment: Uuid = sqlx::query_scalar(
+        "INSERT INTO public.memory_items(id,owner_agent_id,node_kind,resource_id,title,source_managed,
+           managed_source_kind,managed_source_ref,read_only,content_hash)
+         VALUES(gen_random_uuid(),$1,'attachment','fixture-attachment','Fixture attachment',true,
+           'attachment','synthetic:attachment',true,repeat('0',64)) RETURNING id",
+    ).bind(agent).fetch_one(&pool).await?;
+    let attach = async |parent| {
+        sqlx::query("INSERT INTO public.document_attachments(id,document_id,memory_item_id)
+                     VALUES(gen_random_uuid(),$1,$2)")
+            .bind(parent).bind(attachment).execute(&pool).await
+    };
+    attach(doc_id).await?;
+    let attachments = json!({"agent_id":agent,"node_kinds":["attachment"]});
+    assert_eq!(send(attachments.clone()).await?.status(), StatusCode::NOT_IMPLEMENTED);
+
+    let supporting: Value = client.post(&documents).bearer_auth(&token)
+        .json(&json!({"owner_kind":"agent","owner_id":agent,"actor_agent_id":agent,
+                     "title":"Independent parent"}))
+        .send().await?.error_for_status()?.json().await?;
+    attach(serde_json::from_value::<Uuid>(supporting["id"].clone())?).await?;
+    let shared_attachment: Value = send(attachments).await?.error_for_status()?.json().await?;
+    assert_eq!(shared_attachment["hits"][0]["item"]["id"], json!(attachment));
+    assert_eq!(shared_attachment["hits"][0]["item"]["access"], json!({"can_read":true,"can_write":false}));
+
+    sqlx::query(
+        "INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,source_managed,
+          managed_source_kind,managed_source_ref,read_only,content_hash)
+         VALUES(gen_random_uuid(),$1,'fixture-provider','Z needs live evidence',true,
+          'media_analysis','synthetic:provider',true,repeat('0',64))",
+    ).bind(agent).execute(&pool).await?;
+    let mut first_only = request.clone();
+    first_only["limit"] = json!(1);
+    assert_eq!(send(first_only).await?.status(), StatusCode::NOT_IMPLEMENTED);
+    let mut explicit_plain = request;
+    explicit_plain["node_kinds"] = json!(["memory"]);
+    explicit_plain["exclude_source_managed"] = json!(true);
+    assert_eq!(send(explicit_plain).await?.status(), StatusCode::OK);
+    server.abort();
+    Ok(())
+}

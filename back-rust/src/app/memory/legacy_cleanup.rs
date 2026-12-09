@@ -24,7 +24,7 @@ mod worker {
     use sqlx::PgPool;
 
     use super::*;
-    use crate::app::memory::storage_retention::archive_retains;
+    use crate::app::memory::storage_retention::payload_retained;
     use crate::core::storage::unlink_legacy_uuid;
 
     #[derive(Debug, PartialEq, Eq)]
@@ -40,10 +40,20 @@ mod worker {
     /// Process at most one committed native intent. The trusted root must
     /// refer to the old single-shard store, never the shared files volume.
     /// `job` limits a post-commit caller to its receipt; `None` resumes work.
+    #[cfg(test)]
     pub(crate) async fn process_legacy_cleanup(
         pool: &PgPool,
         legacy_root: &Path,
         job: Option<Uuid>,
+    ) -> Result<LegacyCleanup, sqlx::Error> {
+        process_bound_legacy_cleanup(pool, legacy_root, job, None).await
+    }
+
+    pub(crate) async fn process_bound_legacy_cleanup(
+        pool: &PgPool,
+        legacy_root: &Path,
+        job: Option<Uuid>,
+        expected: Option<Uuid>,
     ) -> Result<LegacyCleanup, sqlx::Error> {
         let mut tx = pool.begin().await?;
         let Some(selected) = cleanup_journal::claim(&mut *tx, LEGACY, job).await? else {
@@ -62,7 +72,7 @@ mod worker {
             // caller may detach it, but cannot release the owner locks
             // before the unlink and directory sync finish.
             let (removed, transaction) =
-                tokio::task::spawn_blocking(move || (unlink_legacy_uuid(&path, id), tx))
+                tokio::task::spawn_blocking(move || (unlink_legacy_uuid(&path, id, expected), tx))
                     .await
                     .map_err(|_| sqlx::Error::Protocol("Legacy cleanup task failed".to_owned()))?;
             tx = transaction;
@@ -87,43 +97,25 @@ mod worker {
     }
 
     async fn protected(db: &mut PgConnection, id: Uuid) -> Result<bool, sqlx::Error> {
-        // One legacy unlink per transaction, with no waiting on application
-        // writers. Freeze live reference creation until the unlink is durable.
-        sqlx::query(
-            "LOCK TABLE public.document_attachments,public.document_revisions,public.documents,public.files,
-                public.memory_items,public.memory_revisions IN SHARE MODE NOWAIT",
-        )
-        .execute(&mut *db)
-        .await?;
+        // Only the legacy store must refuse a UUID registered in FileStore.
+        // Fence registrations before testing the absence of one.
+        sqlx::query("LOCK TABLE public.files IN SHARE MODE NOWAIT")
+            .execute(&mut *db)
+            .await?;
         sqlx::query("SET LOCAL row_security=off")
             .execute(&mut *db)
             .await?;
-        let pointer = id.to_string();
-        let live: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM public.memory_items WHERE provider_code='native' AND resource_id=$1)
-              OR EXISTS(SELECT FROM public.memory_revisions WHERE provider_code='native' AND resource_id=$1)
-              OR EXISTS(SELECT FROM public.document_revisions WHERE provider_code='native' AND resource_id=$1)
-              OR EXISTS(SELECT FROM public.documents WHERE
-                    (provider_code='native' AND resource_id=$1)
-                    OR (summary_provider_code='native' AND summary_resource_id=$1))
-              OR EXISTS(SELECT FROM public.document_attachments WHERE id=$2)
-              OR EXISTS(SELECT FROM (
-                      SELECT metadata FROM public.memory_items
-                      UNION ALL SELECT metadata FROM public.memory_revisions
-                      UNION ALL SELECT metadata FROM public.documents
-                      UNION ALL SELECT metadata FROM public.document_revisions
-                    ) manifest WHERE
-                    manifest.metadata->'document_attachments' @> jsonb_build_array(jsonb_build_object('id',$1::text))
-                    OR manifest.metadata->'retained_document_attachments' @> jsonb_build_array(jsonb_build_object('id',$1::text)))
-              OR EXISTS(SELECT FROM public.files WHERE id=$2)",
+        let registered: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM public.files WHERE id=$1)",
         )
-        .bind(&pointer)
         .bind(id)
         .fetch_one(&mut *db)
         .await?;
-        Ok(live || archive_retains(db, id, true).await?)
+        Ok(registered || payload_retained(db, id).await?)
     }
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use worker::{LegacyCleanup, process_legacy_cleanup};
+pub(crate) use worker::{LegacyCleanup, process_bound_legacy_cleanup};
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use worker::process_legacy_cleanup;

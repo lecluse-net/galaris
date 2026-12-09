@@ -32,7 +32,14 @@ impl Encryption {
         if !is_dev && master_key.trim().chars().count() < 32 {
             return Err("ENCRYPTION_MASTER_KEY must contain at least 32 characters");
         }
-        let fernet = match Fernet::new(master_key) {
+        // Python accepts both Base64 alphabets when decoding a direct Fernet
+        // key. Normalize only for Fernet; PBKDF2 and keyed authentication
+        // must continue to use the original configuration bytes.
+        let direct = Fernet::new(master_key).or_else(|| {
+            let normalized = master_key.replace('+', "-").replace('/', "_");
+            Fernet::new(&normalized)
+        });
+        let fernet = match direct {
             Some(fernet) => fernet,
             None => {
                 let mut key = [0; 32];
@@ -98,6 +105,25 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.decrypt("gAAAAABrFDXnUCCPTwvEAHSvFUTISFUoEyexAtLqD4TdxlFyg4m4iVEkLLhhl6MuZSge-rNAYPHs6Gcmdqm2BM0WE_H3hfoVubC4p3I2Eodr78Se-uNIviK_nsqzUjF4ALHVt1PZig2I").unwrap(), "synthetic-signing-key-for-interop-tests-01");
         assert_eq!(direct.decrypt("gAAAAABrFDXnt0CBoKmMAShUqv-aPCEe10PainOeFulsw1hrPK35UYgGoaMKjQnu8OntlAEds1Ro6K3Ws3uQ5BNmeAyEB55KH1WnQ1C8c5-8FYhKCpbkc8U=").unwrap(), "synthetic encrypted parameter");
+    }
+
+    #[test]
+    fn decrypts_python_fernet_with_a_standard_base64_master_key() {
+        // Synthetic key and token from Python cryptography.fernet.Fernet.
+        let key = "+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+/8=";
+        let encryption = Encryption::from_master_key(Some(key), false).unwrap();
+        let token = "gAAAAABrGSJvqR9yITOD2eBNtxbIhPpZ-TAXGNkJkkpVZ4K0j7Mlt8JWWKdoNZIAY0Xquz9W4IoCCvTutzuAds9Jgu4_7oarBzkboRZTbOPRnOJnktOPmfj8e-cd0kBqavf-mNVPpI4x";
+        assert_eq!(
+            encryption.decrypt(token).unwrap(),
+            "synthetic legacy alphabet parameter"
+        );
+        let normalized = key.replace('+', "-").replace('/', "_");
+        let url_safe = Encryption::from_master_key(Some(&normalized), false).unwrap();
+        assert_eq!(encryption.decrypt(token), url_safe.decrypt(token));
+        assert_ne!(
+            encryption.authenticate(b"domain", b"message"),
+            url_safe.authenticate(b"domain", b"message")
+        );
     }
 
     #[test]

@@ -427,9 +427,9 @@ async fn postgres_dashboard_reports_local_months_with_live_management_scope_and_
     assert_eq!(repeated.status(), StatusCode::OK);
     let (published, fallback) = (&response["daily_usage"][0], &response["daily_usage"][1]);
     assert_eq!(response["month"], july);
-    assert_eq!(response["totals"]["tasks"], 3);
-    assert_eq!(response["totals"]["successful_tasks"], 1);
-    assert_eq!(response["totals"]["task_errors"], 0);
+    assert_eq!(response["totals"]["work_items"], 3);
+    assert_eq!(response["totals"]["successful_work_items"], 1);
+    assert_eq!(response["totals"]["work_errors"], 0);
     assert_eq!(response["totals"]["llm_calls"], 3);
     assert_eq!(response["totals"]["llm_errors"], 1);
     assert_eq!(response["totals"]["incidents"], 1);
@@ -441,10 +441,10 @@ async fn postgres_dashboard_reports_local_months_with_live_management_scope_and_
         Some(4.0)
     );
     assert!(
-        (response["totals"]["task_success_rate"].as_f64().unwrap() - 100.0 / 3.0).abs() < 1e-10
+        (response["totals"]["work_success_rate"].as_f64().unwrap() - 100.0 / 3.0).abs() < 1e-10
     );
     assert!((response["totals"]["llm_success_rate"].as_f64().unwrap() - 200.0 / 3.0).abs() < 1e-10);
-    assert_eq!(response["previous_totals"]["tasks"], 1);
+    assert_eq!(response["previous_totals"]["work_items"], 1);
     assert_eq!(response["previous_totals"]["incidents"], 2);
     assert_eq!(published["date"], "2062-07-01");
     assert_eq!(published["llm_key"], format!("llm:{model}"));
@@ -470,7 +470,7 @@ async fn postgres_dashboard_reports_local_months_with_live_management_scope_and_
     assert_eq!(response["agents"][0]["job_title"], "Synthetic role");
     assert_eq!(response["agents"][0]["has_avatar"], true);
     assert_eq!(response["agents"][1]["agent_id"], zero);
-    assert_eq!(response["agents"][1]["tasks"], 0);
+    assert_eq!(response["agents"][1]["work_items"], 0);
     let months = response["available_months"].as_array().unwrap();
     assert!(months.contains(&json!("2062-06")));
     assert!(!months.contains(&json!("2061-08")));
@@ -523,7 +523,7 @@ async fn postgres_dashboard_reports_local_months_with_live_management_scope_and_
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(global_body["totals"]["tasks"], 4);
+    assert_eq!(global_body["totals"]["work_items"], 4);
     assert_eq!(global_body["totals"]["llm_calls"], 5);
     assert_eq!(global_body["totals"]["cost"].as_f64(), Some(15.0));
     assert!(
@@ -562,7 +562,7 @@ async fn postgres_dashboard_reports_local_months_with_live_management_scope_and_
     )
     .unwrap();
     assert_eq!(empty_body["totals"], empty_body["previous_totals"]);
-    assert_eq!(empty_body["totals"]["tasks"], 0);
+    assert_eq!(empty_body["totals"]["work_items"], 0);
     assert_eq!(empty_body["daily_usage"], json!([]));
     assert_eq!(empty_body["agents"], json!([]));
     assert_eq!(empty_body["available_months"], json!([july, current]));

@@ -268,5 +268,36 @@ pub(crate) async fn load_or_initialize(
     Ok(identity)
 }
 
+/// Python requires the identity before starting the Chat Push transport.
+/// Never mint a replacement if existing devices may still depend on it.
+pub(crate) async fn prepare_python_startup(
+    connection: &mut PgConnection,
+    encryption: &Encryption,
+) -> Result<(), Error> {
+    if let Some(value) = stored(&mut *connection).await? {
+        unseal(value.as_deref(), encryption)?;
+        return Ok(());
+    }
+    // Keep subscription writes out of the absence check and initialization.
+    sqlx::query("LOCK TABLE public.chat_push_subscriptions IN SHARE MODE")
+        .execute(&mut *connection)
+        .await?;
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM public.chat_push_subscriptions)")
+        .fetch_one(&mut *connection)
+        .await?
+    {
+        return Err(Error::InvalidStoredIdentity);
+    }
+    let candidate = Identity::generate()?;
+    sqlx::query("INSERT INTO public.params(name, value) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING")
+        .bind(KEY_NAME)
+        .bind(candidate.seal(encryption))
+        .execute(&mut *connection)
+        .await?;
+    let value = stored(connection).await?.ok_or(Error::InvalidStoredIdentity)?;
+    unseal(value.as_deref(), encryption)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

@@ -9,7 +9,7 @@ pub(crate) mod web_push;
 
 use std::{borrow::Cow, collections::BTreeMap};
 
-use sqlx::{PgConnection, PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 
 use crate::core::dbadmin::DbAdminError;
 use crypto::Encryption;
@@ -55,6 +55,34 @@ pub(crate) async fn stored_values_in<'e>(
     .await?
     .into_iter()
     .collect())
+}
+
+/// Hold shared locks when a business mutation is derived from these settings.
+pub(crate) async fn lock_stored_values(
+    transaction: &mut Transaction<'_, Postgres>,
+    names: &[&str],
+) -> Result<BTreeMap<String, Option<String>>, sqlx::Error> {
+    Ok(sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT name, value FROM public.params WHERE name = ANY($1) ORDER BY name FOR SHARE",
+    )
+    .bind(names)
+    .fetch_all(&mut **transaction)
+    .await?
+    .into_iter()
+    .collect())
+}
+
+/// Read a persisted public runtime value with the same normalization as Params.
+pub(crate) fn normalized_runtime_value(name: &str, stored: Option<&str>) -> Option<String> {
+    let parameter = definitions::catalogue()
+        .iter()
+        .find(|parameter| parameter.name == name && !parameter.secret)?;
+    let development = is_dev();
+    parameter
+        .normalize(stored.map(str::to_owned), development)
+        .ok()
+        .flatten()
+        .or_else(|| parameter.normalize(None, development).ok().flatten())
 }
 
 /// Old administrable values could be stored as plaintext. Authenticated

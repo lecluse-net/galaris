@@ -1,4 +1,4 @@
-use std::{env, error::Error, fmt, time::Duration};
+use std::{env, error::Error, fmt, path::PathBuf, time::Duration};
 
 use tracing::Level;
 
@@ -9,6 +9,7 @@ pub struct Settings {
     pub log_level: Level,
     pub encryption_master_key: Option<String>,
     pub dbadmin_timeout: Duration,
+    pub memory_cleanup_root: Option<PathBuf>,
     pub database: DatabaseSettings,
 }
 
@@ -121,6 +122,7 @@ impl Settings {
             log_level,
             encryption_master_key: lookup("ENCRYPTION_MASTER_KEY")?,
             dbadmin_timeout,
+            memory_cleanup_root: lookup("GALARIS_MEMORY_ROOT")?.map(PathBuf::from),
             database: DatabaseSettings {
                 host: nonempty("POSTGRES_HOST", "postgres")?,
                 port: u16::try_from(port)

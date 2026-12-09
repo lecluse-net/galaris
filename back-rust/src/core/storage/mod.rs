@@ -11,7 +11,7 @@ mod lifecycle;
 mod models;
 
 #[cfg(target_os = "linux")]
-pub(crate) use disk::unlink_legacy_uuid;
+pub(crate) use disk::{bind_writable_legacy_root, unlink_legacy_uuid};
 #[cfg(target_os = "linux")]
 pub(crate) use disk::{DiskError, DiskIdentity, file_key, read_immutable_file};
 #[cfg(target_os = "linux")]

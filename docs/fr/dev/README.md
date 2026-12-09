@@ -154,6 +154,31 @@ backend et du frontend. La readiness vérifie ensuite la connectivité PostgreSQ
 Pour revenir à Python, restaurez d’abord la sauvegarde d’avant la bascule avec les
 réglages correspondants. Voir le [parcours de mise à jour Rust](dbadmin.md#dbadmin-rust).
 
+Le Compose de coexistence sous `pilot-rust/` est une recette distincte sur une
+base isolée. Avec une image `serve-pilot` compatible, Nginx envoie par défaut
+`GET /api/onboarding/overview` à Rust. C’est la seule route backend d’Onboarding.
+Le login, les réglages et la confirmation de la page Welcome restent dans leurs
+modules habituels, sur Python. Rust sert aussi l’unique route HTTP du Dashboard.
+L’activité en direct passe toujours par le transport Python. Le démarrage
+standard (`BACK_MODE=python`) est inchangé.
+
+Dans le serveur Rust natif, `GALARIS_RUST_MEMORY_STORE` active l’oubli Contact
+avec reprise des nettoyages arrêtés. Indiquer le chemin existant de
+`data/memory` et définir aussi `GALARIS_RUST_FILE_STORE`. Les deux volumes
+doivent être distincts et inscriptibles par le backend. Le montage média seul
+reste en lecture seule. Cette option ne modifie pas les routes du pilote de
+coexistence. Conserver le marqueur `.memory-store-uuid` avec le volume historique
+et restaurer ce volume avec sa base. Un répertoire vide de remplacement n’est
+pas une preuve que les anciens fichiers sont déjà effacés.
+Le même pilote sert avec Rust les six routes HTTP du Journal des incidents.
+Les outils MCP, la capture par Python et la rétention conservent leur chemin
+actuel. Vérifier la purge uniquement sur un journal synthétique jetable.
+Les deux routes de réglages et diagnostic n8n passent également par Rust dans
+ce pilote. Sauvegarder les réglages et exécuter des workflows restent sur Python.
+Rust sert aussi les trois sondes HTTP publiques du pilote. La disponibilité
+reste en échec si Rust ou Python n’est pas prêt. Les sondes Docker de chaque
+backend conservent leur chemin local.
+
 `make tests-rust-console-admin` exerce les routes Console dans le backend Rust
 avec PostgreSQL, le socket du gestionnaire et un exécuteur OpenSSH jetable.
 L’administration Console réutilise la Connexion enregistrée et sa clé SSH chiffrée.

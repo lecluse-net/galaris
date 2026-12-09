@@ -16,9 +16,9 @@ pub(super) struct Dashboard {
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Totals {
-    tasks: i64,
-    successful_tasks: i64,
-    task_errors: i64,
+    work_items: i64,
+    successful_work_items: i64,
+    work_errors: i64,
     llm_calls: i64,
     llm_errors: i64,
     incidents: i64,
@@ -26,7 +26,7 @@ struct Totals {
     cost: f64,
     inference_cost: f64,
     average_llm_duration: f64,
-    task_success_rate: f64,
+    work_success_rate: f64,
     llm_success_rate: f64,
 }
 
@@ -51,16 +51,16 @@ struct AgentUsage {
     agent_name: String,
     job_title: Option<String>,
     has_avatar: bool,
-    tasks: i64,
-    successful_tasks: i64,
-    task_errors: i64,
+    work_items: i64,
+    successful_work_items: i64,
+    work_errors: i64,
     llm_calls: i64,
     llm_errors: i64,
     incidents: i64,
     tokens: i64,
     cost: f64,
     average_llm_duration: f64,
-    task_success_rate: f64,
+    work_success_rate: f64,
 }
 
 pub(super) async fn read(

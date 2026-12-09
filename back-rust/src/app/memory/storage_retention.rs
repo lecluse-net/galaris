@@ -19,19 +19,61 @@ pub(crate) fn protect_storage_orphan(
         .bind(id)
         .fetch_one(&mut *db)
         .await?;
-        Ok(reserved || archive_retains(db, id, true).await?)
+        Ok(reserved || payload_retained(db, id).await?)
     })
+}
+
+/// Managed purge already holds the file row exclusively, fencing new direct
+/// foreign keys. Native UUID strings and manifests do not take that lock.
+#[cfg(target_os = "linux")]
+pub(super) async fn payload_retained(db: &mut PgConnection, id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "LOCK TABLE public.document_attachments,public.document_revisions,public.documents,
+            public.memory_items,public.memory_revisions IN SHARE MODE NOWAIT",
+    )
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("SET LOCAL row_security=off")
+        .execute(&mut *db)
+        .await?;
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.memory_items WHERE provider_code='native' AND resource_id=$1)
+          OR EXISTS(SELECT FROM public.memory_revisions WHERE provider_code='native' AND resource_id=$1)
+          OR EXISTS(SELECT FROM public.document_revisions WHERE file_id=$2 OR (provider_code='native' AND resource_id=$1))
+          OR EXISTS(SELECT FROM public.documents WHERE file_id=$2
+                OR (provider_code='native' AND resource_id=$1)
+                OR (summary_provider_code='native' AND summary_resource_id=$1))
+          OR EXISTS(SELECT FROM public.document_attachments WHERE id=$2)
+          OR EXISTS(SELECT FROM public.dataset_attachments WHERE file_id=$2)
+          OR EXISTS(SELECT FROM public.chat_draft_files WHERE file_id=$2)
+          OR EXISTS(SELECT FROM public.file_owners WHERE file_id=$2)
+          OR EXISTS(SELECT FROM public.process_run_files WHERE file_id=$2)
+          OR EXISTS(SELECT FROM (
+                  SELECT metadata FROM public.memory_items
+                  UNION ALL SELECT metadata FROM public.memory_revisions
+                  UNION ALL SELECT metadata FROM public.documents
+                  UNION ALL SELECT metadata FROM public.document_revisions
+                ) manifest WHERE
+                manifest.metadata->'document_attachments' @> jsonb_build_array(jsonb_build_object('id',$1::text))
+                OR manifest.metadata->'retained_document_attachments' @> jsonb_build_array(jsonb_build_object('id',$1::text)))",
+    )
+    .bind(id.to_string())
+    .bind(id)
+    .fetch_one(&mut *db)
+    .await?;
+    Ok(live || archive_retains(db, id, true).await?)
 }
 
 const ARCHIVES: &[&str] = &[
     "galaris_migration.document_independence_rows",
     "galaris_migration.document_summary_history_sources",
+    "galaris_migration.typed_document_sources",
     "galaris_migration.memory_document_split_rows",
     "galaris_migration.memory_text_contents",
 ];
 
 /// A separate archive can retain the original UUID even after the owning
-/// Memory row is erased. For legacy unlink, hold its existing tables stable.
+/// Memory row is erased. Hold its existing tables stable during unlink.
 pub(super) async fn archive_retains(
     db: &mut PgConnection,
     id: Uuid,

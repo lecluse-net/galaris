@@ -1,0 +1,17 @@
+# Opt in only with the existing legacy Memory volume and its registered FileStore.
+services:
+    backend:
+        environment:
+            GALARIS_MEMORY_ROOT: /data/memory
+        volumes:
+            - type: bind
+              source: ${GALARIS_RUST_MEMORY_STORE:?Set the path to the existing Galaris Memory store}
+              target: /data/memory
+              bind:
+                  create_host_path: false
+            - type: bind
+              source: ${GALARIS_RUST_FILE_STORE:?Set the path to the existing Galaris file store}
+              target: /data/files
+              read_only: false
+              bind:
+                  create_host_path: false

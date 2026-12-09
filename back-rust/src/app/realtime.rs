@@ -14,6 +14,7 @@ pub(crate) static POLICIES: Registry = Registry {
     events: &[
         super::chat::realtime::EVENTS,
         super::document::realtime::EVENTS,
+        super::memory::realtime::EVENTS,
         super::process::realtime::EVENTS,
         super::voice::history_notice::EVENTS,
         super::work::realtime::EVENTS,
@@ -25,6 +26,5 @@ pub(crate) static POLICIES: Registry = Registry {
         "goal",
         "goal_settings",
         "goal_runtime",
-        "memory",
     ],
 };

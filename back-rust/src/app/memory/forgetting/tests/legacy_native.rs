@@ -14,13 +14,7 @@ pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
     pub(super) fn new() -> std::io::Result<Self> {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .ok_or_else(|| std::io::Error::other("An absolute test HOME is required"))?;
-        let parent = home.join(".codex/tmp/assistant");
-        fs::create_dir_all(&parent)?;
-        let root = parent.join(format!("legacy-memory-forget-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("legacy-memory-forget-{}", Uuid::new_v4()));
         fs::create_dir(&root)?;
         Ok(Self(root))
     }
@@ -199,7 +193,7 @@ async fn postgres_memory_contact_forget_purges_only_committed_owned_legacy_resou
         LegacyCleanup::Removed,
     );
     // Simulate process loss after unlink/fsync but before recording completion.
-    assert!(unlink_legacy_uuid(root, historical).unwrap());
+    assert!(unlink_legacy_uuid(root, historical, None).unwrap());
     assert_eq!(
         process_legacy_cleanup(&pool, root, Some(job_for(historical))).await?,
         LegacyCleanup::Absent,
