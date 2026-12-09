@@ -66,13 +66,14 @@ tabs in the browser session. The browser may ask before
 leaving while an editable session is open. Galaris does not promise to save IDE buffers
 automatically.
 
-Galaris retries a brief interruption without reloading the editor. If the interruption
-persists, **Retry** checks your access and the repository again. The server interrupts
-revoked access, and saves may then fail. Retained profiles allow native recovery after an
+Galaris checks the connection in the background without showing a reconnect banner or
+reloading the editor. The server interrupts revoked access, and saves may then fail.
+Retained profiles allow native recovery after an
 authorized reopening, within VS Code’s recovery limits. If the editable runtime must
 restart, **Reload VS Code** asks for confirmation before replacing the one editor window.
 Save or copy any unsaved changes first. Cancel keeps the window and your changes in place.
-Sessions still last at most 24 hours before explicit recovery, with a 10-minute idle lease.
+Sessions still last at most 24 hours, with a 10-minute idle lease.
+At the 24-hour limit, copy any unsaved changes before reopening the repository in a new browser tab.
 The runtime accepts eight active IDEs
 and retains up to 64 profiles. Stopped profiles do not consume active IDE slots.
 Administrator maintenance can archive obsolete profiles and restore them when needed.

@@ -111,8 +111,8 @@ session or a stopped profile for the same user/repository/mode. Other live login
 remain independent. The internal path is `/var/lib/galaris-code/sessions/<uuid>/profile/`,
 in the embedded Console's `code_profiles` volume or the external runtime's `profiles` volume.
 
-Automatic recovery and **Retry** recheck grants, login family and repository identity
-and reuse the same profile. Automatic recovery does not extend the 24-hour limit.
+Automatic recovery rechecks grants, login family and repository identity and reuses the
+same profile without a reconnect banner. It does not extend the 24-hour limit.
 The native client cannot restore its old IPC connections after a complete server restart.
 In edit mode the pane keeps one window and asks for confirmation before reloading it.
 Users can cancel to save or copy unsaved changes. Revoked access remains denied, including

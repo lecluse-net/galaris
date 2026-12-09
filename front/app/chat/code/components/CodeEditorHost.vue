@@ -28,9 +28,13 @@ function ready(event: MessageEvent): void {
   if (event.source !== frames.get(editor.session.id)?.contentWindow) return
   if (event.data.type === 'galaris.code.ready') {
     editor.loaded = true
+    editor.launchFailed = false
     if (!editor.pendingRecoveryUrl) editor.error = false
   }
-  else editor.error = true
+  else if (!editor.loaded) {
+    editor.launchFailed = true
+    editor.error = true
+  }
 }
 const visible = computed(() => store.activeId !== null && bounds.value !== null && bounds.value.width > 0 && bounds.value.height > 0)
 const position = computed(() => ({ left: `${bounds.value?.left ?? 0}px`, top: `${bounds.value?.top ?? 0}px`,

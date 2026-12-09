@@ -120,8 +120,8 @@ utilisateur/dépôt/mode. Les autres connexions actives restent indépendantes.
 Le chemin interne est `/var/lib/galaris-code/sessions/<uuid>/profile/`, dans le volume
 `code_profiles` de la Console embarquée ou `profiles` du runtime distant.
 
-La reprise automatique et **Réessayer** revérifient les droits, la famille de connexion
-et l’identité du dépôt, et reprennent le même profil. La reprise automatique ne prolonge
+La reprise automatique revérifie les droits, la famille de connexion et l’identité du
+dépôt, et reprend le même profil sans bandeau de reconnexion. Elle ne prolonge
 pas la limite de 24 heures. Le client natif ne rétablit pas ses anciennes connexions
 IPC après un redémarrage complet. En édition, le panneau garde une seule fenêtre et
 demande confirmation avant de la recharger. L’utilisateur peut annuler pour enregistrer
