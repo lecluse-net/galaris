@@ -315,9 +315,9 @@ done
 unset UPDATE_TEST_FAILURE
 
 # Every source update migrates once using the built Rust candidate, with both
-# runtimes stopped. Legacy mode values have no effect on this sequence.
+# runtimes stopped.
 for app_mode in dev prod; do
-    run_update APP_ENV="$app_mode" BACK_MODE=rust
+    run_update APP_ENV="$app_mode"
     awk '
         / build( --pull)?$/ { build = NR }
         / stop frontend backend rust-backend$/ { stop = NR }
@@ -331,7 +331,7 @@ for app_mode in dev prod; do
     expected=$(printf '%064d\n' 1)
     grep -q "exec -T backend python -m app.documentation refresh --expected-revision $expected$" "$UPDATE_TEST_LOG"
     ! grep -Eq 'python -m core\.dbadmin|compose\.rust(-dev)?\.yaml' "$UPDATE_TEST_LOG"
-    if UPDATE_TEST_FAILURE=rust_schema run_update APP_ENV="$app_mode" BACK_MODE=python; then
+    if UPDATE_TEST_FAILURE=rust_schema run_update APP_ENV="$app_mode"; then
         echo 'FAIL: Rust update proceeded without schema convergence' >&2
         exit 1
     fi
@@ -725,18 +725,15 @@ if grep -Eq ' (up|start|stop|rm|down)( |$)' "$UPDATE_TEST_LOG"; then
 fi
 echo 'PASS: start recovery, simple stop/start, standalone build and inspection failures'
 
-# Old containers are not reusable even if healthy. Old .env values do not
-# affect the decision or switch to another convergence engine.
-for requested in python rust obsolete; do
-    printf 'APP_ENV=dev\nBACK_MODE=%s\n' "$requested" > "$case_dir/.env"
-    : > "$UPDATE_TEST_LOG"
-    UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT= \
-        env -u APP_ENV -u BACK_MODE -u MAKEOVERRIDES MAKEFLAGS= \
-        make --no-print-directory -C "$case_dir" start > "$case_dir/output.log" 2>&1
-    grep -q ' rm --force frontend backend rust-backend$' "$UPDATE_TEST_LOG"
-    grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
-    ! grep -Eq 'python -m core\.dbadmin|up -d --no-build --no-recreate|compose\.rust(-dev)?\.yaml' "$UPDATE_TEST_LOG"
-done
+# Old containers are not reusable even if healthy.
+printf 'APP_ENV=dev\n' > "$case_dir/.env"
+: > "$UPDATE_TEST_LOG"
+UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT= \
+    env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
+    make --no-print-directory -C "$case_dir" start > "$case_dir/output.log" 2>&1
+grep -q ' rm --force frontend backend rust-backend$' "$UPDATE_TEST_LOG"
+grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
+! grep -Eq 'python -m core\.dbadmin|up -d --no-build --no-recreate|compose\.rust(-dev)?\.yaml' "$UPDATE_TEST_LOG"
 : > "$UPDATE_TEST_LOG"
 env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" sync-db APP_ENV=dev \
     WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
@@ -748,7 +745,7 @@ env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" generat
 grep -q 'exec -T backend python -c .*service.generate_definitions_files' "$UPDATE_TEST_LOG"
 ! grep -q 'dbadmin synchronize' "$UPDATE_TEST_LOG"
 printf 'APP_ENV=prod\n' > "$case_dir/.env"
-echo 'PASS: obsolete containers require Rust convergence and legacy configuration has no effect'
+echo 'PASS: obsolete containers require Rust convergence'
 
 : > "$UPDATE_TEST_LOG"
 env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \

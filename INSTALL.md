@@ -51,8 +51,7 @@ make update VERSION=<reference>
 `APP_ENV` selects application behavior and Compose configuration; it never restricts Git
 branches or source deployment. After configuration changes, run `make update`.
 To deploy without rebuilding, use `make update RELEASE_DIR=<directory>` with a qualified
-bundle that contains both backend images. Existing `BACK_MODE` values no longer select
-the backend or database engine.
+bundle that contains both backend images.
 
 Before upgrading an older installation, take a verified backup and save the matching file
 store and encryption keys. The update stops application traffic, runs the candidate Rust
