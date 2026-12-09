@@ -88,13 +88,9 @@ RUN python /lock/package_editor_python.py /lock/uv.lock /editor-python.zip
 
 FROM base AS bpmn-schemas
 WORKDIR /opt/galaris-bpmn
+COPY bpmn-schemas/ ./
 COPY bpmn-schemas.sha256 ./
-RUN set -eu; \
-    while read -r checksum filename; do \
-        curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 30 \
-            "https://www.omg.org/spec/BPMN/20100501/${filename}" --output "${filename}"; \
-    done < bpmn-schemas.sha256; \
-    sha256sum --check bpmn-schemas.sha256
+RUN --network=none sha256sum --check --strict bpmn-schemas.sha256
 
 # Compilers stay in build stages, never in the production image.
 FROM base AS build-tools
