@@ -415,7 +415,7 @@
                 class="q-mt-md"
                 outline
                 color="primary"
-                icon="task_alt"
+                icon="psychology"
                 :label="t('dream.detail.work')"
                 @click="detailWorkId = selectedWorkId"
               />

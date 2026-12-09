@@ -93,7 +93,7 @@
             <div class="row items-start q-col-gutter-md">
               <div class="col">
                 <div class="row items-center q-gutter-sm q-mb-xs">
-                  <q-icon name="task_alt" color="solaire-iris" size="md" />
+                  <q-icon name="psychology" color="solaire-iris" size="md" />
                   <div class="text-h6">{{ selectedWork.label }}</div>
                   <q-badge :color="statusColor(selectedWork.status)" :label="selectedWork.status" />
                   <q-badge v-if="selectedWork.paused" color="solaire-orange" :label="t('evaluation.paused')" />

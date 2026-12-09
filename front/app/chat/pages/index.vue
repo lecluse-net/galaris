@@ -193,7 +193,7 @@
               <RepositoryBrowser v-if="repositoriesExpanded" ref="repositoryBrowser" :room-id="store.selectedRoom.id" :repositories="repositories" :active-path="activeRepositoryPath" :can-discover="store.viewerAgentId === null" @open="openRepository" @discover-open="openDetectedRepository" />
             </div>
           </q-expansion-item>
-          <q-expansion-item v-if="store.selectedRoom" v-model="workItemsExpanded" dense-toggle expand-separator icon="account_tree" :label="t('chat.work_items')" class="sidebar-accordion-item" :class="{ 'sidebar-accordion-item--open': workItemsExpanded }" header-class="sidebar-accordion-header">
+          <q-expansion-item v-if="store.selectedRoom" v-model="workItemsExpanded" dense-toggle expand-separator icon="psychology" :label="t('chat.work_items')" class="sidebar-accordion-item" :class="{ 'sidebar-accordion-item--open': workItemsExpanded }" header-class="sidebar-accordion-header">
             <div class="sidebar-section-content"><AgentWorkItemsPanel @has-items="workItemsExpanded = $event" ref="agentWorkItemsPanel" embedded :room-id="store.selectedRoom.id" :from-message-id="visibleFromMessageId" :conversation-agent-id="store.selectedRoom.agent_id" :viewer-agent-id="store.viewerAgentId" :can-read="canReadWorkItems" /></div>
           </q-expansion-item>
           <q-expansion-item v-if="store.selectedRoom" v-model="processesExpanded" dense-toggle expand-separator icon="schema" :label="t('chat.processes')" class="sidebar-accordion-item" :class="{ 'sidebar-accordion-item--open': processesExpanded }" header-class="sidebar-accordion-header">

@@ -116,7 +116,7 @@ defineExpose({ canLeave })
 const { t } = useI18n()
 const detailOpen = ref(true)
 const titleKeys: Record<string, string> = { topic: 'topic.detail.title', work: 'work.detailTitle', round: 'conversation.history.detail.title', voice: 'voice.history.detail.title', voice_session: 'voice.history.tab', room: 'chat.conversations' }
-const icons: Record<string, string> = { topic: 'folder', voice_session: 'phone_in_talk', agent: 'person', work: 'task_alt', process_run: 'account_tree', dataset: 'data_object', round: 'forum', voice: 'record_voice_over', room: 'hub', document: 'description', memory: 'memory' }
+const icons: Record<string, string> = { topic: 'folder', voice_session: 'phone_in_talk', agent: 'person', work: 'psychology', process_run: 'account_tree', dataset: 'data_object', round: 'forum', voice: 'record_voice_over', room: 'hub', document: 'description', memory: 'memory' }
 const retry = ref(0)
 const resolvedTitle = ref('')
 const workId = ref<string | null>(null)

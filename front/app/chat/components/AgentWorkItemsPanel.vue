@@ -2,7 +2,7 @@
   <section class="agent-work_items-panel" :class="{ 'agent-work_items-panel--embedded': embedded }">
     <q-toolbar v-if="!embedded" class="agent-work_items-toolbar">
       <q-btn v-if="showBack" flat round dense icon="arrow_back" :aria-label="t('chat.backToConversation')" @click="$emit('back')" />
-      <q-icon name="account_tree" color="primary" size="21px" class="q-mr-sm" />
+      <q-icon name="psychology" color="primary" size="21px" class="q-mr-sm" />
       <q-toolbar-title class="agent-work_items-title">
         <div>{{ t('chat.work_items') }}</div>
         <div v-if="canRead" class="agent-work_items-count">{{ t('chat.workCount', { count: total }) }}</div>
@@ -21,7 +21,7 @@
     <div v-else class="agent-work_items-scroll-zone">
       <q-scroll-area ref="workScrollArea" class="agent-work_items-scroll" @scroll="onWorkScroll">
         <PanelState v-if="loading && !work_items.length && !hasCompletedInitialWorkLoad" class="agent-work_items-state" state="loading" />
-        <PanelState v-else-if="!work_items.length" class="agent-work_items-state" state="empty" icon="account_tree" :message="t('chat.noAgentWorkItems')" />
+        <PanelState v-else-if="!work_items.length" class="agent-work_items-state" state="empty" icon="psychology" :message="t('chat.noAgentWorkItems')" />
         <q-list v-else class="agent-work-list">
           <div v-if="loadingOlder" class="agent-work_items-load-older"><q-spinner color="primary" size="20px" /></div>
           <q-item

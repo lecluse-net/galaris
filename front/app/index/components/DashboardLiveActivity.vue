@@ -5,7 +5,7 @@
         <DashboardSectionHeader
           compact
           inline-on-mobile
-          icon="task_alt"
+          icon="psychology"
           tone="blue"
           :title="t('index.dashboard.liveActivity.workItemsTitle')"
           :subtitle="t('index.dashboard.liveActivity.workItemsSubtitle')"
@@ -39,7 +39,7 @@
             <span>{{ t('index.dashboard.liveActivity.loadError') }}</span>
           </div>
           <div v-else-if="!activeWorkItems.length" class="activity-empty">
-            <q-icon name="task_alt" size="30px" />
+            <q-icon name="psychology" size="30px" />
             <span>{{ t('index.dashboard.liveActivity.noWorkItems') }}</span>
           </div>
           <q-list v-else separator class="activity-list">
@@ -88,7 +88,7 @@
         <DashboardSectionHeader
           compact
           inline-on-mobile
-          icon="psychology"
+          icon="monitor_heart"
           tone="violet"
           :title="t('index.dashboard.liveActivity.llmTitle')"
           :subtitle="t('index.dashboard.liveActivity.llmSubtitle')"

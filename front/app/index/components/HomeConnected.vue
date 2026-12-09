@@ -108,7 +108,7 @@
             <DashboardMetricCard
               :label="t('index.dashboard.workItemsHandled')"
               :value="formatInteger(totals.work_items)"
-              icon="task_alt"
+              icon="psychology"
               tone="teal"
               :trend="trend(totals.work_items, previousTotals.work_items)"
               :hint="t('index.dashboard.vsPrevious')"
@@ -297,7 +297,7 @@
                     <strong>{{ formatInteger(totals.incidents) }}</strong>
                   </div>
                   <div class="health-stat health-stat--neutral">
-                    <q-icon name="task_alt" />
+                    <q-icon name="psychology" />
                     <span>{{ t('index.dashboard.workErrors') }}</span>
                     <strong>{{ formatInteger(totals.work_errors) }}</strong>
                   </div>

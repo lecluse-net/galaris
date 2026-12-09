@@ -58,7 +58,7 @@ export const preferenceSections = [
   {
     key: 'work_items',
     slug: 'work_items',
-    icon: 'task_alt',
+    icon: 'psychology',
     color: 'green',
     titleKey: 'configuration.tabs.work_items',
     descriptionKey: 'workSettings.subtitle',

@@ -90,7 +90,7 @@
           mobile-arrows
         >
           <q-tab name="spaces" icon="hub" :label="t('topic.detail.participants')" />
-          <q-tab name="work_items" icon="task_alt" :label="t('topic.detail.work_items')" />
+          <q-tab name="work_items" icon="psychology" :label="t('topic.detail.work_items')" />
           <q-tab name="memories" icon="memory" :label="t('topic.detail.memories')" />
         </q-tabs>
         <q-separator />
@@ -101,7 +101,7 @@
             <q-list v-if="content.work_items.length" separator>
               <q-item v-for="work in content.work_items" :key="work.id" clickable
                 @click="openTarget('work', work.id, work.label)">
-                <q-item-section avatar><q-icon name="task_alt" color="primary" /></q-item-section>
+                <q-item-section avatar><q-icon name="psychology" color="primary" /></q-item-section>
                 <q-item-section>
                   <q-item-label class="text-weight-medium">{{ work.label }}</q-item-label>
                   <q-item-label v-if="work.objective" caption lines="2">{{ richTextExcerpt(work.objective) }}</q-item-label>
@@ -217,7 +217,7 @@ const selectedTarget = ref<TopicTarget | null>(null)
 
 const metrics = computed(() => content.value ? [
   { key: 'rooms', label: t('topic.detail.rooms'), value: content.value.summary.rooms, icon: 'meeting_room', color: 'solaire-gray' },
-  { key: 'work_items', label: t('topic.detail.work_items'), value: content.value.summary.work_items, icon: 'task_alt', color: 'primary' },
+  { key: 'work_items', label: t('topic.detail.work_items'), value: content.value.summary.work_items, icon: 'psychology', color: 'primary' },
   { key: 'memories', label: t('topic.detail.memories'), value: content.value.summary.memories, icon: 'memory', color: 'solaire-iris' },
   { key: 'documents', label: t('topic.detail.documents'), value: content.value.summary.documents, icon: 'description', color: 'secondary' },
   { key: 'datasets', label: t('topic.detail.datasets'), value: content.value.summary.datasets || 0, icon: 'data_object', color: undefined },

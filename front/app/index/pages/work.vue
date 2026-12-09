@@ -3,7 +3,7 @@
 </route>
 <template>
   <q-page class="execution-monitoring-page q-pa-md">
-    <PageHeader help-key="work" :help-text="$t('contextHelpPages.work')" :icon="navigationIcon('monitor_heart')" :title="$t('nav.work')" :description="$t('nav.work_desc')">
+    <PageHeader help-key="work" :help-text="$t('contextHelpPages.work')" :icon="navigationIcon('psychology')" :title="$t('nav.work')" :description="$t('nav.work_desc')">
       <template #title-after>
         <q-badge color="positive" rounded>
           <q-icon name="fiber_manual_record" size="10px" class="q-mr-xs" />
@@ -24,7 +24,7 @@
     >
       <q-tab v-if="canReadConversations" name="conversations" icon="forum" :label="$t('conversation.history.tab')" />
       <q-tab v-if="canReadVoice" name="voice" icon="phone_in_talk" :label="$t('voice.history.tab')" />
-      <q-tab v-if="canReadWorkItems" name="work" icon="work" :label="$t('work.tabs.work')" />
+      <q-tab v-if="canReadWorkItems" name="work" icon="psychology" :label="$t('work.tabs.work')" />
       <q-tab v-if="canReadLlm" name="llm" icon="monitor_heart" :label="$t('work.tabs.llmActivity')" />
       <q-tab
         v-if="canReadProcesses"
