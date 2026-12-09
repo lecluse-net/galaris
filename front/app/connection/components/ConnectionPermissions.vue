@@ -1,9 +1,15 @@
 <template>
   <div>
-    <q-card v-if="servicePermission?.description" flat bordered class="q-mb-md">
+    <q-card v-if="scopeControls.length || servicePermission?.description" flat bordered class="q-mb-md">
       <q-card-section>
         <h3 class="text-subtitle2 q-mt-none q-mb-xs">{{ t('connection.permissionScope') }}</h3>
-        <div class="permission-parameters">{{ servicePermission.description }}</div>
+        <div v-if="scopeControls.length" class="column q-gutter-y-md">
+          <PermissionToggle v-for="control in scopeControls" :key="control.id" :control="control"
+            :disabled="busy || loading || error" show-label @change="value => saveScope(control, value)" />
+        </div>
+        <div v-if="servicePermission?.description" class="permission-parameters" :class="{ 'q-mt-sm': scopeControls.length }">
+          {{ servicePermission.description }}
+        </div>
       </q-card-section>
     </q-card>
     <div class="row items-center q-gutter-sm q-mb-md">
@@ -28,11 +34,14 @@ import { waitForFunctionPolicyWrites } from '../services/connectionService'
 import type { Connection } from '../services/connectionService'
 import { filterPermissionEntries, type PermissionControl, type PermissionEntry } from '../services/permissionDashboard'
 import PermissionEntryTable from './PermissionEntryTable.vue'
+import PermissionToggle from './PermissionToggle.vue'
 
-const props = defineProps<{ connection: Connection }>()
+const props = defineProps<{ connection: Connection; editScope?: boolean }>()
 const { t } = useI18n()
 const search = ref(''), warnings = ref<string[]>([])
 const servicePermission = ref<PermissionEntry>()
+const scopeControls = computed(() => props.editScope ? (servicePermission.value?.controls ?? [])
+  .filter(control => control.id === 'scope' || control.id === 'delegation-scope') : [])
 const entries = computed(() => {
   const functions = servicePermission.value?.children ?? []
   return filterPermissionEntries(functions, { search: search.value ?? '', state: 'all', offset: 0, limit: functions.length }).items
@@ -60,9 +69,13 @@ async function load() {
   finally { if (current === generation && !disposed) loading.value = false }
 }
 function refresh() { actionError.value = false; dashboard.invalidate(); void load() }
+function saveScope(control: PermissionControl, value: string) {
+  if (servicePermission.value) void save(servicePermission.value, control, value)
+}
 async function save(row: PermissionEntry, control: PermissionControl, value: string) {
+  const isCurrentControl = (row === servicePermission.value && scopeControls.value.includes(control)) || entries.value.includes(row)
   if (busy.value || loading.value || control.disabled || (control.value === value && !control.allowReselect)
-    || !entries.value.includes(row) || !control.options.some(option => option.value === value && !option.disable)) return
+    || !isCurrentControl || !control.options.some(option => option.value === value && !option.disable)) return
   const connectionId = props.connection.id
   busy.value = true; actionError.value = false
   try { await control.save(value) }

@@ -133,7 +133,7 @@ async function load(): Promise<void> {
     const { data } = await serviceApi.getGlobalParams(request.id)
     if (!request.current()) return
     globalParamRows.value = sortedConnectionParamEntries(tool.connection_schema.params)
-      .filter(([name]) => name !== 'services.management_scope')
+      .filter(([name]) => !['services.management_scope', 'services.work_delegation_scope'].includes(name))
       .map(([name, definition]) => globalParamRow(name, definition, data.params[name]))
     if (globalParamRows.value.some(row => row.type === 'user')) await loadUsers()
   } catch (error) {

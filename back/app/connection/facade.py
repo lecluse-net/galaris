@@ -37,6 +37,7 @@ from .connection_service import (
     services_with_mcp_oauth_grants as services_with_mcp_oauth_grants,
     count_connections_by_service,
     get_management_scope as get_management_scope,
+    get_work_delegation_scope as get_work_delegation_scope,
     tool_connection_options,
     function_state_label,
     get_connection,
@@ -65,6 +66,7 @@ from .connection_service import (
     delete_connection,
     get_params_for_api,
     set_management_scope,
+    set_work_delegation_scope as set_work_delegation_scope,
     set_voice_auto_answer,
     set_params_bulk,
     delete_param,
@@ -115,4 +117,5 @@ __all__ += [
     "get_agent_ids_by_tool", "get_or_create_connection", "create_connection", "set_connection_active", "delete_connection",
     "get_params_for_api", "set_management_scope", "set_voice_auto_answer", "set_params_bulk", "delete_param", "set_connection_function_state",
     "set_service_function_state", "resolve_function", "resolve_function_states_many",
+    "get_work_delegation_scope", "set_work_delegation_scope",
 ]

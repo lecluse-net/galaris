@@ -83,12 +83,23 @@ async def test_create_work_never_auto_approves(db) -> None:
 async def _delegating_agents(db):
     from sqlalchemy import select
     from app.agent.models import Agent, Title
+    from app.agent.dialogue_service import set_agent_membership
+    from app.connection.facade import get_or_create_connection
+    from app.services import ServiceModel
+    from core.team import TeamModel
 
     title_id = await db.scalar(select(Title.id).limit(1))
     agents = [Agent(code=f"delegate-{uuid4().hex[:12]}", first_name="Synthetic", last_name=name,
                     title_id=title_id) for name in ("Sender", "Recipient")]
     db.add_all(agents)
     await db.flush()
+    team = TeamModel(name=f"Synthetic Work delegation {uuid4()}")
+    db.add(team)
+    await db.flush()
+    for agent in agents:
+        await set_agent_membership(team.id, agent.id, True)
+    service_id = await db.scalar(select(ServiceModel.id).where(ServiceModel.code == "work"))
+    await get_or_create_connection(service_id, agents[0].id, commit=False)
     return agents
 
 
@@ -192,59 +203,48 @@ async def test_work_run_returns_canonical_work_uri(
     await set_agent_membership(team.id, 7, True)
     await set_agent_membership(team.id, 8, True)
     from sqlalchemy import select
-    from app.connection.facade import get_or_create_connection, set_management_scope
+    from app.connection.facade import get_or_create_connection, set_management_scope, set_work_delegation_scope
     from app.services import ServiceModel
 
     work_service_id = await db.scalar(select(ServiceModel.id).where(ServiceModel.code == "work"))
     connection = await get_or_create_connection(work_service_id, 7, active=True)
 
-    work_id = uuid4()
-    monkeypatch.setattr(
-        work_mcp,
-        "delegation_blocked_message",
-        AsyncMock(return_value=None),
-    )
-    monkeypatch.setattr(
-        work_mcp,
-        "_delegation_target_exists",
-        AsyncMock(return_value=True),
-    )
-    monkeypatch.setattr(work_mcp, "run_work", AsyncMock(return_value=str(work_id)))
     monkeypatch.setattr("app.work.runner.go_next", lambda *_args, **_kwargs: None)
+    source = _work(agent_id=7)
+    db.add(source)
+    await db.flush()
+    ctx = McpToolContext(agent_id=7, runtime="hermes", work_id=source.id)
 
-    execution = ToolExecutionContext(uuid4(), "work_run")
+    await set_management_scope(connection.id, "all", authorized=True)
+    await set_work_delegation_scope(connection.id, "personal", authorized=True)
     with pytest.raises(PermissionError):
-        await work_mcp.mcp_run_work(
-            McpToolContext(agent_id=7, runtime="internal"),
-            agent_id=8, label="Personal scope", objective="Execute",
-        )
-    await set_management_scope(connection.id, "team", authorized=True)
+        await work_mcp.mcp_run_work(ctx, agent_id=8, label="Personal scope", objective="Execute")
+    await set_management_scope(connection.id, None, authorized=True)
+    await set_work_delegation_scope(connection.id, None, authorized=True)
+    execution = ToolExecutionContext(uuid4(), "work_run")
     with tool_execution(execution):
-        result = await work_run(
-            McpToolContext(agent_id=7, runtime="hermes", work_id=uuid4()),
-            agent_id=8,
-            label="Subtask",
-            objective="Execute",
-        )
+        result = await work_run(ctx, agent_id=8, label="Subtask", objective="Execute")
 
-    assert result == f"galaris://work/{work_id}"
+    from uuid import UUID
+    assert isinstance(result, str) and result.startswith("galaris://work/")
+    await db.flush()
+    child = await db.get(Work, UUID(result.removeprefix("galaris://work/")))
+    assert (child.parent_id, child.requester_agent_id, child.agent_id) == (source.id, 7, 8)
     assert execution.wait_for_children is False
 
+    team.deleted_at = datetime.now(timezone.utc)
+    await db.flush()
+    with pytest.raises(PermissionError):
+        await work_mcp.mcp_run_work(ctx, agent_id=8, label="Archived team", objective="Execute")
+    team.deleted_at = None
+    await db.flush()
     await set_agent_membership(team.id, 8, False)
     with pytest.raises(PermissionError):
-        await work_mcp.mcp_run_work(
-            McpToolContext(agent_id=7, runtime="hermes", work_id=uuid4()),
-            agent_id=8, label="Denied", objective="Execute",
-        )
-    work_mcp.run_work.assert_awaited_once()
+        await work_mcp.mcp_run_work(ctx, agent_id=8, label="Denied", objective="Execute")
 
-    await set_management_scope(connection.id, "all", commit=False, authorized=True)
-    result = await work_mcp.mcp_run_work(
-        McpToolContext(agent_id=7, runtime="internal"),
-        agent_id=8, label="Administrative delegation", objective="Execute",
-    )
-    assert result == f"galaris://work/{work_id}"
-    assert work_mcp.run_work.await_count == 2
+    await set_work_delegation_scope(connection.id, "all", authorized=True)
+    cross_team = await work_mcp.mcp_run_work(ctx, agent_id=8, label="Cross-team delegation", objective="Execute")
+    assert cross_team != result and cross_team.startswith("galaris://work/")
 
 
 @pytest.mark.asyncio
@@ -262,9 +262,7 @@ async def test_work_run_rejects_a_missing_target_agent(
         AsyncMock(return_value=False),
     )
     monkeypatch.setattr(work_mcp, "_context_language", AsyncMock(return_value="en"))
-    from app.services.facade import AdministrationScope
     monkeypatch.setattr("app.agent.require_peer_interaction", AsyncMock())
-    monkeypatch.setattr(work_mcp, "work_management_scope", AsyncMock(return_value=AdministrationScope("all", None)))
     run_work = AsyncMock()
     monkeypatch.setattr(work_mcp, "run_work", run_work)
 
@@ -311,7 +309,6 @@ async def test_stop_work_refuses_current_root(monkeypatch: pytest.MonkeyPatch) -
     target = _work()
     ctx = McpToolContext(agent_id=7, runtime="internal", work_id=target.id)
     monkeypatch.setattr(work_mcp, "_resolve_work", AsyncMock(return_value=target))
-    monkeypatch.setattr(work_mcp, "_current_root_id", AsyncMock(return_value=target.id))
     monkeypatch.setattr(work_mcp, "_context_language", AsyncMock(return_value="en"))
 
     with pytest.raises(ValueError, match="Self-stop"):
@@ -320,29 +317,22 @@ async def test_stop_work_refuses_current_root(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.asyncio
 async def test_stop_work_marks_root_and_children_error(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, db,
 ) -> None:
-    root = _work(status=WorkStatus.DISPATCH, paused=True)
-    child = _work(parent_id=root.id, status=WorkStatus.DISPATCH)
-    done = _work(parent_id=root.id, status=WorkStatus.SUCCESS)
-    updated: list[Work] = []
-
-    async def fake_children(parent_id):
-        return [child, done] if parent_id == root.id else []
-
-    async def fake_update(_work_id, work):
-        updated.append(work)
-        return work
-
-    monkeypatch.setattr(work_mcp, "_resolve_work", AsyncMock(return_value=root))
-    monkeypatch.setattr(work_mcp, "_current_root_id", AsyncMock(return_value=uuid4()))
-    monkeypatch.setattr(work_mcp, "_children", fake_children)
-    monkeypatch.setattr("app.work.work_service.update", fake_update)
+    sender, _ = await _delegating_agents(db)
+    root = _work(status=WorkStatus.DISPATCH, paused=True, agent_id=sender.id)
+    source = _work(agent_id=sender.id)
+    db.add_all([root, source])
+    await db.flush()
+    child = _work(parent_id=root.id, status=WorkStatus.DISPATCH, agent_id=sender.id)
+    done = _work(parent_id=root.id, status=WorkStatus.SUCCESS, agent_id=sender.id)
+    db.add_all([child, done])
+    await db.flush()
     monkeypatch.setattr("app.work.scheduler.cancel", lambda _work_id: False)
     monkeypatch.setattr("app.work.scheduler.wake", lambda *args, **kwargs: None)
 
     result = await work_mcp.stop_work(
-        McpToolContext(agent_id=root.agent_id, runtime="internal"),
+        McpToolContext(agent_id=sender.id, runtime="internal", work_id=source.id),
         work_id=f"galaris://work/{root.id}",
         reason="planning is too expensive",
     )
@@ -353,7 +343,6 @@ async def test_stop_work_marks_root_and_children_error(
         f"galaris://work/{root.id}",
         f"galaris://work/{child.id}",
     ]
-    assert {work.id for work in updated} == {root.id, child.id}
     assert root.status == WorkStatus.ERROR
     assert child.status == WorkStatus.ERROR
     assert done.status == WorkStatus.SUCCESS

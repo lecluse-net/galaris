@@ -14,11 +14,14 @@ test('terminal statuses use semantic tones and unknown statuses have a safe fall
   assert.equal(service.getWorkStatusTone('unknown'), 'neutral')
 })
 
-test('human pause takes precedence over automatic wait and the execution phase', () => {
+test('manual pauses take precedence over automatic wait and the execution phase', () => {
   assert.equal(service.getWorkOperationalIcon({ status: 'EXEC', paused: false }), 'play_circle')
   assert.equal(service.getWorkOperationalIcon({ status: 'EXEC', paused: true, data: { pause_reasons: ['await'] } }), 'hourglass_top')
   assert.equal(service.getWorkOperationalIcon({ status: 'EXEC', paused: true, data: { pause_reasons: ['await', 'user'] } }), 'pause_circle')
   assert.equal(service.pauseBadge({ paused: true, data: { pause_reasons: ['await', 'user'] } }).waiting, false)
   assert.equal(service.pauseBadge({ paused: true, data: { pause_reasons: ['input'] } }).waiting, true)
   assert.equal(service.pauseBadge({ paused: true, data: { pause_reasons: ['input', 'user'] } }).waiting, false)
+  const heldByAgent = { paused: true, data: { pause_reasons: ['input', 'agent:7:00000000-0000-4000-8000-000000000001'] } }
+  assert.equal(service.isManuallyPaused(heldByAgent), true)
+  assert.equal(service.pauseBadge(heldByAgent).waiting, false)
 })

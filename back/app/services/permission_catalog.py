@@ -9,7 +9,7 @@ from app.agent import effective_tool_profile, get_agent_record, validate_agent_d
 from app.connection import facade as connections
 
 from . import service
-from .contracts import MANAGEMENT_SCOPE_PARAM, VOICE_AUTO_ANSWER_PARAM
+from .contracts import MANAGEMENT_SCOPE_PARAM, VOICE_AUTO_ANSWER_PARAM, WORK_DELEGATION_SCOPE_PARAM
 from .schemas import ConnectionParamOption
 from .mcp_loader import (list_external_mcp_capabilities, mcp_tools_by_service_code,
                          native_service_codes_for_agent_connection, native_service_codes_for_service)
@@ -38,6 +38,7 @@ class ConnectionPermission(BaseModel):
     parameters: dict[str, str | None] = Field(default_factory=dict)
     parameter_sources: dict[str, str] = Field(default_factory=dict[str, str])
     management_scope: ManagementScopePermission | None = None
+    work_delegation_scope: ManagementScopePermission | None = None
     voice_auto_answer: bool | None = None
 
 
@@ -87,6 +88,7 @@ async def agent_permission_catalog(agent_id: int, *, connection_id: int | None =
         safe_parameters: dict[str, str | None] = {}
         parameter_sources: dict[str, str] = {}
         management_scope: ManagementScopePermission | None = None
+        work_delegation_scope: ManagementScopePermission | None = None
         voice_auto_answer: bool | None = None
         if connection:
             _, parameters = await connections.get_params_as_dict(connection.id, decrypt_passwords=False)
@@ -102,6 +104,15 @@ async def agent_permission_catalog(agent_id: int, *, connection_id: int | None =
                     default=scope_definition.default, options=scope_definition.options, description=scope_definition.description)
                 safe_parameters[MANAGEMENT_SCOPE_PARAM] = scope_value
                 parameter_sources[MANAGEMENT_SCOPE_PARAM] = "connection" if local_scope is not None else "software"
+            delegation_definition = tool.connection.params.get(WORK_DELEGATION_SCOPE_PARAM)
+            if tool.code == "work" and delegation_definition is not None:
+                delegation = await connections.get_work_delegation_scope(agent_id, connection_id=connection.id)
+                configured_delegation = local_parameters.get(WORK_DELEGATION_SCOPE_PARAM)
+                work_delegation_scope = ManagementScopePermission(value=delegation, configured=configured_delegation,
+                    default=delegation_definition.default, options=delegation_definition.options,
+                    description=delegation_definition.description)
+                safe_parameters[WORK_DELEGATION_SCOPE_PARAM] = delegation
+                parameter_sources[WORK_DELEGATION_SCOPE_PARAM] = "connection" if configured_delegation is not None else "software"
             for key in ("public_access_mode", "allow_local_network", "network_filter_mode", "network_filter", "permission_methods"):
                 definition = tool.connection.params.get(key)
                 if definition is not None and definition.type == "password":
@@ -118,7 +129,8 @@ async def agent_permission_catalog(agent_id: int, *, connection_id: int | None =
         result.connections.append(ConnectionPermission(service_id=record.id, service_code=tool.code,
             service_label=tool.label, description=tool.description or "", connection_id=connection.id if connection else None,
             active=active, can_disable=tool.can_disable, parameters=safe_parameters, parameter_sources=parameter_sources,
-            management_scope=management_scope, voice_auto_answer=voice_auto_answer))
+            management_scope=management_scope, work_delegation_scope=work_delegation_scope,
+            voice_auto_answer=voice_auto_answer))
         local = await connections.list_function_states(connection.id) if connection else []
         global_rows = await connections.list_service_function_states(record.id)
         definitions = {definition.name: definition for code in native_service_codes_for_service(tool)

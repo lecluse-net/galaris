@@ -13,6 +13,7 @@ from core.database import get_db
 from core.i18n import render_prompt, tr
 from core.util import get_encryption_service
 from .models import Service as ServiceModel
+from .contracts import LOCAL_SCOPE_PARAMS
 from .rest_contracts import RestConfig
 from .administration_lock import lock_services, finish_write
 from .deletion import DeletionConflict, ServiceDeletionImpact
@@ -132,7 +133,7 @@ def default_global_params(connection_schema: Dict[str, Any]) -> Dict[str, Dict[s
     definitions = cast(Dict[str, Dict[str, Any]], connection_schema.get("params") or {})
     result: Dict[str, Dict[str, Any]] = {}
     for name, definition in definitions.items():
-        if name == "services.management_scope":
+        if name in LOCAL_SCOPE_PARAMS:
             continue
         default = definition.get("default")
         value = str(default) if default not in (None, "") else None
@@ -162,7 +163,7 @@ def public_global_params(record: ServiceModel) -> Dict[str, ServiceGlobalParamPu
     entries = _global_param_entries(record)
     result: Dict[str, ServiceGlobalParamPublic] = {}
     for name, definition in _connection_param_definitions(record).items():
-        if name == "services.management_scope":
+        if name in LOCAL_SCOPE_PARAMS:
             continue
         entry = entries.get(name) or {}
         stored = entry.get("value")
@@ -191,7 +192,7 @@ async def get_runtime_global_params(
     values: Dict[str, Any] = {}
     forced: set[str] = set()
     for name, entry in _global_param_entries(record).items():
-        if name == "services.management_scope":
+        if name in LOCAL_SCOPE_PARAMS:
             continue
         definition = definitions.get(name)
         if definition is None:
@@ -224,7 +225,7 @@ async def update_global_params(
         raise ValueError(await tr("services.errors.system_read_only"))
     definitions = _connection_param_definitions(record)
     unknown = sorted(set(data.params) - set(definitions))
-    if "services.management_scope" in data.params:
+    if LOCAL_SCOPE_PARAMS.intersection(data.params):
         raise ValueError("Management scope is configured per connection only")
     if unknown:
         raise ValueError(f"Unknown connection parameter(s): {', '.join(unknown)}")

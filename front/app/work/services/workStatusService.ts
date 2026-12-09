@@ -178,7 +178,7 @@ export const STATIC_STATUSES: WorkStatus[] = ['CREATE', 'SUCCESS', 'ERROR']
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Unified suspension: status no longer encodes pause. A suspended work has paused=true and
-// reasons in data.pause_reasons. Only "user" is a human freeze; other reasons are internal waits.
+// reasons in data.pause_reasons. Human and agent holds are distinct from automatic waits.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const PAUSE_REASON = {
@@ -192,9 +192,13 @@ export function pauseReasons(work: HasPause): string[] {
   return Array.isArray(raw) ? raw.map(String) : []
 }
 
-/** Return whether a human explicitly froze the work item. */
-export function isUserPaused(work: HasPause): boolean {
-  return Boolean(work?.paused) && pauseReasons(work).includes(PAUSE_REASON.USER)
+function isManualHold(reason: string): boolean {
+  return reason === PAUSE_REASON.USER || reason.startsWith('agent:')
+}
+
+/** Return whether a human or an agent explicitly paused the work. */
+export function isManuallyPaused(work: HasPause): boolean {
+  return Boolean(work?.paused) && pauseReasons(work).some(isManualHold)
 }
 
 export interface PauseBadge {
@@ -203,11 +207,11 @@ export interface PauseBadge {
   textColor: string
   icon: string
   tone: StatusBadgeTone
-  /** true for a self-resuming wait; false for a human pause. */
+  /** true for a self-resuming wait; false for a manual hold. */
   waiting: boolean
 }
 
-// Distinguish human pauses from automatic waits visually.
+// Distinguish manual pauses from automatic waits visually.
 const PAUSED = { color: 'solaire-orange', textColor: 'white', icon: 'pause_circle', tone: 'warning', waiting: false } as const
 const WAITING = { color: 'primary', textColor: 'white', icon: 'hourglass_top', tone: 'active', waiting: true } as const
 
@@ -215,8 +219,7 @@ const WAITING = { color: 'primary', textColor: 'white', icon: 'hourglass_top', t
 export function pauseBadge(work: HasPause): PauseBadge | null {
   if (!work?.paused) return null
   const reasons = pauseReasons(work)
-  // A human pause takes precedence over automatic wait reasons.
-  if (reasons.includes(PAUSE_REASON.USER)) return { labelKey: 'work.detail.pausedBadge', ...PAUSED }
+  if (reasons.some(isManualHold)) return { labelKey: 'work.detail.pausedBadge', ...PAUSED }
   if (reasons.includes(PAUSE_REASON.INPUT)) return { labelKey: 'work.detail.waitingHumanInput', ...WAITING }
   if (reasons.includes(PAUSE_REASON.AWAIT)) return { labelKey: 'work.detail.waitingColleague', ...WAITING }
   if (reasons.includes(PAUSE_REASON.CHILD)) return { labelKey: 'work.detail.waitingForChildWork', ...WAITING }

@@ -29,7 +29,7 @@ export {
   getWorkStatusColor,
   getWorkStatusIcon,
   isWorkStatusAction,
-  isUserPaused,
+  isManuallyPaused,
   pauseBadge,
   shouldAnimateWorkStatus,
 } from './services/workStatusService'

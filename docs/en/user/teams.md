@@ -5,8 +5,8 @@
 Work management belongs to the owning agent, its human managers and global administrators.
 An agent with a delegated **Work** scope can operate on work items within its
 delegated scope; only `all` opens global scope.
-The requester of a delegated work can follow its result without gaining management of the
-recipient’s other work_items.
+The requester can manage the specific item it delegated without gaining management of the
+recipient’s other work.
 
 The **Agents** page and profile lookup lists include the agents you manage and those on
 your teams. You can choose these agents in filters. Each screen applies its permissions to
@@ -121,8 +121,10 @@ and write access. Sharing a team for chat does not automatically expose all docu
    use `user="agent:<ID>"` with `channel="internal"`. The returned Work URI tracks
    the internal request.
 
-For work delegated through `work_run`, ordinary delegation requires a shared team
-regardless of the messaging settings.
+Direct `work_run` delegation uses the Work connection's **Work delegation** setting, independently
+of messaging. It defaults to a shared team. An administrator can select **This agent only** or
+**All eligible agents**. The requester retains control over the item it requested without gaining
+access to the recipient's other work.
 
 ## Revoke access
 
@@ -139,7 +141,7 @@ receives a request and allows or denies exchanges in `/permissions`. Consent is
 specific to this person on this connection and remains revocable. It creates no Galaris
 account and shares no resource. Mail has its own Contacts and consent procedure before admission,
 described in the [Mail journal](work.md). Permissions do not enable new channels: native Chat remains
-human ↔ agent. Delegated agent work items also enforce contact permissions.
+human ↔ agent. Requests sent through messaging also enforce contact permissions.
 The remote user identifier remains visible in message details. The optional mapping in
 **My profile** only identifies a remote account and a Galaris account as the same person.
 For Telegram, the [setup guide](../bridges/telegram-whatsapp.md) prepares the Service and explains

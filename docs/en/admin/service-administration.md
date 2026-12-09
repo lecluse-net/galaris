@@ -33,8 +33,14 @@ In **Permissions → Documents** and **Permissions → Work**, each connection h
 setting and defaults to personal scope. Documents tools check native document ownership
 and the resource's read or write permissions. A delegated agent with write access can
 manage sharing for an agent-owned document within its scope.
-Work items tools and agent-facing `galaris://work/` views use the work items scope. An agent can read
-Work items it requested. Targeting another agent with `work_run` requires team or global scope.
+For **Work**, the management scope `services.management_scope` defaults to **Personal** and does
+not grant access to teammates' work. An agent can still track, amend and stop the specific work
+it requested, subject to that item's state, without seeing the recipient's other work.
+
+The target of a new `work_run` is governed by **Work delegation** (`services.work_delegation_scope`),
+which is set separately on the requesting agent's connection. **Team** is the default.
+**This agent only** prevents peer delegation and **All eligible agents** includes agents outside
+its teams. This choice does not widen management or replace function or resource permissions.
 
 In **Services & connections → Services**, open **Conversation tools** on the Service
 card. This setting applies to all agents and requires the Service editing privilege.
@@ -536,7 +542,9 @@ Each native function declares its software default. `chat_round_get`, `voice_tur
 `chat_screenshot`, `browser_open`, and `browser_navigate` default to **Ask**. Approval for
 `chat_screenshot` comes before choosing what to share and consenting on the originating desktop.
 Stopping a work item (`work_cancel`, formerly `work_stop`) defaults to **Enabled**.
-`work_run` defaults to **Ask**. One setting covers Chat submission and delegation.
+`work_run` defaults to **Enabled** for connections that inherit the software default. One setting
+covers Chat submission and delegation. Explicit function policies and the Work scope still apply.
+A `work_run` request pending or approved before the default changed cannot resume under its former approval.
 `work_resume` covers both releasing a user pause and retrying settled failures or eligible blocked work.
 On upgrade, DbAdmin retains the more restrictive permission for merged tools, transfers
 tracking settings to `work_update`, and invalidates pending approvals for retired names.

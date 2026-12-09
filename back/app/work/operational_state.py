@@ -7,6 +7,7 @@ from core.util import visible_text
 from typing import Any, Literal, NotRequired, Sequence, TypedDict, cast
 
 from .models import Work, WorkStatus
+from .access import is_peer_delegated_child
 
 
 OperationalState = Literal["QUEUED", "RUNNING", "WAITING", "PAUSED", "TERMINAL"]
@@ -149,11 +150,13 @@ def _active_waits(work: Work, children: Sequence[Work]) -> list[WorkWait]:
 def operational_snapshot(work: Work, children: Sequence[Work] = ()) -> WorkOperationalSnapshot:
     """Return a stable, agent-readable semantic view with resume diagnostics."""
 
+    from .work_service import is_held_by_user
+
     reasons = _pause_reasons(work)
     waits = _active_waits(work, children)
     if work.status in _TERMINAL:
         state: OperationalState = "TERMINAL"
-    elif work.paused and "user" in reasons:
+    elif work.paused and is_held_by_user(work):
         state = "PAUSED"
     elif work.paused or waits:
         state = "WAITING"
@@ -163,8 +166,8 @@ def operational_snapshot(work: Work, children: Sequence[Work] = ()) -> WorkOpera
         state = "QUEUED"
 
     blocker: str | None = None
-    if work.parent_id is not None:
-        blocker = "Only root WorkItems can be amended."
+    if work.parent_id is not None and not is_peer_delegated_child(work):
+        blocker = "Only root or peer-delegated WorkItems can be amended."
     elif work.status in _TERMINAL:
         blocker = "Terminal WorkItems cannot be amended."
     elif work.plan is not None:

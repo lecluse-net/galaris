@@ -305,15 +305,34 @@ async def get_management_scope(
     connection_id: int | None = None, default: str | None = None,
 ) -> str:
     """Read local scope from a live connection; never inherit global parameters."""
+    from app.services.contracts import MANAGEMENT_SCOPE_PARAM
+
+    return await _read_local_scope(agent_id, MANAGEMENT_SCOPE_PARAM, service_code, connection_id, default, inactive="usage")
+
+
+async def get_work_delegation_scope(agent_id: int, *, connection_id: int | None = None) -> str:
+    """Read the targets an agent can assign Work to, independently of Work management."""
+    from app.services.contracts import (DEFAULT_WORK_DELEGATION_SCOPE, WORK_DELEGATION_SCOPE_OPTIONS,
+                                        WORK_DELEGATION_SCOPE_PARAM)
+
+    scope = await _read_local_scope(agent_id, WORK_DELEGATION_SCOPE_PARAM, "work", connection_id,
+                                    DEFAULT_WORK_DELEGATION_SCOPE, inactive="personal")
+    return scope if scope in WORK_DELEGATION_SCOPE_OPTIONS else "personal"
+
+
+async def _read_local_scope(
+    agent_id: int, param_name: str, service_code: str | None, connection_id: int | None,
+    default: str | None, *, inactive: str,
+) -> str:
     from app.services import ServiceModel
-    from app.services.contracts import MANAGEMENT_SCOPE_PARAM, default_management_scope
+    from app.services.contracts import default_management_scope
     if service_code is None and connection_id is None:
         raise ValueError("An exact connection or Service code is required")
     query = select(Connection.id, ServiceModel.code, ConnectionParam.param_value).select_from(Connection)
     query = (query
         .join(ServiceModel, ServiceModel.id == Connection.service_id)
         .outerjoin(ConnectionParam, (ConnectionParam.connection_id == Connection.id)
-                   & (ConnectionParam.param_name == MANAGEMENT_SCOPE_PARAM))
+                   & (ConnectionParam.param_name == param_name))
         .where(Connection.agent_id == agent_id, Connection.active.is_(True)))
     if service_code is not None:
         query = query.where(ServiceModel.code == service_code)
@@ -321,7 +340,7 @@ async def get_management_scope(
         query = query.where(Connection.id == connection_id)
     row = (await get_db().execute(query)).one_or_none()
     if row is None:
-        return "usage"
+        return inactive
     if row.param_value is not None:
         return row.param_value
     return default if default is not None else default_management_scope(row.code)
@@ -610,7 +629,21 @@ async def set_management_scope(
     """Delegate only the declared local scope, including on mandatory services."""
     from app.services.contracts import MANAGEMENT_SCOPE_PARAM
 
-    _require_scope_write({MANAGEMENT_SCOPE_PARAM: value}, authorized)
+    await _set_local_scope(connection_id, MANAGEMENT_SCOPE_PARAM, value, authorized=authorized, commit=commit)
+
+
+async def set_work_delegation_scope(
+    connection_id: int, value: str | None, *, authorized: bool = False, commit: bool = True,
+) -> None:
+    from app.services.contracts import WORK_DELEGATION_SCOPE_PARAM
+
+    await _set_local_scope(connection_id, WORK_DELEGATION_SCOPE_PARAM, value, authorized=authorized, commit=commit)
+
+
+async def _set_local_scope(
+    connection_id: int, param_name: str, value: str | None, *, authorized: bool, commit: bool,
+) -> None:
+    _require_scope_write({param_name: value}, authorized)
     connection = await get_connection(connection_id)
     if connection is None:
         raise ValueError("Connection not found")
@@ -618,13 +651,13 @@ async def set_management_scope(
     connection = await get_connection(connection_id)
     if connection is None or not connection.active:
         raise ValueError("Active connection required")
-    tool = await _validated_tool_params(connection.service_id, {MANAGEMENT_SCOPE_PARAM: value})
-    definition = tool.connection.params[MANAGEMENT_SCOPE_PARAM]
+    tool = await _validated_tool_params(connection.service_id, {param_name: value})
+    definition = tool.connection.params[param_name]
     if not definition.options:
         raise ValueError("Management scope requires declared choices")
     if value == "":
         raise ValueError("Choose a scope or reset to its default")
-    await _write_local_parameter(connection_id, MANAGEMENT_SCOPE_PARAM, value, commit=commit)
+    await _write_local_parameter(connection_id, param_name, value, commit=commit)
 
 
 async def set_voice_auto_answer(connection_id: int, enabled: bool, *, commit: bool = True) -> None:
@@ -813,8 +846,8 @@ def validate_param_value(type_name: str, value: str) -> None:
 
 
 def _require_scope_write(params: Mapping[str, object], authorized: bool) -> None:
-    from app.services.contracts import MANAGEMENT_SCOPE_PARAM
-    if MANAGEMENT_SCOPE_PARAM in params and not authorized:
+    from app.services.contracts import LOCAL_SCOPE_PARAMS
+    if LOCAL_SCOPE_PARAMS.intersection(params) and not authorized:
         raise PermissionError("Management scope requires explicit human global delegation")
 
 
@@ -834,11 +867,13 @@ async def delete_param(connection_id: int, param_name: str, *, commit: bool = Tr
 
 
 async def delete_all_params(connection_id: int) -> int:
+    from app.services.contracts import LOCAL_SCOPE_PARAMS
+
     await require_editable_connection(connection_id)
     db = get_db()
     result = await db.execute(
         delete(ConnectionParam).where(ConnectionParam.connection_id == connection_id,
-                                      ConnectionParam.param_name != "services.management_scope")
+                                      ConnectionParam.param_name.not_in(LOCAL_SCOPE_PARAMS))
     )
     await db.commit()
     return cast(CursorResult[Any], result).rowcount

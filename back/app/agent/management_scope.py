@@ -20,9 +20,9 @@ async def team_agent_ids(agent_id: int) -> frozenset[int]:
     from core.team import TeamModel
     from .models import AgentTeam
     teams = select(AgentTeam.team_id).join(TeamModel, TeamModel.id == AgentTeam.team_id).where(
-        AgentTeam.agent_id == agent_id)
+        AgentTeam.agent_id == agent_id, TeamModel.deleted_at.is_(None))
     ids = await get_db().scalars(select(Agent.id).outerjoin(AgentTeam, AgentTeam.agent_id == Agent.id)
-        .where((Agent.id == agent_id) | AgentTeam.team_id.in_(teams)).distinct())
+        .where(Agent.deleted_at.is_(None), (Agent.id == agent_id) | AgentTeam.team_id.in_(teams)).distinct())
     return frozenset(ids)
 
 

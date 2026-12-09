@@ -374,6 +374,13 @@ un autre responsable, **Consulter la connexion** ouvre une fiche en lecture seul
 l’agent, le service et l’état. Les paramètres et les actions de gestion sont réservés au
 périmètre de gestion.
 
+Sur la ligne d’une connexion, **Permissions** affiche son **Périmètre de gestion**. Pour un
+service système sans onglet **Configuration**, comme **Travaux**, c’est aussi là qu’il se modifie.
+Le rôle actif doit permettre de modifier les connexions et de gérer tous les agents. Pour
+**Travaux**, gardez **Personnel** pour limiter la gestion à ses propres travaux et à ceux que
+l’agent a demandés. **Délégation de travaux** est un réglage distinct, sur **Équipe** par défaut.
+Ces deux choix restent propres à la connexion et indépendants des autorisations de fonction.
+
 Les connexions Console que vous gérez signalent dans la liste un `galaris-exec` absent
 ou à mettre à jour. Si la vérification SSH échoue, `galaris-exec` apparaît comme non vérifié.
 **Installer ou mettre à jour galaris-exec** est disponible directement dans la configuration SSH.

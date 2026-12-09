@@ -8,7 +8,7 @@ import { showConfirmationDialog, useResourceCopy } from '@/core/util'
 import { ActionContextMenu, type ContextAction } from '@/core/util'
 import type { Work } from '../types'
 import { useWorkStore } from '../stores/workStore'
-import { canRetryWork, isUserPaused } from '../services/workStatusService'
+import { canRetryWork, isManuallyPaused } from '../services/workStatusService'
 const { work } = defineProps<{ work: Work }>()
 const emit = defineEmits<{ select: [id: string] }>()
 const { t } = useI18n(), $q = useQuasar(), permissions = usePrivilegeStore(), store = useWorkStore()
@@ -41,8 +41,8 @@ const actions = computed<ContextAction[]>(() => {
   const terminal = ['SUCCESS', 'ERROR'].includes(work.status)
   const executable = work.execution_expected !== false && work.coordination_type !== 'await_reply' && !work.is_coordination && !work.data?.awaiting_reply
   if (!terminal && executable) {
-    if (!isUserPaused(work) && (work.status === 'CREATE' || work.paused)) result.push({ key: 'run', icon: 'play_arrow', label: t('work.detail.run'), disabled: busy.value, run: () => command('run') })
-    result.push(isUserPaused(work)
+    if (!isManuallyPaused(work) && (work.status === 'CREATE' || work.paused)) result.push({ key: 'run', icon: 'play_arrow', label: t('work.detail.run'), disabled: busy.value, run: () => command('run') })
+    result.push(isManuallyPaused(work)
       ? { key: 'resume', icon: 'play_arrow', label: t('work.detail.resume'), disabled: busy.value, run: () => command('resume') }
       : { key: 'pause', icon: 'pause', label: t('work.detail.pause'), disabled: busy.value, run: () => command('pause') })
   }

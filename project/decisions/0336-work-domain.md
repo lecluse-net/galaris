@@ -19,6 +19,31 @@ the Chat directive is `@work`, and the built-in Work Service has the code `work`
 and exposes the `work_*` tools. No former Task routes, tools, URI prefixes or Chat
 directives are accepted as aliases for this rename.
 
+## Management and delegation
+
+The Work connection separates `services.management_scope` from
+`services.work_delegation_scope`. Management defaults to `personal`. Explicit `team`
+and `all` management grants still extend access to other agents' Work. Delegation
+defaults to `team`, `personal` disallows peer requests, and `all` allows eligible
+agents outside the caller's teams. A delegation setting cannot widen management,
+override a function policy, grant document access or bypass protected-agent isolation.
+Only a human with global agent management and connection editing can change the
+connection-local settings. No Service-wide inherited value applies.
+
+The assigned agent and the exact recorded requesting agent may control a Work,
+subject to its state and the function's permission. The requester's authority is
+limited to that Work and its subtree, not the recipient's other Work. A requester
+can inspect, pause or resume a hold it controls, cancel the delegated subtree, and
+submit a revision-checked amendment. Planner-owned leaves and the caller's running
+ancestry keep their restrictions. A change to the delegation setting applies to
+future admission and does not erase the existing requester or disturb a human hold.
+
+Both HTTP backends use the same local parameters. Rust provisions their schema and
+authorizes configuration changes. While the Rust MCP runtime does not expose agent
+`work_*` commands, Python owns peer admission and the corresponding agent controls
+in the combined deployment. Human Work commands keep their own authorization rules.
+This supersedes only the Tasks management and requester rules in [0319](0319-document-task-management-scopes.md).
+
 ## Upgrade
 
 DbAdmin runs the Work migration before applying the new model schema.

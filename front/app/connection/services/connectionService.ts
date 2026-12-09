@@ -212,6 +212,36 @@ export function saveFunctionPolicy(
     return write
 }
 
+// Reopening Permissions must not read the previous scope while its save is still in flight.
+const connectionScopeWrites = new Map<string, Promise<AxiosResponse<void>>>()
+
+export async function waitForConnectionScopeWrites(agentId: number, connectionId?: number): Promise<boolean> {
+    const prefix = `${sessionGeneration()}:${agentId}:`
+    const pending = [...connectionScopeWrites.entries()].filter(([key]) => connectionId === undefined
+        ? key.startsWith(prefix) : key === `${prefix}${connectionId}`)
+    if (!pending.length) return false
+    await Promise.allSettled(pending.map(([, write]) => write))
+    return true
+}
+
+export function saveConnectionScope(connectionId: number, agentId: number,
+    parameter: 'management-scope' | 'work-delegation-scope', value: string | null): Promise<AxiosResponse<void>> {
+    const generation = sessionGeneration()
+    const key = `${generation}:${agentId}:${connectionId}`
+    const config: AxiosRequestConfig & { _sessionGeneration: string } = { _sessionGeneration: generation }
+    const previous = connectionScopeWrites.get(key)
+    const write = (previous ? previous.catch(() => undefined) : Promise.resolve()).then(() => {
+        if (generation !== sessionGeneration()) throw new SupersededSessionError()
+        return api.put<void>(`/connections/${connectionId}/${parameter}`, { value }, config)
+    })
+    connectionScopeWrites.set(key, write)
+    const cleanup = () => {
+        if (connectionScopeWrites.get(key) === write) connectionScopeWrites.delete(key)
+    }
+    void write.then(cleanup, cleanup)
+    return write
+}
+
 // =============================================================================
 // Service
 // =============================================================================

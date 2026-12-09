@@ -285,6 +285,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
         managementScope: 'Portée de gestion',
         skillsScope: 'Droits sur les compétences',
         peerCommunication: 'Communication inter-agents',
+        workDelegationScope: 'Délégation de travaux',
         fileindexing: 'Indexation des fichiers',
         host: 'Serveur', port: 'Port', username: 'Nom d’utilisateur', login: 'Identifiant',
         password: 'Mot de passe', access_token: 'Jeton d’accès', bot_token: 'Jeton du bot',
@@ -309,6 +310,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
       connectionParamOptions: {
         calendar: calendarProviders.fr.options,
         peerCommunication: { none: 'Aucune', team: 'Agents de ses équipes', all: 'Tous les agents' },
+        workDelegationScope: { personal: 'Agent seul', team: 'Agents de ses équipes', all: 'Tous les agents éligibles' },
         managementScope: {
           usage: 'Usage sans droit de modification',
           personal: "Gestion pour l'agent uniquement",
@@ -470,6 +472,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
         managementScope: 'Portée propre à cette connexion : usage, gestion personnelle, agents de toutes ses équipes ou administration globale. Une connexion inactive ne donne aucun pouvoir de gestion.',
         skillsScope: 'Par défaut : utiliser les compétences autorisées et créer, modifier ou supprimer ses propres compétences personnelles. Ce niveau ne permet ni de modifier les compétences générales ni de changer leurs affectations. Le niveau équipe étend la gestion aux compétences personnelles et affectations génériques de ses équipes ; le niveau global permet aussi de modifier le catalogue général.',
         peerCommunication: 'Communication inter-agents sur cette connexion : aucune, agents partageant une équipe ou tous les agents. Les droits de contact avec les humains restent indépendants.',
+        workDelegationScope: 'Choisit à quels agents cet agent peut demander un travail. Ne donne pas accès à leurs autres travaux.',
         fileindexing: 'Désactiver l’indexation, indexer uniquement les fichiers déjà connus, ou découvrir et indexer tous les contenus accessibles via cette connexion. La connexion peut hériter du réglage du Service ou le personnaliser.',
         browser: {
           default_output: 'Réponse par défaut après une action : content ou screenshot',
@@ -829,6 +832,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
         managementScope: 'Management scope',
         skillsScope: 'Skill permissions',
         peerCommunication: 'Inter-agent communication',
+        workDelegationScope: 'Work delegation',
         fileindexing: 'File indexing',
         host: 'Server', port: 'Port', username: 'Username', login: 'Login',
         password: 'Password', access_token: 'Access token', bot_token: 'Bot token',
@@ -853,6 +857,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
       connectionParamOptions: {
         calendar: calendarProviders.en.options,
         peerCommunication: { none: 'None', team: 'Agents in its teams', all: 'All agents' },
+        workDelegationScope: { personal: 'This agent only', team: 'Agents in its teams', all: 'All eligible agents' },
         managementScope: {
           usage: 'Usage without modification rights',
           personal: 'Management for this agent only',
@@ -1014,6 +1019,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
         managementScope: 'Scope for this connection: usage, personal management, agents in any of its teams, or global administration. An inactive connection grants no management power.',
         skillsScope: 'By default: use authorized skills and create, edit or delete your own personal skills. This level cannot modify general skills or change their assignments. Team scope also manages personal skills and generic assignments within your teams; global scope can also edit the general catalogue.',
         peerCommunication: 'Inter-agent communication on this connection: none, agents sharing a team, or all agents. Human contact rights remain independent.',
+        workDelegationScope: 'Choose which agents this agent can delegate work to. This does not grant access to their other work.',
         fileindexing: 'Disable indexing, index only files already known, or discover and index all content accessible through this connection. The connection can inherit or override the Service setting.',
         browser: {
           default_output: 'Default response after an action: content or screenshot',
@@ -1276,6 +1282,7 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
         managementScope: '管理范围',
         skillsScope: '技能权限',
         peerCommunication: '智能体间通信',
+        workDelegationScope: '工作委派',
         fileindexing: '文件索引',
         host: '服务器', port: '端口', username: '用户名', login: '登录名', password: '密码', access_token: '访问令牌', bot_token: '机器人令牌',
         private_key: 'SSH 私钥', private_key_passphrase: 'SSH 密钥密码', known_host_key: 'SSH 服务器公钥',
@@ -1295,6 +1302,7 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
       connectionParamOptions: {
         calendar: calendarProviders.zh.options,
         peerCommunication: { none: '禁止', team: '所在团队的智能体', all: '所有智能体' },
+        workDelegationScope: { personal: '仅限此智能体', team: '所在团队的智能体', all: '所有符合条件的智能体' },
         managementScope: {
           usage: '使用（无修改权限）',
           personal: '仅管理当前智能体',
@@ -1451,6 +1459,7 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
         managementScope: '此连接的权限：使用、个人管理、所在任一团队的智能体管理或全局管理。未启用的连接不授予管理权限。',
         skillsScope: '默认可使用已授权技能，并创建、修改或删除自己的个人技能；不能修改通用技能或更改其分配。团队范围还可管理所在团队的个人技能和通用技能分配；全局范围还可编辑通用技能目录。',
         peerCommunication: '此连接上的智能体间通信：禁止、共享团队的智能体或所有智能体。与人类联系的权限单独管理。',
+        workDelegationScope: '选择此智能体可以将工作委派给哪些智能体。此权限不会授予对其其他工作的访问权。',
         fileindexing: '禁用索引、仅索引已知文件，或发现并索引通过此连接可访问的所有内容。连接可以继承或覆盖服务设置。',
         browser: { default_output: '操作后的默认回复：内容或截图',
           public_access_mode: '允许公共网站而无需逐站询问，或按网站请求批准。过滤器、明确拒绝和本地网络限制仍然有效。',

@@ -133,19 +133,26 @@ async def test_dashboard_scope_delegation_is_human_global_local_and_bounded(clie
             db.add(Assignment(user_id=user.id, role_id=role.id, is_default=True))
             users.append(user)
         title = Title(label="Synthetic scope dashboard", gender="X")
-        tool = await db.scalar(select(Service).where(Service.code == "contact"))
+        tool = await db.scalar(select(Service).where(Service.code == "work"))
         assert tool is not None
-        tool.global_params = {"services.management_scope": {"value": "all", "forced": True}}
+        tool.global_params = {
+            "services.management_scope": {"value": "all", "forced": True},
+            "services.work_delegation_scope": {"value": "all", "forced": True},
+        }
         db.add(title); await db.flush()
         agent = Agent(user_id=users[1].id, title_id=title.id, code=f"scope-dashboard-{suffix}", first_name="Synthetic", last_name="Agent")
         db.add(agent); await db.flush()
         connection = Connection(service_id=tool.id, agent_id=agent.id, active=True)
-        db.add(connection); await db.flush()
+        contact = await db.scalar(select(Service).where(Service.code == "contact"))
+        assert contact is not None
+        contact_connection = Connection(service_id=contact.id, agent_id=agent.id, active=True)
+        db.add_all([connection, contact_connection]); await db.flush()
         for user in users:
             refresh = await sessions.create_refresh_session(user.id)
             token = await auth_service.create_access_token_for_user(user, session_family=await sessions.family_for_token(refresh))
             headers.append({"Authorization": f"Bearer {token}"})
         path = f"/api/connections/{connection.id}/management-scope"
+        delegation_path = f"/api/connections/{connection.id}/work-delegation-scope"
         catalog_path = f"/api/services/agents/{agent.id}/permissions"
     async def scope():
         response = await client.get(catalog_path, headers=headers[0])
@@ -157,23 +164,44 @@ async def test_dashboard_scope_delegation_is_human_global_local_and_bounded(clie
     assert initial["management_scope"]["configured"] is None
     assert {option["value"] for option in initial["management_scope"]["options"]} == {"personal", "team", "all"}
     assert initial["parameter_sources"]["services.management_scope"] == "software"
+    assert initial["work_delegation_scope"]["value"] == "team"
+    assert initial["work_delegation_scope"]["configured"] is None
+    assert {option["value"] for option in initial["work_delegation_scope"]["options"]} == {"personal", "team", "all"}
+    catalogue = await client.get(catalog_path, headers=headers[0])
+    assert catalogue.status_code == 200, catalogue.text
+    assert next(row for row in catalogue.json()["connections"] if row["service_id"] == contact.id)["work_delegation_scope"] is None
+    assert (await client.put(f"/api/connections/{contact_connection.id}/work-delegation-scope",
+                             headers=headers[0], json={"value": "all"})).status_code == 422
     assert (await client.put(path, json={"value": "all"})).status_code == 401
+    assert (await client.put(delegation_path, json={"value": "all"})).status_code == 401
     for actor in headers[1:]:
         assert (await client.put(path, headers=actor, json={"value": "all"})).status_code == 403
+        assert (await client.put(delegation_path, headers=actor, json={"value": "all"})).status_code == 403
     for invalid in [{"value": "usage"}, {"value": ""}, {"value": "all", "active": False}]:
         assert (await client.put(path, headers=headers[0], json=invalid)).status_code == 422
+        assert (await client.put(delegation_path, headers=headers[0], json=invalid)).status_code == 422
     assert (await client.put(path, headers=headers[0], json={"value": "team"})).status_code == 204
     changed = await scope()
     assert changed["can_disable"] is False
     assert changed["management_scope"]["value"] == changed["management_scope"]["configured"] == "team"
     assert changed["parameter_sources"]["services.management_scope"] == "connection"
+    assert changed["work_delegation_scope"]["value"] == "team"
+    assert changed["work_delegation_scope"]["configured"] is None
+    assert (await client.put(delegation_path, headers=headers[0], json={"value": "personal"})).status_code == 204
+    changed = await scope()
+    assert changed["management_scope"]["configured"] == "team"
+    assert changed["work_delegation_scope"]["configured"] == "personal"
+    assert changed["parameter_sources"]["services.work_delegation_scope"] == "connection"
     # This narrow exception must not unlock any other property of a protected service.
     protected = await client.patch(f"/api/connections/{connection.id}", headers=headers[0], json={"active": False})
     assert protected.status_code == 403, protected.text
     assert (await client.put(path, headers=headers[0], json={"value": None})).status_code == 204
     assert (await scope())["management_scope"]["value"] == "personal"
+    assert (await scope())["work_delegation_scope"]["value"] == "personal"
+    assert (await client.put(delegation_path, headers=headers[0], json={"value": None})).status_code == 204
     async with get_db_session():
         assert await router.connection_service.get_management_scope(agent.id, connection_id=connection.id) == "personal"
+        assert await router.connection_service.get_work_delegation_scope(agent.id) == "team"
 
 
 @pytest.mark.asyncio

@@ -33,7 +33,7 @@ const scopes: Record<string, PermissionAppearance> = {
 }
 
 export function permissionChoiceAppearance(control: string, value: string): PermissionAppearance {
-  return (control === 'scope' ? scopes[value] : choices[value]) ?? { icon: 'tune', color: 'gray' }
+  return (control === 'scope' || control === 'delegation-scope' ? scopes[value] : choices[value]) ?? { icon: 'tune', color: 'gray' }
 }
 
 export function permissionColorStyle(color: SolaireColor) {

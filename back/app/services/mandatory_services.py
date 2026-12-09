@@ -27,12 +27,10 @@ CONVERSATION_INSPECTION_TOOLS = ("chat_round_get", "voice_turn_get")
 VOICE_TOOLS = ("voice_call_start", "voice_call_stop", "voice_call_list")
 CHAT_TOOLS = (*CONVERSATION_INSPECTION_TOOLS, *VOICE_TOOLS, "chat_repository_show", "chat_choice_resolve", "chat_screenshot")
 CONTACT_TOOLS = ("contact_list", "contact_get", "contact_create", "contact_update")
-WORK_TOOLS = ("work_run", "work_get", "work_update", "work_cancel")
+WORK_TOOLS = ("work_run", "work_get", "work_update", "work_cancel", "work_pause", "work_resume")
 DOCUMENT_ANALYSIS_TOOLS = ("document_analyze", "document_analysis_get", "document_analysis_cancel")
-CONVERSATION_ONLY_WORK_TOOLS = (
-    "work_list", "work_pause", "work_resume",
-)
-CONVERSATION_WORK_TOOLS = (*CONVERSATION_ONLY_WORK_TOOLS, "work_run", "work_get", "work_cancel")
+CONVERSATION_ONLY_WORK_TOOLS = ("work_list",)
+CONVERSATION_WORK_TOOLS = (*CONVERSATION_ONLY_WORK_TOOLS, "work_run", "work_get", "work_cancel", "work_pause", "work_resume")
 CONVERSATION_PROCESS_TOOLS = (
     "process_start_conversation", "process_prepare", "process_pending", "process_respond",
 )

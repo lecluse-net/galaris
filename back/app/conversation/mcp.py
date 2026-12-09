@@ -19,13 +19,13 @@ from app.agent import (
     get_plan_progress,
 )
 from app.work import STARTUP_TIMING_DATA_KEY, WorkAdmissionTiming, Work, WorkCreate, WorkStatus, amendment_basis
-from app.work.facade import agent_work_filter, delegate_agent_work, inspect_agent_work, stop_agent_work
+from app.work.facade import amend_agent_work, agent_work_filter, control_agent_work, delegate_agent_work, inspect_agent_work, stop_agent_work
 from app.services import (
     McpToolContext,
     RecoverableToolError,
     mcp_tool,
 )
-from app.services.contracts import ToolArgumentsRejectedError
+from app.services.contracts import ToolArgumentsRejectedError, ToolPermissionRejectedError
 from core.database import get_db
 
 from .contracts import ConversationTurn
@@ -545,6 +545,8 @@ async def _create_conversation_work(
 
 def _ignored_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) -> tuple[str, ...]:
     if not ctx.conversation_only:
+        if arguments.get("disposition") in {"AMEND_CURRENT", "AMEND_QUEUED"}:
+            return ("effort", "document_access", "mode", "label")
         return ()
     if arguments.get("disposition", "CREATE_NEW") == "CREATE_NEW":
         return ("effort", "document_access", "target_work_id", "expected_revision", "reason")
@@ -553,6 +555,18 @@ def _ignored_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) 
 
 def _validate_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) -> None:
     agent_id = arguments["agent_id"]
+    if not ctx.conversation_only and arguments["disposition"] in {"AMEND_CURRENT", "AMEND_QUEUED"}:
+        target = arguments["target_work_id"]
+        revision = arguments["expected_revision"]
+        if agent_id is not None or not target or revision is None or revision < 1:
+            raise ToolArgumentsRejectedError("To amend an existing Work, omit agent_id and pass its URI and current positive revision.")
+        try:
+            _work_uuid(target)
+        except ValueError as exc:
+            raise ToolArgumentsRejectedError(str(exc)) from exc
+        if not arguments["objective"].strip():
+            raise ToolArgumentsRejectedError("An amendment instruction is required.")
+        return
     if agent_id is None and not ctx.conversation_only:
         raise ToolArgumentsRejectedError("Omit agent_id only when submitting work from a conversation.")
     if agent_id is not None and ctx.conversation_only:
@@ -566,12 +580,12 @@ def _validate_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any])
         if arguments["disposition"] != "CREATE_NEW" or any(
             arguments[key] is not None for key in ("target_work_id", "expected_revision", "reason")
         ):
-            raise ToolArgumentsRejectedError("Amendment and replacement controls are only available in conversation.")
+            raise ToolArgumentsRejectedError("Do not pass amendment or replacement arguments when delegating a new Work.")
         if not arguments["label"].strip():
             raise ToolArgumentsRejectedError("A delegated Work requires a label.")
 
 
-@mcp_tool("work", approval="ask", approval_reason="Admits background work or delegates a work item within the caller's scope",
+@mcp_tool("work", approval="enabled", approval_reason="Admits background work or delegates a work item within the caller's scope",
     name="work_run",
     conversation_policy="deferred",
     ignored_arguments=_ignored_work_run_arguments,
@@ -588,7 +602,9 @@ def _validate_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any])
         "share the work item URI only when asked. "
         "During Work execution, specify another agent_id and a label to delegate a child work item. Write "
         "objective as a rich-text HTML instruction. The parent resumes with the child result. Effort "
-        "and document_access apply to delegation. Share referenced documents with the required access first."
+        "and document_access apply to delegation. Share referenced documents with the required access first. "
+        "To change an authorized existing Work, including one you delegated, omit agent_id and use AMEND_CURRENT "
+        "or AMEND_QUEUED with its exact URI, current revision and the additional instruction in objective."
     ),
 )
 async def work_run(
@@ -610,13 +626,23 @@ async def work_run(
         "objective": objective, "disposition": disposition, "target_work_id": target_work_id,
         "expected_revision": expected_revision, "reason": reason, "label": label,
     })
+    if not ctx.conversation_only and disposition in {"AMEND_CURRENT", "AMEND_QUEUED"}:
+        assert target_work_id is not None and expected_revision is not None
+        try:
+            return await amend_agent_work(ctx, target_work_id, expected_revision=expected_revision,
+                                          objective=objective, disposition=disposition, reason=reason)
+        except PermissionError as exc:
+            raise ToolPermissionRejectedError(str(exc)) from exc
     if agent_id is None:
         return await work_submit(
             ctx, objective=objective, label=label, mode=cast(Literal["auto", "exec", "plan"], mode or "auto"),
             disposition=disposition,
             target_work_id=target_work_id, expected_revision=expected_revision, reason=reason,
         )
-    return await delegate_agent_work(ctx, agent_id, label, objective, effort, mode, document_access)
+    try:
+        return await delegate_agent_work(ctx, agent_id, label, objective, effort, mode, document_access)
+    except PermissionError as exc:
+        raise ToolPermissionRejectedError(str(exc)) from exc
 
 
 async def work_submit(
@@ -1022,27 +1048,29 @@ async def _mutate_work(ctx: McpToolContext, work_id: str, command: Literal["paus
 
     name="work_pause",
     conversation_policy="deferred",
-    work_enabled=False,
 )
 async def work_pause(ctx: McpToolContext, *, work_id: str) -> dict[str, Any]:
-    """Pause a work item and its unfinished descendants."""
+    """Pause an authorized work item and its unfinished descendants."""
+    if not ctx.conversation_only:
+        return await control_agent_work(ctx, work_id, command="pause")
     return await _mutate_work(ctx, work_id, "pause")
 
 
 @mcp_tool("work", approval="enabled", approval_reason="Resumes or retries a Chat-linked Work within the caller's scope",
     name="work_resume",
     conversation_policy="deferred",
-    work_enabled=False,
     description=(
         "Continue the work item identified by its exact galaris://work/<uuid> URI. The server "
-        "releases a user pause or retries a failed or retryable blocked Work from its recovery "
-        "context. Other states are left alone. The action in the receipt is resumed, retried, "
+        "releases the caller's manual pause during Work execution. In Chat it can also retry a failed or retryable "
+        "blocked Work from its recovery context. Other states are left alone. The action in the receipt is resumed, retried, "
         "or unchanged. Use this when the user requests continuing the same Work. Before retrying "
         "after a failure, assess its cause, partial results, and prior effects. For a different "
         "approach or objective, use work_run with CREATE_NEW."
     ),
 )
 async def work_resume(ctx: McpToolContext, *, work_id: str) -> dict[str, Any]:
+    if not ctx.conversation_only:
+        return await control_agent_work(ctx, work_id, command="resume")
     from app.work import work_service
     from app.work.runner import go_next
 
@@ -1062,8 +1090,8 @@ async def work_resume(ctx: McpToolContext, *, work_id: str) -> dict[str, Any]:
     conversation_policy="deferred",
     description=(
         "Stop a work item identified by its exact galaris://work/<uuid> URI. In a conversation, "
-        "use this when the user requests cancellation. During a work item, stop another active root "
-        "and its unfinished descendants. You cannot stop your own execution tree. An optional "
+        "use this when the user requests cancellation. During a work item, stop an authorized root "
+        "or delegated subtree and its unfinished descendants. You cannot stop your own running work or its ancestors. An optional "
         "reason is recorded when stopping from a work item. An already terminal target is left intact."
     ),
 )

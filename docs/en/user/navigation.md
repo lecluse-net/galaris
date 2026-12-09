@@ -342,6 +342,13 @@ the matching connections. For a teammate’s agent managed by someone else, **Vi
 opens a read-only view with the agent, service and status. Parameters and management actions
 require management access.
 
+On a connection row, **Permissions** shows its **Management scope**. For a built-in service
+without a **Settings** tab, such as **Work**, this is also where you change the scope. Your
+active role must allow editing connections and managing all agents. For **Work**, leave
+management on **Personal** to limit it to the agent's own and requested work. **Work delegation**
+is separate and defaults to **Team**. Both settings stay local to the connection and are
+independent of function permissions.
+
 In the list, Console connections you manage flag a missing or outdated `galaris-exec`
 helper. If the SSH check fails, `galaris-exec` appears as unverified.
 **Install or update galaris-exec** is available directly in SSH settings. The package
