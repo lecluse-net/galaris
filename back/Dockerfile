@@ -1,4 +1,4 @@
-FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS console-helper
+FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS console-helper
 WORKDIR /work
 RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 COPY --from=galaris_exec_source Cargo.toml Cargo.lock build-linux.sh ./
