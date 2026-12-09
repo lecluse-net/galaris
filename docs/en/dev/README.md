@@ -64,7 +64,7 @@ PostgreSQL and TURN are removed only when switched to external or disabled mode.
 Production also reuses the Docker cache and checks base images for updates; `RELEASE_DIR` remains
 restricted to environments whose `APP_ENV` differs from `dev`.
 
-`make update VERSIONS` lists all tags (highest versions first), then branches alphabetically,
+`make update VERSIONS` lists server tags, excluding `desktop-*` (highest versions first), then branches alphabetically,
 from the current branch's configured remote (falling back to `origin`). It requires no `.env`
 and works with local changes, without fetching objects, switching versions, or deploying.
 

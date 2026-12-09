@@ -1,0 +1,215 @@
+name: Publish desktop
+
+on:
+  push:
+    tags: ['desktop-[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing desktop version tag to publish (desktop-X.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DESKTOP_TAG: ${{ inputs.tag || github.ref_name }}
+  DESKTOP_TAG_PATTERN: '^desktop-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+jobs:
+  preflight:
+    name: Desktop release check
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      version: ${{ steps.source.outputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require a stable Desktop tag
+        run: |
+          if [[ ! "$DESKTOP_TAG" =~ $DESKTOP_TAG_PATTERN ]]; then
+            echo '::error::Desktop publication requires a stable desktop-X.Y.Z tag.'
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || format('refs/tags/{0}', inputs.tag) }}
+      - name: Record the tagged commit and validate the Desktop version
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          git fetch --no-tags origin "refs/tags/$DESKTOP_TAG"
+          if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$commit" ]]; then
+            echo '::error::Desktop tag does not resolve to the checked-out commit.'
+            exit 1
+          fi
+          version=${DESKTOP_TAG#desktop-}
+          if ! jq -e --arg version "$version" '.version == $version' desktop/package.json >/dev/null ||
+             ! jq -e --arg version "$version" '.version == $version and .packages[""].version == $version' desktop/package-lock.json >/dev/null; then
+            echo '::error::Desktop tag must match the package and both lockfile versions.'
+            exit 1
+          fi
+          printf 'commit=%s\nversion=%s\n' "$commit" "$version" >> "$GITHUB_OUTPUT"
+      - name: Require exact-commit security CI and fresh source security
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_REF: ${{ steps.source.outputs.commit }}
+          RELEASE_CHECK_TIMEOUT_SECONDS: '2400'
+        run: make release-check
+      - name: Preserve pre-publication evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-check
+          path: artifacts/release-check/
+          retention-days: 30
+
+  desktop:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: Build x64 installers without publishing
+        shell: bash
+        env:
+          DESKTOP_REQUIRE_SIGNING: ${{ runner.os == 'Windows' && '1' || '0' }}
+          CSC_LINK: ${{ runner.os == 'Windows' && secrets.DESKTOP_WINDOWS_CERTIFICATE || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.DESKTOP_WINDOWS_CERTIFICATE_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$DESKTOP_REQUIRE_SIGNING" == 1 ]]; then
+            if [[ -z "$CSC_LINK" || -z "$CSC_KEY_PASSWORD" ]]; then
+              echo '::error::Official Windows installers require the signing certificate and password.'
+              exit 1
+            fi
+            platform=--win
+          else
+            platform=--linux
+          fi
+          npx electron-builder --config electron-builder.cjs --publish never --x64 "$platform"
+      - name: Verify the Windows installer signature
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          DESKTOP_VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          $signature = Get-AuthenticodeSignature -LiteralPath "release/Galaris-${env:DESKTOP_VERSION}-x64.exe"
+          if ($signature.Status -ne 'Valid') {
+            throw "Windows installer signature is not valid ($($signature.Status))."
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release-${{ runner.os }}
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.AppImage
+            desktop/release/*.deb
+            desktop/release/*.blockmap
+            desktop/release/latest*.yml
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [preflight, desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      # Serialize the version check and publication across all Desktop tags.
+      group: publish-desktop
+      cancel-in-progress: false
+    env:
+      DESKTOP_VERSION: ${{ needs.preflight.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.preflight.outputs.commit }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-release-*
+          merge-multiple: true
+          path: artifacts/desktop-release
+      - name: Publish the complete Desktop release
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1" >&2; exit 1; }
+          verify_tag() {
+            git fetch --no-tags origin "refs/tags/$DESKTOP_TAG"
+            [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$RELEASE_COMMIT" ]] ||
+              fail 'Desktop tag changed after qualification; publication blocked.'
+          }
+          [[ "$DESKTOP_TAG" =~ $DESKTOP_TAG_PATTERN && "$DESKTOP_VERSION" == "${DESKTOP_TAG#desktop-}" ]] ||
+            fail 'Desktop release version does not match the qualified tag.'
+          verify_tag
+          releases=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100")
+          existing=$(jq -r --arg tag "$DESKTOP_TAG" '.[][] | select(.tag_name == $tag) | .draft' <<< "$releases")
+          case "$existing" in
+            false) echo "Release $DESKTOP_TAG already exists; leaving it unchanged."; exit 0 ;;
+            '') ;;
+            *) fail 'A release draft already exists for this tag; leaving it unchanged.' ;;
+          esac
+          published_versions=$(jq -r --arg pattern "$DESKTOP_TAG_PATTERN" '
+            .[][] | select(.draft == false and .prerelease == false and (.tag_name | test($pattern)))
+            | .tag_name | sub("^desktop-"; "")' <<< "$releases")
+          highest=$(sort -V <<< "$published_versions" | tail -n 1)
+          if [[ -n "$highest" ]] && ! printf '%s\n' "$highest" "$DESKTOP_VERSION" | sort -VCu; then
+            fail "Desktop $DESKTOP_VERSION is not newer than published Desktop $highest."
+          fi
+          cd artifacts/desktop-release
+          assets=(
+            "Galaris-$DESKTOP_VERSION-x64.exe"
+            "Galaris-$DESKTOP_VERSION-x64.exe.blockmap"
+            "Galaris-$DESKTOP_VERSION-x86_64.AppImage"
+            "Galaris-$DESKTOP_VERSION-amd64.deb"
+            latest.yml
+            latest-linux.yml
+          )
+          expected_assets=$(
+            for asset in "${assets[@]}"; do
+              [[ -f "$asset" && -s "$asset" ]] || fail "Missing or empty Desktop release asset: $asset"
+              jq -n --arg name "$asset" --argjson size "$(stat -c '%s' "$asset")" '{name: $name, size: $size}'
+            done
+          )
+          expected_assets=$(jq -sc 'sort_by(.name)' <<< "$expected_assets")
+          verify_manifest="$GITHUB_WORKSPACE/bin/verify-desktop-update-manifest.rb"
+          ruby "$verify_manifest" latest.yml "$DESKTOP_VERSION" "${assets[0]}"
+          ruby "$verify_manifest" latest-linux.yml "$DESKTOP_VERSION" "${assets[2]}" "${assets[3]}"
+          gh release create "$DESKTOP_TAG" --verify-tag --draft --latest=false --target "$RELEASE_COMMIT" \
+            --title "Galaris Desktop $DESKTOP_VERSION" \
+            --notes "Galaris Desktop $DESKTOP_VERSION installers for Windows and Linux (x64)."
+          gh release upload "$DESKTOP_TAG" "${assets[@]}"
+          gh release view "$DESKTOP_TAG" --json isDraft,assets |
+            jq -e --argjson expected "$expected_assets" '
+              .isDraft and (.assets | all(.state == "uploaded") and (map({name, size}) | sort_by(.name)) == $expected)' >/dev/null ||
+            fail 'Uploaded Desktop assets do not match the qualified builds; leaving the release unpublished.'
+          verify_tag
+          gh release edit "$DESKTOP_TAG" --draft=false --latest=false

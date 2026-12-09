@@ -30,7 +30,7 @@ main() {
         refs=$(git ls-remote --refs "$remote" 'refs/tags/*' 'refs/heads/*') || \
             fail 'Cannot list versions from the Git remote.'
         printf 'Tags:\n'
-        printf '%s\n' "$refs" | awk '$2 ~ /^refs\/tags\// {print substr($2, 11)}' | LC_ALL=C sort -Vr
+        printf '%s\n' "$refs" | awk '$2 ~ /^refs\/tags\// && $2 !~ /^refs\/tags\/desktop-/ {print substr($2, 11)}' | LC_ALL=C sort -Vr
         printf '\nBranches:\n'
         printf '%s\n' "$refs" | awk '$2 ~ /^refs\/heads\// {print substr($2, 12)}' | LC_ALL=C sort
         printf '\nSelect a target with: make update VERSION=<tag-or-branch>\n'

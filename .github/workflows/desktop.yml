@@ -2,7 +2,7 @@ name: Desktop client
 
 on:
   pull_request:
-    paths: ['desktop/**', 'bin/desktop.sh', 'front/core/util/solaire*', 'front/public/pwa/**', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', 'bin/desktop.sh', 'bin/verify-desktop-update-manifest.rb', 'front/core/util/solaire*', 'front/public/pwa/**', '.github/workflows/desktop.yml']
   workflow_dispatch:
 
 permissions:
@@ -29,6 +29,11 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: Test release manifest verification
+        if: runner.os == 'Linux'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: ruby tests/release-manifest.test.rb
       - if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:desktop
       - if: runner.os == 'Windows'

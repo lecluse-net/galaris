@@ -10,8 +10,9 @@ The PWA and browser access remain available.
 
 ## Install and connect
 
-When an [official release](https://github.com/lecluse-net/galaris/releases)
-includes desktop files, choose the file for your x64 system:
+On [GitHub Releases](https://github.com/lecluse-net/galaris/releases), find the highest
+stable `desktop-X.Y.Z` release and choose the file for your x64 system. The repository's
+**Latest** release is for the server and does not provide Desktop installers.
 
 - **Windows:** run `Galaris-<version>-x64.exe`, then open Galaris from the Start menu.
 - **Linux, recommended:** place `Galaris-<version>-x86_64.AppImage` in a writable personal
@@ -122,7 +123,7 @@ not sent to the dictionary download service.
 The interface and web features come from the server, like the PWA. A server update does not
 require reinstalling the client. Reloading may be necessary.
 
-The **Windows** client and **Linux AppImage** check official releases for their own updates
+The **Windows** client and **Linux AppImage** check official `desktop-X.Y.Z` releases for their own updates
 at startup and every six hours. Downloads happen in the background. Once ready, choose
 **Restart to update**, after saving your current work, or **Later**. Simply closing the
 client does not trigger installation. **Galaris → Check for updates** allows manual checks
@@ -135,6 +136,8 @@ install an update.
 The **Debian** package does not replace itself automatically: download the new official
 `.deb` and install it over the old version. Choose AppImage for integrated updates.
 Development builds do not check for updates.
+If you installed a preview built before the dedicated Desktop updater, replace it manually
+once with an official installer. The old preview cannot discover these Desktop releases.
 
 ## Permissions and limitations
 

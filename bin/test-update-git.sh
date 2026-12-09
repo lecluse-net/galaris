@@ -55,8 +55,10 @@ done
 printf 'initial\n' > "$case_dir/seed/version.txt"
 git -C "$case_dir/seed" add .
 git -C "$case_dir/seed" commit --quiet -m 'Initial test fixture'
+git -C "$case_dir/seed" tag -a desktop-0.4.0 -m 'Desktop test release'
 git -C "$case_dir/seed" remote add origin "$case_dir/origin.git"
 git -C "$case_dir/seed" push --quiet -u origin main
+git -C "$case_dir/seed" push --quiet origin refs/tags/desktop-0.4.0
 git clone --quiet "$case_dir/origin.git" "$case_dir/install"
 install_dir="$case_dir/install"
 printf 'APP_ENV=dev\nPOSTGRES_MODE=external\nWEBRTC_TURN_MODE=disabled\n' > "$install_dir/.env"
@@ -134,6 +136,9 @@ test "$(cat "$install_dir/untracked.txt")" = untracked
 test ! -f "$install_dir/.git/FETCH_HEAD"
 test ! -f "$GIT_UPDATE_TEST_MARKER"
 test ! -s "$GIT_UPDATE_TEST_LOG"
+test "$(git -C "$install_dir" describe --tags --exact-match)" = desktop-0.4.0
+make --no-print-directory -C "$install_dir" --eval='print-build-version: ; @echo $(GALARIS_BUILD_VERSION)' print-build-version > "$case_dir/build-version"
+test "$(cat "$case_dir/build-version")" = main
 expect_failure VERSIONS VERSION=v1
 expect_failure VERSIONS RELEASE_DIR=/unused-release
 # The current branch's configured remote takes precedence over origin.

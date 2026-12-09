@@ -67,7 +67,7 @@ des services. PostgreSQL et TURN ne sont retirés que lorsqu’ils deviennent ex
 En production, la reconstruction réutilise aussi le cache Docker et vérifie les images de base ;
 `RELEASE_DIR` reste réservé aux environnements dont `APP_ENV` diffère de `dev`.
 
-`make update VERSIONS` liste tous les tags (versions les plus élevées d’abord), puis les branches
+`make update VERSIONS` liste les tags serveur, hors tags `desktop-*` (versions les plus élevées d’abord), puis les branches
 par ordre alphabétique, depuis le dépôt distant de la branche courante (`origin` par défaut).
 Elle fonctionne sans `.env` et avec des changements locaux, sans fetch, changement de version ni déploiement.
 

@@ -1,11 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session } from 'electron'
-import { autoUpdater } from 'electron-updater'
+import { AppImageUpdater, autoUpdater } from 'electron-updater'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readServer, writeServer } from './preferences.ts'
 import { partitionFor, remotePreferences, sameOrigin, serverOrigin } from './policy.ts'
 import { Workspace, tabsURL } from './workspace.ts'
 import { configureUpdates } from './updates.ts'
+import { discoverDesktopUpdate } from './updateFeed.ts'
 import type { DesktopState, Locale } from './contracts.ts'
 import messages from '../renderer/messages.json'
 import { writeFailure } from './diagnostics.ts'
@@ -307,14 +308,17 @@ async function start(): Promise<void> {
     if (typeof id === 'string' && typeof enabled === 'boolean') return relay.setSharing(id, enabled, getWorkspaceAccess)
   })
   const enabled = app.isPackaged && (process.platform === 'win32' || (process.platform === 'linux' && Boolean(process.env.APPIMAGE)))
-  autoUpdater.logger = null
-  autoUpdater.on('error', error => {
+  // The shared Linux build directory can leave a Debian package marker inside the AppImage.
+  const updater = enabled && process.platform === 'linux' ? new AppImageUpdater() : autoUpdater
+  updater.logger = null
+  const updateFailed = (error: unknown) => {
     recordFailure(`update:${state.update.status}`, error)
     if (state.update.status === 'ready') { state.error = 'updateFailed'; showLauncher() }
-  })
-  updates = configureUpdates(autoUpdater, enabled ? 'idle' : app.isPackaged ? 'manual' : 'disabled', update => {
-    state.update = update; broadcast()
-  }, () => { updatePromptPending = true; offerUpdate() })
+  }
+  updates = configureUpdates(updater, enabled ? 'idle' : app.isPackaged ? 'manual' : 'disabled',
+    () => discoverDesktopUpdate(app.getVersion(), net.fetch), update => {
+      state.update = update; broadcast()
+    }, () => { updatePromptPending = true; offerUpdate() }, updateFailed)
   buildMenu()
   await relay.load()
   await launcher.loadURL(launcherURL)

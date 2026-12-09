@@ -10,8 +10,9 @@ La PWA et l’accès navigateur restent disponibles.
 
 ## Installer et se connecter
 
-Lorsqu’une [publication officielle](https://github.com/lecluse-net/galaris/releases)
-contient les fichiers desktop, choisir le fichier adapté à votre système x64 :
+Dans les [Releases GitHub](https://github.com/lecluse-net/galaris/releases), repérer la
+version stable `desktop-X.Y.Z` la plus élevée et choisir le fichier adapté à votre système x64.
+La publication marquée **Latest** correspond au serveur et ne fournit pas d’installateurs Desktop.
 
 - **Windows :** lancer `Galaris-<version>-x64.exe`, puis ouvrir Galaris depuis le menu Démarrer.
 - **Linux, recommandé :** placer `Galaris-<version>-x86_64.AppImage` dans un dossier personnel
@@ -127,7 +128,7 @@ L’interface et les fonctionnalités web arrivent du serveur, comme pour la PWA
 du serveur ne nécessite pas de réinstaller le client. Un rechargement peut être nécessaire.
 
 Le client **Windows** et l’**AppImage Linux** recherchent séparément leurs mises à jour dans
-les publications officielles au démarrage, puis toutes les six heures. Le téléchargement se
+les publications officielles `desktop-X.Y.Z` au démarrage, puis toutes les six heures. Le téléchargement se
 fait en arrière-plan. Une fois prêt, choisir **Redémarrer pour mettre à jour**, après avoir
 enregistré le travail en cours, ou **Plus tard**. Aucune installation n’est déclenchée par la
 simple fermeture du client. **Galaris → Rechercher les mises à jour** permet de vérifier ou
@@ -140,6 +141,9 @@ de serveur ou de redémarrer pour installer une mise à jour.
 Le paquet **Debian** ne se remplace pas automatiquement : télécharger le nouveau `.deb`
 officiel et l’installer par-dessus l’ancien. Choisir l’AppImage pour les mises à jour intégrées.
 Les versions de développement ne recherchent pas de mises à jour.
+Si vous avez installé un aperçu construit avant l’arrivée de ce canal de mise à jour,
+remplacez-le une fois manuellement par un installateur officiel. L’ancien aperçu ne peut
+pas détecter ces publications Desktop.
 
 ## Permissions et limites
 
