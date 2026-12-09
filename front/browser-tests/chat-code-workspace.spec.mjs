@@ -52,6 +52,26 @@ async function setup(page, { directory = false, codeAccess = true, workspaceLabe
   return { opens, closes, directoryRequests }
 }
 
+test('a failed launch can reopen VS Code before there is a draft to preserve', async ({ page }) => {
+  await setup(page)
+  let reopened = false
+  await page.route('**/api/code/workspaces/code-a/sessions', route => {
+    const id = reopened ? 'code-a-reopened' : 'code-a'
+    reopened = true
+    return route.fulfill({ json: { id: `session-${id}`, workspace: {
+      id: 'code-a', uri: 'galaris://code/code-a', label: 'Synthetic repository', mode: 'edit',
+    },
+      url: `http://localhost:8000/code-fixture/${id}`, expires_at: '2099-01-01T00:00:00Z' } })
+  })
+  await page.route('**/code-fixture/code-a', route => route.fulfill({ contentType: 'text/html',
+    body: '<script>parent.postMessage({type:"galaris.code.failed",session:"session-code-a"},location.origin)</script>',
+  }))
+  await show(page)
+  await page.getByRole('button', { name: 'Reopen VS Code' }).click()
+  await expect(page.frameLocator('iframe.code-editor-frame').getByRole('textbox')).toBeEditable()
+  await expect(page.getByRole('button', { name: 'Reopen VS Code' })).toHaveCount(0)
+})
+
 for (const width of [1280, 390]) {
 test(`a restarted runtime retains the only editor until reload is confirmed (${width})`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
@@ -457,7 +477,7 @@ test('a transient heartbeat failure recovers silently without replacing the edit
   await expect(source).toHaveValue('Synthetic unsaved change')
 })
 
-test('a lost recovery reply keeps Retry available even after the heartbeat succeeds', async ({ page }) => {
+test('lost recovery replies are retried on later checks without discarding the draft', async ({ page }) => {
   await page.clock.install()
   await setup(page)
   let resumed = false
@@ -467,7 +487,7 @@ test('a lost recovery reply keeps Retry available even after the heartbeat succe
   const resumes = []
   await page.route(/\/api\/code\/sessions\/session-code-a\/resume(?:\?|$)/, route => {
     resumes.push(new URL(route.request().url()).searchParams.get('automatic'))
-    if (!resumed) {
+    if (resumes.length <= 2) {
       resumed = true
       return route.abort('connectionreset')
     }
@@ -476,21 +496,22 @@ test('a lost recovery reply keeps Retry available even after the heartbeat succe
   await show(page)
   const source = page.frameLocator('iframe.code-editor-frame').getByRole('textbox')
   await source.fill('Synthetic draft after a lost reply')
+  for (let losses = 0; losses < 2; losses++) {
+    const lost = page.waitForEvent('requestfailed', request => request.url().includes('/resume?'))
+    await page.clock.fastForward(30_000)
+    await lost
+    await expect(source).toHaveValue('Synthetic draft after a lost reply')
+  }
   await page.clock.fastForward(30_000)
-  const retry = page.getByRole('button', { name: 'Retry', exact: true })
-  await expect(retry).toBeVisible()
-  const healthy = page.waitForResponse(response => response.url().endsWith('/heartbeat') && response.ok())
-  await page.clock.fastForward(30_000)
-  await healthy
-  await retry.click()
+  await page.getByRole('button', { name: 'Reload VS Code', exact: true }).click()
   await expect(page.getByRole('dialog', { name: 'Reload VS Code', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(source).toHaveValue('Synthetic draft after a lost reply')
-  expect(resumes).toEqual(['true', null])
+  expect(resumes).toEqual(['true', 'true', 'true'])
 })
 
 for (const status of [503, 403, 410]) {
-test(`a lost heartbeat (${status}) retains the loaded buffer and retry respects session recovery and access`, async ({ page }) => {
+test(`a lost heartbeat (${status}) keeps the draft without an unactionable recovery prompt`, async ({ page }) => {
   await page.clock.install()
   const state = await setup(page)
   let unavailable = true
@@ -509,18 +530,19 @@ test(`a lost heartbeat (${status}) retains the loaded buffer and retry respects 
   await page.clock.fastForward(30_000)
   await first
   if (status === 503) await page.clock.runFor(5_000)
-  await expect(page.locator('.code-workspace-pane [role="alert"]')).toBeVisible()
+  if (status === 410) await expect.poll(() => resumes).toEqual(['true'])
   await expect(source).toHaveValue('Synthetic disconnected draft')
+  await expect(page.locator('.code-workspace-pane [role="alert"]')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Reload VS Code', exact: true })).toHaveCount(0)
   if (status === 503) {
     unavailable = false
+    const healthy = page.waitForResponse(response => response.url().endsWith('/heartbeat') && response.ok())
     await page.evaluate(() => window.dispatchEvent(new Event('online')))
-  } else {
-    await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await healthy
   }
-  await expect(page.locator('.code-workspace-pane [role="alert"]')).toHaveCount(status === 503 ? 0 : 1)
   await expect(source).toHaveValue('Synthetic disconnected draft')
   expect(state.opens).toEqual(['code-a'])
-  if (status === 410) await expect.poll(() => resumes).toEqual(['true', null])
-  else expect(resumes).toEqual([])
+  expect(resumes).toEqual(status === 410 ? ['true'] : [])
 })
 }

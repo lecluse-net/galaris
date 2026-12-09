@@ -6,17 +6,21 @@
       <slot name="actions" />
       <q-btn flat round dense icon="close" :aria-label="t('code.hide')" @click="emit('hide')" />
     </q-toolbar>
-    <q-banner v-if="editor?.error" class="code-error" role="alert">{{ t('code.connectionLost') }}
-      <q-btn color="primary" :label="t(editor.pendingRecoveryUrl ? 'code.reloadTitle' : 'code.retry')" @click="retry()" />
+    <div v-if="editor?.pendingRecoveryUrl" class="row justify-end q-pa-sm">
+      <q-btn color="primary" :label="t('code.reloadTitle')" @click="requestReload" />
+    </div>
+    <q-banner v-else-if="editor?.launchFailed && !editor.loaded" role="alert">
+      {{ t('code.launchFailed') }}
+      <template #action><q-btn color="primary" :label="t('code.reopenTitle')" @click="recover(false)" /></template>
     </q-banner>
-    <div ref="anchor" class="code-workspace-anchor"><q-inner-loading :showing="!editor?.loaded" /></div>
+    <div ref="anchor" class="code-workspace-anchor"><q-inner-loading :showing="!editor?.loaded && !editor?.launchFailed" /></div>
     <q-dialog data-confirmation v-model="confirmReload" :aria-label="t('code.reloadTitle')">
       <q-card style="max-width: 560px">
         <DialogHeader :title="t('code.reloadTitle')" :close-label="t('common.close')" />
         <q-card-section class="galaris-dialog-body">{{ t('code.reloadWarning') }}</q-card-section>
         <q-card-actions align="right" class="galaris-dialog-actions">
           <q-btn color="primary" :label="t('common.cancel')" v-close-popup />
-          <q-btn data-autofocus color="primary" :label="t('code.reloadConfirm')" @click="retry(true)" />
+          <q-btn data-autofocus color="primary" :label="t('code.reloadConfirm')" @click="recover(true)" />
         </q-card-actions>
       </q-card>
     </q-dialog>
@@ -45,18 +49,18 @@ let confirmationContext: typeof reloadContext.value | undefined
 watch(reloadContext, () => { confirmReload.value = false; confirmationContext = undefined }, { flush: 'sync' })
 watch([anchor, () => workspaceId], ([element, id]) => { store.anchor = element; store.activeId = id }, { immediate: true, flush: 'post' })
 onBeforeUnmount(() => { if (store.anchor === anchor.value) store.hide() })
-async function retry(confirmed = false): Promise<void> {
+function requestReload(): void {
+  confirmationContext = reloadContext.value
+  confirmReload.value = true
+}
+async function recover(confirmed: boolean): Promise<void> {
   const context = reloadContext.value
   if (confirmed && confirmationContext !== context) return
   if (confirmed) confirmReload.value = false
   try { await store.recover(context.id, confirmed) }
   catch (error) {
     if (reloadContext.value !== context) return
-    if (error instanceof Error && error.message === 'code_recovery_reload_required') {
-      confirmationContext = context
-      confirmReload.value = true
-    }
-    else $q.notify({ type: 'negative', message: t(codeErrorTranslationKey(error)) })
+    $q.notify({ type: 'negative', message: t(codeErrorTranslationKey(error)) })
   }
 }
 </script>
@@ -64,6 +68,4 @@ async function retry(confirmed = false): Promise<void> {
 <style scoped>
 .code-workspace-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
 .code-workspace-anchor { flex: 1; position: relative; min-height: 0; }
-.code-error { background: var(--solaire-orange-light); }
-body.body--dark .code-error { background: var(--solaire-orange-dark); }
 </style>
