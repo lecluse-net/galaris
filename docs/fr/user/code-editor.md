@@ -70,15 +70,15 @@ un rebase ou un commit, examinez les changements courants et coordonnez-vous dan
 ses onglets dans la session du navigateur. Le navigateur peut demander confirmation avant de quitter tant qu’un éditeur
 modifiable est ouvert. Galaris ne promet pas une sauvegarde automatique de ses buffers.
 
-Galaris retente une vérification en cas de coupure brève, sans recharger l’éditeur. Si la
-coupure persiste, **Réessayer** revérifie les droits et le dépôt. Le serveur interrompt
-les accès retirés et les sauvegardes peuvent alors échouer. Les profils conservés
+Galaris vérifie la connexion en arrière-plan, sans afficher de bandeau de reconnexion
+ni recharger l’éditeur. Le serveur interrompt les accès retirés et les sauvegardes
+peuvent alors échouer. Les profils conservés
 permettent la récupération native après réouverture autorisée, dans les limites de VS Code.
 Si le processus d’édition doit redémarrer, **Recharger VS Code** demande confirmation
 avant de remplacer la seule fenêtre d’édition. Enregistrez ou copiez vos modifications
 non enregistrées d’abord. Annuler laisse la fenêtre et vos modifications en place.
-La durée maximale d’une session reste de 24 heures avant reprise explicite et son bail
-inactif de 10 minutes.
+La durée maximale d’une session reste de 24 heures et son bail inactif de 10 minutes.
+À la limite des 24 heures, copiez vos modifications non enregistrées avant de rouvrir le dépôt dans un nouvel onglet du navigateur.
 Le runtime accepte huit IDE actifs et conserve jusqu'à 64 profils. Les profils arrêtés
 ne consomment pas le quota des IDE actifs. La maintenance administrateur permet d'archiver
 les profils devenus inutiles, puis de les restaurer si nécessaire.

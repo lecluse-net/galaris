@@ -5,7 +5,7 @@ import { codeService } from '../services/codeService'
 import type { CodeRecovery, CodeSession, CodeWorkspace } from '../types'
 
 export interface RetainedEditor {
-  session: CodeSession; loaded: boolean; error: boolean
+  session: CodeSession; loaded: boolean; error: boolean; launchFailed?: boolean
   frameVersion?: number; pendingRecoveryUrl?: string; resumeUncertain?: boolean
 }
 
@@ -94,6 +94,7 @@ export const useCodeStore = defineStore('code-workspace', () => {
       const recovery = await codeService.resume(editor.session.id, automatic)
       const uncertain = editor.resumeUncertain
       editor.resumeUncertain = false
+      // The reply we lost may have reported a restart that the new reply no longer reports.
       return uncertain ? { ...recovery, restart_required: true } : recovery
     } catch (error) {
       // The server may have recovered and rotated the editor cookie before its
@@ -106,8 +107,7 @@ export const useCodeStore = defineStore('code-workspace', () => {
     const editor = editors.value.find(item => item.session.workspace.id === id)
     if (!editor) return
     const startedIn = generation
-    if (recovering.has(id)) return
-    if (editor.pendingRecoveryUrl && !confirmed) throw new Error('code_recovery_reload_required')
+    if (recovering.has(id) || (confirmed ? !editor.pendingRecoveryUrl : editor.loaded || !editor.launchFailed)) return
     checks.get(editor)?.abort()
     // Renew access to the same IDE. Never reload a loaded frame: it may hold
     // unsaved buffers even when its cookie or server lease has expired.
@@ -130,11 +130,7 @@ export const useCodeStore = defineStore('code-workspace', () => {
           rememberRecovery(editor, recovery)
         }
         if (workspace?.id === id) editor.session.workspace = workspace
-        if (editor.pendingRecoveryUrl) {
-          if (!confirmed && editor.session.workspace.mode === 'edit') throw new Error('code_recovery_reload_required')
-          replaceFrame(editor)
-        }
-        editor.error = false
+        replaceFrame(editor)
       } catch (error) {
         if (startedIn !== generation) return
         editor.error = true
@@ -143,10 +139,14 @@ export const useCodeStore = defineStore('code-workspace', () => {
       finally { if (startedIn === generation) recovering.delete(id) }
       return
     }
-    const session = await codeService.open(id)
-    if (startedIn !== generation || !editors.value.includes(editor)) return
-    editor.session = session
-    editor.error = false
+    recovering.add(id)
+    try {
+      const session = await codeService.open(id)
+      if (startedIn !== generation || !editors.value.includes(editor)) return
+      editor.session = session
+      editor.launchFailed = false
+      editor.error = false
+    } finally { if (startedIn === generation) recovering.delete(id) }
   }
   async function touchWithRetry(editor: RetainedEditor, signal: AbortSignal): Promise<CodeWorkspace> {
     const touch = () => codeService.touch(editor.session.id, signal)
@@ -170,13 +170,17 @@ export const useCodeStore = defineStore('code-workspace', () => {
     checks.set(editor, controller)
     try {
       let workspace
+      let leaseExpired = false
       try {
         workspace = await touchWithRetry(editor, signal)
-        if (!signal.aborted) attemptedResume.delete(editor)
+        if (!signal.aborted && !editor.resumeUncertain) attemptedResume.delete(editor)
       }
       catch (error) {
-        if (signal.aborted || httpStatus(error) !== 410 || !editor.loaded || editor.pendingRecoveryUrl
-          || editor.resumeUncertain || attemptedResume.has(editor)) throw error
+        if (signal.aborted || httpStatus(error) !== 410) throw error
+        leaseExpired = true
+      }
+      if (signal.aborted) return
+      if ((leaseExpired || editor.resumeUncertain) && editor.loaded && !editor.pendingRecoveryUrl && !attemptedResume.has(editor)) {
         attemptedResume.add(editor)
         recovering.add(id)
         try {
@@ -184,7 +188,15 @@ export const useCodeStore = defineStore('code-workspace', () => {
           if (signal.aborted) return
           rememberRecovery(editor, recovery)
           workspace = recovery.workspace
+        } catch (error) {
+          // A lost reply can be recovered on the next reachable check, not in a request loop.
+          if (!signal.aborted && mayBeTransient(error)) attemptedResume.delete(editor)
+          throw error
         } finally { if (!signal.aborted) recovering.delete(id) }
+      } else if (leaseExpired) {
+        if (!editor.loaded) editor.launchFailed = true
+        if (!rechecks.has(editor)) editor.error = true
+        return
       }
       if (signal.aborted) return
       if (workspace?.id === id) editor.session.workspace = workspace
