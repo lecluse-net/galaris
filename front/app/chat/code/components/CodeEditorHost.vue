@@ -1,16 +1,10 @@
 <template>
   <!-- These iframe nodes stay at the same DOM location when panes/rooms change. -->
-  <template v-for="editor in store.editors" :key="editor.session.id">
-    <iframe v-show="visible && editor.session.workspace.id === store.activeId && !editor.showRecovery"
-      :src="editor.session.url" :title="editor.session.workspace.label" :style="position"
-      class="code-editor-frame" allow="clipboard-read; clipboard-write" referrerpolicy="no-referrer"
-      :ref="element => setFrame(editor.session.id, element)" />
-    <iframe v-if="editor.recoveryUrl" :key="editor.recoveryVersion"
-      v-show="visible && editor.session.workspace.id === store.activeId && editor.showRecovery"
-      :src="editor.recoveryUrl" :title="editor.session.workspace.label" :style="position"
-      class="code-editor-frame code-recovery-frame" allow="clipboard-read; clipboard-write" referrerpolicy="no-referrer"
-      :ref="element => setFrame(editor.session.id + ':recovery', element)" />
-  </template>
+  <iframe v-for="editor in store.editors" :key="`${editor.session.id}:${editor.frameVersion ?? 0}`"
+    v-show="visible && editor.session.workspace.id === store.activeId"
+    :src="editor.session.url" :title="editor.session.workspace.label" :style="position"
+    class="code-editor-frame" allow="clipboard-read; clipboard-write" referrerpolicy="no-referrer"
+    :ref="element => setFrame(editor.session.id, element)" />
 </template>
 
 <script setup lang="ts">
@@ -31,11 +25,9 @@ function ready(event: MessageEvent): void {
   if (!['galaris.code.ready', 'galaris.code.failed'].includes(event.data?.type) || typeof event.data?.session !== 'string') return
   const editor = store.editors.find(item => item.session.id === event.data.session)
   if (!editor || event.origin !== new URL(editor.session.url).origin) return
-  const recovered = event.source === frames.get(editor.session.id + ':recovery')?.contentWindow
-  if (!recovered && event.source !== frames.get(editor.session.id)?.contentWindow) return
+  if (event.source !== frames.get(editor.session.id)?.contentWindow) return
   if (event.data.type === 'galaris.code.ready') {
-    if (recovered) editor.recoveryLoaded = true
-    else editor.loaded = true
+    editor.loaded = true
     if (!editor.pendingRecoveryUrl) editor.error = false
   }
   else editor.error = true
@@ -68,8 +60,26 @@ function protectBuffers(event: BeforeUnloadEvent): void {
   if (!store.editors.some(editor => editor.session.workspace.mode === 'edit')) return
   event.preventDefault()
 }
-onMounted(() => { heartbeat = setInterval(() => { void store.heartbeat() }, 30_000); window.addEventListener('beforeunload', protectBuffers); window.addEventListener('message', ready) })
-onBeforeUnmount(() => { store.reset(); if (animation !== undefined) cancelAnimationFrame(animation); clearInterval(heartbeat); window.removeEventListener('beforeunload', protectBuffers); window.removeEventListener('message', ready) })
+function recheck(): void { void store.heartbeat(true) }
+function recheckWhenVisible(): void {
+  if (document.visibilityState === 'visible') recheck()
+}
+onMounted(() => {
+  heartbeat = setInterval(() => { void store.heartbeat() }, 30_000)
+  document.addEventListener('visibilitychange', recheckWhenVisible)
+  window.addEventListener('online', recheck)
+  window.addEventListener('beforeunload', protectBuffers)
+  window.addEventListener('message', ready)
+})
+onBeforeUnmount(() => {
+  store.reset()
+  if (animation !== undefined) cancelAnimationFrame(animation)
+  clearInterval(heartbeat)
+  document.removeEventListener('visibilitychange', recheckWhenVisible)
+  window.removeEventListener('online', recheck)
+  window.removeEventListener('beforeunload', protectBuffers)
+  window.removeEventListener('message', ready)
+})
 </script>
 
 <style scoped>

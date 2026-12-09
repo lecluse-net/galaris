@@ -2,29 +2,46 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { isAxiosError } from 'axios'
 import { codeService } from '../services/codeService'
-import type { CodeSession } from '../types'
+import type { CodeRecovery, CodeSession, CodeWorkspace } from '../types'
 
 export interface RetainedEditor {
   session: CodeSession; loaded: boolean; error: boolean
-  recoveryUrl?: string; recoveryLoaded?: boolean; showRecovery?: boolean
-  recoveryVersion?: number; pendingRecoveryUrl?: string
+  frameVersion?: number; pendingRecoveryUrl?: string; resumeUncertain?: boolean
+}
+
+function httpStatus(error: unknown): number | undefined {
+  return isAxiosError(error) ? error.response?.status : undefined
+}
+
+function mayBeTransient(error: unknown): boolean {
+  const status = httpStatus(error)
+  return isAxiosError(error) && (status === undefined || status >= 500)
+}
+
+async function retryDelay(signal: AbortSignal): Promise<void> {
+  await new Promise<void>(resolve => {
+    const timer = setTimeout(finish, 3_000)
+    function finish(): void {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    signal.addEventListener('abort', finish, { once: true })
+  })
+  signal.throwIfAborted()
 }
 
 export const useCodeStore = defineStore('code-workspace', () => {
   const editors = ref<RetainedEditor[]>([])
   const activeId = ref<string | null>(null)
   const anchor = shallowRef<HTMLElement | null>(null)
-  const active = computed(() => {
-    const editor = editors.value.find(item => item.session.workspace.id === activeId.value)
-    return editor ? { ...editor,
-      loaded: editor.showRecovery ? !!editor.recoveryLoaded : editor.loaded,
-      error: editor.error || (!!editor.recoveryUrl && !editor.showRecovery),
-    } : null
-  })
+  const active = computed(() => editors.value.find(item => item.session.workspace.id === activeId.value) ?? null)
   const pending = new Map<string, Promise<RetainedEditor>>()
   const recovering = new Set<string>()
+  const checks = new Map<RetainedEditor, AbortController>()
+  const rechecks = new WeakSet<RetainedEditor>()
+  const attemptedResume = new WeakSet<RetainedEditor>()
   let generation = 0
-  let touching = false
 
   async function open(id: string, file?: string, view?: string): Promise<RetainedEditor> {
     const existing = editors.value.find(editor => editor.session.workspace.id === id)
@@ -52,38 +69,71 @@ export const useCodeStore = defineStore('code-workspace', () => {
     return await request
   }
   function hide(): void { activeId.value = null; anchor.value = null }
-  function reset(): void { generation += 1; hide(); editors.value = []; pending.clear(); recovering.clear() }
-  async function recover(id: string): Promise<void> {
+  function reset(): void {
+    generation += 1
+    for (const controller of checks.values()) controller.abort()
+    checks.clear()
+    hide(); editors.value = []; pending.clear(); recovering.clear()
+  }
+  function rememberRecovery(editor: RetainedEditor, recovery: CodeRecovery): void {
+    if (recovery.restart_required && recovery.url) {
+      editor.pendingRecoveryUrl = recovery.url
+      editor.error = true
+    }
+  }
+  function replaceFrame(editor: RetainedEditor): void {
+    if (!editor.pendingRecoveryUrl) return
+    editor.session.url = editor.pendingRecoveryUrl
+    editor.pendingRecoveryUrl = undefined
+    editor.frameVersion = (editor.frameVersion ?? 0) + 1
+    editor.loaded = false
+    editor.error = false
+  }
+  async function resumeEditor(editor: RetainedEditor, automatic?: { signal: AbortSignal }): Promise<CodeRecovery> {
+    try {
+      const recovery = await codeService.resume(editor.session.id, automatic)
+      const uncertain = editor.resumeUncertain
+      editor.resumeUncertain = false
+      return uncertain ? { ...recovery, restart_required: true } : recovery
+    } catch (error) {
+      // The server may have recovered and rotated the editor cookie before its
+      // reply was lost. A bearer-token heartbeat cannot verify that cookie.
+      if (mayBeTransient(error)) editor.resumeUncertain = true
+      throw error
+    }
+  }
+  async function recover(id: string, confirmed = false): Promise<void> {
     const editor = editors.value.find(item => item.session.workspace.id === id)
     if (!editor) return
     const startedIn = generation
     if (recovering.has(id)) return
-    if (editor.pendingRecoveryUrl) throw new Error('code_recovery_reload_required')
+    if (editor.pendingRecoveryUrl && !confirmed) throw new Error('code_recovery_reload_required')
+    checks.get(editor)?.abort()
     // Renew access to the same IDE. Never reload a loaded frame: it may hold
     // unsaved buffers even when its cookie or server lease has expired.
     if (editor.loaded) {
       recovering.add(id)
       try {
+        let recovery
         let workspace
-        try { workspace = await codeService.touch(editor.session.id) }
-        catch (error) {
-          if (!isAxiosError(error) || error.response?.status !== 410) throw error
-          const recovery = await codeService.resume(editor.session.id)
-          if (startedIn !== generation || !editors.value.includes(editor)) return
-          workspace = recovery.workspace
-          if (recovery.restart_required && recovery.url) {
-            if (editor.recoveryLoaded) {
-              editor.pendingRecoveryUrl = recovery.url
-              throw new Error('code_recovery_reload_required', { cause: error })
-            }
-            editor.recoveryUrl = recovery.url
-            editor.recoveryVersion = (editor.recoveryVersion ?? 0) + 1
-            editor.recoveryLoaded = false
-            editor.showRecovery = true
+        if (editor.resumeUncertain) recovery = await resumeEditor(editor)
+        else {
+          try { workspace = await codeService.touch(editor.session.id) }
+          catch (error) {
+            if (httpStatus(error) !== 410) throw error
+            recovery = await resumeEditor(editor)
           }
         }
         if (!editors.value.includes(editor)) return
+        if (recovery) {
+          workspace = recovery.workspace
+          rememberRecovery(editor, recovery)
+        }
         if (workspace?.id === id) editor.session.workspace = workspace
+        if (editor.pendingRecoveryUrl) {
+          if (!confirmed && editor.session.workspace.mode === 'edit') throw new Error('code_recovery_reload_required')
+          replaceFrame(editor)
+        }
         editor.error = false
       } catch (error) {
         if (startedIn !== generation) return
@@ -98,28 +148,58 @@ export const useCodeStore = defineStore('code-workspace', () => {
     editor.session = session
     editor.error = false
   }
-  function reloadRecovery(id: string): void {
-    const editor = editors.value.find(item => item.session.workspace.id === id)
-    if (!editor?.pendingRecoveryUrl) return
-    editor.recoveryUrl = editor.pendingRecoveryUrl
-    editor.pendingRecoveryUrl = undefined
-    editor.recoveryVersion = (editor.recoveryVersion ?? 0) + 1
-    editor.recoveryLoaded = false
-    editor.showRecovery = true
-    editor.error = false
+  async function touchWithRetry(editor: RetainedEditor, signal: AbortSignal): Promise<CodeWorkspace> {
+    const touch = () => codeService.touch(editor.session.id, signal)
+    try { return await touch() }
+    catch (error) {
+      if (signal.aborted || !mayBeTransient(error)) throw error
+      await retryDelay(signal)
+      return await touch()
+    }
   }
-  async function heartbeat(): Promise<void> {
-    if (touching) return
-    touching = true
-    try { await Promise.all(editors.value.map(async editor => {
-      if (recovering.has(editor.session.workspace.id)) return
+
+  async function checkEditor(editor: RetainedEditor, recheck = false): Promise<void> {
+    const id = editor.session.workspace.id
+    if (checks.has(editor)) {
+      if (recheck) rechecks.add(editor)
+      return
+    }
+    if (recovering.has(id)) return
+    const controller = new AbortController()
+    const { signal } = controller
+    checks.set(editor, controller)
+    try {
+      let workspace
       try {
-        const workspace = await codeService.touch(editor.session.id)
-        if (workspace?.id === editor.session.workspace.id) editor.session.workspace = workspace
-        if (editor.loaded && !editor.pendingRecoveryUrl) editor.error = false
+        workspace = await touchWithRetry(editor, signal)
+        if (!signal.aborted) attemptedResume.delete(editor)
       }
-      catch { editor.error = true }
-    })) } finally { touching = false }
+      catch (error) {
+        if (signal.aborted || httpStatus(error) !== 410 || !editor.loaded || editor.pendingRecoveryUrl
+          || editor.resumeUncertain || attemptedResume.has(editor)) throw error
+        attemptedResume.add(editor)
+        recovering.add(id)
+        try {
+          const recovery = await resumeEditor(editor, { signal })
+          if (signal.aborted) return
+          rememberRecovery(editor, recovery)
+          workspace = recovery.workspace
+        } finally { if (!signal.aborted) recovering.delete(id) }
+      }
+      if (signal.aborted) return
+      if (workspace?.id === id) editor.session.workspace = workspace
+      if (editor.pendingRecoveryUrl && editor.session.workspace.mode === 'read') replaceFrame(editor)
+      if (editor.resumeUncertain) editor.error = true
+      else if (editor.loaded && !editor.pendingRecoveryUrl) editor.error = false
+    } catch { if (!signal.aborted && !rechecks.has(editor)) editor.error = true }
+    finally {
+      if (checks.get(editor) === controller) checks.delete(editor)
+      if (rechecks.delete(editor) && !signal.aborted) void checkEditor(editor)
+    }
   }
-  return { editors, activeId, anchor, active, open, hide, reset, recover, reloadRecovery, heartbeat }
+
+  async function heartbeat(recheck = false): Promise<void> {
+    await Promise.all(editors.value.map(editor => checkEditor(editor, recheck)))
+  }
+  return { editors, activeId, anchor, active, open, hide, reset, recover, heartbeat }
 })

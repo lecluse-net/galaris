@@ -285,8 +285,8 @@ async def session_workspace(session: CodeSession, *, resuming: bool = False) -> 
     return workspace
 
 
-async def resume_session(identifier: UUID) -> tuple[CodeSession, CodeWorkspace, str, bool]:
-    """Explicitly recover the same profile without replacing the browser's buffers."""
+async def resume_session(identifier: UUID, *, automatic: bool = False) -> tuple[CodeSession, CodeWorkspace, str, bool]:
+    """Recover the same profile, keeping its hard deadline for automatic recovery."""
     session = await get_db().get(CodeSession, identifier)
     if (session is None or session.user_id != await current_user_id()
             or session.session_family != current_web_session_family()):
@@ -299,6 +299,8 @@ async def resume_session(identifier: UUID) -> tuple[CodeSession, CodeWorkspace, 
     await get_db().refresh(session, with_for_update=True)
     if session.session_family != current_web_session_family():
         raise PermissionError("Editor browser session changed")
+    if automatic and session.created_at + timedelta(days=1) <= now():
+        raise PermissionError("Editor session must be renewed explicitly")
     workspace = await session_workspace(session, resuming=True)
     config, target = await validate_target(workspace)
     count = await get_db().scalar(select(func.count()).select_from(CodeSession).where(
@@ -319,9 +321,16 @@ async def resume_session(identifier: UUID) -> tuple[CodeSession, CodeWorkspace, 
     session.state = "ready"
     await session_workspace(session, resuming=True)
     await validate_target(workspace)
+    resumed_at = now()
+    if automatic and session.created_at + timedelta(days=1) <= resumed_at:
+        session.state = "failed"
+        await get_db().commit()
+        raise PermissionError("Editor session must be renewed explicitly")
     cookie = secrets.token_urlsafe(32)
     session.cookie_digest = digest(cookie)
-    session.created_at, session.expires_at = now(), now() + timedelta(minutes=10)
+    if not automatic:
+        session.created_at = resumed_at
+    session.expires_at = resumed_at + timedelta(minutes=10)
     await get_db().commit()
     return session, workspace, cookie, restarted
 
