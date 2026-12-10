@@ -929,103 +929,9 @@ Sources : [API des agents et Janus](../../../back/app/agent/openai_router.py),
 <a id="harnais"></a>
 ## 6. Harnais et environnements d’exécution
 
-Le harnais est remplaçable sans déplacer les responsabilités de Galaris : identité, admission,
-droits, travaux, mémoire et résultat durable restent sous le contrôle de la plateforme.
+Le backend Python embarque Pydantic AI et Claude Agent. Le backend Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**.
 
-| Harnais | Fonctionnement et possibilités |
-|---|---|
-| **Interne Pydantic AI** | Boucle d’exécution native, outils chargés à la demande, modèles résolus par Galaris, streaming, annulation, historique et checkpoints d’effets. Aucun conteneur de harnais à provisionner. |
-| **Hermès** | Runtime autonome isolé par agent, modèles servis par la passerelle Galaris dans le mode géré actuel, configuration et fichiers dédiés, compétences projetées, mémoire commune et console. |
-| **Claude Agent** | SDK embarqué dans le backend. Le choix dans la fiche Agent s’applique aux travaux et aux échanges directs `@deep`. |
-| **Codex** | Runtime Codex géré par son bridge, relié aux contrats de modèles et d’outils Galaris ; exécution et télémétrie normalisées. |
-| **DeepSeek Harness** | Instance DSH par agent avec adaptation de son protocole vers l’exécution commune ; streaming des messages/outils et résultat terminal. |
-| **Serveur distant compatible Chat Completions** | Entrée configurable du catalogue : URL, modèle, authentification et test de découverte. Les capacités restent celles exposées par ce serveur. |
-
-### Catalogue et cycle de vie
-
-- Consulter le catalogue commun et les providers de harnais ; ajouter les configurations distantes
-  prises en charge, les modifier, les tester, les activer ou les retirer.
-- Sélectionner une entrée réutilisable pour un agent ; chaque agent conserve son affectation et
-  son instance propres. Revenir au harnais interne est possible.
-- Consulter disponibilité, état, erreurs, actions autorisées et logs.
-- Créer/recréer, démarrer, arrêter, mettre à jour ou rafraîchir un runtime selon les capacités du
-  provider et son état. Les opérations longues se poursuivent en arrière-plan.
-- Voir les travaux qui bloquent un changement de harnais ; les travaux suspendues peuvent faire
-  l’objet d’une terminaison explicite avant changement.
-- Projeter les paramètres, les compétences, l’endpoint MCP et les tokens système nécessaires ; la
-  configuration distingue les défauts du provider et les personnalisations d’agent.
-- Administrer les fichiers de configuration et de runtime lorsque le provider les expose.
-
-La sélection d’un harnais conteneurisé n’installe pas automatiquement son environnement. Une
-recréation ou un remplacement peut supprimer l’ancien conteneur et ses données. Le parcours
-l’indique et les travaux non terminées empêchent une transition concurrente.
-
-Les conteneurs gérés passent par le **Harness Manager**, qui applique les définitions Compose,
-contrôle les actions autorisées et fournit diagnostics et fichiers. Les tokens système tournants
-évitent de distribuer les credentials des connexions métier aux runtimes qui passent par Galaris.
-
-Les préférences distinguent harnais interne, harnais managés et serveurs externes. Le raccordement
-au manager se configure dans l’interface : URL du service, adresse de retour vers Galaris et clé
-partagée chiffrée. Le diagnostic vérifie la connexion et compare les versions. L’administrateur
-peut préparer et télécharger son fichier de configuration ou une archive d’installation complète.
-Ces exports préparent l’installation du service hôte sans exécuter de commande distante.
-
-Le manager dispose de sa propre mise à jour authentifiée : contrôle de version et d’intégrité,
-conservation de sa configuration et des instances, sauvegarde du code et tentative de restauration
-en cas d’échec. Cette opération ne reconstruit pas les conteneurs des agents et refuse une rétrogradation.
-
-Les runtimes externes sont épinglés dans leurs images. DeepSeek Harness utilise explicitement
-le protocole **Chat Completions** pour communiquer avec la passerelle Galaris. Voir le
-[guide DeepSeek Harness](../components/deepseek-harness.md).
-
-DeepSeek Harness peut continuer la même session après une erreur transitoire du fournisseur,
-avec attente interruptible et nombre d’essais borné. Les outils terminés ne sont pas rejoués ;
-une sortie partielle n’est pas déclarée réussie et un outil d’issue inconnue interdit le rejeu.
-Une fermeture du transport MCP du harnais interne conserve aussi le lot engagé : les lectures
-et effets idempotents reprennent avec leur identité, tandis qu’un effet non idempotent non
-acquitté attend réconciliation avant une nouvelle décision du modèle.
-
-<a id="harness-multitasking"></a>
-### Multitâche avec un harnais managé
-
-Un même agent peut exécuter plusieurs travaux simultanément avec une instance qualifiée de
-**Codex** ou **DeepSeek Harness**. Le scheduler attribue ses créneaux disponibles.
-Dans **Administrer → Préférences → Harnais**, le réglage **Nombre maximal de travaux simultanées**
-permet de plafonner le nombre par agent pour ce harnais. Un champ vide utilise la capacité
-disponible du scheduler. Hermès, les serveurs distants génériques et les anciennes instances
-sans corrélation vérifiée admettent un travail à la fois.
-
-Dans **Superviser → Activité → Activité LLM**, chaque appel de ces instances est rattaché à son travail
-et à sa tentative. Galaris vérifie le justificatif présenté par le harnais avant d’admettre l’inférence.
-Il refuse un contexte manquant, expiré ou contradictoire. Une relance ultérieure laisse les
-appels déjà admis rattachés à leur tentative initiale. L’arrêt d’un travail révoque son propre
-contexte. Les fichiers d’un checkout partagé restent communs aux travaux qui y travaillent.
-
-Pour activer le multitâche sur une ancienne instance, attendez la fin des travaux de l’agent,
-préservez les fichiers locaux à conserver et choisissez **Mettre à jour** dans sa supervision.
-Cette action recrée l’instance et efface ses données locales. Galaris vérifie la capacité du
-runtime au provisionnement. [Guide de maintenance](../components/harness-manager.md#enable-multitasking)
-· [Décision d’architecture](../../../project/decisions/0304-runtime-llm-call-attribution.md)
-
-### Capacités effectives et choix d’exécution
-
-Le descripteur commun distingue les capacités implémentées, configurées, vérifiées pour la cible
-et réellement effectives. L’ensemble effectif est leur intersection ; activer une option ne crée
-pas une capacité absente du runtime.
-
-| Harnais sélectionné | EXEC standard | EXEC high | PLAN high |
-|---|---|---|---|
-| Interne | Oui | Oui | Oui |
-| Hermès géré | Oui | Oui | Non |
-| Codex géré | Oui | Oui | Non |
-| Claude Agent embarqué | Oui | Oui | Oui |
-| DeepSeek Harness géré | Oui | Oui | Non |
-| Serveur compatible générique, dont un runtime externe avec sa propre API | Oui | Non | Non |
-
-Le mode high exige que l’exécution utilise la sélection de modèle et le journal d’appels LLM de
-Galaris. Les runtimes gérés imposent actuellement cette passerelle ; ils n’annoncent pas
-un mode utilisant leur propre abonnement indépendant. La capacité native d’un SDK à choisir son
-raisonnement ne suffit pas à déclarer high dans Galaris. Un round Chat ou vocal admis conserve son moteur jusqu’à son terme. [Routage par harnais](../components/claude-agent.md)
+Le test de connexion liste les modèles. Pour les travaux durables, l’endpoint doit aussi implémenter le contrat de contrôle et d’autorisation des exécutions. Une affectation externe autorise un travail à la fois par agent. Les agents des anciens harnais reviennent au moteur interne. Les sélections valides et les historiques sont conservés sans rejouer les anciennes exécutions. La mise à niveau ne touche pas aux anciens services ou volumes de l’hôte.
 
 ### Lecture documentaire commune et analyse reprenable
 
@@ -1149,9 +1055,7 @@ Sources complémentaires : [contrat commun de harnais](../../../project/decision
 [choix du dispatcher](../../../project/decisions/0102-harness-dispatch-choices.md).
 
 Sources : [contrats](../../../back/app/harnesses/contracts.py), [API](../../../back/app/harnesses/router.py),
-[manager](../components/harness-manager.md), [Hermès](../components/hermes.md),
-[Claude Agent](../components/claude-agent.md), [Codex](../../../back/bridge/codex/),
-[DeepSeek Harness](../components/deepseek-harness.md).
+[Claude Agent](../components/claude-agent.md).
 
 <a id="chat"></a>
 ## 7. Conversations et chat natif
@@ -3546,11 +3450,6 @@ lorsqu’elles n’ont pas encore de catégorie ; les classements personnalisés
 Les descriptions et les commandes de classement ou d’autorisation restent utilisables dans
 les panneaux desktop étroits.
 
-Sources : [API des compétences](../../../back/app/skill/router.py), [schémas](../../../back/app/skill/schemas.py),
-[bibliothèque et tests](../../../back/app/skill/),
-[réconciliation avant exécution](../../../back/app/harnesses/skill_sync.py),
-[garanties des harnais](../../../back/app/harnesses/tests/test_skill_sync.py).
-
 <a id="outils"></a>
 ## 17. Outils, connexions et serveur MCP
 
@@ -5409,82 +5308,11 @@ tests de composants réels, quelques parcours E2E, tests de concurrence/reprise,
 sécurité et qualification des images. Ils constituent des moyens de vérifier le produit ; leur
 existence n’équivaut pas à une certification de toutes les combinaisons de fournisseurs.
 
-- **Validation locale sans CI.** `make validate` vérifie un instantané isolé incluant les changements
-  non committés, avec services de test séparés, empreinte des sources, journaux et bilan sous
-  `artifacts/validation/`. Une modification des sources pendant la campagne invalide la
-  qualification du worktree courant ; la commande ne crée ni commit ni déploiement.
-  Le délai global est de deux heures par défaut ; `make validate-stability` prévoit quatre
-  heures et trois répétitions E2E par navigateur. `VALIDATION_TIMEOUT_SECONDS` permet de
-  l’ajuster. Lire le bilan complet et ses échecs avant de qualifier une publication.
-- **Couverture mesurée sur tout le backend.** `make tests-coverage` inclut les modules jamais
-  importés et produit les rapports complets ainsi que le sous-ensemble critique. Le seuil bloquant
-  de **95 %** porte sur ce sous-ensemble agrégé, lignes et branches combinées ; les planchers par
-  domaine et le contrôle des branches critiques modifiées complètent cette mesure.
-  Les contrôles d’inventaire refusent aussi les sélections critiques pointant vers des sources
-  retirées ou ne couvrant plus aucun fichier d’un domaine déclaré.
-- **Preuves de non-régression.** Les scénarios couvrent notamment sessions et réponses tardives,
-  réouverture des sélecteurs et onglets, versions documentaires, concurrence des processus,
-  publication du Lab, médias, stockage, transferts et diagnostics DbAdmin. Les mutations
-  réintroduisent des défauts dans une copie jetable et vérifient qu’un scénario auparavant vert
-  les détecte. Le [catalogue des garanties](../dev/functional-tests.md) et le
-  [guide de tests](../dev/testing.md) précisent le périmètre et les commandes.
-- **Contrôles de l’interface et des formats.** Les règles centrales couvrent fermeture des
-  modales, noms accessibles, boutons et palette statique ; elles complètent les interactions
-  dans Vue réel. `make tests-document-formats` vérifie codecs, cycle documentaire, permissions,
-  conflits, assets, import, aperçu, intégration, miniature, PDF, source et absence de contribution.
-  Les preuves doivent viser la version et l’empreinte exactes ; ces moyens de test ne certifient
-  pas un futur plugin tiers. `make tests-desktop` exerce politiques, sessions, mises à jour et
-  parcours Electron synthétiques, sans qualifier les périphériques physiques.
-- **Contrats des harnais.** `make tests-harness-contracts` vérifie acceptation terminale,
-  capacités, politiques, checkpoints, annulation et frontières. Les mutations doivent détecter
-  les régressions de protocole, d’isolation et de reprise.
-- **Runtimes réels isolés.** `make tests-harness-runtimes` construit les quatre images épinglées
-  et exerce leurs SDK/binaires contre un modèle local déterministe, sans compte fournisseur
-  ni secret de production. Les versions, digests et empreintes sont conservés dans les artefacts.
-  Cette qualification fait partie de `make validate` ; elle ne vaut pas validation d’un
-  abonnement réel ni garantie absolue sur un service tiers.
-- **Récupération des effets.** `make tests-recovery` couvre notamment perte d’acquittement SSH,
-  relecture PostgreSQL, reçus et absence de répétition des mutations à l’issue inconnue.
-- **Documentation et cartographie.** La préparation utilise des conteneurs d’outillage dédiés,
-  sans démarrer l’application ni accéder à PostgreSQL et sans Python ou Node sur l’hôte. Après
-  construction des images d’outillage, l’analyse s’exécute hors réseau sur une copie bornée des
-  sources, montée en lecture seule ; seuls les fichiers générés prévus sont publiés, après
-  contrôle que les sources n’ont pas changé. Les cartes ne dépendent pas du chemin du checkout.
-  `make docs-prepare` régénère les cartes du projet et des menus, puis vérifie leur fraîcheur,
-  les guides FR/EN, le corpus actif, les frontières et les liens documentaires. `make docs-check`
-  effectue les contrôles sans régénération. Ces commandes détectent des traductions absentes,
-  mais ne les rédigent pas et n’en valident pas automatiquement le sens.
-- **Qualification d’une équipe réelle.** `make agent-team-pilot` prépare une stack isolée
-  et des données fictives, puis peut soumettre une mission dans le Chat avec de vrais modèles.
-  Il conserve les contributions, livrables, coûts et preuves de reprise pour les scénarios
-  de manque d’information, conflit, amendement, panne d’un collègue ou redémarrage. Une
-  comparaison équipe/solo utilise la même mission. Les appels sont facturables et les preuves
-  restent à relire : un statut réussi ne démontre ni qualité métier ni avantage de l’équipe.
-  Voir le [protocole de qualification](../dev/agent-team-qualification.md).
-- **Expérience de navigation File Share.** `make file-share-navigation` compare l’accès MCP avec
-  une copie en lecture seule du même corpus synthétique dans un répertoire, via le vrai SDK Hermès.
-  Pilote et campagnes sur missions réservées conservent preuves d’outils, tokens, coûts et mesures
-  appariées sur des sources figées. Aucun montage FUSE ni ressource métier applicative n’est créé ;
-  les tests d’instrumentation ne remplacent pas une campagne avec modèle réel. Voir
-  [l’expérience et ses limites](../dev/file-share-navigation.md).
-- **Recherche documentaire commune.** En développement, `make docs-update` prépare les sources,
-  vérifie leur concordance avec celles du backend actif, synchronise l’index textuel partagé
-  et contrôle recherche et lecture des parcours FR/EN. Aucun droit d’agent ni affectation de
-  compétence n’est modifié. Un ancien montage ou une image périmée provoque un échec explicite.
-- **Documentation embarquée dans la mise à jour.** Les cartes sont générées et vérifiées
-  en développement avec `make docs-prepare`, puis committées avec leurs sources. Dans tous
-  les environnements, `make update` embarque cette documentation sans génération ni contrôle
-  statique, puis actualise et vérifie l’index commun après démarrage.
-  Avec `RELEASE_DIR`, l’index utilise le corpus déjà embarqué dans les images qualifiées.
-  Un échec documentaire empêche d’annoncer le succès de la mise à jour ; il ne restaure pas
-  automatiquement une ancienne version déjà remplacée. L’indexation vectorielle progresse
-  séparément : son achèvement ne bloque pas la recherche textuelle ni la mise à jour.
-
 Sources : [préférences](../../../front/core/params/presentation.ts),
 [champs configurables](../../../front/core/params/settingsCatalog.ts), [paramètres](../../../back/core/params/),
 [administration](../admin/README.md), [installation](../admin/installation.md),
 [DbAdmin](../dev/dbadmin.md), [exploitation](../dev/reliability-operations.md),
-[tests fonctionnels](../dev/functional-tests.md),
+[tests fonctionnels](../dev/functional-tests.md), [tests](../dev/testing.md),
 [actualisation de la connaissance produit](../admin/product-knowledge.md).
 
 <a id="parcours"></a>
@@ -5754,7 +5582,7 @@ fonctions explicitement. Pour Messenger, la connexion de transport détermine le
 
 ### Administrer les agents
 
-Les 34 fonctions exigent la connexion Agent, les permissions courantes et les droits du responsable.
+Les 31 fonctions exigent la connexion Agent, les permissions courantes et les droits du responsable.
 
 | Fonction | Famille | Action et résultat |
 |---|---|---|
@@ -5780,9 +5608,6 @@ Les 34 fonctions exigent la connexion Agent, les permissions courantes et les dr
 | `agent_harness_get` | `agent` | Lire la configuration et les possibilités du harnais. |
 | `agent_harness_set` | `agent` | Sélectionner un harnais compatible selon les blocages. |
 | `agent_harness_reset` | `agent` | Réinitialiser la configuration du harnais selon son contrat. |
-| `agent_harness_status` | `agent` | Consulter l’état courant du harnais de la cible. |
-| `agent_harness_action` | `agent` | Exécuter une action de cycle de vie proposée par le harnais. |
-| `agent_harness_logs` | `agent` | Lire des logs bornés et expurgés. |
 | `agent_harness_blockers` | `agent` | Lister les travaux qui empêchent une opération de harnais. |
 | `agent_title_list` | `agent` | Lister les civilités avec pagination. |
 | `agent_title_create` | `agent` | Créer une civilité avec droits globaux. |
@@ -6237,16 +6062,11 @@ d’activation et de configuration restent celles du runtime.
 | `app.process` | [Catalogue, BPMN natif, variables, activités humaines/IA/MCP/REST/code, runs, débogage et moteurs externes](#processus) |
 | `app.multimedia` | [Analyse audio/vidéo et générations durables propres au domaine](#medias) |
 | `app.mcp` | [Serveur unifié et tokens par agent](#outils) |
-| `bridge.harness` | [Accès au manager, diagnostics et infrastructure des harnais](#harnais) |
-| `bridge.claude_agent` | [Transition des anciennes instances Claude](../components/claude-agent.md) |
-| `bridge.codex` | [Runtime Codex et credentials gérés](#harnais) |
-| `bridge.deepseek_harness` | [Runtime DSH](#harnais) |
 | `bridge.n8n` | [Workflows externes](#processus) |
 | `bridge.code_server` | [Runtime VS Code OSS, sessions, profils et maintenance des éditeurs](#console) |
 | `bridge.mail` | [IMAP, SMTP, validation humaine et historique](#mail) |
 | `app.calendar` | [Agendas personnels, sources et suivi des rappels](#calendrier) |
 | `bridge.calendar` | [CalDAV, Google Agenda, Microsoft 365, Apple iCloud et abonnements iCalendar HTTPS](#calendrier) |
-| `bridge.hermes` | [Runtime et configuration Hermès](#harnais) |
 | `bridge.one_bot` | [Adaptateur OneBot v11](#messageries) |
 | `bridge.matrix` | [Messages Matrix](#messageries), [appels](#voix) |
 | `bridge.nextcloud` | [Talk](#messageries), [fichiers](#fichiers), [appels](#voix) |
@@ -6320,30 +6140,11 @@ des formulaires/guides aux écrans communs, plutôt qu’une application indépe
 | `bridge/n8n` | Configuration et guide n8n |
 | `app/calendar` | Agendas personnels et calendriers connectés |
 | `bridge/claude_agent` | Contribution au catalogue/configuration de harnais |
-| `bridge/codex` | Contribution au catalogue/configuration de harnais |
-| `bridge/deepseek_harness` | Contribution au catalogue/configuration de harnais |
-| `bridge/hermes` | Configuration, fichiers et intégration du harnais Hermès |
 | `bridge/ollama` | Configuration et gestion des ressources Ollama |
 
 ### Surfaces transversales et composants de support
 
 Les fonctions communes ne sont pas toutes des modules activables :
-
-- `front/core/util` : édition riche et mobile, portions interactives préservées dans le HTML enregistré,
-  capture statique du rendu pour impression/PDF, liens, fichiers et visionneuses, dont Markdown,
-  code et 3D ;
-- `front/core/api.ts`, navigation, thème, i18n et WebSocket : session, transports et shell commun ;
-- `front/app/onboarding` : blocs d’initialisation utilisés par l’accueil ;
-- `back/core/preview` : aperçus, miniatures, PDF et point d’extension de conversion ;
-- `back/core/runtime.py`, API, database, observability et util : supervision, santé, stockage et
-  contrats communs de sécurité/ressources ;
-- `bridge.youtube` : support de sous-titres appelé par Audio, sans module autonome à activer ;
-- services `browser-executor`, `ssh-executor`, recherche SearXNG et TURN : infrastructure des
-  capacités navigateur, console, recherche et voix ;
-- `bridge/harness_manager` : service de gestion des instances de harnais, distinct du bridge API ;
-- `desktop/` : client Electron, sélection du serveur HTTPS, sessions isolées, onglets,
-  orthographe, paquets Windows/Linux et mises à jour du client ;
-- outils de construction, tests, sauvegarde et qualification exposés par le `Makefile`.
 
 ### Mettre le catalogue à jour
 

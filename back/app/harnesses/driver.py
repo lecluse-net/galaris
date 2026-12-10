@@ -72,15 +72,8 @@ class OpenAIMessagesDriver:
             token=credentials.token,
         )
 
-    async def steer_deep(self, target: ResolvedExecutionTarget, session_id: UUID, control: str, text: str) -> bool:
-        if target.provider_code != "codex":
-            return False
-        credentials = await execution_credentials(UUID(target.target_ref.removeprefix("harness:")))
-        client = OpenAIHarnessClient(base_url=credentials.base_url, token=credentials.token)
-        return await client.steer_deep(session_id, control, text)
-
     async def run(self, request: AgentRunRequest) -> ExecutionResult:
-        return await self._managed_run(request)
+        return await self._external_run(request)
 
     async def stream(self, request: AgentRunRequest) -> AsyncIterator[AgentEvent]:
         if request.deep_session_id is not None:
@@ -103,7 +96,7 @@ class OpenAIMessagesDriver:
             await queue.put(AgentEvent.from_message(message))
         async def produce() -> None:
             try:
-                await queue.put(AgentEvent.from_result(await self._managed_run(request, on_progress=progress)))
+                await queue.put(AgentEvent.from_result(await self._external_run(request, on_progress=progress)))
             except asyncio.CancelledError:
                 return
             except BaseException as error:
@@ -119,7 +112,7 @@ class OpenAIMessagesDriver:
             producer.cancel()
             await asyncio.gather(producer, return_exceptions=True)
 
-    async def _managed_run(self, request: AgentRunRequest, *, on_progress: Callable[[AIMessage], Awaitable[None]] | None = None) -> ExecutionResult:
+    async def _external_run(self, request: AgentRunRequest, *, on_progress: Callable[[AIMessage], Awaitable[None]] | None = None) -> ExecutionResult:
         import hashlib
         from app.agent.facade import RUN_RETRY_CHECKPOINT_DATA_KEY
         from app.services.facade import issue_runtime_run_grant, renew_runtime_run_grant, close_runtime_run_grant, revoke_runtime_run_grant

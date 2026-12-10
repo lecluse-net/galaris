@@ -80,11 +80,8 @@ La commande ne synchronise pas PostgreSQL.
 | `docs-update` | En développement, préparer la documentation puis vérifier le corpus actif et synchroniser sa recherche textuelle. |
 | `architecture-baseline` | Actualiser les baselines de dette après revue du diff ; seules ces deux sorties JSON sont inscriptibles. |
 | `architecture-check` | Vérifier cartographie, frontières et tests d'architecture. |
-| `test-hermes-management` | Diagnostiquer la configuration et la connectivité de l'adaptateur Hermès. |
-| `test-harness-management` | Diagnostiquer le gestionnaire générique de harnais. |
 | `qualify-lab` | Lancer un exercice Lab explicitement budgété ou comparer des runs ; `ARGS`, `LAB_ACCESS_TOKEN`. |
 | `benchmark-operating-knowledge` | En développement, figer ou exécuter une comparaison appariée du guide opérationnel ; `ARGS='--max-cost 5 [--run]'`. Preuves sous `artifacts/`. |
-| `file-share-navigation` | Comparer MCP et répertoire avec le vrai SDK Hermes ; [pilote puis campagne synthétique](file-share-navigation.md), `ARGS='pilot\|decision <code-modèle> <endpoint>'`. |
 | `qualify-matrix` | Envoyer un texte/fichier synthétique dans un salon Matrix de test explicitement autorisé. |
 
 Les diagnostics de gestion utilisent le backend actif. Les scripts manuels restent accessibles
@@ -108,12 +105,10 @@ Voir [Tester les comportements](testing.md).
 | `tests` | Tests backend avec PostgreSQL éphémère ; sélection via `ARGS`. |
 | `tests-recovery` | Sélection de tests de reprise, reçus durables, retries et propriété des tentatives. |
 | `tests-harness-contracts` | Contrats de harnais, adaptateurs et intégration travail. |
-| `tests-harness-runtimes` | SDK réels épinglés avec modèle déterministe isolé. |
 | `tests-providers` | Contrats fournisseurs sans appels API externes. |
 | `tests-load` | Charge mixte locale WebRTC, HTTP et fichiers avec maintien du lease. |
 | `tests-browser` | Tests unitaires de l'exécuteur navigateur. |
 | `tests-executor` | Concurrence du registre SSH et permissions Unix réelles. |
-| `tests-harness-manager` | Tests du gestionnaire de harnais dans Docker. |
 | `tests-front-tooling` | Vérifier que le contrôle TypeScript refuse le code invalide. |
 | `tests-front-components` | Interactions des vrais composants Vue/Quasar dans un navigateur isolé. |
 | `tests-processes` | Qualification du moteur Process, du Lab, du lancement et de l’éditeur. |
@@ -142,38 +137,17 @@ Voir [Tester les comportements](testing.md).
 `validate` et `quality` ont des environnements et des étapes différents. Avant publication sans
 CI, utiliser `make validate` et lire son rapport ; `make quality` n'est pas un substitut.
 
-## Makefiles des harnais
-
-Ces cibles se lancent dans leur répertoire, par exemple `make -C harness_manager help`.
-Elles servent aussi au pilotage des instances et ne sont pas des alias de la stack racine.
-
-| Répertoire | Cibles |
-|---|---|
-| `harness_manager/` | `help`, `install`, `create-secret`, `uninstall`, `start`, `stop`, `restart`, `logs`, `service-file`, `service-install`, `service-uninstall`, `service-status`, `service-logs` |
-| `back/bridge/claude_agent/default-agent/` | `start`, `stop`, `restart`, `update` |
-| `back/bridge/deepseek_harness/default-agent/` | `start`, `stop`, `restart`, `update` |
-| `back/bridge/codex/default-agent/` | `start`, `stop`, `restart`, `update`, `logs` |
-| `back/bridge/hermes/default-agent/` | `help`, `start`, `prepare-delete`, `stop`, `restart`, `update`, `hermes`, `logs`, `clean` |
-
-Pour Hermès, `prepare-delete` restitue les droits des données au gestionnaire avant suppression.
-Son `clean` effectue un nettoyage Docker global après confirmation ; sa portée dépasse celle du
-`clean` de la racine.
-
-Pour ouvrir un shell ponctuellement, utiliser `docker compose exec ssh-executor bash` depuis
-la racine, ou `docker compose exec agent /bin/bash` depuis le répertoire de l'instance Hermès.
-
 ## Périmètre conservé
 
 Les raccourcis `logs-*` restent disponibles. L'inspection et le redémarrage ciblés passent par
 `status` et `restart-service`, avec `SERVICE` ; le diagnostic `status-executor` reste distinct.
 
 `quality` est conservée pour les contrôles sur l'environnement de développement existant.
-`validate` fige les sources et lance les contrôles dans un environnement isolé ; elle inclut
-aussi la qualification des SDK de harnais réels. Ces deux workflows ne sont pas des alias.
+`validate` fige les sources et lance les contrôles dans un environnement isolé, dont les
+contrats des harnais. La qualification des SDK embarqués se lance séparément avec
+`make tests-embedded-harness-image`. `quality` et `validate` ne sont pas des alias.
 
-Les commandes de reconstruction réparent des données ; les diagnostics Hermès et gestionnaire
-générique visent deux couches distinctes. Les cibles de test servent aux contrôles ciblés, à la
-CI ou à la qualification des releases. Une cible appelée par une autre reste utile pour
+Les cibles de test servent aux contrôles ciblés, à la CI ou à la qualification des releases. Une cible appelée par une autre reste utile pour
 relancer un contrôle isolément.
 
 Les commandes documentaires hors ligne ne passent ni par le Compose applicatif ni par son

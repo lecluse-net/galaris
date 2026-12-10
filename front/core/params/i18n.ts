@@ -430,10 +430,8 @@ export default {
     },
     harnessSettings: {
       title: 'Harnais agentiques',
-      subtitle: 'Configurez le harnais interne, les harnais managés, les services externes et leurs limites d’exécution.',
-      providerHint: 'Choisissez un harnais pour ouvrir sa page de paramètres globaux.',
-      providerSubtitle: 'Paramètres globaux, infrastructure et valeurs par défaut du harnais {name}.',
-      noProviders: 'Aucun bridge de harnais n’est actuellement activé.',
+      subtitle: 'Configurez les harnais embarqués, les endpoints externes et leurs limites d’exécution.',
+      noProviders: 'Aucun réglage de harnais n’est disponible.',
     },
     searchSettings: {
       title: 'Recherche web', subtitle: 'Réglages du moteur SearXNG utilisé par les agents.',
@@ -871,10 +869,8 @@ export default {
     },
     harnessSettings: {
       title: 'Agent harnesses',
-      subtitle: 'Configure the internal engine, managed harnesses, external services and their execution limits.',
-      providerHint: 'Choose a harness to open its global settings page.',
-      providerSubtitle: 'Global settings, infrastructure, and defaults for the {name} harness.',
-      noProviders: 'No harness bridge is currently enabled.',
+      subtitle: 'Configure embedded harnesses, external endpoints and their execution limits.',
+      noProviders: 'No Harness settings are available.',
     },
     searchSettings: {
       title: 'Web search', subtitle: 'Settings for the SearXNG engine used by agents.',
@@ -1094,7 +1090,7 @@ export default {
         askTimeoutHint: '阻塞式同事调用的最终超时，该调用本身可能运行计划。', askRounds: '最大协作轮次', askRoundsHint: '防止智能体间请求在一个工作事项中循环。',
       },
     },
-    harnessSettings: { title: '智能体运行框架', subtitle: '配置智能体可用的外部运行框架。', providerHint: '选择运行框架以打开其全局设置页面。', providerSubtitle: '{name} 运行框架的全局设置、基础设施和默认值。', noProviders: '当前未启用任何运行框架桥接。' },
+    harnessSettings: { title: '智能体运行框架', subtitle: '配置内置运行框架、外部端点及其执行限制。', noProviders: '没有可用的运行框架设置。' },
     searchSettings: { title: '网页搜索', subtitle: '智能体使用的 SearXNG 引擎设置。', fields: { language: '默认搜索语言', timeout: '搜索超时（秒）' } },
   },
 }

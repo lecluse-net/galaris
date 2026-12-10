@@ -217,7 +217,7 @@ async def agent_mcp_endpoint(agent_code: str, request: Request) -> Response:
         resources = {"mcp_principal": str(matched.id)}
         credential = request.headers.get("X-Galaris-Run-Context")
         if matched.hidden and not credential:
-            raise HTTPException(401, "A managed runtime MCP token requires its server-issued run context")
+            raise HTTPException(401, "An external runtime MCP token requires its server-issued run context")
         if credential:
             from app.services.facade import resolve_runtime_run_grant
             from uuid import UUID

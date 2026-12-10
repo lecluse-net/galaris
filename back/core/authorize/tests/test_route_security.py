@@ -126,12 +126,7 @@ def test_independent_auth_route_allowlist_is_exact() -> None:
         ("app.services.runtime_authorization_router", "action_status"),
         ("app.services.runtime_authorization_router", "action_receipt"),
         ("app.multimedia.router", "acknowledge_callback"),
-        ("bridge.codex.router", "runtime_credential"),
         # Scoped Fernet capabilities and expired/wrong keys are tested in test_distribution.
-        ("bridge.harness.router", "update_manifest"),
-        ("bridge.harness.router", "update_archive"),
-        ("bridge.hermes.router", "hermes_provider_search"),
-        ("bridge.hermes.router", "hermes_provider_remember"),
         ("app.process.router", "receive_event"),
         ("app.process.router", "download_run_file"),
         ("bridge.whatsapp.router", "verify_webhook"),
@@ -255,22 +250,14 @@ def test_security_critical_route_policies_are_exact() -> None:
         }
         assert meta["assertion"] is RequireAllPrivilegesAssertion
 
-    for name in ("harness_status", "harness_logs"):
-        assert set(
-            by_key[("app.harnesses.router", name)]
-            .endpoint._authorize_meta["privileges"]
-        ) == {Privileges.AGENT_ACCESS, Privileges.AGENT_EDIT}
+    harness_read = by_key[("app.harnesses.router", "read_agent_harness")].endpoint._authorize_meta
+    assert set(harness_read["privileges"]) == {Privileges.AGENT_ACCESS, Privileges.AGENT_EDIT}
+    assert harness_read["assertion"] is AgentOwnerAssertion
 
-    assert set(
-        by_key[("bridge.hermes.router", "list_hermes_configurations")]
-        .endpoint._authorize_meta["privileges"]
-    ) == {Privileges.AGENT_ACCESS, Privileges.AGENT_EDIT}
-
-    meta = by_key[
-        ("app.harnesses.router", "run_harness_action")
-    ].endpoint._authorize_meta
-    assert meta["privileges"] == [Privileges.AGENT_EDIT]
-    assert meta["assertion"] is AgentOwnerAssertion
+    for name in ("install_agent_harness", "select_internal_harness"):
+        meta = by_key[("app.harnesses.router", name)].endpoint._authorize_meta
+        assert meta["privileges"] == [Privileges.AGENT_EDIT]
+        assert meta["assertion"] is AgentOwnerAssertion
 
     for name in (
         "create_harness",
@@ -290,18 +277,6 @@ def test_security_critical_route_policies_are_exact() -> None:
         meta = by_key[("app.agent.router", name)].endpoint._authorize_meta
         assert meta["privileges"] == [Privileges.AGENT_EDIT]
         assert meta["assertion"] is AgentOwnerAssertion
-
-    config_meta = by_key[
-        ("bridge.hermes.router", "update_hermes_configuration")
-    ].endpoint._authorize_meta
-    assert config_meta["privileges"] == [Privileges.AGENT_EDIT]
-    assert config_meta["assertion"] is AgentOwnerAssertion
-
-    sync_meta = by_key[
-        ("app.harness.router", "sync_harness_skills")
-    ].endpoint._authorize_meta
-    assert sync_meta["privileges"] == [Privileges.SKILL_ASSIGN]
-    assert sync_meta["assertion"] is AgentOwnerAssertion
 
     assignment_meta = by_key[
         ("core.authorize.router", "get_user_assignments")

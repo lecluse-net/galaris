@@ -11,16 +11,11 @@ from app.agent import (
 from core.database import get_db
 
 from .models import HarnessExecutionConfiguration
-from .registry import all_providers
+from .openai_provider import provider
 
-
-async def configured_provider_capabilities(provider_code: str) -> frozenset[HarnessCapability]:
-    """Management actions use the same policy as execution, including at dispatch time."""
-    from .registry import get_provider
-
-    provider = get_provider(provider_code)
-    policy, _ = await read_policy(provider_code)
-    return negotiate_capabilities(provider.capabilities(), policy=policy).effective
+_INTERNAL = "internal"
+_CLAUDE = "claude_embedded"
+_EMBEDDED = (_INTERNAL, _CLAUDE)
 
 
 class HarnessConfigurationConflict(RuntimeError):
@@ -55,21 +50,48 @@ def pipeline_options() -> list[HarnessPipelineOption]:
 def _declarations() -> dict[str, tuple[str, frozenset[HarnessCapability], DriverPipelinePolicy]]:
     specs = {spec.code: spec for spec in list_driver_specs()}
     declarations = {code: (spec.label_key, driver_capabilities(spec), spec.pipeline_policy) for code, spec in specs.items()}
-    for provider in all_providers():
-        spec = specs[provider.driver_code]
-        declarations[provider.code] = (
-            provider.label, driver_capabilities(spec) | provider.capabilities(), provider.pipeline_policy,
-        )
+    spec = specs[provider.driver_code]
+    declarations[provider.code] = (
+        provider.label, driver_capabilities(spec) | provider.capabilities(), provider.pipeline_policy,
+    )
     return declarations
 
 
-async def read_policy(provider_code: str) -> tuple[HarnessExecutionPolicy, int]:
-    row = await get_db().scalar(select(HarnessExecutionConfiguration).where(
-        HarnessExecutionConfiguration.provider_code == provider_code,
-    ))
+def _stored_policy(row: HarnessExecutionConfiguration | None) -> HarnessExecutionPolicy:
     if row is None:
-        return HarnessExecutionPolicy(), 0
-    return HarnessExecutionPolicy.model_validate(row.policy), row.revision
+        return HarnessExecutionPolicy()
+    values = dict(row.policy)
+    if "max_parallel_tasks" in values:
+        values.setdefault("max_parallel_work_items", values.pop("max_parallel_tasks"))
+    return HarnessExecutionPolicy.model_validate(values)
+
+
+async def _policy_rows(
+    codes: tuple[str, ...], *, lock: bool = False,
+) -> dict[str, HarnessExecutionConfiguration]:
+    model = HarnessExecutionConfiguration
+    query = select(model).where(model.provider_code.in_(codes), model.deleted_at.is_(None)).order_by(model.provider_code)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return {row.provider_code: row for row in await get_db().scalars(query)}
+
+
+def _effective_policy(
+    provider_code: str, rows: dict[str, HarnessExecutionConfiguration],
+) -> tuple[HarnessExecutionPolicy, int]:
+    own = rows.get(provider_code)
+    # Keep restrictions scoped to the driver. Only the numeric limits and
+    # their revision are shared, with the old Claude row as a fallback.
+    limits = (rows.get(_INTERNAL) or rows.get(_CLAUDE)) if provider_code in _EMBEDDED else own
+    policy = _stored_policy(limits).model_copy(update={
+        "disabled_capabilities": _stored_policy(own).disabled_capabilities,
+    })
+    return policy, limits.revision if limits is not None else 0
+
+
+async def read_policy(provider_code: str) -> tuple[HarnessExecutionPolicy, int]:
+    codes = _EMBEDDED if provider_code in _EMBEDDED else (provider_code,)
+    return _effective_policy(provider_code, await _policy_rows(codes))
 
 
 async def describe_configuration(provider_code: str) -> HarnessConfigurationRead:
@@ -86,7 +108,17 @@ async def describe_configuration(provider_code: str) -> HarnessConfigurationRead
 
 
 async def list_configurations() -> list[HarnessConfigurationRead]:
-    return [await describe_configuration(code) for code in _declarations()]
+    declarations = _declarations()
+    rows = await _policy_rows(tuple(declarations))
+    result: list[HarnessConfigurationRead] = []
+    for code, (label, capabilities, pipeline_policy) in declarations.items():
+        policy, revision = _effective_policy(code, rows)
+        result.append(HarnessConfigurationRead(
+            provider_code=code, label=label, revision=revision,
+            descriptor=negotiate_capabilities(capabilities, policy=policy, revision=revision),
+            pipeline_policy=pipeline_policy,
+        ))
+    return result
 
 
 async def update_configuration(
@@ -99,20 +131,33 @@ async def update_configuration(
     unknown = update.policy.disabled_capabilities - capabilities
     if unknown:
         raise ValueError(f"Capabilities not implemented by this Harness: {sorted(unknown)}")
-    db = get_db()
-    inserted = await db.scalar(insert(HarnessExecutionConfiguration).values(
-        provider_code=provider_code, revision=1, policy=update.policy.model_dump(mode="json"),
-    ).on_conflict_do_nothing(index_elements=[HarnessExecutionConfiguration.provider_code])
-        .returning(HarnessExecutionConfiguration.id))
-    row = await db.scalar(select(HarnessExecutionConfiguration).where(
-        HarnessExecutionConfiguration.provider_code == provider_code,
-    ).with_for_update().execution_options(populate_existing=True))
-    assert row is not None
-    expected = 0 if inserted is not None else row.revision
-    if update.expected_revision != expected:
+    codes = _EMBEDDED if provider_code in _EMBEDDED else (provider_code,)
+    rows = await _policy_rows(codes, lock=True)
+    _, revision = _effective_policy(provider_code, rows)
+    if update.expected_revision != revision:
         raise HarnessConfigurationConflict("The Harness configuration changed; reload it before saving.")
-    if inserted is None:
-        row.revision += 1
-        row.policy = update.policy.model_dump(mode="json")
+    db = get_db()
+    storage_code = _INTERNAL if provider_code == _CLAUDE else provider_code
+    row = rows.get(storage_code)
+    shared = update.policy
+    if provider_code == _CLAUDE:
+        shared = shared.model_copy(update={"disabled_capabilities": _stored_policy(row).disabled_capabilities})
+    if row is None:
+        inserted = await db.scalar(insert(HarnessExecutionConfiguration).values(
+            provider_code=storage_code, revision=revision + 1, policy=shared.model_dump(mode="json"),
+        ).on_conflict_do_nothing(index_elements=[HarnessExecutionConfiguration.provider_code])
+            .returning(HarnessExecutionConfiguration.id))
+        if inserted is None:
+            raise HarnessConfigurationConflict("The Harness configuration changed; reload it before saving.")
+    else:
+        row.revision = revision + 1
+        row.policy = shared.model_dump(mode="json")
+    if provider_code == _CLAUDE:
+        claude = rows.get(_CLAUDE)
+        if claude is None:
+            claude = HarnessExecutionConfiguration(provider_code=_CLAUDE)
+            db.add(claude)
+        claude.revision = revision + 1
+        claude.policy = update.policy.model_dump(mode="json")
     await db.commit()
     return await describe_configuration(provider_code)

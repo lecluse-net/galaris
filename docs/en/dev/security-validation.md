@@ -32,7 +32,7 @@ Public version metadata is cached for at most one hour with its timestamp;
 never silently reuses an old answer. This cache does not replace Trivy's updated
 vulnerability database.
 
-Discovery walks every subproject: backend, frontend, desktop, Harness manager,
+Discovery walks every subproject: backend, frontend, desktop,
 executors, tests and documentation tooling. `uv.lock`, `package-lock.json` and
 `npm-shrinkwrap.json` cover transitive and development dependencies; `requirements*.txt`
 and Python/npm versions installed directly in Dockerfiles cover explicit declarations.

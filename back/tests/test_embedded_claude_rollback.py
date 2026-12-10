@@ -13,7 +13,7 @@ from app.conversation import ConversationRound, ConversationRoundMessage
 from app.conversation.service import build_turn, claim_next_round, complete_round
 from app.harness import claude_driver
 from app.harness.conversation import HarnessConversationController
-from app.harnesses.models import AgentHarness
+from app.harnesses.models import AgentHarness, Harness
 from app.llm import profile_service
 from app.llm.models import LLMCall
 from app.llm.profile_models import LlmProfile
@@ -29,7 +29,7 @@ from tests.test_inference_lifecycle import runtime  # noqa: F401 - shared provid
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("assignment", ["claude_embedded", "codex", "deepseek_harness"])
+@pytest.mark.parametrize("assignment", ["claude_embedded", "openai_messages"])
 async def test_chat_uses_pydantic_during_work_harness_reassignment(
     runtime, committed_database, monkeypatch, tmp_path, assignment,
 ):
@@ -49,17 +49,23 @@ async def test_chat_uses_pydantic_during_work_harness_reassignment(
     service = await db.scalar(select(ServiceModel).where(ServiceModel.code == "chat"))
     assert role is not None and title is not None and service is not None
     db.add(Assignment(user_id=user.id, role_id=role.id, is_default=True))
-    managed = assignment != "claude_embedded"
-    work_driver = "openai_messages" if managed else assignment
+    external = assignment != "claude_embedded"
+    work_driver = "openai_messages" if external else assignment
     agent = Agent(user_id=user.id, title_id=title, code=f"rollback-{uuid4().hex}",
                   first_name="Synthetic", last_name="Rollback", profile_id=profile.id, agent_driver=work_driver)
     db.add(agent)
     await db.flush()
     db.add(Connection(service_id=service.id, agent_id=agent.id, active=True))
-    if managed:
+    if external:
+        harness = Harness(name="Synthetic external endpoint", provider_code=assignment,
+                          driver_code=assignment, enabled=True, base_url="https://unused-external-runtime.invalid/v1",
+                          model="synthetic")
+        db.add(harness)
+        await db.flush()
+        agent.work_harness_id = harness.id
         assignment_record = AgentHarness(
-            agent_id=agent.id, provider_code=assignment, lifecycle_status="ready",
-            runtime_base_url="https://unused-managed-runtime.invalid", runtime_model="synthetic-work-model",
+            agent_id=agent.id, provider_code=assignment, harness_id=harness.id, lifecycle_status="ready",
+            runtime_base_url="https://unused-external-runtime.invalid", runtime_model="synthetic-work-model",
             runtime_token_encrypted=get_encryption_service().encrypt("synthetic-rollback-credential"),
         )
         db.add(assignment_record)
@@ -104,10 +110,10 @@ async def test_chat_uses_pydantic_during_work_harness_reassignment(
             async with get_db_session():
                 assert await complete_round(round_id, outcome, lease_token=lease_token) == "SUCCEEDED"
 
-        if managed:
+        if external:
             selection = (await client.get(f"/api/harnesses/agents/{agent.id}")).raise_for_status().json()
             assert selection["driver_code"] == work_driver and selection["provider_code"] == assignment
-            round_ = await submit("Synthetic Pydantic conversation on a managed agent")
+            round_ = await submit("Synthetic Pydantic conversation on an external-harness agent")
             assert round_.driver_code == "internal"
             gate.set()
             await run_next(round_.id, "internal")

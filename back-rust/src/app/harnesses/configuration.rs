@@ -102,20 +102,53 @@ pub(crate) enum ReadError {
     Database(sqlx::Error),
 }
 
+const INTERNAL: &str = "internal";
+const CLAUDE: &str = "claude_embedded";
+const EMBEDDED: &[&str] = &[INTERNAL, CLAUDE];
+type StoredPolicies = BTreeMap<String, (i32, Value)>;
+
+async fn stored_policies(
+    db: &mut PgConnection,
+    codes: &[&str],
+    lock: &'static str,
+) -> Result<StoredPolicies, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, i32, Value)>(&format!(
+        "SELECT provider_code, revision, policy FROM public.harness_execution_configurations
+         WHERE provider_code = ANY($1) AND deleted_at IS NULL ORDER BY provider_code {lock}",
+    ))
+    .bind(codes)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|(code, revision, policy)| (code, (revision, policy))).collect())
+}
+
+fn stored_policy(row: Option<&(i32, Value)>) -> Result<ExecutionPolicy, Error> {
+    row.map(|(_, policy)| ExecutionPolicy::from_storage(policy.clone()))
+        .transpose().map(Option::unwrap_or_default)
+}
+
+fn effective_policy(code: &str, rows: &StoredPolicies) -> Result<(i32, ExecutionPolicy), Error> {
+    let own = rows.get(code);
+    // Both embedded drivers use the same limits and revision. Keep their
+    // existing driver-specific capability restrictions.
+    let limits = if EMBEDDED.contains(&code) {
+        rows.get(INTERNAL).or_else(|| rows.get(CLAUDE))
+    } else {
+        own
+    };
+    let mut policy = stored_policy(limits)?;
+    policy.disabled_capabilities = stored_policy(own)?.disabled_capabilities;
+    Ok((limits.map_or(0, |(revision, _)| *revision), policy))
+}
+
 pub(crate) async fn load_for_execution(
     tx: &mut Transaction<'_, Postgres>,
     provider_code: &str,
 ) -> Result<ExecutionPolicy, ReadError> {
-    let value = sqlx::query_scalar::<_, Value>(
-        "SELECT policy FROM public.harness_execution_configurations
-         WHERE provider_code = $1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(provider_code)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(ReadError::Database)?;
-    value.map(ExecutionPolicy::from_storage).transpose()
-        .map(|policy| policy.unwrap_or_default())
+    let own = [provider_code];
+    let codes = if EMBEDDED.contains(&provider_code) { EMBEDDED } else { &own };
+    let rows = stored_policies(tx, codes, "FOR SHARE").await.map_err(ReadError::Database)?;
+    effective_policy(provider_code, &rows).map(|(_, policy)| policy)
         .map_err(|_| ReadError::InvalidStoredPolicy)
 }
 
@@ -131,10 +164,8 @@ pub(super) struct Provider {
     pub(super) label: &'static str,
     pub(super) driver: &'static str,
     pub(super) capabilities: &'static [&'static str],
-    pub(super) bridge_enabled_parameter: Option<&'static str>,
     pub(super) max_parallel_tasks: Option<i64>,
     stored_controls: &'static [&'static str],
-    managed_gateway: bool,
     declared_driver: Option<DriverDeclaration>,
 }
 
@@ -158,10 +189,6 @@ struct Readiness {
 }
 
 const NETWORK_CONTROLS: &[&str] = &["execute", "streaming", "cancellation", "resume"];
-const MANAGED_CONTROLS: &[&str] = &[
-    "execute", "streaming", "cancellation", "resume", "status", "start", "stop", "restart",
-    "update", "logs", "refresh",
-];
 
 // The provider codes and configurable policy values survive a backend change.
 // Preserving a stored control does not claim that Rust already implements it.
@@ -170,8 +197,6 @@ pub(super) const PROVIDERS: &[Provider] = &[
         code: "internal", label: "agent.harnessInternal", driver: "internal",
         capabilities: &["execute", "streaming", "cancellation", "local_interrupt", "taskless_runs"],
         stored_controls: &["resume", "voice_calling", "file_tools", "console_execution"],
-        managed_gateway: false,
-        bridge_enabled_parameter: None,
         max_parallel_tasks: None,
         declared_driver: Some(DriverDeclaration {
             label_key: "agent.harnessInternal",
@@ -183,8 +208,6 @@ pub(super) const PROVIDERS: &[Provider] = &[
         code: "claude_embedded", label: "agent.harnessClaudeEmbedded", driver: "claude_embedded",
         capabilities: &["execute", "streaming", "cancellation", "local_interrupt", "checkpoints", "resume"],
         stored_controls: &["console_execution"],
-        managed_gateway: false,
-        bridge_enabled_parameter: None,
         max_parallel_tasks: Some(1),
         declared_driver: Some(DriverDeclaration {
             label_key: "agent.harnessClaudeEmbedded",
@@ -194,43 +217,13 @@ pub(super) const PROVIDERS: &[Provider] = &[
     },
     Provider {
         code: "openai_messages", label: "OpenAI Messages", driver: "openai_messages", capabilities: &[],
-        stored_controls: NETWORK_CONTROLS, managed_gateway: false,
-        bridge_enabled_parameter: None,
+        stored_controls: NETWORK_CONTROLS,
         max_parallel_tasks: Some(1),
         declared_driver: Some(DriverDeclaration {
             label_key: "agent.driverOpenAIMessages",
             manages_runtime: false,
             runtime: DriverRuntime::Unported,
         }),
-    },
-    Provider {
-        code: "hermes", label: "Hermes Agent", driver: "hermes", capabilities: &[],
-        stored_controls: &[
-            "execute", "streaming", "cancellation", "resume", "voice_calling", "status", "start", "stop",
-            "restart", "update", "logs", "refresh",
-        ],
-        managed_gateway: true,
-        bridge_enabled_parameter: Some("harness.hermes.enabled"),
-        max_parallel_tasks: Some(1),
-        declared_driver: Some(DriverDeclaration {
-            label_key: "agent.driverHermes",
-            manages_runtime: true,
-            runtime: DriverRuntime::Unported,
-        }),
-    },
-    Provider {
-        code: "codex", label: "Codex", driver: "openai_messages", capabilities: &[],
-        stored_controls: MANAGED_CONTROLS, managed_gateway: true,
-        bridge_enabled_parameter: Some("harness.codex.enabled"),
-        max_parallel_tasks: None,
-        declared_driver: None,
-    },
-    Provider {
-        code: "deepseek_harness", label: "DeepSeek Agent", driver: "openai_messages", capabilities: &[],
-        stored_controls: MANAGED_CONTROLS, managed_gateway: true,
-        bridge_enabled_parameter: Some("harness.deepseek.enabled"),
-        max_parallel_tasks: None,
-        declared_driver: None,
     },
 ];
 
@@ -249,13 +242,13 @@ impl Provider {
     fn pipeline(&self) -> PipelinePolicy {
         let policy = DriverPolicy::for_driver(Some(self.driver)).expect("declared Harness driver policy");
         let mut execution_efforts = vec![Effort::Standard];
-        if policy.supports_high_effort || self.managed_gateway {
+        if policy.supports_high_effort {
             execution_efforts.push(Effort::High);
         }
         PipelinePolicy {
             use_planner: policy.use_planner,
             execution_efforts,
-            uses_llm_calls: policy.uses_llm_calls || self.managed_gateway,
+            uses_llm_calls: policy.uses_llm_calls,
         }
     }
 }
@@ -357,19 +350,10 @@ fn describe(provider: &Provider, policy: ExecutionPolicy, revision: i32) -> Conf
 }
 
 pub(super) async fn list(db: &mut PgConnection) -> Result<Vec<Configuration>, Error> {
-    let rows = sqlx::query_as::<_, (String, i32, Value)>(
-        "SELECT provider_code, revision, policy FROM public.harness_execution_configurations
-         WHERE deleted_at IS NULL AND provider_code = ANY($1)",
-    )
-    .bind(PROVIDERS.iter().map(|provider| provider.code).collect::<Vec<_>>())
-    .fetch_all(db)
-    .await?;
-    let rows = rows.into_iter().map(|(code, revision, policy)| (code, (revision, policy))).collect::<BTreeMap<_, _>>();
+    let codes = PROVIDERS.iter().map(|provider| provider.code).collect::<Vec<_>>();
+    let rows = stored_policies(db, &codes, "").await?;
     PROVIDERS.iter().map(|provider| {
-        let (revision, policy) = match rows.get(provider.code) {
-            Some((revision, stored)) => (*revision, ExecutionPolicy::from_storage(stored.clone())?),
-            None => (0, ExecutionPolicy::default()),
-        };
+        let (revision, policy) = effective_policy(provider.code, &rows)?;
         Ok(describe(provider, policy, revision))
     }).collect()
 }
@@ -388,22 +372,49 @@ pub(super) async fn save(
     }) {
         return Err(Error::InvalidPolicy);
     }
-    let revision = if update.expected_revision == 0 {
+    let own = [provider_code];
+    let codes = if EMBEDDED.contains(&provider_code) { EMBEDDED } else { &own };
+    let rows = stored_policies(&mut *db, codes, "FOR UPDATE").await?;
+    let (revision, _) = effective_policy(provider_code, &rows)?;
+    if update.expected_revision != revision {
+        return Err(Error::Conflict);
+    }
+    let storage_code = if provider_code == CLAUDE { INTERNAL } else { provider_code };
+    let mut shared = update.policy.clone();
+    if provider_code == CLAUDE {
+        shared.disabled_capabilities = stored_policy(rows.get(INTERNAL))?.disabled_capabilities;
+    }
+    let next_revision = revision.checked_add(1).ok_or(Error::Conflict)?;
+    let revision = if !rows.contains_key(storage_code) {
         sqlx::query_scalar::<_, i32>(
             "INSERT INTO public.harness_execution_configurations (id, provider_code, revision, policy, created_by)
-             VALUES ($1, $2, 1, $3, $4) ON CONFLICT (provider_code) DO NOTHING RETURNING revision",
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (provider_code) DO NOTHING RETURNING revision",
         )
-        .bind(Uuid::new_v4()).bind(provider_code).bind(Json(&update.policy)).bind(actor_id)
-        .fetch_optional(db).await?
+        .bind(Uuid::new_v4()).bind(storage_code).bind(next_revision).bind(Json(&shared)).bind(actor_id)
+        .fetch_optional(&mut *db).await?
     } else {
         sqlx::query_scalar::<_, i32>(
             "UPDATE public.harness_execution_configurations SET revision = revision + 1, policy = $3,
                     updated_by = $4, updated_at = clock_timestamp()
              WHERE provider_code = $1 AND revision = $2 AND deleted_at IS NULL RETURNING revision",
         )
-        .bind(provider_code).bind(update.expected_revision).bind(Json(&update.policy)).bind(actor_id)
-        .fetch_optional(db).await?
+        .bind(storage_code).bind(revision).bind(Json(&shared)).bind(actor_id)
+        .fetch_optional(&mut *db).await?
     }.ok_or(Error::Conflict)?;
+    if provider_code == CLAUDE {
+        let changed = sqlx::query(
+            "INSERT INTO public.harness_execution_configurations (id, provider_code, revision, policy, created_by)
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (provider_code) DO UPDATE
+             SET revision = EXCLUDED.revision, policy = EXCLUDED.policy,
+                 updated_by = EXCLUDED.created_by, updated_at = clock_timestamp()
+             WHERE harness_execution_configurations.deleted_at IS NULL",
+        )
+        .bind(Uuid::new_v4()).bind(CLAUDE).bind(revision).bind(Json(&update.policy)).bind(actor_id)
+        .execute(db).await?.rows_affected();
+        if changed != 1 {
+            return Err(Error::Conflict);
+        }
+    }
     Ok(describe(provider, update.policy, revision))
 }
 
@@ -433,14 +444,14 @@ mod tests {
 
     #[test]
     fn a_stored_control_does_not_make_an_unported_runtime_available() {
-        let provider = PROVIDERS.iter().find(|provider| provider.code == "codex").unwrap();
-        let stored = ExecutionPolicy::from_storage(json!({"disabled_capabilities": ["restart"]})).unwrap();
-        assert!(provider.allows_restricting("restart"));
+        let provider = PROVIDERS.iter().find(|provider| provider.code == "openai_messages").unwrap();
+        let stored = ExecutionPolicy::from_storage(json!({"disabled_capabilities": ["resume"]})).unwrap();
+        assert!(provider.allows_restricting("resume"));
         assert!(!provider.allows_restricting("voice_calling"));
         let read = describe(provider, stored, 7);
-        assert!(read.descriptor.policy.disabled_capabilities.contains("restart"));
+        assert!(read.descriptor.policy.disabled_capabilities.contains("resume"));
         assert!(read.descriptor.effective.is_empty());
-        assert_eq!(read.pipeline_policy.execution_efforts, vec![Effort::Standard, Effort::High]);
+        assert_eq!(read.pipeline_policy.execution_efforts, vec![Effort::Standard]);
     }
 
     #[test]
@@ -448,7 +459,7 @@ mod tests {
         let drivers = describe_drivers(Readiness { configured: true, reason: None });
         assert_eq!(
             drivers.iter().map(|driver| driver.name).collect::<Vec<_>>(),
-            ["internal", "claude_embedded", "openai_messages", "hermes"],
+            ["internal", "claude_embedded", "openai_messages"],
         );
         let native = &drivers[0];
         assert!(native.enabled && native.configured && native.ready && native.available);
@@ -459,7 +470,7 @@ mod tests {
         let claude = &drivers[1];
         assert!(claude.default_for_creation && claude.available);
         assert!(drivers[2..].iter().all(|driver| !driver.available && !driver.ready));
-        assert!(drivers[3].manages_runtime && !drivers[2].manages_runtime);
+        assert!(drivers.iter().all(|driver| !driver.manages_runtime));
     }
 
     #[test]

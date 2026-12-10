@@ -25,22 +25,8 @@ LLM_PROVIDER_MODULES = [
 
 AGENT_DRIVER_MODULES = [
     "app.harnesses.agent_driver",
-    "bridge.hermes.agent_driver",
 ]
 
-HARNESS_PROVIDER_MODULES = [
-    "bridge.codex.harness_provider",
-    "bridge.deepseek_harness.harness_provider",
-    "bridge.hermes.harness_provider",
-]
-
-RETIRED_HARNESS_PROVIDER_MODULES = [
-    "bridge.claude_agent.harness_provider",
-]
-
-HARNESS_SUPERVISOR_MODULES = [
-    "bridge.hermes.harness_supervisor",
-]
 
 
 MODULES = [
@@ -88,15 +74,10 @@ MODULES = [
     "app.process",
     "app.multimedia",
     "app.mcp",
-    "bridge.harness",
-    "bridge.claude_agent",
-    "bridge.codex",
-    "bridge.deepseek_harness",
     "bridge.n8n",
     "bridge.code_server",
     "bridge.mail",
     "bridge.calendar",
-    "bridge.hermes",
     "bridge.one_bot",
     "bridge.matrix",
     "bridge.nextcloud",

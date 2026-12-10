@@ -27,7 +27,7 @@ and tests remain authoritative; plans describe extensions still open.
 | Delegate domains and settings | [Functional privileges](../admin/privileges.md) |
 | Choose evidence and test commands | [Testing behavior](testing.md) |
 | Build the Windows/Linux client and its updates | [Desktop client](desktop.md) |
-| Compare MCP and directory navigation with a real harness | [Synthetic File Share campaign](file-share-navigation.md) |
+| Results of the MCP and directory navigation experiment | [Synthetic File Share campaign](file-share-navigation.md) |
 | Observe a mission with real collaborating agents | [Teamwork pilot](agent-team-qualification.md) |
 
 The [Lab reference corpus](lab-reference-corpus.md) supplies reproducible editorial and
@@ -188,7 +188,7 @@ back/
 │   ├── file_share/       resource URIs, providers, and streamed transfers
 │   └── audio/            multimedia normalization and MCP transcription tool
 └── bridge/               integrations with autonomous systems
-    ├── hermes, n8n, matrix, one_bot, nextcloud
+    ├── n8n, matrix, one_bot, nextcloud
     └── youtube/          URL validation and public subtitle retrieval
 
 front/
@@ -197,7 +197,6 @@ front/
 └── bridge/               UI contributions from external integrations
 
 bridge/
-└── harness_manager/      generic host service for Compose instances and files
 ```
 
 Backend modules are declared in `back/modules.py`. Each package can expose a
@@ -262,76 +261,7 @@ or new/expanded cycle causes `make architecture-check` to fail.
 - the public `run`, `stream`, and `cancel` facade, as well as work adapters;
 - the port to durable persistence.
 
-`app.harness` is the internal Pydantic AI harness: adaptation to the `AgentDriver` contract,
-agent construction, toolset, history, media, streaming, registry of cancellable runs, and
-effect checkpoints. `bridge.hermes` is its external counterpart. The dispatcher and planner remain
-in `app.agent`, because they prepare an `AgentRunRequest` before entering either driver.
-
-`bridge.hermes` contains the client, driver, configuration, and adaptation of the
-Hermes runtime. Its administration routes may be used by the Hermes UI; a functional
-execution must never bypass `app.agent`.
-
-The `harness_manager` host server is separate: it generically manages directories,
-Compose containers, bounded actions, and files for any harness. It knows no Hermes
-API or CLI. `bridge.hermes` generates Hermes artifacts and then consumes this generic contract
-under `/instances`, with a separate instance and container for each agent.
-
-The client for this contract lives in `back/bridge/harness`. Its coordinates and shared
-secret are database Params shared by all harnesses, editable in Preferences → Harnesses.
-The secret is encrypted at rest. The UI also prepares the local or remote host manager `.env`.
-
-Preferences → Harnesses separates **Internal harness**, **Managed harnesses** and **External harnesses**.
-Each technical policy is edited within the corresponding harness configuration and applies
-to all harnesses using the same provider. The internal tab exposes the `internal` policy
-and the binary file input limit.
-**work items and execution** groups scheduling, retries, overall budgets, objective creation,
-collaboration and per-run model request and tool call limits. The internal engine enforces
-these limits; compatible network harnesses receive them and are responsible for enforcing
-them. Legacy links to the harness `common` and `advanced` tabs redirect to this page.
-The Planner block lists eligible harnesses and is hidden when none declare it.
-The provider policy takes precedence over its transport policy. Planner retains its prompt
-and depth, node and leaf limits.
-Automatic incident and LLM trace retention is configured in Logs, separately
-from manual cleanup. This organization preserves persisted keys and values and does not
-introduce per-harness overrides for execution limits.
-
-Displayed and editable sizes use decimal MB (1 MB = 1,000,000 bytes), including small
-attachments. `core/util/fileSize.ts` centralizes localized formatting and conversions;
-API contracts keep their units. Size `SettingField` definitions declare `sizeUnit` to
-convert their bounds and step too. Legacy MiB settings accept fractions so users can enter
-whole decimal MB. Defaults are 20 MB for the internal harness, 4 MB for inline attachments,
-1 MB for webhooks and 0.064 MB for raw process data. DbAdmin replaces only exact former
-defaults; other stored values and explicit resets are preserved. The manager keeps its
-historical API and `.env` units, using fractions equivalent to 1 MB and 512 MB by default.
-Avatars are limited to 5 MB, 3D previews to 32 MB and exports to 64 MB including at most
-12 MB of HTML content. Document and folder SVG icons follow the file size limit,
-`MEMORY_RESOURCE_MAX_BYTES` (100 MB by default).
-
-The Hermes manager uses only the harness manager and controls one Compose project per agent. The
-`BASE_DIR/<agent.code>/data` directory is mounted at `/opt/data` in the
-`<agent.code>-agent` container; workspaces, skills, sessions, memory, and secrets are never
-shared with another agent. Media passes through the manager's streamed file channel rather than
-`/api/files`, whose 100 MiB limit is not part of the Galaris contract.
-
-For execution, `standard` and `high` use `/v1/runs` sessions; `high` retains its
-more powerful model. Kanban is disabled by an internal constant in the Hermes driver, not
-configurable through deployment. Its adapter remains isolated without a production management
-backend; re-enabling it would require a new decision compatible with container isolation.
-
-The manager always injects the Galaris OpenAI proxy and the agent's effective model last,
-then removes direct provider keys. Hermes no longer has a setting that allows bypassing this
-gateway: all of its LLM calls therefore remain correlated and traceable in Galaris.
-The URL, model, and port of its execution API remain internally generated data from the
-provisioner; `/api/hermes/configurations` does not expose them to operators.
-
-The direct run builds its trace from the stream and the persistent Hermes session. It no
-longer reconstructs function calls from `LLMCall.tool_calls`. This fallback remains in the
-Kanban code but returns immediately while the internal constant is disabled.
-
-The harness manager, its authentication, and its systemd service are documented in
-[`docs/en/components/harness-manager.md`](../components/harness-manager.md). The specifics
-of the Hermes consumer are documented in
-[`docs/en/components/hermes.md`](../components/hermes.md).
+The Python backend embeds Pydantic AI and Claude Agent. The Rust backend uses Rig and Claude Agent. Independently operated OpenAI Messages endpoints remain available under **Administer → Preferences → Harnesses → External harnesses**. `app.harnesses` owns the external catalogue, assignment and execution policies. It does not provision containers.
 
 `app.work` owns the SQLAlchemy models, durable state machine, leases, attempts,
 retries, administration commands, and scheduler. It does not choose the driver, model,
@@ -798,23 +728,6 @@ public Topic projections their owner key `topic_id`, then reconciles Messenger c
 index. Goal work items are excluded from generic terminal capture because their result belongs to the
 `GoalCycle` projection.
 
-The MemoryProvider plugin projected into Hermes retrieves exactly this brief already calculated
-for the active Work. It exposes no second set of tools: complete actions pass through the
-`memory_*` MCPs, and native Hermes writes become immediate acquisitions. See the
-[memory flow](../architecture/flows/memory.md) and
-[ADR 0010](../../../project/decisions/0010-governed-agent-memory.md).
-
-The manager selects `memory.provider: galaris`, maintains the explicit activation
-`plugins.enabled: [galaris-memory]`, and projects the same provider under the layouts
-`plugins/memory/galaris` and `plugins/galaris`. The former is the current specialized layout; the
-latter preserves compatibility with Hermes 0.18, which discovered user providers at the root of
-`plugins/`. By default, it also sets `memory_enabled=false` and
-`user_profile_enabled=false`, then removes the native `memory` toolset: `MEMORY.md` and `USER.md`
-are therefore neither injected nor modified. This layer precedes `hermes.default.config`, then
-`Agent.hermes_config`; an explicit global or agent-specific value can therefore re-enable file
-memory, with the agent configuration remaining authoritative. A profile synchronization restarts
-Hermes after this projection.
-
 ### Execution Flow
 
 ```text
@@ -830,12 +743,9 @@ AgentWork + app.agent facade
     ▼
 Immutable AgentRunRequest
     │
-    ├── InternalHarness ──► Pydantic AI
-    ├── HermesAgentDriver  ──► standard: /v1/runs
-    │                         high: /v1/runs + high model
-    └── Codex Harness ──────► App Server ──► Galaris Responses gateway
-                              standard: Agent Executor
-                              high: high Agent Executor
+    ├── Pydantic AI (Python) / Rig (Rust)
+    ├── Claude Agent SDK
+    └── OpenAI Messages
     ▼
 AgentEvent* + a single terminal ExecutionResult
     │
@@ -935,7 +845,6 @@ Current matrix:
 | Driver | Planner | `standard` | `high` | Workspace |
 |---|---:|---|---|---|
 | `internal` | yes | direct | direct | per agent |
-| `hermes` | no | direct `/v1/runs` | direct `/v1/runs`, `high` model | shared by runtime |
 
 The dispatcher filters routes according to this policy and annotates its decision with the driver,
 permitted routes, and policy notes. Workflow transitions then honor this decision; they do not

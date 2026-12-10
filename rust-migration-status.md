@@ -1,13 +1,11 @@
 # Suivi de la migration Rust
 
-- HEAD : `75f91848`. Empreinte des entrées locales : `909ad18b8d45f21fe6e53d09468210c841a59f3c84a44ebc64c1cf6e1b529946`.
+- HEAD : `4f40d48e`. Empreinte des entrées locales : `f6374b9445915b0b07bd1b4c8eccec0d06beb73fce4f5d77eebcfa72f62caffb`.
 - Portes du relevé : `inference` **non exécutée**, `dbadmin` **non exécutée**, `work` **non exécutée**, `document` **non exécutée**, `calendar` **non exécutée**, `auth` **non exécutée**, `console-admin` **non exécutée**.
 - **12 modules reçus à 100 %** dans le [registre de réception](project/plans/migration-progressive-rust.md). Ces preuves restent liées à leurs instantanés documentés.
 
-**80 modules déclarés côté Python**. 49 lignes disposent d’un périmètre fonctionnel recensé.
-**813 fichiers Rust / 1657 Python** hors tests, soit **32.9%** des fichiers de code dans ce périmètre.
-
-Les fichiers historiques `app/task` (Python) sont attribués à `app.work`. Les API et schémas ne sont pas déclarés équivalents.
+**75 modules déclarés côté Python**. 49 lignes disposent d’un périmètre fonctionnel recensé.
+**852 fichiers Rust / 1591 Python** hors tests, soit **34.9%** des fichiers de code dans ce périmètre.
 
 ## Inventaire par module
 
@@ -18,64 +16,59 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 
 | Module | Déclaré Python | Fichiers Rust/Py | Part Rust | Décl. Rust | Tests Rust/Py | SQL Rust | Branché | Vérifié au relevé | Réception consignée |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `app.agent` | oui | 27/75 | 26.5% | 4 | 13/46 | 2 | 7/9 (77.8%) | 0/9 (0.0%) | — |
+| `app.agent` | oui | 27/75 | 26.5% | 4 | 13/45 | 2 | 7/9 (77.8%) | 0/9 (0.0%) | — |
 | `app.audio` | oui | 4/10 | 28.6% | 2 | 1/3 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
 | `app.browser` | oui | 2/11 | 15.4% | 2 | 0/5 | 0 | N/D | N/D | — |
 | `app.calendar` | oui | 18/25 | 41.9% | 3 | 1/13 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `app.chat` | oui | 22/20 | 52.4% | 3 | 22/14 | 5 | 4/6 (66.7%) | 0/6 (0.0%) | — |
 | `app.code` | oui | 6/11 | 35.3% | 3 | 1/1 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.connection` | oui | 13/23 | 36.1% | 3 | 3/9 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.connection` | oui | 14/23 | 37.8% | 3 | 3/9 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `app.console` | oui | 17/21 | 44.7% | 3 | 6/8 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.contact` | oui | 17/17 | 50.0% | 3 | 6/9 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
+| `app.contact` | oui | 17/17 | 50.0% | 3 | 6/9 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
 | `app.conversation` | oui | 40/42 | 48.8% | 3 | 28/23 | 0 | 2/4 (50.0%) | 0/4 (0.0%) | — |
 | `app.dashboard` | oui | 5/5 | 50.0% | 2 | 1/2 | 1 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
-| `app.dataset` | oui | 7/30 | 18.9% | 2 | 0/12 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.document` | oui | 33/128 | 20.5% | 3 | 10/40 | 19 | 7/9 (77.8%) | 0/9 (0.0%) | — |
+| `app.dataset` | oui | 7/30 | 18.9% | 2 | 0/10 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.document` | oui | 54/128 | 29.7% | 3 | 26/40 | 23 | 25/27 (92.6%) | 0/27 (0.0%) | — |
 | `app.documentation` | oui | 8/8 | 50.0% | 2 | 3/1 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.dream` | oui | 3/45 | 6.2% | 3 | 0/16 | 0 | N/D | N/D | — |
-| `app.file_share` | oui | 13/57 | 18.6% | 3 | 2/26 | 1 | 2/3 (66.7%) | 0/3 (0.0%) | — |
+| `app.dream` | oui | 4/45 | 8.2% | 3 | 0/16 | 1 | N/D | N/D | — |
+| `app.file_share` | oui | 17/57 | 23.0% | 3 | 2/26 | 5 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `app.goal` | oui | 18/29 | 38.3% | 3 | 8/17 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.harness` | oui | 12/34 | 26.1% | 1 | 6/25 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
-| `app.harnesses` | oui | 6/24 | 20.0% | 3 | 1/13 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
+| `app.harness` | oui | 12/30 | 28.6% | 1 | 6/24 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
+| `app.harnesses` | oui | 7/17 | 29.2% | 3 | 1/10 | 1 | 1/2 (50.0%) | 0/2 (0.0%) | — |
 | `app.image` | oui | 6/9 | 40.0% | 1 | 3/3 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
 | `app.incident` | oui | 10/11 | 47.6% | 3 | 4/5 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `app.lab` | oui | 5/60 | 7.7% | 3 | 2/19 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.llm` | oui | 78/114 | 40.6% | 3 | 35/30 | 4 | 8/9 (88.9%) | 0/9 (0.0%) | — |
+| `app.llm` | oui | 79/115 | 40.7% | 3 | 35/30 | 5 | 8/9 (88.9%) | 0/9 (0.0%) | — |
 | `app.mcp` | oui | 7/10 | 41.2% | 3 | 6/2 | 0 | 4/5 (80.0%) | 0/5 (0.0%) | — |
-| `app.memory` | oui | 16/80 | 16.7% | 3 | 7/59 | 6 | 2/5 (40.0%) | 0/5 (0.0%) | — |
-| `app.messenger` | oui | 22/44 | 33.3% | 3 | 4/25 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
+| `app.memory` | oui | 22/80 | 21.6% | 3 | 15/59 | 15 | 11/14 (78.6%) | 0/14 (0.0%) | — |
+| `app.messenger` | oui | 22/44 | 33.3% | 3 | 4/25 | 2 | 1/3 (33.3%) | 0/3 (0.0%) | — |
 | `app.multimedia` | oui | 13/15 | 46.4% | 3 | 1/4 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
 | `app.onboarding` | oui | 3/5 | 37.5% | 1 | 1/2 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `app.plugin` | oui | 10/12 | 45.5% | 3 | 2/2 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
 | `app.process` | oui | 26/84 | 23.6% | 3 | 5/72 | 0 | 9/11 (81.8%) | 0/11 (0.0%) | — |
 | `app.realtime` | — | 2/0 | 100.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `app.services` | oui | 37/81 | 31.4% | 3 | 13/37 | 4 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.share` | oui | 3/8 | 27.3% | 2 | 0/6 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
+| `app.services` | oui | 43/81 | 34.7% | 3 | 16/38 | 7 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.share` | oui | 3/8 | 27.3% | 2 | 0/5 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
 | `app.skill` | oui | 19/22 | 46.3% | 3 | 2/12 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `app.topic` | oui | 10/17 | 37.0% | 3 | 2/8 | 3 | 4/6 (66.7%) | 0/6 (0.0%) | — |
 | `app.util` | — | 0/2 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `app.voice` | oui | 13/28 | 31.7% | 3 | 6/12 | 5 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `app.webhook` | oui | 1/7 | 12.5% | 1 | 0/2 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
-| `app.work` | oui | 41/48 | 46.1% | 3 | 18/30 | 1 | 7/9 (77.8%) | 0/9 (0.0%) | — |
-| `bootstrap` | — | 2/7 | 22.2% | 0 | 3/0 | 0 | N/D | N/D | — |
+| `app.work` | oui | 41/49 | 45.6% | 3 | 18/31 | 1 | 7/9 (77.8%) | 0/9 (0.0%) | — |
+| `bootstrap` | — | 3/7 | 30.0% | 0 | 3/0 | 0 | N/D | N/D | — |
 | `bridge.affine` | — | 0/2 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.anthropic` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.azure_speech` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.byteplus` | oui | 2/2 | 50.0% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.calendar` | oui | 4/6 | 40.0% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.cerebras` | oui | 1/1 | 50.0% | 1 | 1/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
-| `bridge.claude_agent` | oui | 1/3 | 25.0% | 1 | 0/4 | 0 | N/D | N/D | — |
 | `bridge.code_server` | oui | 1/4 | 20.0% | 1 | 0/0 | 0 | N/D | N/D | — |
-| `bridge.codex` | oui | 3/5 | 37.5% | 1 | 1/4 | 0 | N/D | N/D | — |
 | `bridge.cohere` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | N/D | N/D | 100 % |
-| `bridge.deepseek_harness` | oui | 1/3 | 25.0% | 1 | 0/4 | 0 | N/D | N/D | — |
 | `bridge.deepseek` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.elevenlabs` | oui | 2/6 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.fireworks` | oui | 2/2 | 50.0% | 1 | 0/0 | 0 | N/D | N/D | 100 % |
 | `bridge.google` | oui | 2/5 | 28.6% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.groq` | oui | 1/2 | 33.3% | 1 | 0/0 | 0 | 2/2 (100.0%) | 0/2 (0.0%) | 100 % |
-| `bridge.harness` | oui | 1/10 | 9.1% | 1 | 0/5 | 0 | N/D | N/D | — |
-| `bridge.hermes` | oui | 2/25 | 7.4% | 2 | 0/16 | 0 | N/D | N/D | — |
 | `bridge.huggingface` | oui | 4/3 | 57.1% | 1 | 0/1 | 0 | N/D | N/D | — |
 | `bridge.mail` | oui | 8/23 | 25.8% | 3 | 3/15 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `bridge.mammouth` | oui | 1/6 | 14.3% | 1 | 0/0 | 0 | N/D | N/D | — |
@@ -87,7 +80,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `bridge.nvidia` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.ollama` | oui | 1/2 | 33.3% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.one_bot` | oui | 1/4 | 20.0% | 1 | 0/5 | 0 | N/D | N/D | — |
-| `bridge.openai` | oui | 3/14 | 17.6% | 1 | 0/7 | 0 | N/D | N/D | — |
+| `bridge.openai` | oui | 6/14 | 30.0% | 2 | 1/7 | 0 | N/D | N/D | — |
 | `bridge.openrouter` | oui | 4/8 | 33.3% | 1 | 1/0 | 0 | N/D | N/D | — |
 | `bridge.perplexity` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.samba` | oui | 1/4 | 20.0% | 1 | 0/2 | 0 | N/D | N/D | — |
@@ -101,17 +94,17 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `core.authorize` | oui | 7/27 | 20.6% | 3 | 2/19 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `core.backup` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.database` | — | 1/9 | 10.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `core.dbadmin` | oui | 91/18 | 83.5% | 5 | 87/13 | 27 | 7/9 (77.8%) | 0/9 (0.0%) | — |
+| `core.dbadmin` | oui | 91/7 | 92.9% | 5 | 90/4 | 27 | 7/9 (77.8%) | 0/9 (0.0%) | — |
 | `core.document` | — | 0/13 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.editorial` | — | 8/0 | 100.0% | 1 | 1/0 | 0 | N/D | N/D | — |
 | `core.failure_journal` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `core.health` | — | 2/0 | 100.0% | 0 | 1/0 | 0 | N/D | N/D | — |
-| `core.http` | — | 2/0 | 100.0% | 0 | 0/0 | 0 | N/D | N/D | — |
+| `core.health` | — | 3/0 | 100.0% | 0 | 1/0 | 0 | N/D | N/D | — |
+| `core.http` | — | 3/0 | 100.0% | 0 | 1/0 | 0 | N/D | N/D | — |
 | `core.i18n` | — | 0/3 | 0.0% | 0 | 0/2 | 0 | N/D | N/D | — |
 | `core.logging` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.observability` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.outbound_https` | — | 1/0 | 100.0% | 0 | 1/0 | 0 | N/D | N/D | — |
-| `core.params` | oui | 7/18 | 28.0% | 3 | 2/6 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
+| `core.params` | oui | 7/17 | 29.2% | 3 | 2/6 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
 | `core.preview` | — | 0/8 | 0.0% | 0 | 0/6 | 0 | N/D | N/D | — |
 | `core.rate_limit` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.runtime` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
@@ -124,7 +117,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `core.tests` | — | 0/0 | — | 0 | 0/19 | 0 | N/D | N/D | — |
 | `core.update_diagnostics` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.user` | oui | 14/23 | 37.8% | 3 | 9/13 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `core.util` | — | 0/24 | 0.0% | 0 | 0/8 | 0 | N/D | N/D | — |
+| `core.util` | — | 0/25 | 0.0% | 0 | 0/9 | 0 | N/D | N/D | — |
 | `core.websocket` | — | 1/1 | 50.0% | 0 | 2/0 | 0 | 2/2 (100.0%) | 0/2 (0.0%) | 100 % |
 
 ## Contrats et preuves
@@ -159,6 +152,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.connection/other-oauth-and-mcp` | Ouvrir des connexions OAuth hors Agenda et les diagnostiquer depuis MCP | absent | — | — |
 | `app.console/admin-transport` | Administrer et vérifier une connexion Console dans le scénario OpenSSH jetable | branché | `back-rust/src/app/console/router.rs` | console-admin (non exécutée) |
 | `app.console/terminal-and-lifecycle-parity` | Rejouer le cycle de vie, les droits et tous les parcours de console de référence | partiel/non branché | `back-rust/src/app/console/manager.rs` | — |
+| `app.contact/native-forget-with-storage-recovery` | Oublier un contact sous droits actifs dans le serveur natif équipé des deux volumes, reprendre les nettoyages et actualiser les vues Mémoire autorisées | branché | `back-rust/src/app/contact/forget_http.rs` | — |
 | `app.contact/private-address-book` | Créer, lire, mettre à jour, scinder, fusionner et oublier dans le carnet privé avec références vivantes | partiel/non branché | `back-rust/src/app/contact/router.rs` | — |
 | `app.conversation/all-entry-points` | Préserver les origines, types de session, droits et contrôles métier de dev | partiel/non branché | `back-rust/src/app/conversation/deep_control.rs` | — |
 | `app.conversation/deep-claude-worker` | Traiter les sessions Claude @deep depuis la racine du serveur candidat | branché | `back-rust/src/app/conversation/execution.rs` | — |
@@ -171,12 +165,30 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.dataset/sharing-and-owner-reads` | Lire les partages et propriétaires visibles sans exposer de candidats de gestion aux simples lecteurs | branché | `back-rust/src/app/dataset/router.rs` | — |
 | `app.document/create-blank` | Créer puis rouvrir Texte, Données et Carte mentale vierges, avec droits et rollback vérifiés | branché | `back-rust/src/app/document/create.rs` | document (non exécutée) |
 | `app.document/edit-and-library` | Éditer et restaurer le Texte riche et qualifier les autres opérations de bibliothèque et de partage | partiel/non branché | `back-rust/src/app/document/mod.rs` | — |
+| `app.document/editor-sharing-and-attachment-reads` | Consulter les droits et les pièces jointes Texte et Données à partir des droits vivants du document ou du dossier | branché | `back-rust/src/app/document/mod.rs` | document (non exécutée) |
 | `app.document/format-data-migration` | Appliquer la migration des formats enregistrée dans le candidat | branché | `back-rust/src/app/document/format_migration.rs` | — |
 | `app.document/formats-mcp-and-effects` | Conserver import, conversions, pièces jointes, automatismes, applications et outils MCP | partiel/non branché | `back-rust/src/app/document/mod.rs` | — |
+| `app.document/global-access` | Enregistrer le niveau d’accès global versionné, propager et révoquer les droits sans écraser les droits directs ni le contenu | branché | `back-rust/src/app/document/sharing_level.rs` | document (non exécutée) |
+| `app.document/library-agent-facets` | Lire les mots-clés et dossiers logiques visibles par un agent autorisé | branché | `back-rust/src/app/document/library_facets.rs` | document (non exécutée) |
+| `app.document/library-keywords-batch` | Remplacer ou supprimer en lot les mots-clés sous les droits vivants, avec rollback et sans modifier les sources | branché | `back-rust/src/app/document/library_keywords.rs` | document (non exécutée) |
+| `app.document/logical-folder-relocation` | Déplacer un document dans un dossier logique en vérifiant droits et versions, sans changer le contenu ni son classement privé | branché | `back-rust/src/app/document/logical_folder.rs` | document (non exécutée) |
+| `app.document/managed-agent-collaborator-grant` | Ajouter ou modifier le droit direct d’un agent géré dans l’éditeur sans toucher aux autres destinataires ni au contenu | branché | `back-rust/src/app/document/sharing_level.rs` | document (non exécutée) |
+| `app.document/managed-agent-collaborator-revocation` | Retirer le droit direct d’un agent géré sous contrôle de version, préserver l’héritage et accepter un retrait répété sans modifier le document | branché | `back-rust/src/app/document/sharing_level.rs` | document (non exécutée) |
+| `app.document/manual-editorial-summary` | Enregistrer et rouvrir le résumé manuel, vérifier le profil, les droits et la version sans réviser la source | branché | `back-rust/src/app/document/summary_http/manual.rs` | document (non exécutée) |
 | `app.document/native-data-autosave` | Sauvegarder un Document Données par le routeur commun avec contrôle de version et publier sa révision | branché | `back-rust/src/app/document/data_lifecycle.rs` | — |
 | `app.document/native-data-restore` | Restaurer une révision scellée d’un Document Données sans écraser historique, métadonnées et droits | branché | `back-rust/src/app/document/data_lifecycle.rs` | — |
 | `app.document/native-library-metadata` | Parcourir les branches Agent et la bibliothèque paginée en projetant les métadonnées et les droits en vigueur | branché | `back-rust/src/app/document/mod.rs` | — |
+| `app.document/ownership-batch-transfer` | Transférer jusqu’à 5000 documents sans écriture partielle, contrôler toutes les versions et projeter les droits depuis l’état final du lot | branché | `back-rust/src/app/document/ownership/batch.rs` | document (non exécutée) |
+| `app.document/ownership-transfer` | Transférer un document à un utilisateur ou un agent autorisé, préserver le droit de l’éditeur et recalculer les droits hérités sans déplacer sa source | branché | `back-rust/src/app/document/ownership.rs` | document (non exécutée) |
+| `app.document/personal-library-alphabetical-sort` | Trier les enfants directs en conservant les dossiers en tête, la normalisation Unicode et l’isolation des classements personnels | branché | `back-rust/src/app/document/classification/sort_order.rs` | document (non exécutée) |
+| `app.document/personal-library-batch-order` | Déplacer et trier un lot dans la bibliothèque personnelle en conservant l’ordre de sélection, avec validation atomique et réconciliation des droits hérités | branché | `back-rust/src/app/document/classification/batch_order.rs` | document (non exécutée) |
+| `app.document/personal-library-manual-order` | Glisser un dossier ou un document autour d’une ancre sans casser l’ordre des éléments filtrés, le classement privé ou l’héritage des droits | branché | `back-rust/src/app/document/classification/order.rs` | document (non exécutée) |
+| `app.document/personal-library-organization` | Gérer les dossiers, les sous-documents, les affectations et les icônes de la bibliothèque privée sans perdre le contenu | branché | `back-rust/src/app/document/classification/folders.rs` | document (non exécutée) |
+| `app.document/personal-library-placement` | Lire les dossiers personnels, classer à la racine ou en dossier et recalculer les droits hérités sans modifier le contenu | branché | `back-rust/src/app/document/classification.rs` | document (non exécutée) |
 | `app.document/read-existing-source` | Lire un document existant, ses révisions scellées et la source avec droits directs, hérités et révocation | branché | `back-rust/src/app/document/source.rs` | document (non exécutée) |
+| `app.document/sharing-level-replacement` | Remplacer le partage direct sous contrôle de version, réconcilier les droits hérités et appliquer les révocations sans modifier le contenu | branché | `back-rust/src/app/document/sharing_level.rs` | document (non exécutée) |
+| `app.document/sharing-personal-folder` | Partager un dossier personnel sous contrôle de version et propager ou révoquer ses droits sans republier les documents reçus | branché | `back-rust/src/app/document/classification/folder_sharing.rs` | document (non exécutée) |
+| `app.document/sharing-single-grant` | Modifier ou retirer le droit direct d’un utilisateur, d’un agent ou d’une équipe sans changer les autres droits ni le niveau de partage | branché | `back-rust/src/app/document/sharing_level.rs` | document (non exécutée) |
 | `app.document/structured-summary` | Régénérer et lire le résumé structuré sans écraser la source ni accepter un droit révoqué | branché | `back-rust/src/app/document/summary_http.rs` | — |
 | `app.documentation/native-hybrid-retrieval` | Rechercher lexicalement et par vecteurs, puis revérifier l’accès avant de livrer des extraits | branché | `back-rust/src/app/documentation/search.rs` | — |
 | `app.documentation/packaged-corpus` | Contrôler et rafraîchir le corpus empaqueté avec une preuve de révision et sans dépendre d’un modèle | branché | `back-rust/src/app/documentation/readiness.rs` | — |
@@ -192,7 +204,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.harness/durable-resume` | Relancer les tours en cours avec checkpoints compatibles, reçus et autorisations préservés | partiel/non branché | `back-rust/src/app/harness/checkpoint.rs` | — |
 | `app.harness/embedded-claude` | Exécuter un tour natif borné avec le CLI Claude embarqué | branché | `back-rust/src/app/harness/claude_execution.rs` | — |
 | `app.harness/tool-and-approval-parity` | Exécuter tous les outils montés avec accord, annulation et refus sans effet double | partiel/non branché | `back-rust/src/app/harness/claude.rs` | — |
-| `app.harnesses/configuration-parity` | Retrouver tous les parcours de sélection, de réglage et de supervision des harnais | partiel/non branché | `back-rust/src/app/harnesses/configuration.rs` | — |
+| `app.harnesses/configuration-parity` | Retrouver les parcours de sélection des harnais externes et de réglage d’exécution | partiel/non branché | `back-rust/src/app/harnesses/configuration.rs` | — |
 | `app.harnesses/execution-configuration` | Lire les options et enregistrer les configurations d’exécution natives | branché | `back-rust/src/app/harnesses/router.rs` | — |
 | `app.image/pdf-page-managed-conversion` | Convertir une page PDF autorisée en PNG durable avec reçu, cote et reprise, puis rendre accessible via le service d’agent | partiel/non branché | `back-rust/src/app/image/pdf.rs` | — |
 | `app.incident/automatic-capture` | Capturer et classer les erreurs sous quotas sans modifier le résultat métier | partiel/non branché | `back-rust/src/app/incident/mod.rs` | — |
@@ -217,6 +229,15 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.memory/exact-owned-reference` | Lire une référence locale exacte par l’API native, sous les droits actuels de l’agent | branché | `back-rust/src/app/memory/router.rs` | — |
 | `app.memory/index-and-projections` | Maintenir index, classement, projections et données existantes | partiel/non branché | `back-rust/src/app/memory/models.rs` | — |
 | `app.memory/library-and-tools` | Servir la bibliothèque, le graphe, l’agenda et les outils MCP de Memory | absent | — | — |
+| `app.memory/library-calendar-window` | Sélectionner la première occurrence locale dans une plage avant le comptage et la pagination de la bibliothèque | branché | `back-rust/src/app/memory/browse/calendar_match.rs` | — |
+| `app.memory/library-chat-document-evidence` | Vérifier la délégation Document, la version de l’analyse LLM et la pièce jointe au message Chat d’origine | branché | `back-rust/src/app/dream/source_admission.sql` | — |
+| `app.memory/library-chat-media-sources` | Vérifier la pièce jointe Chat publiée et la liaison des alias de fichiers sous les droits actuels de l’agent | branché | `back-rust/src/app/messenger/agent_chat_attachment.sql` | — |
+| `app.memory/library-console-catalogue` | Vérifier la liaison Console et les métadonnées des fichiers indexés avant de restituer les résultats de la bibliothèque | branché | `back-rust/src/app/file_share/catalogue_probe.rs` | — |
+| `app.memory/library-conversation-evidence` | Admettre les preuves écrites et transcrites avec le message, la pièce jointe et les droits actuels de l’agent | branché | `back-rust/src/app/dream/source_admission.rs` | — |
+| `app.memory/library-filter-options` | Lister les filtres Sujet et Contact avec les droits documentaires vivants de l’agent sélectionné | branché | `back-rust/src/app/memory/library_state/filter_options.sql` | — |
+| `app.memory/library-findings-and-defaults` | Lire les constats et les paramètres calendaires sous les droits actuels | branché | `back-rust/src/app/memory/library_state.rs` | — |
+| `app.memory/library-media-analysis-sources` | Vérifier les sources natives couvertes et les empreintes Console avant de restituer une analyse média | branché | `back-rust/src/app/file_share/media_admission.rs` | — |
+| `app.memory/library-point-browse` | Paginer la bibliothèque sans texte avec l’union calendaire ponctuelle et les droits des sources natives | branché | `back-rust/src/app/memory/browse.rs` | — |
 | `app.memory/mutations-and-revisions` | Créer, modifier et relire les souvenirs et leurs révisions persistées sous les droits courants | branché | `back-rust/src/app/memory/item_router.rs` | — |
 | `app.memory/owned-recall` | Exercer le rappel classé général avec isolation par agent et droits vivants sur les sources | partiel/non branché | `back-rust/src/app/memory/recall.rs` | — |
 | `app.messenger/canonical-inbound-and-dispatch` | Recevoir, dédupliquer et router le journal entrant du modèle canonique pour les bridges | partiel/non branché | `back-rust/src/app/messenger/external_ingress.rs` | — |

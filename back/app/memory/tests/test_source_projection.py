@@ -97,8 +97,6 @@ async def test_agent_markdown_is_deterministic_and_excludes_runtime_secrets(
     owner.personality = "Pragmatique et précis."
     owner.job_title = "Responsable SRE"
     owner.job_description = "Pilote la fiabilité; password=hunter2"
-    from bridge.hermes.models import HermesAgentConfig
-    db.add(HermesAgentConfig(agent_id=owner.id, api_key="must-never-appear", mcp_token="also-private"))
     await db.commit()
     loaded = await db.scalar(
         select(Agent)
@@ -116,8 +114,6 @@ async def test_agent_markdown_is_deterministic_and_excludes_runtime_secrets(
     assert "Responsable SRE" in first
     assert "Pragmatique et précis" in first
     assert "password=[redacted]" in first
-    assert "must-never-appear" not in first
-    assert "also-private" not in first
 
 
 @pytest.mark.asyncio

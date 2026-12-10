@@ -733,26 +733,6 @@
       "target": "core/websocket"
     },
     {
-      "source": "bridge/hermes",
-      "target": "app/agent"
-    },
-    {
-      "source": "bridge/hermes",
-      "target": "core/api"
-    },
-    {
-      "source": "bridge/hermes",
-      "target": "core/authorize"
-    },
-    {
-      "source": "bridge/hermes",
-      "target": "core/params"
-    },
-    {
-      "source": "bridge/hermes",
-      "target": "core/util"
-    },
-    {
       "source": "bridge/matrix",
       "target": "core/params"
     },

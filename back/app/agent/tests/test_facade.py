@@ -22,7 +22,6 @@ from app.agent.contracts import (
 from app.agent.models import Agent, Title
 from app.agent.registry import INTERNAL_HARNESS
 from app.agent.harness_port import harness_selection_port
-from bridge.hermes.agent_driver import HERMES_DRIVER
 from app.agent.work_port import work_port
 from app.work import WorkMessage
 from app.work.models import Work, WorkStatus
@@ -404,56 +403,6 @@ async def test_internal_high_executes_directly(
 
     request = await facade.build_run_request(work)
 
-
-
-@pytest.mark.asyncio
-async def test_hermes_high_executes_directly(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    work = _work()
-    work.agent.agent_driver = "hermes"
-    monkeypatch.setattr(facade, "validate_agent_driver", lambda _code: "hermes")
-    monkeypatch.setattr(facade, "resolve_driver", lambda _code: HERMES_DRIVER)
-    monkeypatch.setattr(
-        facade,
-        "_execution_driver_configuration",
-        AsyncMock(
-            return_value={
-                "kanban": {
-                    "transport": "legacy",
-                    "board": "default",
-                    "assignee": "default",
-                    "workspace_path": "/opt/data/galaris",
-                }
-            }
-        ),
-    )
-    monkeypatch.setattr(facade, "resolve_execution_model", AsyncMock(return_value=_model()))
-    monkeypatch.setattr(work_port, "approval_action", AsyncMock(return_value="ask"))
-
-    request = await facade.build_run_request(work)
-
-    assert request.execution_strategy == "direct"
-
-    work.data[facade.RUN_CHECKPOINT_DATA_KEY] = {
-        "driver_code": "hermes",
-        "runtime_run_id": "legacy-direct-run",
-        "status": "running",
-        "result": None,
-        "data": {"session_id": "legacy-session"},
-    }
-    resumed = await facade.build_run_request(work)
-    assert resumed.execution_strategy == "direct"
-
-    work.data[facade.RUN_CHECKPOINT_DATA_KEY] = {
-        "driver_code": "hermes",
-        "runtime_run_id": "t_existing",
-        "status": "running",
-        "result": None,
-        "data": {"execution_strategy": "kanban"},
-    }
-    resumed_kanban = await facade.build_run_request(work)
-    assert resumed_kanban.execution_strategy == "kanban"
 
 
 @pytest.mark.asyncio

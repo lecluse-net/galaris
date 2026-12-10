@@ -5,7 +5,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import Agent, Title
-from app.harnesses.models import AgentHarness
 from app.skill import skill_service, storage
 from app.skill.models import AgentSkill, AgentSkillCategory, Skill, SkillCategory
 from app.skill.schemas import (
@@ -110,14 +109,14 @@ async def test_authorization_cascade_resolves_global_and_agent_overrides(
         code="cascade-one",
         first_name="Cascade",
         last_name="One",
-        agent_driver="hermes",
+        agent_driver="claude_embedded",
     )
     second = Agent(
         title_id=title.id,
         code="cascade-two",
         first_name="Cascade",
         last_name="Two",
-        agent_driver="hermes",
+        agent_driver="claude_embedded",
     )
     internal = Agent(
         title_id=title.id,
@@ -128,7 +127,6 @@ async def test_authorization_cascade_resolves_global_and_agent_overrides(
     )
     db.add_all([first, second, internal])
     await db.flush()
-    db.add_all([AgentHarness(agent_id=agent.id, provider_code="hermes") for agent in (first, second)])
     await db.commit()
 
     initial = (await skill_service.list_authorizations(first.id))[0]
@@ -168,7 +166,7 @@ async def test_authorization_cascade_resolves_global_and_agent_overrides(
         (skill.id, first.id),
     ]
     assert initial.agent_label == "Cascade One"
-    assert initial.agent_driver == "hermes"
+    assert initial.agent_driver == "claude_embedded"
     assert initial.global_state == "disabled"
     assert initial.agent_state == "default"
     assert initial.effective is False
@@ -177,7 +175,7 @@ async def test_authorization_cascade_resolves_global_and_agent_overrides(
         skill.id, first.id, "enabled"
     )
     assert global_enabled.effective is True
-    assert affected == sorted([first.id, second.id])
+    assert affected == []
     assert "cascade-skill" in await skill_service.get_assigned_codes(first.id)
     assert "cascade-skill" in await skill_service.get_assigned_codes(second.id)
     assert "cascade-skill" in await skill_service.get_assigned_codes(internal.id)
@@ -200,7 +198,7 @@ async def test_authorization_cascade_resolves_global_and_agent_overrides(
         skill.id, first.id, "disabled"
     )
     assert global_disabled.effective is False
-    assert affected == [second.id]
+    assert affected == []
 
     first_enabled = await skill_service.set_agent_authorization(
         skill.id, first.id, "enabled"
@@ -254,18 +252,17 @@ async def test_category_authorization_is_scoped_by_agent(
         code="category-agent",
         first_name="Category",
         last_name="Agent",
-        agent_driver="hermes",
+        agent_driver="claude_embedded",
     )
     other_agent = Agent(
         title_id=title.id,
         code="category-other-agent",
         first_name="Category",
         last_name="Other",
-        agent_driver="hermes",
+        agent_driver="claude_embedded",
     )
     db.add_all([agent, other_agent])
     await db.flush()
-    db.add_all([AgentHarness(agent_id=item.id, provider_code="hermes") for item in (agent, other_agent)])
     await db.commit()
 
     category = await skill_service.create_category(
@@ -292,7 +289,7 @@ async def test_category_authorization_is_scoped_by_agent(
         "enabled",
     )
     assert enabled_category == "enabled"
-    assert affected == [agent.id]
+    assert affected == []
     enabled = (await skill_service.list_authorizations(agent.id, skill.id))[0]
     other = (await skill_service.list_authorizations(other_agent.id, skill.id))[0]
     assert enabled.category_state == "enabled"
@@ -398,7 +395,7 @@ async def test_new_skill_materializes_agent_settings_and_hard_delete_cascades(
             code=f"matrix-{index}",
             first_name="Matrix",
             last_name=str(index),
-            agent_driver="internal" if index == 0 else "hermes",
+            agent_driver="internal" if index == 0 else "claude_embedded",
         )
         for index in range(2)
     ]
@@ -459,7 +456,7 @@ async def test_galaris_system_skill_is_referenced_enabled_and_protected(
         code="system-skill-agent",
         first_name="System",
         last_name="Agent",
-        agent_driver="hermes",
+        agent_driver="claude_embedded",
     )
     db.add(agent)
     await db.commit()

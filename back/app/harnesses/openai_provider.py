@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from app.agent import Agent
 from .agent_driver import OPENAI_MESSAGES_DRIVER
 
 from .contracts import (
-    HarnessAction,
     HarnessCapability,
-    HarnessProvisioningRequest,
-    HarnessProvisioningResult,
+    HarnessProbeConfiguration,
 )
 
 
@@ -18,7 +15,7 @@ async def validate_configuration(
     base_url: str | None,
     token: str | None,
     model: str | None,
-) -> HarnessProvisioningResult:
+) -> HarnessProbeConfiguration:
     """Validate one shared OpenAI Messages catalogue entry."""
 
     normalized_url, models = await probe_configuration(
@@ -36,10 +33,9 @@ async def validate_configuration(
         selected_model = models[0]
     elif selected_model not in models:
         raise ValueError(f"The Harness does not expose model {selected_model!r}.")
-    return HarnessProvisioningResult(
+    return HarnessProbeConfiguration(
         base_url=normalized_url,
         model=selected_model,
-        capabilities=provider.capabilities(),
     )
 
 
@@ -68,48 +64,10 @@ class OpenAIMessagesProvider:
     driver_code = "openai_messages"
     label = "OpenAI Messages"
     containerized = False
-    enabled_param: str | None = None
     max_parallel_work_items = 1
 
     def capabilities(self) -> frozenset[HarnessCapability]:
         return frozenset({"execute", "streaming"})
-
-    async def provision(
-        self,
-        agent: Agent,
-        request: HarnessProvisioningRequest,
-        *,
-        token: str | None,
-    ) -> HarnessProvisioningResult:
-        del agent
-        validated = await validate_configuration(
-            base_url=request.base_url,
-            token=token,
-            model=request.model,
-        )
-        # Coordinates and secrets remain on the shared catalogue entry. The per-agent
-        # assignment only records lifecycle and provider-generated runtime overrides.
-        return HarnessProvisioningResult(capabilities=validated.capabilities)
-
-    async def deprovision(
-        self,
-        agent: Agent,
-        request: HarnessProvisioningRequest,
-    ) -> None:
-        del agent, request
-
-    async def status(self, agent: Agent) -> str:
-        del agent
-        return "configured"
-
-    async def run_action(self, agent: Agent, action: HarnessAction) -> str:
-        del agent, action
-        raise RuntimeError("This Harness does not expose lifecycle supervision.")
-
-    async def logs(self, agent: Agent, lines: int) -> list[str]:
-        del agent, lines
-        raise RuntimeError("This Harness does not expose runtime logs.")
-
 
 provider = OpenAIMessagesProvider()
 

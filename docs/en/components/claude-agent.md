@@ -81,35 +81,6 @@ including the fork point.
 
 ### Qualifying the backend image
 
-`make tests-embedded-harness-image` exercises the local image selected by
-`EMBEDDED_HARNESS_IMAGE` and checks its embedded `EMBEDDED_HARNESS_REVISION`.
-With `EMBEDDED_HARNESS_MODE=smoke`, it runs one work item with the real CLI and verifies
-that the provider call is linked to its work item attempt. CI runs this scenario when the
-harness, gateway, or relevant dependencies change.
-Release qualification also runs this probe against the exact image in the bundle.
-The probe uses isolated PostgreSQL and a simulated model provider. It checks physical
-LLM calls for two concurrent Pydantic AI rounds during a work item harness change, then checks that
-the work item uses its Claude Agent assignment. It also exercises Chat and work items for agents assigned
-to Pydantic AI, Codex or DeepSeek Agent. By default the probe simulates the managed harness endpoints.
-The test log includes the image identity, SDK and CLI versions, calls
-reconciled with provider receipts, and the work items received by each managed harness.
-The probe also submits an explicit `@work` request from Chat for each assignment. The
-Work remains linked to its round, runs on the selected harness, and delivers one result
-notification to the original room. The shared structured call that prepares the objective
-is linked to the round. For an embedded Work, the execution call also identifies the work item
-and its attempt.
-The probe also sends a natural-language request for each assignment. It checks the
-`work_run` call and receipt, Work dispatch and execution, and the result in Chat. It
-exercises approval and denial in Chat and verifies the resumed attempts
-and the effects of each decision.
-
-To exercise Codex and DeepSeek Agent, supply their local Docker image IDs through
-`EMBEDDED_HARNESS_CODEX_IMAGE` and `EMBEDDED_HARNESS_DSH_IMAGE`. The probe starts their
-actual containers on the test network, calls the Galaris gateway, and records all three
-image IDs. Each managed Work call is then matched with a synthetic provider receipt and
-checked against the work item, its attempt, and its source round when present. The work items use
-agents and assignments created for the test.
-
 Set `EMBEDDED_HARNESS_LOAD_ROOMS=8` to run eight Claude work items and eight `@deep` sessions
 concurrently with the simulated provider. The probe interrupts one additional session
 during inference and checks that the provider disconnects and all Claude processes exit.
@@ -135,7 +106,4 @@ returns its receipt, and finishes the work item without a duplicate.
 
 ## Switching from an older Claude container
 
-The old containerized Claude harness has been retired from the catalog. If an
-agent still uses it, let its open work items finish, then select **Claude Agent** in
-the agent record. Switching uses the standard process to remove the container
-and revoke its token. Back up its workspace files before confirming the switch.
+The former containerized Claude harness is retired. See the [upgrade behavior](../admin/README.md).

@@ -11,7 +11,6 @@ import pytest_asyncio
 from sqlalchemy import select
 
 from app.agent import Agent, Title
-from app.harnesses.registry import all_providers
 from app.services.authorization import (
     AuthorizationAction, AuthorizationClosed, AuthorizationRequired,
     answer_action, claim_action, finish_action,
@@ -292,7 +291,7 @@ async def test_authorization_policy_lock_does_not_wait_for_unrelated_agent_forei
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime", ["internal", "hermes"])
+@pytest.mark.parametrize("runtime", ["internal", "openai_messages"])
 @pytest.mark.parametrize("state", ["default", "ask", "disabled"])
 async def test_goal_question_needs_no_approval_by_default_but_preserves_explicit_policy(action, runtime, state):
     from app.connection import facade as connections
@@ -367,7 +366,7 @@ async def approve_and_claim(action):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pin_storage", ["column", "data", "default"])
-@pytest.mark.parametrize("runtime", ["internal", "hermes"])
+@pytest.mark.parametrize("runtime", ["internal", "openai_messages"])
 @pytest.mark.parametrize("state", ["enabled", "disabled"])
 async def test_goal_message_authorizes_and_delivers_on_its_internal_connection(action, pin_storage, runtime, state):
     """An enabled external Messenger cannot make a Goal's exact Chat route ambiguous."""
@@ -533,7 +532,7 @@ async def test_refused_arguments_cannot_create_a_new_question_under_a_new_callba
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime_action", ["openai_messages", "codex", "claude_agent", "deepseek_harness"], indirect=True)
+@pytest.mark.parametrize("runtime_action", ["openai_messages"], indirect=True)
 @pytest.mark.parametrize("approved", [True, False])
 async def test_managed_approval_waits_for_the_resumed_work_attempt(action, runtime_action, approved):
     from datetime import datetime, timedelta, timezone
@@ -682,7 +681,7 @@ async def test_managed_approval_waits_for_the_resumed_work_attempt(action, runti
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime_action", ["openai_messages", "codex", "claude_agent", "deepseek_harness"], indirect=True)
+@pytest.mark.parametrize("runtime_action", ["openai_messages"], indirect=True)
 async def test_runtime_run_grant_is_scoped_renewable_and_revoked_by_assignment_changes(action, runtime_action, monkeypatch):
     from app.agent import AgentSnapshot, ResolvedExecutionTarget, AgentRunCheckpoint
     from app.agent.tests.test_driver_testkit import _request
@@ -692,10 +691,7 @@ async def test_runtime_run_grant_is_scoped_renewable_and_revoked_by_assignment_c
     from app.mcp.service import rotate_system_token
     from app.mcp.service import create_token_for_agent
     from app.mcp.schemas import AgentMcpTokenCreate
-    from app.harnesses.registry import get_provider
-    from core.params import params_service
     provider = runtime_action.runtime
-    provider_spec = get_provider(provider)
     async with get_db_session() as db:
         agent = await db.get(Agent, action.agent_id)
         assignment = await db.scalar(select(AgentHarness).where(AgentHarness.agent_id == agent.id))
@@ -779,11 +775,8 @@ async def test_runtime_run_grant_is_scoped_renewable_and_revoked_by_assignment_c
     with pytest.raises(PermissionError, match="context changed"):
         await renew_runtime_run_grant(credential, resumed)
     monkeypatch.delitem(runtime_authorization._runtime_configurations, provider)
-    if harness_id is not None:
-        async with get_db_session() as db:
-            (await db.get(Harness, harness_id)).enabled = False
-    else:
-        monkeypatch.setitem(params_service._params_cache, provider_spec.enabled_param, "false")
+    async with get_db_session() as db:
+        (await db.get(Harness, harness_id)).enabled = False
     with pytest.raises(PermissionError):
         await resolve_runtime_run_grant(credential, principal=principal)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as client:
@@ -791,11 +784,8 @@ async def test_runtime_run_grant_is_scoped_renewable_and_revoked_by_assignment_c
         assert (await client.post(f"/api/mcp/{agent.code}",
             headers={**headers, "Accept": "application/json, text/event-stream"},
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).status_code == 403
-    if harness_id is not None:
-        async with get_db_session() as db:
-            (await db.get(Harness, harness_id)).enabled = True
-    else:
-        monkeypatch.setitem(params_service._params_cache, provider_spec.enabled_param, "true")
+    async with get_db_session() as db:
+        (await db.get(Harness, harness_id)).enabled = True
     async with get_db_session() as db:
         (await db.get(AgentHarness, assignment_id)).revision += 1
     with pytest.raises(PermissionError):
@@ -1205,40 +1195,28 @@ async def test_function_permissions_list_only_reusable_grants_and_revoke_to_ask(
     await pending(replace(permanent, callback_key=str(uuid4())))
 
 
-@pytest_asyncio.fixture(params=[provider.code for provider in all_providers()])
-async def runtime_action(action, request, monkeypatch):
+@pytest_asyncio.fixture(params=["openai_messages"])
+async def runtime_action(action, request):
     from app.harnesses.models import AgentHarness, Harness
-    from app.harnesses.registry import get_provider
-    from core.params import params_service
     runtime = request.param
-    provider = get_provider(runtime)
-    if provider.enabled_param is not None:
-        await params_service.get_all()
-        monkeypatch.setitem(params_service._params_cache, provider.enabled_param, "true")
     async with get_db_session() as db:
-        harness_id = None
-        if runtime == "openai_messages":
-            harness = Harness(name="Synthetic consent harness", provider_code=runtime,
-                driver_code=provider.driver_code, enabled=True,
-                base_url="http://synthetic-harness.example.test/v1", model="synthetic",
-                capabilities=["execute", "stream"])
-            db.add(harness)
-            await db.flush()
-            harness_id = harness.id
-            (await db.get(Agent, action.agent_id)).work_harness_id = harness_id
-        db.add(AgentHarness(agent_id=action.agent_id, provider_code=runtime, harness_id=harness_id, lifecycle_status="ready",
-            runtime_base_url="http://synthetic-harness.example.test/v1", runtime_model="synthetic"))
+        harness = Harness(name="Synthetic consent harness", provider_code=runtime,
+            driver_code=runtime, enabled=True,
+            base_url="http://synthetic-harness.example.test/v1", model="synthetic",
+            capabilities=["execute", "streaming"])
+        db.add(harness)
+        await db.flush()
+        agent = await db.get(Agent, action.agent_id)
+        agent.agent_driver = runtime
+        agent.work_harness_id = harness.id
+        db.add(AgentHarness(agent_id=action.agent_id, provider_code=runtime,
+            harness_id=harness.id, lifecycle_status="ready"))
     return replace(action, runtime=runtime, name="write_file")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("runtime_action", "paths"), [
-    ("codex", ("/api/llm/openai/responses", "/api/llm/openai/responses/compact")),
-    ("claude_agent", ("/api/llm/anthropic/v1/messages", "/api/llm/openai/chat/completions")),
-    ("deepseek_harness", ("/api/llm/openai/chat/completions", "/api/llm/openai/chat/completions")),
-], indirect=["runtime_action"])
 async def test_parallel_runtime_llm_calls_keep_their_work_and_attempt(
-    runtime_action, paths, committed_database, monkeypatch,
+    runtime_action, committed_database, monkeypatch,
 ):
     from datetime import datetime, timedelta, timezone
 
@@ -1255,6 +1233,7 @@ async def test_parallel_runtime_llm_calls_keep_their_work_and_attempt(
     from core.database import middleware as database_middleware
     from main import app
 
+    paths = ("/api/llm/openai/chat/completions", "/api/llm/anthropic/v1/messages")
     monkeypatch.setattr(database_middleware, "AsyncSessionLocal", committed_database)
     agent_id = runtime_action.agent_id
     async with get_db_session() as db:
@@ -1281,7 +1260,7 @@ async def test_parallel_runtime_llm_calls_keep_their_work_and_attempt(
             await db.flush()
             requests.append(replace(_request(), work_id=work.id, attempt_id=attempt.id, run_id=uuid4(),
                 agent=snapshot, target=target, driver_code="openai_messages"))
-        assert await max_parallel_work_items_for_agent(agent_id) is None
+        assert await max_parallel_work_items_for_agent(agent_id) == 1
 
     credentials = [await issue_runtime_run_grant(item) for item in requests]
     arrived = asyncio.Event()

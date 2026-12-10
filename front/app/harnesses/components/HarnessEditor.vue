@@ -15,22 +15,17 @@
         <template #action><q-btn outline color="primary"  :label="t('common.retry')" @click="load" /></template>
       </q-banner>
       <q-form v-else :id="formId" class="q-pa-lg q-gutter-lg" @submit.prevent="save">
-        <q-banner v-if="entry?.provider_code === 'deepseek_harness'" rounded class="bg-solaire-orange-light text-dark">
-          <template #avatar><q-icon name="science" color="warning" /></template>
-          <div class="text-subtitle1 text-weight-bold">{{ t('harnesses.catalog.experimental') }}</div>
-          <div>{{ t('harnesses.catalog.experimentalHint') }}</div>
-        </q-banner>
         <div class="row items-center q-gutter-sm">
           <q-icon :name="providerIcon" color="primary" size="32px" />
           <div class="text-h6">{{ providerLabel }}</div>
-          <q-badge v-if="isOpenAi" rounded color="primary" label="API" />
+          <q-badge rounded color="primary" label="API" />
         </div>
 
         <q-input
           v-model="form.name"
           filled
           :label="t('harnesses.catalog.name')"
-          :readonly="!canEdit || !isOpenAi || busy"
+          :readonly="!canEdit || busy"
           :rules="[requiredRule]"
         />
 
@@ -47,41 +42,6 @@
           </div>
         </div>
 
-        <q-banner v-if="usesGalarisModels" rounded class="bg-solaire-blue-light text-primary">
-          <div class="text-subtitle2 text-weight-medium">
-            {{ t('harnesses.catalog.galarisRoutingTitle', { provider: providerLabel }) }}
-          </div>
-          <div class="text-body2 text-grey-8 q-mt-xs">
-            {{ t('harnesses.catalog.galarisRoutingHint') }}
-          </div>
-          <q-list dense class="q-mt-sm">
-            <q-item>
-              <q-item-section avatar><q-icon name="speed" /></q-item-section>
-              <q-item-section>
-                <q-item-label>{{ t('harnesses.catalog.galarisStandard') }}</q-item-label>
-                <q-item-label caption>{{ t('harnesses.catalog.galarisStandardModel') }}</q-item-label>
-              </q-item-section>
-            </q-item>
-            <q-item>
-              <q-item-section avatar><q-icon name="rocket_launch" /></q-item-section>
-              <q-item-section>
-                <q-item-label>{{ t('harnesses.catalog.galarisHigh') }}</q-item-label>
-                <q-item-label caption>{{ t('harnesses.catalog.galarisHighModel') }}</q-item-label>
-              </q-item-section>
-            </q-item>
-          </q-list>
-          <template #action>
-            <q-btn outline
-
-              color="primary"
-              icon="smart_toy"
-              :label="t('harnesses.catalog.configureLlmProfiles')"
-              :to="{ path: '/llm', query: { tab: 'usage' } }"
-            />
-          </template>
-        </q-banner>
-
-        <template v-if="isOpenAi">
           <div>
             <q-toggle :model-value="form.settings.streams_ai_messages !== false" :disable="!canEdit || busy"
               :label="t('harnesses.catalog.streamsAiMessages')"
@@ -159,8 +119,6 @@
               : t('harnesses.catalog.testFirst')"
             :rules="[requiredRule]"
           />
-        </template>
-
         <q-banner v-if="entry?.last_error" rounded class="bg-solaire-red-light text-negative">
           {{ entry.last_error }}
         </q-banner>
@@ -170,18 +128,13 @@
             :class="embedded ? 'galaris-dialog-actions' : 'row items-center q-gutter-sm'">
             <q-space v-if="!embedded" />
             <q-btn v-if="embedded" outline color="primary" :label="t('common.cancel')" @click="emit('close')" />
-            <q-btn v-if="!isNew && isOpenAi && canEdit" color="negative" icon="delete"
+            <q-btn v-if="!isNew && canEdit" color="negative" icon="delete"
               :label="t('harnesses.catalog.delete')" :disable="busy" @click="deleteDialog = true" />
-            <q-btn v-if="canEdit && isOpenAi" :form="formId" type="submit" color="primary" icon="save"
+            <q-btn v-if="canEdit" :form="formId" type="submit" color="primary" icon="save"
               :label="t('common.save')" :loading="saving" :disable="!canSave || busy" />
           </component>
         </Teleport>
       </q-form>
-      <HarnessProviderSettings
-        v-if="!loading && !loadFailed && entry && !isOpenAi"
-        :key="entry.provider_code"
-        :provider="entry.provider_code"
-      />
     </q-card>
 
     <q-dialog data-confirmation v-model="disableDialog">
@@ -226,7 +179,7 @@
       </q-card>
     </q-dialog>
     <div v-if="!embedded" class="q-mt-md">
-      <q-btn outline  color="primary" icon="arrow_back" :label="t('common.back')" :to="isOpenAi ? '/params/harnesses?tab=external' : '/params/harnesses'" />
+      <q-btn outline  color="primary" icon="arrow_back" :label="t('common.back')" :to="'/params/harnesses?tab=external'" />
     </div>
   </div>
 </template>
@@ -240,7 +193,6 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { PageHeader } from '@/core/util'
-import { HarnessProviderSettings } from '@/core/params'
 import { harnessBrand } from '../branding'
 import {
   harnessService,
@@ -263,21 +215,10 @@ const { t } = useI18n()
 const catalogue = useHarnessCatalogueStore()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.HARNESS_CONFIG_EDIT)
-  && (isNew.value || bridgeProviderCode.value !== null || privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL)))
+  && (isNew.value || privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL)))
 const harnessId = computed(() => props.harnessId ?? String(route.params.id ?? ''))
 const isNew = computed(() => harnessId.value === 'new')
-const bridgeProviderCode = computed(() => (
-  harnessId.value.startsWith('bridge-') ? harnessId.value.slice('bridge-'.length) : null
-))
 const persistedHarnessId = computed(() => entry.value?.id ?? harnessId.value)
-const isOpenAi = computed(() => isNew.value || entry.value?.provider_code === 'openai_messages')
-const galarisModelProviders = new Set([
-  'codex',
-  'deepseek_harness',
-])
-const usesGalarisModels = computed(() => galarisModelProviders.has(
-  entry.value?.provider_code ?? '',
-))
 const loading = ref(false)
 const loadFailed = ref(false)
 const saving = ref(false)
@@ -306,7 +247,7 @@ const providerIcon = computed(() => harnessBrand(
 ).icon)
 const canSave = computed(() => (
   form.name.trim().length > 0
-  && (!isOpenAi.value || (form.base_url.trim().length > 0 && Boolean(form.model)))
+  && form.base_url.trim().length > 0 && Boolean(form.model)
 ))
 
 function requiredRule(value: string | null): true | string {
@@ -334,7 +275,6 @@ let loadRevision = 0
 async function load(): Promise<void> {
   const revision = ++loadRevision
   const id = harnessId.value
-  const provider = bridgeProviderCode.value
   entry.value = null
   Object.assign(form, { name: '', enabled: false, base_url: '', token: '', model: null, settings: {} })
   tokenConfigured.value = false
@@ -355,19 +295,9 @@ async function load(): Promise<void> {
   }
   loading.value = true
   try {
-    if (provider) {
-      await catalogue.loadEntries()
-      const bridge = catalogue.entries.find(
-        item => item.provider_code === provider,
-      )
-      if (revision !== loadRevision) return
-      if (!bridge) throw new Error(t('harnesses.catalog.loadError'))
-      applyEntry(bridge)
-    } else {
-      const response = await harnessService.catalogEntry(id)
-      if (revision !== loadRevision) return
-      applyEntry(response.data)
-    }
+    const response = await harnessService.catalogEntry(id)
+    if (revision !== loadRevision) return
+    applyEntry(response.data)
   } catch (error: unknown) {
     if (revision !== loadRevision) return
     $q.notify({
@@ -375,7 +305,7 @@ async function load(): Promise<void> {
       message: errorDetail(error, t('harnesses.catalog.loadError')),
     })
     if (props.embedded) loadFailed.value = true
-    else await router.replace(isOpenAi.value ? '/params/harnesses?tab=external' : '/params/harnesses')
+    else await router.replace('/params/harnesses?tab=external')
   } finally {
     if (revision === loadRevision) loading.value = false
   }
@@ -473,16 +403,16 @@ async function confirmDisable(): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  if (!isOpenAi.value || !canEdit.value || !canSave.value || busy.value) return
+  if (!canEdit.value || !canSave.value || busy.value) return
   const revision = loadRevision
   saving.value = true
   try {
     const payload: HarnessCatalogUpdate = {
       name: form.name.trim(),
       enabled: form.enabled,
-      base_url: isOpenAi.value ? form.base_url.trim() : entry.value?.base_url ?? null,
+      base_url: form.base_url.trim(),
       token: form.token.trim() || undefined,
-      model: isOpenAi.value ? form.model : entry.value?.model ?? null,
+      model: form.model,
       settings: form.settings,
     }
     if (isNew.value) {
@@ -529,7 +459,7 @@ async function remove(): Promise<void> {
     if (revision !== loadRevision) return
     $q.notify({ type: 'positive', message: t('harnesses.catalog.deleted') })
     if (props.embedded) emit('done')
-    else await router.replace(isOpenAi.value ? '/params/harnesses?tab=external' : '/params/harnesses')
+    else await router.replace('/params/harnesses?tab=external')
   } catch (error: unknown) {
     if (revision !== loadRevision) return
     $q.notify({

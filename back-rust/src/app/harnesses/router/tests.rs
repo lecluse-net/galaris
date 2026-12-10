@@ -27,7 +27,8 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
         pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let client = Client::new();
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = Client::builder().no_proxy().build().unwrap();
 
     assert_eq!(client.get(&list_url).send().await.unwrap().status().as_u16(), 401);
     let configurations: Vec<Value> = client.get(&list_url).bearer_auth(&limited_editor)
@@ -37,6 +38,10 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
     assert_eq!(saved["descriptor"]["policy"]["max_parallel_work_items"], 3);
     assert!(saved["descriptor"]["policy"].get("max_parallel_tasks").is_none());
     assert_eq!(saved["descriptor"]["unavailable"]["execute"], "disabled_by_configuration");
+    let internal = configurations.iter().find(|row| row["provider_code"] == "internal").unwrap();
+    assert_eq!(internal["revision"], 4);
+    assert_eq!(internal["descriptor"]["policy"]["max_parallel_work_items"], 3);
+    assert_eq!(internal["descriptor"]["policy"]["disabled_capabilities"], json!([]));
     let pipelines: Vec<Value> = client.get(format!("{settings}/pipeline-options")).bearer_auth(&operator)
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert!(pipelines.iter().any(|entry| entry["provider_code"] == "internal" && entry["pipeline_policy"]["use_planner"] == true));
@@ -46,7 +51,11 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
     assert_eq!(put(&limited_editor, changes(9)).send().await.unwrap().status().as_u16(), 403);
     assert_eq!(put(&operator, json!({"expected_revision": 4, "policy": {"max_parallel_tasks": 9}}))
         .send().await.unwrap().status().as_u16(), 422);
-    let (first, second) = tokio::join!(put(&operator, changes(5)).send(), put(&operator, changes(6)).send());
+    let internal_url = format!("{list_url}/internal");
+    let (first, second) = tokio::join!(
+        client.put(&internal_url).bearer_auth(&operator).json(&changes(5)).send(),
+        put(&operator, changes(6)).send(),
+    );
     let mut replies = [first.unwrap(), second.unwrap()];
     replies.sort_by_key(|response| response.status().as_u16());
     let [accepted, conflict] = replies;
@@ -59,15 +68,18 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
     let mut tx = pool.begin().await.unwrap();
     let effective = configuration::load_for_execution(&mut tx, "claude_embedded").await.unwrap();
     assert_eq!(effective.max_parallel_work_items, Some(limit));
-    assert!(effective.disabled_capabilities.is_empty());
-    let raw: Value = sqlx::query_scalar("SELECT policy FROM public.harness_execution_configurations WHERE id = $1")
-        .bind(policy_id).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(effective.disabled_capabilities.contains("execute"), limit == 5);
+    let internal = configuration::load_for_execution(&mut tx, "internal").await.unwrap();
+    assert_eq!(internal.max_parallel_work_items, Some(limit));
+    assert!(internal.disabled_capabilities.is_empty());
+    let raw: Value = sqlx::query_scalar("SELECT policy FROM public.harness_execution_configurations WHERE provider_code = 'internal'")
+        .fetch_one(&mut *tx).await.unwrap();
     assert_eq!(raw["max_parallel_work_items"], limit);
     assert!(raw.get("max_parallel_tasks").is_none());
     tx.commit().await.unwrap();
 
     server.abort();
-    sqlx::query("DELETE FROM public.harness_execution_configurations WHERE id = $1")
+    sqlx::query("DELETE FROM public.harness_execution_configurations WHERE id = $1 OR provider_code = 'internal'")
         .bind(policy_id).execute(&pool).await.unwrap();
 }
 

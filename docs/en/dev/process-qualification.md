@@ -6,16 +6,6 @@ Qualification covers BPMN definitions, the engine, user entry points and integra
 
 ## Run qualification
 
-| Stage | Command | Expected evidence |
-| --- | --- | --- |
-| Engine, permissions, Lab, Chat, work items, goals and editor | `make tests-processes` | Pytest and Playwright results, including the n8n bridge and Process references in documents. Processes are created in ephemeral PostgreSQL. Components use Chromium with controlled HTTP responses. |
-| Types, frontend logic and translations | `make typecheck` on the development stack | Pyright, TypeScript and frontend unit tests, including graph editing, variable bindings, concurrency and run actions. |
-| Assembled application | `make tests-processes-e2e` | One isolated stack per browser with the API, PostgreSQL and the production frontend. Logs and reports identify each journey’s result in Chromium, Firefox and WebKit. |
-| Real REST API and reconciliation | `make qualify-process-n8n` | A disposable n8n instance verifies recovery using a confirmed remote write. |
-| **BPMN → n8n → BPMN** call | `test_n8n_qualification_maps_a_result_between_two_native_runs` on a disposable n8n instance with the `qualification-cycle.json` workflow imported and published | The workflow transforms the value, the next Process receives it and an unauthorized agent is denied. The [functional catalogue](functional-tests.md) describes `QUALIFY_N8N_URL` and `QUALIFY_N8N_TOKEN_FILE`. |
-| Real harness | `make qualify-process-harness` | A Process uses the pinned Claude SDK with a local deterministic model. |
-| Python and physical termination | `make qualify-process-python` | A TLS runner **dedicated to testing** verifies isolation, MCP/REST calls, termination and endurance. The qualification environment supplies its URL and tokens. |
-
 Use the filename and case ID from the report to isolate a failure with one of these commands.
 
 ```bash

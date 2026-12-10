@@ -1450,8 +1450,8 @@
       "route": "/params/harnesses",
       "href": null,
       "description": {
-        "fr": "Configurez le harnais interne, les harnais managés, les services externes et leurs limites d’exécution.",
-        "en": "Configure the internal engine, managed harnesses, external services and their execution limits."
+        "fr": "Configurez les harnais embarqués, les endpoints externes et leurs limites d’exécution.",
+        "en": "Configure embedded harnesses, external endpoints and their execution limits."
       },
       "privilege_groups": [
         [

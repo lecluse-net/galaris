@@ -4,9 +4,12 @@ import json
 
 import pytest
 
-from core.params import declared_rows
+from core.params import declared_rows, params_service
 from core.params.access import PARAMETER_DOMAINS, parameter_privileges, generate_parameter_access_file
+from core.params.consts import Params
+from core.params.models import Param
 from core.authorize import PrivilegeService
+from core.database import get_db_session
 from .test_guard_policy_parameters import actor
 
 
@@ -44,3 +47,35 @@ async def test_each_settings_domain_reads_only_its_keys_and_only_its_writer_can_
         if index:
             for internal in ("AUTH_SECRET_KEY", "WEB_PUSH_VAPID_KEYS", "synthetic.unknown"):
                 assert (await client.put(f"/api/params/{internal}", headers=headers, json={"value": None})).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_retired_settings_do_not_break_or_expand_the_settings_api(client):
+    retired = {
+        "harness.claude-agent.enabled": "true",
+        "BROWSER_RETIRED_SYNTHETIC_PARAMETER": "synthetic-legacy-value",
+    }
+    async with get_db_session() as db:
+        db.add_all(Param(name=name, value=value) for name, value in retired.items())
+        await db.flush()
+        await params_service.refresh()
+
+    harness, _ = await actor(["HARNESS_CONFIG_EDIT"])
+    browser, _ = await actor(["BROWSER_CONFIG_EDIT"])
+    for headers, current in (
+        (harness, Params.PYDANTIC_AI_BINARY_INPUT_MAX_BYTES),
+        (browser, Params.BROWSER_VIEWPORT_WIDTH),
+    ):
+        response = await client.get("/api/params", headers=headers)
+        assert response.status_code == 200
+        visible = {item["name"] for item in response.json()["params"]}
+        assert current in visible
+        assert visible.isdisjoint(retired)
+        for name in retired:
+            response = await client.put(f"/api/params/{name}", headers=headers, json={"value": "false"})
+            assert response.status_code == 404
+
+    async with get_db_session() as db:
+        for name, value in retired.items():
+            row = await db.get(Param, name)
+            assert row is not None and row.value == value

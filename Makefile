@@ -102,10 +102,6 @@ memory-benchmark: ## Generate, validate or score an entirely synthetic memory re
 	@bash bin/memory-benchmark.sh $(ARGS)
 .PHONY: memory-benchmark
 
-file-share-navigation: ## Compare real Hermes navigation on synthetic MCP/directory inputs (ARGS: pilot|decision <model-code> [upstream])
-	@bash -c "$$(cat bin/file-share-navigation.sh)" bin/file-share-navigation.sh $(ARGS)
-.PHONY: file-share-navigation
-
 
 
 
@@ -523,10 +519,6 @@ qualify-process-n8n: ## Qualify REST effect recovery against a disposable n8n Da
 	@BACKEND_TEST_N8N=1 bash bin/test-back.sh app/process/tests/test_native_bpmn.py -k 'reconciles_n8n_insert'
 .PHONY: qualify-process-n8n
 
-qualify-process-harness: ## Qualify a BPMN activity through the real Claude SDK with a local model
-	@bash bin/test-harness-runtimes.sh --process
-.PHONY: qualify-process-harness
-
 tests-samba: ## Verify the SMB bridge against an isolated Samba server and PostgreSQL
 	@BACKEND_TEST_SAMBA=1 bash bin/test-back.sh bridge/samba/tests app/file_share/tests
 .PHONY: tests-samba
@@ -536,12 +528,8 @@ tests-recovery: ## Verify durable tool receipts, SSH crash recovery, retries and
 .PHONY: tests-recovery
 
 tests-harness-contracts: ## Qualify the Harness boundary, concrete adapters and durable Work integration
-	@$(MAKE) tests TEST_ARGS_BACK= ARGS='app/agent/tests app/harness/tests app/harnesses/tests app/services/tests app/image/tests/test_image_mcp.py bridge/hermes/tests bridge/codex/tests bridge/claude_agent/tests bridge/deepseek_harness/tests app/work/tests/test_scheduler.py app/work/tests/test_agent_run_trace.py app/work/tests/test_work_service.py tests/test_harness_boundaries.py tests/test_driver_conformance.py'
+	@$(MAKE) tests TEST_ARGS_BACK= ARGS='app/agent/tests app/harness/tests app/harnesses/tests app/services/tests app/image/tests/test_image_mcp.py app/work/tests/test_scheduler.py app/work/tests/test_agent_run_trace.py app/work/tests/test_work_service.py tests/test_harness_boundaries.py tests/test_driver_conformance.py'
 .PHONY: tests-harness-contracts
-
-tests-harness-runtimes: ## Execute the real pinned Harness SDKs against an isolated deterministic model
-	@bash bin/test-harness-runtimes.sh $(ARGS)
-.PHONY: tests-harness-runtimes
 
 tests-embedded-harness-image: ## Run Claude, Pydantic and a routing rollback on an exact local backend image
 	@bash bin/test-embedded-harness-image.sh
@@ -617,7 +605,7 @@ tests-e2e-orchestration: ## Prove browser stacks stay isolated and propagate fai
 	@bash bin/test-e2e-orchestration.sh
 .PHONY: tests-e2e-orchestration
 
-quality: typecheck lint format-check tests-front-tooling tests-focus-gates tests-front-components tests-browser tests-executor tests-code tests-code-browser tests-harness-manager architecture-check tests-providers tests-coverage tests-mutations tests-e2e ## Run the complete local quality gate
+quality: typecheck lint format-check tests-front-tooling tests-focus-gates tests-front-components tests-browser tests-executor tests-code tests-code-browser architecture-check tests-providers tests-coverage tests-mutations tests-e2e ## Run the complete local quality gate
 	@$(MAKE) regression-check
 .PHONY: quality
 
@@ -722,22 +710,3 @@ qualify-document-rag: ## Run bounded real-agent RAG cases on disposable syntheti
 qualify-matrix: ## Send synthetic text/file to an explicitly authorized Matrix test room (ARGS)
 	docker compose -f compose.test.yaml run --rm --no-deps -e MATRIX_QUALIFICATION_SENDER_TOKEN -e MATRIX_QUALIFICATION_OBSERVER_TOKEN backend python scripts/qualify_matrix.py $(ARGS)
 .PHONY: qualify-matrix
-
-
-test-hermes-management: ## Check Hermes management configuration and connectivity
-	@echo "🔍 Testing Hermes management..."
-	docker compose $(COMPOSE_FILES) exec backend sh -c 'python scripts/test_bridge_hermes.py'
-.PHONY: test-hermes-management
-
-test-harness-management: ## Check low-level harness manager configuration and connectivity
-	@echo "🔍 Testing harness management..."
-	docker compose $(COMPOSE_FILES) exec backend sh -c 'python scripts/test_bridge_harness.py'
-.PHONY: test-harness-management
-
-tests-harness-manager: ## Run the generic harness manager unit tests in Docker
-	docker run --rm -v "$(PWD)/harness_manager:/harness_manager:ro" \
-		-w /harness_manager -e PYTHONDONTWRITEBYTECODE=1 \
-		-e UV_PROJECT_ENVIRONMENT=/tmp/harness-venv -e UV_CACHE_DIR=/tmp/uv-cache \
-		ghcr.io/astral-sh/uv:python3.14-bookworm \
-		uv run --locked --with pytest --with httpx pytest -p no:cacheprovider tests
-.PHONY: tests-harness-manager

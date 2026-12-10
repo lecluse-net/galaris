@@ -15,7 +15,6 @@ function settingsPrivileges(section, editable = true) {
 }
 
 async function fixtures(page) {
-  await jsonRoute(page, '**/api/harness-manager/release', { version: '1.1.0', update_url: 'https://galaris.test/api/harness-manager/updates', sha256: 'test', size: 100 })
   await jsonRoute(page, '**/api/n8n/settings', { galaris_base_url: 'https://galaris.example.test' })
   await jsonRoute(page, '**/api/params', { params: [] })
   await jsonRoute(page, '**/api/memory/link-reconciliation', {
@@ -25,11 +24,6 @@ async function fixtures(page) {
   await jsonRoute(page, '**/api/harnesses/catalog?*', [])
   await jsonRoute(page, '**/api/harnesses/execution-configurations', [])
   await jsonRoute(page, '**/api/harnesses/pipeline-options', [])
-  await jsonRoute(page, '**/api/harness-manager/configuration', { manager_url: 'https://manager.example.test', galaris_api_url: '', secret_configured: true })
-  await jsonRoute(page, '**/api/harness-manager/diagnostics', {
-    state: 'ok', secret_configured: true, api_url_source: 'APP_HOST', api_issue: 'none',
-    runtime_api_check: 'not_checked', legacy_environment_detected: false,
-  })
 }
 
 async function expandSettings(page) {
@@ -38,7 +32,6 @@ async function expandSettings(page) {
   const closed = page.locator('.q-expansion-item--collapsed > .q-expansion-item__container > .q-item:visible')
   while (await closed.count()) {
     const header = closed.first()
-    // Manager diagnostics deliberately use an icon-only expansion toggle.
     const toggle = header.locator('.q-expansion-item__toggle-icon')
     await toggle.click()
   }
@@ -293,30 +286,4 @@ test('changing messaging provider closes its advanced controls and shows the cor
   await expect(server).not.toBeVisible()
   await expandSettings(page)
   await expect(page.getByLabel('Graph API URL', { exact: true })).toBeVisible()
-})
-
-test('harness provider preferences keep global defaults and installation help accessible', async ({ page }, testInfo) => {
-  await fixtures(page)
-  await jsonRoute(page, '**/api/params', { params: [
-    { name: 'hermes.default.config', value: 'max_turns: 42', secret: false, configured: true },
-    { name: 'hermes.default.data-env', value: 'EXAMPLE=value', secret: false, configured: true },
-  ] })
-  await mount(page, 'core/params/pages/harnesses/[provider].vue', {
-    route: '/params/harnesses/hermes', privileges: settingsPrivileges('harnesses'),
-  })
-  // The component test router has a catch-all route; supply the real route parameter.
-  await page.evaluate(async () => {
-    window.testApp.router.addRoute({ path: '/params/harnesses/:provider', component: { render: () => null } })
-    await window.testApp.router.push('/params/harnesses/hermes')
-  })
-  await expect(page.locator('.harness-preferences__content')).toBeVisible()
-  await expect(page.locator('.q-expansion-item--expanded')).toHaveCount(0)
-  await expandSettings(page)
-  await expect(page.locator('textarea').first()).toHaveValue('max_turns: 42')
-  await expect(page.locator('textarea').last()).toHaveValue('EXAMPLE=value')
-  await expect(page.getByRole('link', { name: 'Official documentation' })).toBeVisible()
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.evaluate(() => window.testApp.dark(true))
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  await page.screenshot({ path: testInfo.outputPath('hermes-mobile-dark.png'), fullPage: true })
 })

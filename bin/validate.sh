@@ -95,9 +95,7 @@ run_step regressions make regression-check || failed=1
 run_step executor make tests-executor || failed=1
 run_step code make tests-code || failed=1
 run_step code-browser make tests-code-browser || failed=1
-run_step harness-manager make tests-harness-manager || failed=1
 run_step harness-contracts make tests-harness-contracts || failed=1
-run_step harness-runtimes make tests-harness-runtimes || failed=1
 validation_archive "$snapshot" "$run_dir/tested-after.tar"
 if ! cmp -s "$run_dir/source.tar" "$run_dir/tested-after.tar"; then
   printf 'MUTATED Tests or generation changed the snapshot sources; inspect source before accepting results.\n' >> "$report"

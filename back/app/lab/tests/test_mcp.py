@@ -503,9 +503,8 @@ async def test_comparison_identifies_prompt_treatment_and_ambiguous_evidence(db,
 
 
 @pytest.mark.asyncio
-async def test_lab_skill_is_opt_in_and_projected_for_both_drivers(db, actor):
+async def test_lab_skill_is_opt_in_and_available_at_execution(db, actor):
     from app.skill import skill_service, storage, build_skill_projection, build_skill_prompt
-    from bridge.hermes.skill_sync import collect_managed_files
 
     ctx, _ = actor
     await skill_service.sync_from_disk()
@@ -517,9 +516,6 @@ async def test_lab_skill_is_opt_in_and_projected_for_both_drivers(db, actor):
     assert "galaris-lab" in snapshot.skill_codes
     assert storage.read_text("galaris-lab", "SKILL.md").strip() in await build_skill_prompt(
         ctx.agent_id
-    )
-    assert "data/skills/galaris/galaris-lab/SKILL.md" in collect_managed_files(
-        list(snapshot.skill_codes)
     )
     await skill_service.set_agent_authorization(skill.id, ctx.agent_id, "disabled")
     assert "galaris-lab" not in (await build_skill_projection(ctx.agent_id)).skill_codes

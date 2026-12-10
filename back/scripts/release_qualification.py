@@ -107,7 +107,7 @@ def main() -> None:
         for marker in ("QUALIFICATION.json", "TESTED_IMAGE_IDS"):
             (directory / marker).unlink(missing_ok=True)
         checksums: list[str] = []
-        for name in ("SOURCE_COMMIT", "IMAGE_IDS", "compose.release.yaml", "images.tar.gz", "MANAGED_HARNESSES", "UPGRADE_QUALIFICATION.json"):
+        for name in ("SOURCE_COMMIT", "IMAGE_IDS", "compose.release.yaml", "images.tar.gz", "UPGRADE_QUALIFICATION.json"):
             with (directory / name).open("rb") as source:
                 checksums.append(f"{hashlib.file_digest(source, 'sha256').hexdigest()}  {name}\n")
         (directory / "SHA256SUMS").write_text("".join(checksums))
@@ -123,7 +123,6 @@ def main() -> None:
                 "tests_commit": args.tests_commit, "tests_sha256": args.tests_sha256,
                 "upgrade_sha256": hashlib.sha256((directory / "UPGRADE_QUALIFICATION.json").read_bytes()).hexdigest(),
                 "browser_workflows": "passed", "image_checks": "passed",
-                "managed_harnesses": (directory / "MANAGED_HARNESSES").read_text(),
             }
             (directory / "QUALIFICATION.json").write_text(json.dumps(evidence, indent=2) + "\n")
 

@@ -9,7 +9,7 @@ function configuration(code, revision = 0) {
       configured: ['execute', 'streaming', 'checkpoints'], verified: ['execute', 'streaming', 'checkpoints'],
       effective: ['execute', 'streaming', 'checkpoints'], unavailable: {},
       policy: {
-        disabled_capabilities: [], max_parallel_work_items: null, execution_timeout_seconds: null,
+        disabled_capabilities: ['streaming'], max_parallel_work_items: null, execution_timeout_seconds: null,
         idle_timeout_seconds: null, stream_close_timeout_seconds: 5,
         max_message_bytes: 1000000, max_result_bytes: 16000000, max_stream_bytes: 64000000,
       },
@@ -30,18 +30,16 @@ test('shared harness settings load directly and save a revisioned configuration'
     response.descriptor.policy = saved.policy
     await route.fulfill({ json: response })
   })
-  await mount(page, 'app/harnesses/components/HarnessExecutionSettings.vue', { privileges: ['HARNESS_CONFIG_EDIT', 'AGENT_MANAGE_ALL'] })
-  const concurrency = page.getByLabel('Maximum concurrent work_items', { exact: true })
+  await mount(page, 'app/harnesses/components/HarnessExecutionSettings.vue', {
+    props: { providerCode: 'internal', embedded: true }, privileges: ['HARNESS_CONFIG_EDIT', 'AGENT_MANAGE_ALL'],
+  })
+  const concurrency = page.getByLabel('Maximum concurrent work items', { exact: true })
   await concurrency.fill('3')
   await expect(concurrency).toHaveValue('3')
   const messageSize = page.getByLabel('Maximum message size (MB)', { exact: true })
   await expect(messageSize).toHaveValue('1')
   await messageSize.fill('2.5')
   expect(loads).toBe(1)
-  await page.getByLabel('Disabled capabilities', { exact: true }).click()
-  await expect(page.getByRole('option', { name: 'Checkpoints', exact: true })).toHaveCount(0)
-  await page.getByRole('option', { name: 'Native streaming', exact: true }).click()
-  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.getByRole('status')).toHaveText('Settings saved.')
   expect(saved.expected_revision).toBe(0)
@@ -57,7 +55,7 @@ test('shared harness settings load directly and save a revisioned configuration'
   expect(saved.policy.max_message_bytes).toBe(2500000)
 })
 
-test('configuration conflicts keep edits and arbitrary providers use the same controls', async ({ page }) => {
+test('configuration conflicts keep edits for an external provider', async ({ page }) => {
   await page.route('**/api/harnesses/execution-configurations', route => route.fulfill({
     json: [configuration('internal'), configuration('arbitrary-runtime', 7)],
   }))
@@ -66,9 +64,9 @@ test('configuration conflicts keep edits and arbitrary providers use the same co
     attempted = route.request().postDataJSON()
     await route.fulfill({ status: 409, json: { detail: 'Concurrent edit' } })
   })
-  await mount(page, 'app/harnesses/components/HarnessExecutionSettings.vue', { privileges: ['HARNESS_CONFIG_EDIT', 'AGENT_MANAGE_ALL'] })
-  await page.getByLabel('Harness', { exact: true }).click()
-  await page.getByRole('option', { name: 'arbitrary-runtime', exact: true }).click()
+  await mount(page, 'app/harnesses/components/HarnessExecutionSettings.vue', {
+    props: { providerCode: 'arbitrary-runtime' }, privileges: ['HARNESS_CONFIG_EDIT', 'AGENT_MANAGE_ALL'],
+  })
   await page.getByLabel('Maximum run duration (seconds)', { exact: true }).fill('120')
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('Save rejected')

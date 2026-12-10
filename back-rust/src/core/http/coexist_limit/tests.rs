@@ -24,10 +24,10 @@ fn endpoint_capacity_expires_without_evicting_active_counters() {
     assert_eq!(limiter.admit("/two", third, now).unwrap(), None);
     assert_eq!(limiter.admit("/one", third, now + WINDOW).unwrap(), None);
 
-    limiter.set_policy(3, None).unwrap();
+    limiter.set_policy(3).unwrap();
     assert_eq!(limiter.admit("/one", third, now + WINDOW).unwrap(), None);
     assert_eq!(limiter.admit("/one", third, now + WINDOW).unwrap(), None);
-    limiter.set_policy(3, None).unwrap();
+    limiter.set_policy(3).unwrap();
     assert_eq!(limiter.admit("/one", third, now + WINDOW).unwrap(), None);
     assert_eq!(limiter.admit("/one", third, now + WINDOW).unwrap(), Some((3, 60)));
 }

@@ -20,7 +20,7 @@ pub(super) const SYSTEM: &[(&str, &str, bool)] = &[
     ),
 ];
 pub(super) const REGISTERED_DRIVERS: &[&str] =
-    &["internal", "claude_embedded", "openai_messages", "hermes"];
+    &["internal", "claude_embedded", "openai_messages"];
 
 pub(super) async fn lock_catalogue(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -343,13 +343,7 @@ pub(super) async fn delete_shared(
         .bind(actor)
         .execute(&mut *db)
         .await?;
-    sqlx::query_scalar(
-        "SELECT h.agent_id FROM public.agent_harnesses h JOIN public.agents a ON a.id=h.agent_id
-        WHERE a.deleted_at IS NULL AND h.lifecycle_status<>'deprovisioning'
-        AND h.provider_code IN ('hermes','codex','deepseek_harness') ORDER BY h.agent_id",
-    )
-    .fetch_all(db)
-    .await
+    Ok(Vec::new())
 }
 
 /// Scoped agents only. The persisted matrix also stores inherited (NULL) decisions.
@@ -482,7 +476,7 @@ mod tests {
             user,
             title,
             &format!("other-{nonce}"),
-            "hermes",
+            "internal",
             false,
         )
         .await;

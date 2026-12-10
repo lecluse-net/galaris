@@ -149,8 +149,6 @@ before dispatch.
 `console://` exists only when a console is attached to the run and designates its home. Without a console, no local filesystem is announced: the agent can manipulate only resources from the current Messenger and file-share-compatible providers returned by
 `file_schemes`. Creation then requires an explicit provider destination.
 
-For Hermes, the bridge streams binaries over the `raw` channel of the generic harness manager to this agent's instance volume. It never uses `/api/files`, whose Hermes limit of 100 MiB is not part of the Galaris contract. Messaging-channel or media-domain limits still apply; the runtime's internal transport does not add a fixed limit.
-
 ## Outgoing Attachment
 
 `MessengerFileTransport` resolves a room or direct recipient, then delegates to the

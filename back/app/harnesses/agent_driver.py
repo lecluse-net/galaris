@@ -15,7 +15,7 @@ OPENAI_MESSAGES_DRIVER = AgentDriverSpec(
     tool_profile=ToolExposureProfile(),
     pipeline_policy=DriverPipelinePolicy(use_planner=False),
     supports_streaming=True,
-    # Only a persisted managed actor can acknowledge a remote cancellation.
+    # Only a persisted external actor can acknowledge a remote cancellation.
     supports_cancellation=True,
     deep_model_source="harness",
     retains_authorization_run=True,

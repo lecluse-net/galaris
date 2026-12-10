@@ -17,7 +17,7 @@ from app.agent.registry import all_driver_specs, create_driver
 from app.agent.tests.test_driver_testkit import _request
 
 
-_DRIVER_CODES = ("internal", "claude_embedded", "hermes", "openai_messages")
+_DRIVER_CODES = ("internal", "claude_embedded", "openai_messages")
 
 
 @pytest.mark.asyncio
@@ -55,7 +55,7 @@ async def test_registered_adapter_preserves_stream_identity_and_closes(monkeypat
                     if event.result is not None:
                         return event.result
 
-        monkeypatch.setattr(OpenAIMessagesDriver, "_managed_run", controlled_run)
+        monkeypatch.setattr(OpenAIMessagesDriver, "_external_run", controlled_run)
     elif code == "claude_embedded":
         from app.harness import claude_driver
 
@@ -70,7 +70,7 @@ async def test_registered_adapter_preserves_stream_identity_and_closes(monkeypat
         monkeypatch.setattr(claude_driver, "aggregate_llm_run_usage", AsyncMock(return_value=None))
         monkeypatch.setattr(claude_driver, "stream_inference", sdk_stream)
     else:
-        path = "app.harness.executor" if code == "internal" else "bridge.hermes.executor"
+        path = "app.harness.executor"
         monkeypatch.setattr(import_module(path), "stream", stream)
 
     async with asyncio.timeout(5):

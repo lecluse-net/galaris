@@ -189,22 +189,6 @@ max_domain_fan_out = 1
 allowed_dependencies = ["app.agent", "app.services"]
 max_domain_fan_out = 2
 
-[module."bridge.harness"]
-allowed_dependencies = []
-max_domain_fan_out = 0
-
-[module."bridge.claude_agent"]
-allowed_dependencies = ["app.agent", "app.harnesses", "app.mcp", "bridge.harness"]
-max_domain_fan_out = 4
-
-[module."bridge.codex"]
-allowed_dependencies = ["app.agent", "app.harnesses", "app.llm", "app.mcp", "app.skill", "bridge.harness"]
-max_domain_fan_out = 6
-
-[module."bridge.deepseek_harness"]
-allowed_dependencies = ["app.agent", "app.harnesses", "app.llm", "app.mcp", "app.skill", "bridge.harness"]
-max_domain_fan_out = 6
-
 [module."bridge.n8n"]
 allowed_dependencies = ["app.process"]
 max_domain_fan_out = 1
@@ -221,10 +205,6 @@ max_domain_fan_out = 2
 # Contact lifecycle hooks (ADR 0287) and native resource registration (ADR 0289).
 allowed_dependencies = ["app.agent", "app.connection", "app.contact", "app.file_share", "app.memory", "app.process", "app.services"]
 max_domain_fan_out = 7
-
-[module."bridge.hermes"]
-allowed_dependencies = ["app.agent", "app.connection", "app.file_share", "app.harnesses", "app.llm", "app.mcp", "app.memory", "app.messenger", "app.process", "app.skill", "app.services", "bridge.harness"]
-max_domain_fan_out = 12
 
 [module."bridge.one_bot"]
 allowed_dependencies = ["app.connection", "app.messenger"]

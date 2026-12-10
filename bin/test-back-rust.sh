@@ -3898,7 +3898,7 @@ test "$(database -c "
        AND to_regclass('public.files') IS NOT NULL
        AND to_regclass('public.agents') IS NOT NULL
        AND to_regclass('public.process_definitions') IS NOT NULL
-       AND to_regclass('public.hermes_agent_configs') IS NOT NULL
+       AND to_regclass('public.hermes_agent_configs') IS NULL
        AND to_regclass('public.mail_inbound_receipts') IS NOT NULL")" = t
 test "$(database -c "
     SELECT condeferrable AND condeferred
@@ -3932,6 +3932,7 @@ source back-rust/tests/dbadmin/connection-singleton.sh
 source back-rust/tests/dbadmin/calendar-module-actions.sh
 source back-rust/tests/dbadmin/work-domain.sh
 source back-rust/tests/dbadmin/document-formats.sh
+source back-rust/tests/dbadmin/harness-retirement.sh
 if [[ "$scope" == "--dbadmin" ]]; then
     source back-rust/tests/dbadmin/interruption.sh
     dbadmin_interruption_test "$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q backend)")"

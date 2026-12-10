@@ -137,11 +137,9 @@ settings. Disabled connections stay disabled.
 
 ## When changes take effect
 
-Before a new execution, managed harnesses reconcile authorized packages and assignments,
-including only the owner's personal packages. Projection failure blocks starting with a
-stale copy and remains retryable. An already running Work keeps its loaded context; a
-checkpoint resume keeps the context of the operation being reconciled. Future reads and
-mutations still recheck current rights.
+Embedded harnesses read authorized skills on demand. External harnesses receive bounded
+instructions without copying skill files to their server. A running work item retains its
+context, including when it resumes from a checkpoint. New reads and edits recheck current access.
 
 See also [privileges](../admin/privileges.md), [Service administration](../admin/service-administration.md)
 and [navigation](navigation.md).

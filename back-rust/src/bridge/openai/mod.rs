@@ -1,3 +1,5 @@
+pub(crate) mod codex;
+
 use crate::app::llm::provider_catalog::ProviderProfile;
 use crate::modules::Module;
 

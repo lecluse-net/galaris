@@ -645,7 +645,7 @@ pub(super) async fn quota(state: &AppState, p: &Provider) -> Result<Value, ApiEr
             )
         })?;
     if profile.code == CODEX {
-        return bridge::codex::catalog::quota(state, p.id, p.user_id).await;
+        return bridge::openai::codex::catalog::quota(state, p.id, p.user_id).await;
     }
     let key = provider_admin::credential(state, p.api_key.as_deref())?;
     let management =

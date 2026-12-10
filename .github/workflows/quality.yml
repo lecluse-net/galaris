@@ -55,7 +55,6 @@ jobs:
       - name: Build backend quality image
         run: >-
           docker build
-          --build-context harness_manager=./harness_manager
           --build-context code_executor=./code-executor
           --build-context galaris_exec_source=./galaris-exec
           --build-context product_docs=./docs
@@ -311,7 +310,6 @@ jobs:
           echo "Upgrade baseline: $previous ($(git rev-parse "$previous^{commit}"))"
       - name: Rehearse populated database upgrade
         run: make tests-upgrade
-      - run: make tests-harness-manager
       - run: make tests-executor
 
   dependency-review:

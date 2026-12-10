@@ -10,7 +10,6 @@ import json
 from typing import Literal, cast
 from urllib.parse import urlsplit
 
-from cryptography.fernet import Fernet
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, TypeAdapter, ValidationInfo, field_validator
 
 from core.settings import settings as bootstrap_settings
@@ -74,47 +73,6 @@ class RuntimeSettings(BaseModel):
             if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
                 return value
         raise ValueError("Use a mailto: contact address or an HTTPS contact URL")
-
-    HARNESS_MANAGER_URL: str = "http://host.docker.internal:8485"
-    HARNESS_MANAGER_GALARIS_API_URL: str = ""
-    HARNESS_MANAGER_SECRET: str = Field(default="", repr=False)
-
-    @property
-    def HARNESS_API_URL(self) -> str:
-        return self.HARNESS_MANAGER_GALARIS_API_URL or bootstrap_settings.APP_API_URL
-
-    @field_validator("HARNESS_MANAGER_URL", "HARNESS_MANAGER_GALARIS_API_URL")
-    @classmethod
-    def validate_manager_url(cls, value: str) -> str:
-        value = value.strip().rstrip("/")
-        if not value:
-            return value
-        try:
-            parsed = urlsplit(value)
-            valid = (
-                parsed.scheme in {"http", "https"} and parsed.hostname
-                and not parsed.username and not parsed.password
-                and not parsed.query and not parsed.fragment
-                and not any(char.isspace() or ord(char) < 32 for char in value)
-            )
-            _ = parsed.port
-        except ValueError:
-            valid = False
-        if not valid:
-            raise ValueError("Use an HTTP(S) URL without credentials, query or fragment")
-        return value
-
-    @field_validator("HARNESS_MANAGER_SECRET")
-    @classmethod
-    def validate_manager_secret(cls, value: str) -> str:
-        value = value.strip()
-        if value:
-            value = value.rstrip("=") + "=" * (-len(value.rstrip("=")) % 4)
-            try:
-                Fernet(value.encode("ascii"))
-            except (ValueError, UnicodeError):
-                raise ValueError("Use a valid Fernet key") from None
-        return value
 
     HTTP_RATE_LIMIT_PER_MINUTE: int = Field(default=1_000, ge=1)
     # Keep the legacy binary storage unit; fractions allow whole decimal MB in the UI.
@@ -350,10 +308,6 @@ class RuntimeSettings(BaseModel):
         return normalized
 
     # Agent Harness availability.
-    HARNESS_CLAUDE_AGENT_ENABLED: bool = True
-    HARNESS_CODEX_ENABLED: bool = True
-    HARNESS_DEEPSEEK_ENABLED: bool = True
-    HARNESS_HERMES_ENABLED: bool = False
 
     # Search client settings.
     SEARCH_DEFAULT_LANGUAGE: str = "en"

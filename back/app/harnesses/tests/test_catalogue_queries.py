@@ -29,7 +29,6 @@ async def test_catalogue_counts_are_bounded_scoped_and_fresh(db):
                             provider_code="openai_messages",
                             provider_metadata={"payload": "synthetic " * 8192})
                 for agent_id in agent_ids[:-2]])
-    db.add(AgentHarness(agent_id=agent_ids[-2], provider_code="codex"))
     await db.commit()
     connection = await db.connection()
     reports = []
@@ -82,9 +81,7 @@ async def test_catalogue_counts_are_bounded_scoped_and_fresh(db):
     assert deleted_id not in {row.id for row in large}
     counts = {row.id: row.assigned_agents for row in large}
     assert counts[first_id] == 118 and counts[disabled_id] == 1
-    codex_id = service._bridge_catalogue_id("codex")
-    assert counts[codex_id] == 1
-    assert sum(counts.values()) == 120
+    assert sum(counts.values()) == 119
 
     detail = await measure("detail_118_assignments", lambda: service.get_catalogue_harness(first_id))
     assert detail == next(row for row in large if row.id == first_id)
@@ -92,10 +89,8 @@ async def test_catalogue_counts_are_bounded_scoped_and_fresh(db):
         scoped = await service.list_catalogue(agent_ids=scope)
         scoped_counts = {row.id: row.assigned_agents for row in scoped}
         assert scoped_counts[first_id] == int(bool(scope))
-        assert scoped_counts[codex_id] == int(bool(scope))
         assert scoped_counts[disabled_id] == 0
         assert (await service.get_catalogue_harness(first_id, agent_ids=scope)).assigned_agents == int(bool(scope))
-        assert (await service.get_catalogue_harness(codex_id, agent_ids=scope)).assigned_agents == int(bool(scope))
     enabled = await service.list_catalogue(enabled_only=True)
     assert enabled == [row for row in large if row.enabled]
     with pytest.raises(LookupError):

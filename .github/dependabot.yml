@@ -22,16 +22,6 @@ updates:
     directories:
       - /ssh-executor
       - /e2e
-      - /back/bridge/hermes/default-agent
-      - /back/bridge/codex/default-agent
-      - /back/bridge/claude_agent/default-agent
-      - /back/bridge/deepseek_harness/default-agent
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-
-  - package-ecosystem: pip
-    directory: /harness_manager
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

@@ -44,16 +44,6 @@ for component in back rust-back front browser-executor ssh-executor code-executo
   fi
   printf '%s %s\n' "$image_id" "$tag" >> "$release_output/IMAGE_IDS"
 done
-if [[ -n "${RELEASE_HARNESS_IMAGES_FILE:-}" ]]; then
-  cp "$RELEASE_HARNESS_IMAGES_FILE" "$release_output/MANAGED_HARNESSES"
-  while read -r expected_id image_tag; do
-    test "$(docker image inspect --format '{{.Id}}' "$image_tag")" = "$expected_id"
-    images+=("$image_tag")
-    printf '%s %s\n' "$expected_id" "$image_tag" >> "$release_output/IMAGE_IDS"
-  done < "$release_output/MANAGED_HARNESSES"
-else
-  printf '%s\n' '# Managed agent harnesses are external to this bundle. Their deployment requires its own tested image manifest.' > "$release_output/MANAGED_HARNESSES"
-fi
 # A production import catches accidental dependence on dev-only packages.
 docker run --rm --network none --entrypoint python \
   -e APP_ENV=test -e AUTH_SECRET_KEY=release-smoke-auth-secret-000000001 \
@@ -69,6 +59,6 @@ bash "$release_source/bin/documentation.sh" check
 docker save "${images[@]}" | gzip > "$release_output/images.tar.gz"
 (
   cd "$release_output"
-  sha256sum SOURCE_COMMIT IMAGE_IDS compose.release.yaml images.tar.gz MANAGED_HARNESSES > SHA256SUMS
+  sha256sum SOURCE_COMMIT IMAGE_IDS compose.release.yaml images.tar.gz > SHA256SUMS
 )
 echo "Release built from $release_ref in $release_output. Verify and test this bundle before promotion."

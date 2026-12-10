@@ -128,18 +128,6 @@ export const parameterAccess: Record<string, readonly string[]> = {
     "MESSAGING_CONFIG_ACCESS",
     "MESSAGING_CONFIG_EDIT"
   ],
-  "HARNESS_MANAGER_GALARIS_API_URL": [
-    "HARNESS_CONFIG_ACCESS",
-    "HARNESS_CONFIG_EDIT"
-  ],
-  "HARNESS_MANAGER_SECRET": [
-    "HARNESS_CONFIG_ACCESS",
-    "HARNESS_CONFIG_EDIT"
-  ],
-  "HARNESS_MANAGER_URL": [
-    "HARNESS_CONFIG_ACCESS",
-    "HARNESS_CONFIG_EDIT"
-  ],
   "HTTP_RATE_LIMIT_PER_MINUTE": [
     "PARAMS_ACCESS",
     "PARAMS_EDIT"
@@ -695,34 +683,6 @@ export const parameterAccess: Record<string, readonly string[]> = {
   "goal.runtime.settings": [
     "GOAL_CONFIG_ACCESS",
     "GOAL_CONFIG_EDIT"
-  ],
-  "harness.claude-agent.enabled": [
-    "HARNESS_CONFIG_ACCESS",
-    "HARNESS_CONFIG_EDIT"
-  ],
-  "harness.codex.enabled": [
-    "HARNESS_CONFIG_ACCESS",
-    "HARNESS_CONFIG_EDIT"
-  ],
-  "harness.deepseek.enabled": [
-    "HARNESS_CONFIG_ACCESS",
-    "HARNESS_CONFIG_EDIT"
-  ],
-  "harness.default.compose": [
-    "HARNESS_CONFIG_ACCESS",
-    "HARNESS_CONFIG_EDIT"
-  ],
-  "harness.hermes.enabled": [
-    "HARNESS_CONFIG_ACCESS",
-    "HARNESS_CONFIG_EDIT"
-  ],
-  "hermes.default.config": [
-    "HARNESS_CONFIG_ACCESS",
-    "HARNESS_CONFIG_EDIT"
-  ],
-  "hermes.default.data-env": [
-    "HARNESS_CONFIG_ACCESS",
-    "HARNESS_CONFIG_EDIT"
   ],
   "janus.aliases": [
     "JANUS_CONFIG_ACCESS",

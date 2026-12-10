@@ -22,10 +22,10 @@ function harnessNavigation(children = undefined) {
 test('successive navigation merges do not retain provisional Harness entries', () => {
   const preferences = harnessNavigation()
   const provisional = harnessNavigation({
-    harness_hermes: { label: 'Hermes', to: '/harnesses/bridge-hermes' },
+    harness_reference: { label: 'External API', to: '/harnesses/reference' },
   })
   const catalogue = harnessNavigation({
-    harness_d8f1: { label: 'Hermes', to: '/harnesses/d8f1' },
+    harness_d8f1: { label: 'External API', to: '/harnesses/d8f1' },
   })
 
   const firstRender = {}

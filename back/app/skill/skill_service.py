@@ -43,13 +43,6 @@ def _skill_agent_drivers() -> tuple[str, ...]:
     return tuple(spec.code for spec in list_driver_specs())
 
 
-async def runtime_requires_skill_sync(agent_id: int) -> bool:
-    """Resolve the selected provider, independently of its transport driver."""
-    from app.agent import projected_skill_agent_ids
-
-    return bool(await projected_skill_agent_ids([agent_id]))
-
-
 async def get(skill_id: int) -> Skill | None:
     db = get_db()
     result = await db.execute(
@@ -271,7 +264,6 @@ async def delete_skill(skill_id: int) -> tuple[bool, list[int]]:
         return False, []
     if record.system:
         raise ValueError(f"La compétence système {record.code} ne peut pas être supprimée")
-    agent_ids = [agent.id for agent in await list_managed_runtime_agents()]
     quarantined = storage.quarantine(record.code)
     try:
         # Skill uses soft deletion, so the database FK cascade cannot run here.
@@ -285,7 +277,7 @@ async def delete_skill(skill_id: int) -> tuple[bool, list[int]]:
         raise
     storage.purge_quarantine(quarantined)
     logger.info("Skill deleted: code={}", record.code)
-    return True, agent_ids
+    return True, []
 
 
 async def sync_from_disk() -> SkillRescanData:
@@ -315,14 +307,6 @@ async def sync_from_disk() -> SkillRescanData:
     }
 
 
-def _agent_skill_active(skill: Skill, agent_id: int) -> bool | None:
-    assignment = next(
-        (item for item in skill.assignments if item.agent_id == agent_id),
-        None,
-    )
-    return assignment.active if assignment is not None else None
-
-
 def _category_active_for_agent(skill: Skill, agent_id: int) -> bool | None:
     if skill.category is None:
         return None
@@ -335,33 +319,6 @@ def _category_active_for_agent(skill: Skill, agent_id: int) -> bool | None:
         None,
     )
     return authorization.active if authorization is not None else None
-
-
-def _configured_enabled(skill: Skill, agent_id: int) -> bool:
-    if not skill.enabled:
-        return False
-    agent_active = _agent_skill_active(skill, agent_id)
-    if agent_active is not None:
-        return agent_active
-    category_active = _category_active_for_agent(skill, agent_id)
-    if category_active is not None:
-        return category_active
-    return skill.global_enabled
-
-
-def _configured_states(skill: Skill, agents: Sequence[Agent]) -> dict[int, bool]:
-    return {agent.id: _configured_enabled(skill, agent.id) for agent in agents}
-
-
-def _changed_agent_ids(
-    old_states: dict[int, bool],
-    new_states: dict[int, bool],
-) -> list[int]:
-    return sorted(
-        agent_id
-        for agent_id, old_state in old_states.items()
-        if new_states[agent_id] != old_state
-    )
 
 
 def to_authorization(
@@ -450,16 +407,11 @@ async def set_global_authorization(
     if record is None:
         raise KeyError(skill_id)
     enabled = state == "enabled"
-    changed = record.global_enabled != enabled
-    runtime_agents = await list_managed_runtime_agents() if changed else []
-    old_states = _configured_states(record, runtime_agents)
     record.global_enabled = enabled
-    new_states = _configured_states(record, runtime_agents)
     db = get_db()
     await db.commit()
     await db.refresh(record, attribute_names=["assignments"])
-    affected = _changed_agent_ids(old_states, new_states)
-    return to_authorization(record, agent), affected
+    return to_authorization(record, agent), []
 
 
 async def set_agent_authorization(
@@ -643,12 +595,8 @@ async def set_category_authorization(
     state: SkillCategoryAuthorizationState,
 ) -> tuple[SkillCategoryAuthorizationState, list[int]]:
     category = await _require_category(category_id)
-    agent = await _require_skill_agent(agent_id)
+    await _require_skill_agent(agent_id)
     active = None if state == "default" else state == "enabled"
-    old_states = {
-        skill.id: _configured_enabled(skill, agent_id)
-        for skill in category.skills
-    }
     authorization = next(
         (item for item in category.authorizations if item.agent_id == agent_id),
         None,
@@ -659,19 +607,8 @@ async def set_category_authorization(
         )
     else:
         authorization.active = active
-    new_states = {
-        skill.id: _configured_enabled(skill, agent_id)
-        for skill in category.skills
-    }
-    changed = old_states != new_states
-    db = get_db()
-    await db.commit()
-    affected = (
-        [agent_id]
-        if changed and await runtime_requires_skill_sync(agent.id)
-        else []
-    )
-    return state, affected
+    await get_db().commit()
+    return state, []
 
 
 async def set_skill_category(
@@ -684,50 +621,25 @@ async def set_skill_category(
     if skill is None:
         raise KeyError(skill_id)
     category = await _require_category(category_id) if category_id is not None else None
-    changed = skill.category_id != category_id
-    runtime_agents = await list_managed_runtime_agents() if changed else []
-    old_states = _configured_states(skill, runtime_agents)
     skill.category = category
-    new_states = _configured_states(skill, runtime_agents)
-    affected = _changed_agent_ids(old_states, new_states)
     db = get_db()
     await db.commit()
     await db.refresh(skill)
     await db.refresh(skill, attribute_names=["assignments", "category"])
-    return skill, affected
+    return skill, []
 
 
 async def delete_category(category_id: int) -> tuple[list[int], list[int]]:
     category = await _require_category(category_id)
     affected_skill_ids = [skill.id for skill in category.skills]
-    affected_agents: set[int] = set()
-    runtime_agents = await list_managed_runtime_agents()
     for skill in list(category.skills):
-        old_states = _configured_states(skill, runtime_agents)
         skill.category = None
-        new_states = _configured_states(skill, runtime_agents)
-        affected_agents.update(_changed_agent_ids(old_states, new_states))
     # Categories use soft deletion, so clear scoped settings explicitly.
     category.authorizations.clear()
     category.soft_delete()
     db = get_db()
     await db.commit()
-    return affected_skill_ids, sorted(affected_agents)
-
-
-async def list_managed_runtime_agents() -> list[Agent]:
-    from app.agent import projected_skill_agent_ids
-
-    db = get_db()
-    agent_ids = await projected_skill_agent_ids()
-    if not agent_ids:
-        return []
-    result = await db.execute(
-        select(Agent)
-        .where(Agent.id.in_(agent_ids))
-        .order_by(Agent.first_name, Agent.last_name)
-    )
-    return list(result.scalars().all())
+    return affected_skill_ids, []
 
 
 async def list_skill_agents(

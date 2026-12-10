@@ -1,5 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection};
 
@@ -46,7 +44,6 @@ pub(super) struct Row {
     global_enabled: bool,
     category_active: Option<bool>,
     agent_active: Option<bool>,
-    projected: bool,
 }
 
 #[derive(Serialize)]
@@ -125,10 +122,7 @@ pub(super) async fn matrix(
         "SELECT s.id AS skill_id,s.code,s.label,a.id AS agent_id,a.code AS agent_code,
           btrim(a.first_name || ' ' || a.last_name) AS agent_label,a.agent_driver,
           c.id AS category_id,c.label AS category_label,s.enabled,s.global_enabled,
-          ac.active AS category_active, ag.active AS agent_active,
-          EXISTS(SELECT 1 FROM public.agent_harnesses h WHERE h.agent_id=a.id
-                 AND h.provider_code IN ('hermes','codex','deepseek_harness')
-                 AND h.lifecycle_status<>'deprovisioning') AS projected
+          ac.active AS category_active, ag.active AS agent_active
          FROM public.skills s
          CROSS JOIN public.agents a
          LEFT JOIN public.skill_categories c ON c.id=s.category_id AND c.deleted_at IS NULL
@@ -148,27 +142,6 @@ pub(super) async fn matrix(
     .bind(super::service::REGISTERED_DRIVERS)
     .fetch_all(db)
     .await
-}
-
-pub(super) fn touched(rows: &[Row]) -> BTreeMap<(i32, i32), bool> {
-    rows.iter()
-        .filter(|row| row.projected)
-        .map(|row| ((row.skill_id, row.agent_id), row.configured()))
-        .collect()
-}
-
-pub(super) fn changed(before: BTreeMap<(i32, i32), bool>, after: &[Row]) -> Vec<i32> {
-    after
-        .iter()
-        .filter(|row| {
-            before
-                .get(&(row.skill_id, row.agent_id))
-                .is_some_and(|previous| *previous != row.configured())
-        })
-        .map(|row| row.agent_id)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
 }
 
 pub(super) enum Assignment {

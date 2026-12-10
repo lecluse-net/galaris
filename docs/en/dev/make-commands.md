@@ -79,11 +79,8 @@ It does not synchronize PostgreSQL.
 | `docs-update` | In development, prepare documentation, verify the live corpus and synchronize lexical retrieval. |
 | `architecture-baseline` | Update debt baselines after reviewing the diff; only these two JSON outputs are writable. |
 | `architecture-check` | Check the map, boundaries and architecture tests. |
-| `test-hermes-management` | Diagnose Hermes adapter configuration and connectivity. |
-| `test-harness-management` | Diagnose the generic harness manager. |
 | `qualify-lab` | Start an explicitly budgeted Lab exercise or compare runs; `ARGS`, `LAB_ACCESS_TOKEN`. |
 | `benchmark-operating-knowledge` | In development, freeze or execute a paired operating-guide comparison; `ARGS='--max-cost 5 [--run]'`. Evidence stays under `artifacts/`. |
-| `file-share-navigation` | Compare MCP and directory access with the real Hermes SDK; [synthetic pilot and campaign](file-share-navigation.md), `ARGS='pilot\|decision <model-code> <endpoint>'`. |
 | `qualify-matrix` | Send synthetic text/file to an explicitly authorized Matrix test room. |
 
 Management diagnostics use the active backend. Manual scripts remain available through
@@ -107,12 +104,10 @@ See [Testing behavior](testing.md).
 | `tests` | Backend tests with ephemeral PostgreSQL; selection through `ARGS`. |
 | `tests-recovery` | Selected recovery, durable receipt, retry and attempt ownership tests. |
 | `tests-harness-contracts` | Harness contracts, adapters and Work integration. |
-| `tests-harness-runtimes` | Real pinned SDKs with an isolated deterministic model. |
 | `tests-providers` | Provider contracts without external API calls. |
 | `tests-load` | Mixed local WebRTC, HTTP and file load while maintaining the lease. |
 | `tests-browser` | Browser executor unit tests. |
 | `tests-executor` | SSH registry concurrency and real Unix permissions. |
-| `tests-harness-manager` | Harness manager tests in Docker. |
 | `tests-front-tooling` | Verify that the TypeScript gate rejects invalid code. |
 | `tests-front-components` | Real Vue/Quasar component interactions in an isolated browser. |
 | `tests-processes` | Qualification of the Process engine, Lab, launch flows and editor. |
@@ -141,36 +136,16 @@ See [Testing behavior](testing.md).
 `validate` and `quality` use different environments and steps. Before publishing without CI,
 run `make validate` and read its report; `make quality` is not a substitute.
 
-## Harness Makefiles
-
-Run these targets in their own directory, for example `make -C harness_manager help`.
-They also support instance management and are not aliases for the root stack.
-
-| Directory | Targets |
-|---|---|
-| `harness_manager/` | `help`, `install`, `create-secret`, `uninstall`, `start`, `stop`, `restart`, `logs`, `service-file`, `service-install`, `service-uninstall`, `service-status`, `service-logs` |
-| `back/bridge/claude_agent/default-agent/` | `start`, `stop`, `restart`, `update` |
-| `back/bridge/deepseek_harness/default-agent/` | `start`, `stop`, `restart`, `update` |
-| `back/bridge/codex/default-agent/` | `start`, `stop`, `restart`, `update`, `logs` |
-| `back/bridge/hermes/default-agent/` | `help`, `start`, `prepare-delete`, `stop`, `restart`, `update`, `hermes`, `logs`, `clean` |
-
-For Hermes, `prepare-delete` returns data ownership to the manager before deletion.
-Its `clean` performs a global Docker cleanup after confirmation; its scope exceeds
-that of the root `clean` target.
-
-For occasional shell access, use `docker compose exec ssh-executor bash` from the root,
-or `docker compose exec agent /bin/bash` from the Hermes instance directory.
-
 ## Retained scope
 
 The `logs-*` shortcuts remain available. Targeted inspection and restarts use `status`
 and `restart-service` with `SERVICE`; the `status-executor` diagnostic remains distinct.
 
 `quality` is retained for checks against the existing development environment.
-`validate` freezes sources and runs checks in isolation; it also qualifies real harness SDKs.
-These workflows are not aliases.
+`validate` freezes sources and runs checks in isolation, including the harness contracts.
+Run `make tests-embedded-harness-image` separately to qualify the embedded SDKs.
+`quality` and `validate` are not aliases.
 
-Rebuild commands repair data; Hermes and generic manager diagnostics target distinct layers.
 Test targets support focused checks, CI or release qualification. A target called by another
 target remains useful for rerunning a single check.
 

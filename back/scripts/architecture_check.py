@@ -173,21 +173,6 @@ def check_python_boundaries(root: Path) -> list[str]:
     return errors
 
 
-def check_frontend_bridge_ownership(root: Path) -> list[str]:
-    """Keep Hermes-specific product UI inside its frontend bridge module."""
-
-    errors: list[str] = []
-    app_root = root / "front" / "app"
-    for path in sorted(app_root.rglob("*")):
-        if path.suffix not in {".ts", ".vue"} or not path.is_file():
-            continue
-        if re.search(r"\bhermes\b", path.read_text(encoding="utf-8"), re.IGNORECASE):
-            errors.append(
-                f"{relative(path, root)}: Hermes-specific UI belongs in front/bridge/hermes"
-            )
-    return errors
-
-
 def skill_frontmatter(path: Path) -> tuple[dict[str, str], str] | None:
     content = path.read_text(encoding="utf-8")
     lines = content.splitlines()
@@ -372,7 +357,6 @@ def run_checks(root: Path) -> list[str]:
     errors: list[str] = []
     errors.extend(check_declared_modules(root))
     errors.extend(check_python_boundaries(root))
-    errors.extend(check_frontend_bridge_ownership(root))
     errors.extend(check_llm_provider_ownership(root))
     errors.extend(check_architecture_contracts(root))
     errors.extend(check_frontend_architecture_contracts(root))

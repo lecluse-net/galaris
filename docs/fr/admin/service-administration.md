@@ -635,7 +635,7 @@ Une expiration libère l’attente du travail, même lorsqu’elle est constaté
 tardive. Une décision reçue avant la mise en attente d’un tour vocal reste à traiter jusqu’à
 sa suspension. Une interruption après l’envoi d’une action place son résultat en état incertain ;
 elle ne permet pas de renvoyer automatiquement cette action.
-Si une exécution Hermes ayant pu produire des effets devient introuvable, elle se termine
+Si une exécution externe ayant pu produire des effets devient introuvable, elle se termine
 en erreur avec son historique conservé, sans rester en attente ni recommencer automatiquement.
 
 Les fonctions des services obligatoires restent configurables par un humain ; leurs connexions

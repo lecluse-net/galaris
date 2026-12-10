@@ -103,7 +103,7 @@ async def update_param(
     """
     logger.info("Updating parameter {}", name)
 
-    if params_service.is_internal(name) or not await params_service.has(name):
+    if not params_service.is_declared(name) or params_service.is_internal(name) or not await params_service.has(name):
         raise HTTPException(status_code=404, detail=await _not_found(name))
 
     user = await user_service.get_current_user()

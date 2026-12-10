@@ -19,11 +19,6 @@ if [[ "${BACKEND_TEST_N8N:-0}" == 1 ]]; then
   compose+=(-f compose.test.n8n.yaml)
   test_services+=(n8n-test)
 fi
-if [[ -n "${PROCESS_HARNESS_TEST_IMAGE:-}" ]]; then
-  compose+=(-f compose.test.process-harness.yaml)
-  test_services+=(claude-test)
-  run_options+=(--use-aliases)
-fi
 
 cleanup() {
   "${compose[@]}" down --remove-orphans --rmi local >/dev/null 2>&1 || true

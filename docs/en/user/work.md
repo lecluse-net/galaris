@@ -120,7 +120,7 @@ The result automatically returns to the discussion even if a tool or attachment 
 Agent already sent that exact result to this discussion, Galaris does not send it again. An
 unavailable attachment does not prevent the text from being published.
 
-After human approval of a managed Harness action, the same Work resumes the same call
+After human approval of an action from a compatible external harness, the same Work resumes the same call
 once its executor has regained ownership. Agreement remains recorded during this wait;
 do not create another work item to bypass a resumption refusal or repeat the action.
 A manual pause still takes precedence.

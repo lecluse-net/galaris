@@ -275,21 +275,8 @@ Profiles and voices refresh when **Models** opens. Administer harnesses under
 **Administer → Preferences → Harnesses** (`/params/harnesses`). Harness entries depend
 on the server catalog: use the displayed link without inventing an identifier.
 
-To apply the Harness version shipped with Galaris, open its supervision view and select
-**Update** after the agent's work items have finished. This action recreates the Harness instance
-and clears its local data.
-
-An instance of Codex or DeepSeek Agent provisioned with the new
-version can run multiple work items for the same agent concurrently. Set **Maximum
-concurrent work items** on the harness to limit the number per agent. When left blank,
-available scheduler capacity applies. In **Monitor → Activity →
-LLM Activity**, open a call to see its work item and attempt. Other external harnesses
-accept one work item at a time.
-
-If a managed Harness rejects its technical identity (`Invalid runtime principal`), use
-**Restart** in its supervision view to recreate the runtime with its credentials, wait
-until it is ready, then retry the work item. **Refresh** only requests Skill projection.
-Recreating the runtime does not retry any business action.
+The Python backend embeds Pydantic AI and Claude Agent. The Rust backend uses Rig and Claude Agent. Independently operated OpenAI Messages endpoints remain available under **Administer → Preferences → Harnesses → External harnesses**.
+On the **Internal harness** tab, one form sets the limits shared by both embedded engines.
 
 Under **Models**, choose the **Primary profile** and, if needed, a
 **Secondary profile (fallback)**, then save the record. An empty primary selection follows
@@ -307,7 +294,7 @@ follow their own contracts.
 
 To delegate this administration to an agent, enable its optional **Agent** connection
 under **Services & connections**. It starts active when the **Galaris** assistant is created;
-later deactivation is preserved. Its 34 functions remain limited to its human manager’s rights
+later deactivation is preserved. Its 31 functions remain limited to its human manager’s rights
 and scope. Generated portraits use the caller’s image model; wait for registration
 to be confirmed, then reopen the target’s record. See the
 [Agent contract](../dev/agent-admin.md) for connections, teams and Harnesses.
@@ -420,7 +407,7 @@ option label retain the wording of the original request. Once an answer is recor
 authorization card in **Chat** and the request details in **Permissions** show only the
 chosen button.
 
-For a local action of any managed external Harness (Hermes, DeepSeek Agent, Codex or a configured OpenAI Messages Harness), choose
+For an action requested by a configured OpenAI Messages Harness, choose
 **Always allow this action type** or **Always deny this action type**. The decision applies to this agent, Harness and exact action
 name, with any arguments, including future work_items. For example, allowing `write_file` does not
 allow command execution. Other pending requests still require a decision; a permanent denial also

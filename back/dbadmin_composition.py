@@ -7,13 +7,7 @@ from pydantic import JsonValue, TypeAdapter
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.connection.models import Connection
 from app.messenger.models import Message
-from app.work.models import Work
-from bridge.hermes.config_service import (
-    encrypt_persisted_data_env,
-)
-from bridge.hermes.session_binding import SessionBindingRoute, migrate_legacy_bindings
 from core.dbadmin import (
     DbAdminAction,
     DbAdminEnumMapping,
@@ -538,71 +532,6 @@ async def _legacy_messenger_admissions_are_closed(
     )
 
 
-async def _encrypt_hermes_data_env(_session: AsyncSession) -> None:
-    await encrypt_persisted_data_env()
-
-
-async def _legacy_session_binding_routes(
-    session: AsyncSession,
-) -> tuple[SessionBindingRoute, ...]:
-    """Collect exact routes from durable WorkItems and the canonical message journal."""
-
-    routes: set[SessionBindingRoute] = set()
-    work_rows = (
-        await session.execute(
-            select(
-                Work.agent_id,
-                Work.message_platform,
-                Work.message_group_id,
-                Work.messenger_connection_id,
-            )
-            .where(
-                Work.agent_id.is_not(None),
-                Work.message_platform.is_not(None),
-                Work.message_group_id.is_not(None),
-                Work.messenger_connection_id.is_not(None),
-            )
-            .execution_options(include_historized=True)
-        )
-    ).all()
-    for agent_id, platform, room_id, connection_id in work_rows:
-        routes.add(
-            SessionBindingRoute(
-                agent_id=int(agent_id),
-                platform=str(platform),
-                room_id=str(room_id),
-                connection_id=int(connection_id),
-            )
-        )
-
-    journal_rows = (
-        await session.execute(
-            select(
-                Connection.agent_id,
-                Message.platform,
-                Message.room_id,
-                Message.connection_id,
-            )
-            .join(Connection, Connection.id == Message.connection_id)
-            .where(Message.room_id.is_not(None))
-        )
-    ).all()
-    for agent_id, platform, room_id, connection_id in journal_rows:
-        routes.add(
-            SessionBindingRoute(
-                agent_id=int(agent_id),
-                platform=str(platform),
-                room_id=str(room_id),
-                connection_id=int(connection_id),
-            )
-        )
-    return tuple(routes)
-
-
-async def _reconcile_hermes_session_bindings(session: AsyncSession) -> None:
-    await migrate_legacy_bindings(await _legacy_session_binding_routes(session))
-
-
 async def _keep_open_action_authorizations(session: AsyncSession) -> None:
     # One transaction preserves the old request, its Chat choice, and its run
     # authority. Earlier terminal outcomes and detached credentials stay closed.
@@ -636,7 +565,7 @@ async def _keep_open_action_authorizations(session: AsyncSession) -> None:
 
 
 def register_dbadmin(registry: DbAdminRegistry) -> None:
-    """Register transitional Hermès work without changing the in-progress bridge."""
+    """Register cross-domain data convergence operations."""
 
     from file_storage_composition import register_dbadmin as register_file_storage
 
@@ -671,23 +600,5 @@ def register_dbadmin(registry: DbAdminRegistry) -> None:
             predicate=_adds_durable_messenger_work_key,
             handler=_backfill_messenger_admissions,
             postcondition=_legacy_messenger_admissions_are_closed,
-        )
-    )
-
-    registry.register_reconciler(
-        DbAdminReconciler(
-            key="bridge.hermes.data_env_encryption",
-            handler=_encrypt_hermes_data_env,
-            depends_on=("core.params.declarations",),
-        )
-    )
-    registry.register_reconciler(
-        DbAdminReconciler(
-            key="bridge.hermes.session_bindings",
-            handler=_reconcile_hermes_session_bindings,
-            depends_on=(
-                "app.messenger.contact_memory",
-                "bridge.hermes.data_env_encryption",
-            ),
         )
     )

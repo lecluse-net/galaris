@@ -116,7 +116,7 @@ def _run_context(request: AgentRunRequest) -> str:
 
 async def issue_runtime_run_grant(request: AgentRunRequest) -> str:
     if request.target is None:
-        raise PermissionError("A frozen managed Harness target is required")
+        raise PermissionError("A frozen external Harness target is required")
     return await _issue_runtime_grant(
         request.agent_id, request.target, _run_context(request), request.run_id, request.attempt_id,
         None if request.work_id is not None else timedelta(hours=24),
@@ -137,7 +137,7 @@ async def _issue_runtime_grant(
     attempt_id: UUID | None, lifetime: timedelta | None,
 ) -> str:
     if not target.target_ref.startswith("harness:"):
-        raise PermissionError("A frozen managed Harness target is required")
+        raise PermissionError("A frozen external Harness target is required")
     async with get_db_session() as db:
         from app.agent import authorization_policy
         await authorization_policy(agent_id, lock=True)
@@ -147,7 +147,7 @@ async def _issue_runtime_grant(
             raise PermissionError("The frozen runtime assignment changed")
         token = await runtime_principal_port().for_agent(agent_id)
         if token is None or not token.enabled:
-            raise PermissionError("A managed runtime principal is required")
+            raise PermissionError("An external runtime principal is required")
         await db.execute(update(RuntimeRunGrant).where(RuntimeRunGrant.agent_id == agent_id,
             RuntimeRunGrant.context_key == context, RuntimeRunGrant.active.is_(True)).values(active=False))
         from uuid import uuid4

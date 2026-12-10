@@ -20,7 +20,6 @@ use tokio_util::sync::CancellationToken;
 use crate::core::{http::ApiError, params, settings::Settings};
 
 const PARAMETER: &str = "HTTP_RATE_LIMIT_PER_MINUTE";
-const HARNESS_API: &str = "HARNESS_MANAGER_GALARIS_API_URL";
 const WINDOW: Duration = Duration::from_secs(60);
 const MAX_IPS_PER_ROUTE: usize = 16_384;
 const MIN_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
@@ -35,7 +34,6 @@ struct Ledger {
     quota: u64,
     maximum_ips: usize,
     endpoints: HashMap<String, Endpoint>,
-    harness_host: Option<String>,
 }
 
 #[derive(Default)]
@@ -56,17 +54,15 @@ impl CoexistRateLimit {
                 quota,
                 maximum_ips,
                 endpoints: HashMap::new(),
-                harness_host: None,
             })),
             Arc::from(["*".to_owned()]),
         )
     }
 
     pub(crate) async fn load(pool: &PgPool, settings: &Settings) -> Result<Self, Box<dyn std::error::Error>> {
-        let (quota, harness_host) = read_policy(pool).await?;
+        let quota = read_quota(pool).await?;
         let mut limiter = Self::new(quota, MAX_IPS_PER_ROUTE);
         limiter.1 = allowed_hosts(settings).into();
-        limiter.set_policy(quota, harness_host).map_err(|_| "HTTP policy state is unavailable")?;
         Ok(limiter)
     }
 
@@ -80,11 +76,11 @@ impl CoexistRateLimit {
             }
             let result = tokio::select! {
                 _ = shutdown.cancelled() => return,
-                result = time::timeout(REFRESH_TIMEOUT, read_policy(&pool)) => result,
+                result = time::timeout(REFRESH_TIMEOUT, read_quota(&pool)) => result,
             };
             match result {
-                Ok(Ok((quota, harness_host))) => {
-                    if self.set_policy(quota, harness_host).is_err() {
+                Ok(Ok(quota)) => {
+                    if self.set_policy(quota).is_err() {
                         tracing::error!("Coexistence HTTP limiter state is unavailable");
                         return;
                     }
@@ -96,14 +92,13 @@ impl CoexistRateLimit {
         }
     }
 
-    fn set_policy(&self, quota: u64, harness_host: Option<String>) -> Result<(), ApiError> {
+    fn set_policy(&self, quota: u64) -> Result<(), ApiError> {
         let mut ledger = self.0.lock().map_err(|_| ApiError::internal())?;
         if ledger.quota != quota {
             // The previous limiter used the policy as part of the window key.
             ledger.quota = quota;
             ledger.endpoints.clear();
         }
-        ledger.harness_host = harness_host;
         Ok(())
     }
 
@@ -118,11 +113,7 @@ impl CoexistRateLimit {
             return Ok(false);
         };
         let host = host.host().trim_matches(['[', ']']).to_ascii_lowercase();
-        if self.1.iter().any(|pattern| host_matches(pattern, &host)) {
-            return Ok(true);
-        }
-        let ledger = self.0.lock().map_err(|_| ApiError::internal())?;
-        Ok(ledger.harness_host.as_deref() == Some(host.as_str()))
+        Ok(self.1.iter().any(|pattern| host_matches(pattern, &host)))
     }
 
     fn admit(&self, endpoint: &str, ip: IpAddr, now: Instant) -> Result<Option<(u64, u64)>, ApiError> {
@@ -217,11 +208,6 @@ async fn read_quota(pool: &PgPool) -> Result<u64, sqlx::Error> {
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(1_000))
-}
-
-async fn read_policy(pool: &PgPool) -> Result<(u64, Option<String>), sqlx::Error> {
-    let (quota, harness) = tokio::try_join!(read_quota(pool), params::stored_value(pool, HARNESS_API))?;
-    Ok((quota, harness.as_deref().and_then(url_host)))
 }
 
 fn url_host(value: &str) -> Option<String> {

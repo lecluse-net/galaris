@@ -146,11 +146,10 @@ et leurs réglages. Une connexion désactivée reste désactivée.
 
 ## Quand les changements prennent effet
 
-Avant une nouvelle exécution, les harnais managés réconcilient les packages et affectations
-autorisés, y compris les personnels du seul propriétaire. Un échec de projection bloque
-le départ avec une copie périmée et reste réessayable. Un travail déjà lancée conserve son
-contexte ; une reprise avec checkpoint conserve celui de l'opération qu'elle réconcilie.
-Les prochaines lectures et mutations revérifient néanmoins les droits courants.
+Les harnais embarqués consultent les compétences autorisées à la demande. Les harnais
+externes reçoivent des instructions de taille limitée, sans copie des fichiers sur leur
+serveur. Un travail déjà lancé conserve son contexte, y compris lorsqu’il reprend depuis
+un checkpoint. Toute nouvelle lecture ou modification revérifie les droits courants.
 
 Voir aussi [les privilèges](../admin/privileges.md), [l'administration des outils](../admin/service-administration.md)
 et [la navigation](navigation.md).

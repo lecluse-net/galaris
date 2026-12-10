@@ -6,7 +6,6 @@ from .prompt_defaults import prompt_default
 from .schemas import Param as ParamSchema, ParamUpdate
 from .runtime_settings import PlatformSmtpAuthentication, PlatformSmtpSecurity, RuntimeSettings, runtime_settings
 from .web_push import VapidKeyPair, web_push_keys
-from .middleware import RuntimeTrustedHostMiddleware
 from .access import PARAMETER_DOMAINS, generate_parameter_access_file
 from .params_service import declared_rows
 
@@ -23,5 +22,4 @@ __all__ = [
     "runtime_settings",
     "VapidKeyPair",
     "web_push_keys",
-    "RuntimeTrustedHostMiddleware",
 ]

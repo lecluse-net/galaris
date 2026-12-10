@@ -332,13 +332,6 @@ declare module 'vue-router/auto-routes' {
       { section: ParamValue<false> },
       | never
     >,
-    '//params/harnesses/[provider]': RouteRecordInfo<
-      '//params/harnesses/[provider]',
-      '/params/harnesses/:provider',
-      { provider: ParamValue<true> },
-      { provider: ParamValue<false> },
-      | never
-    >,
     '//plugin/': RouteRecordInfo<
       '//plugin/',
       '/plugin',
@@ -814,14 +807,6 @@ declare module 'vue-router/auto-routes' {
         | never
       pathParamNames:
         | 'section'
-    }
-    'core/params/pages/harnesses/[provider].vue': {
-      routes:
-        | '//params/harnesses/[provider]'
-      views:
-        | never
-      pathParamNames:
-        | 'provider'
     }
     'app/plugin/pages/index.vue': {
       routes:

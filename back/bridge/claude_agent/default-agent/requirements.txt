@@ -1,3 +1,0 @@
-claude-agent-sdk==0.2.185
-fastapi==0.162.0
-uvicorn==0.54.0

@@ -9,13 +9,13 @@ class RuntimeCheckpointPolicy:
         valid = type(checkpoint.data.get("version")) is int and checkpoint.data.get("version") == 1
         valid = valid and bool(checkpoint.data.get("run_context")) and len(checkpoint.runtime_run_id) == 64
         if not valid:
-            return CheckpointAssessment(state="unsafe", reason="The managed runtime checkpoint identity is incomplete or unsupported.")
+            return CheckpointAssessment(state="unsafe", reason="The external runtime checkpoint identity is incomplete or unsupported.")
         if checkpoint.status == "interrupted":
             # Older Work retries overwrote this local status. Observe the existing
             # actor with the original authority; never submit another run.
-            return CheckpointAssessment(state="reconcile", reason="Observe the interrupted managed runtime; do not restart it.")
+            return CheckpointAssessment(state="reconcile", reason="Observe the interrupted external runtime; do not restart it.")
         if checkpoint.status not in ("running", "waiting_for_authorization", "waiting_for_children"):
-            return CheckpointAssessment(state="unsafe", reason="The managed runtime has no resumable state.")
+            return CheckpointAssessment(state="unsafe", reason="The external runtime has no resumable state.")
         return CheckpointAssessment(state="safe")
 
     def rebase(self, checkpoint: AgentRunCheckpoint) -> AgentRunCheckpoint | None:
@@ -29,7 +29,7 @@ class RuntimeCheckpointPolicy:
                 or checkpoint.data.get("version") != 1
                 or not checkpoint.data.get("run_context")
                 or len(checkpoint.runtime_run_id) != 64):
-            raise HarnessCheckpointError("The managed runtime checkpoint identity is incomplete or unsupported.")
+            raise HarnessCheckpointError("The external runtime checkpoint identity is incomplete or unsupported.")
         return None
 
 

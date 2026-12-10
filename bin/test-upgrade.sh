@@ -59,16 +59,19 @@ if [[ -n "$previous_source" ]]; then
   previous_image_tag="galaris-upgrade-previous:$$"
   previous_helper="$previous_source/galaris-exec"
   [[ -d "$previous_helper" ]] || previous_helper="$PWD/galaris-exec"
-  jq -n --arg source "$previous_source" --arg image "$previous_image_tag" --arg helper "$previous_helper" '{
+  previous_harness_context=""
+  if [[ -d "$previous_source/harness_manager" ]]; then
+    previous_harness_context="$previous_source/harness_manager"
+  fi
+  jq -n --arg source "$previous_source" --arg image "$previous_image_tag" --arg helper "$previous_helper" --arg harness "$previous_harness_context" '{
     services: {backend: {image: $image, build: {
       context: ($source + "/back"),
-      additional_contexts: {
-        harness_manager: ($source + "/harness_manager"),
+      additional_contexts: ({
         code_executor: ($source + "/code-executor"),
         galaris_exec_source: $helper,
         product_docs: ($source + "/docs"),
         project_docs: ($source + "/project")
-      }
+      } + if $harness == "" then {} else {harness_manager: $harness} end)
     }}}
   }' > "$upgrade_root/previous-source.yaml"
   previous_compose+=(-f "$upgrade_root/previous-source.yaml")

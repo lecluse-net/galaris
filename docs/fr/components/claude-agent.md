@@ -90,35 +90,6 @@ terminées avant le point de branchement, point choisi inclus.
 
 ### Qualification de l’image backend
 
-`make tests-embedded-harness-image` exerce l’image locale désignée par
-`EMBEDDED_HARNESS_IMAGE` et contrôle la révision `EMBEDDED_HARNESS_REVISION` embarquée.
-Avec `EMBEDDED_HARNESS_MODE=smoke`, la sonde exécute un travail avec le vrai CLI et
-vérifie que son appel fournisseur est rattaché à sa tentative. La CI lance ce scénario
-lorsque le harnais, la passerelle ou les dépendances concernées changent.
-La livraison lance aussi cette sonde sur l’image exacte du bundle. La sonde utilise
-PostgreSQL isolé et simule le fournisseur de modèles. Elle vérifie les appels LLM
-de deux rounds Pydantic AI simultanés pendant un changement de harnais de travail. Elle vérifie
-ensuite que le travail suit sa nouvelle affectation Claude Agent. Elle exerce aussi Chat et les
-travaux d’agents affectés à Pydantic AI, Codex ou DeepSeek Agent.
-Par défaut, la sonde simule les endpoints des harnais managés. Le journal inclut l’identité de
-l’image, les versions SDK et CLI, les appels rapprochés des reçus du fournisseur et les
-travaux reçues par chaque harnais managé. Il vérifie aussi une demande `@work` depuis
-Chat pour chaque affectation. Le travail conserve le lien avec son round, s’exécute sur le
-harnais choisi et livre une seule notification de résultat dans la salle d’origine.
-L’appel structuré partagé qui prépare l’objectif est rattaché au round. Pour un travail
-embarquée, l’appel d’exécution est en plus rattaché au travail et à sa tentative.
-La sonde rejoue aussi une demande en langage naturel pour chaque affectation. Elle vérifie
-l’appel à `work_run`, son reçu, le dispatch et l’exécution du travail, puis le retour dans
-Chat. Elle teste l’accord et le refus pendant Chat et vérifie les tentatives de reprise
-et les effets de chaque décision.
-
-Pour exercer Codex et DeepSeek Agent, fournissez leurs identifiants d’images Docker
-locales dans `EMBEDDED_HARNESS_CODEX_IMAGE` et `EMBEDDED_HARNESS_DSH_IMAGE`. La sonde démarre
-leurs véritables conteneurs sur le réseau de test, appelle la passerelle Galaris et conserve
-les identifiants des trois images. Les appels des travaux managées sont alors rapprochés
-du fournisseur synthétique et vérifiés par travail, tentative et round source éventuel.
-Les travaux utilisent des agents et des affectations créés pour l’essai.
-
 Avec `EMBEDDED_HARNESS_LOAD_ROOMS=8`, la même commande lance en parallèle huit travaux
 Claude et huit sessions `@deep` avec le fournisseur synthétique. Une session supplémentaire
 est interrompue pendant le flux. La sonde vérifie la déconnexion du fournisseur et la
@@ -145,8 +116,4 @@ le document d’origine, restitue son reçu et termine le travail sans doublon.
 
 ## Transition depuis un ancien conteneur Claude
 
-L’ancien harnais Claude conteneurisé est retiré du catalogue. Pour un agent qui
-l’utilise encore, terminez les travaux ouvertes puis sélectionnez **Claude Agent**
-dans sa fiche. Le changement déclenche la procédure habituelle de suppression
-du conteneur et de révocation de son jeton. Sauvegardez les fichiers de son
-espace de travail avant de confirmer ce changement.
+L’ancien harnais Claude conteneurisé est retiré. Voir le [comportement à la mise à niveau](../admin/README.md).

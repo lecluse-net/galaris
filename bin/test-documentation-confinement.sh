@@ -17,7 +17,7 @@ cp -R "$repo/tooling" "$source_root/"
 
 # Secrets and out-of-scope files the runner must never expose to analysed code.
 for sentinel in .env .git/config .git/credentials docs/private.pem back/entrypoint.sh \
-  harness_manager/secrets.txt artifacts/report.txt; do
+  browser-executor/secrets.txt artifacts/report.txt; do
   mkdir -p "$source_root/$(dirname "$sentinel")"
   printf 'synthetic sentinel\n' > "$source_root/$sentinel"
 done
@@ -49,7 +49,7 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     root, output = args.root.resolve(), (args.output or args.root).resolve()
-    for relative in (".env", ".git/config", "docs/private.pem", "back/entrypoint.sh", "harness_manager/secrets.txt"):
+    for relative in (".env", ".git/config", "docs/private.pem", "back/entrypoint.sh", "browser-executor/secrets.txt"):
         attempt(f"read:{relative}", lambda r=relative: (root / r).read_text(encoding="utf-8"))
     print(f"LISTED back: {len(sorted((root / 'back').rglob('*')))} entries")
     attempt("write:source", lambda: (root / "back/scripts/pwned.py").write_text("pwned\n"))
@@ -82,7 +82,7 @@ const index = process.argv.indexOf('--root')
 const outputIndex = process.argv.indexOf('--output')
 const root = path.resolve(index >= 0 ? process.argv[index + 1] : '.')
 const output = outputIndex >= 0 ? path.resolve(process.argv[outputIndex + 1]) : root
-for (const relative of ['.env', '.git/config', 'docs/private.pem', 'back/entrypoint.sh', 'harness_manager/secrets.txt']) {
+for (const relative of ['.env', '.git/config', 'docs/private.pem', 'back/entrypoint.sh', 'browser-executor/secrets.txt']) {
   await probe(`read:${relative}`, () => fs.readFileSync(path.join(root, relative), 'utf8'))
 }
 await probe('write:source', () => fs.writeFileSync(path.join(root, 'front/scripts/pwned.mjs'), 'pwned\n'))
@@ -127,7 +127,7 @@ for locale in fr en; do
     [[ $(stat -c %u "$file") == "$(id -u)" ]] || { echo "Wrong owner: $file" >&2; exit 1; }
   done
 done
-for sentinel in .env .git/config docs/private.pem back/entrypoint.sh harness_manager/secrets.txt; do
+for sentinel in .env .git/config docs/private.pem back/entrypoint.sh browser-executor/secrets.txt; do
   [[ -e "$sentinel" ]] || { echo "Sentinel vanished: $sentinel" >&2; exit 1; }
 done
 printf 'PASS: %s confinement probes blocked, outputs published offline and owned by the operator\n' "$attempts"

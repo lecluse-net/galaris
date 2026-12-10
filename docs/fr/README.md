@@ -80,7 +80,7 @@ Ce parcours couvre l’installation et l’exploitation :
 Ce parcours décrit le contrat du code :
 
 - modularité `core`, `app` et `bridge` ;
-- séparation `app.agent`, `app.harness`, `bridge.hermes` et `app.work` ;
+- séparation `app.agent`, `app.harness`, `app.harnesses` et `app.work` ;
 - control planes des conversations texte et voix, mémoire gouvernée, Dream et Lab IA ;
 - création d’un module et d’un futur `AgentDriver` ;
 - SQLAlchemy, Atlas, RBAC, API, toolsets MCP, Vue, Pinia et i18n ;
@@ -96,10 +96,7 @@ dans les [décisions du projet](../../project/decisions/README.md).
 
 ## Documentation technique des composants
 
-- [Bridge Hermès](components/hermes.md)
 - [Claude Agent Harness](components/claude-agent.md)
-- [DeepSeek Harness](components/deepseek-harness.md)
-- [Gestionnaire de harnais conteneurisés](components/harness-manager.md)
 - [Exécuteur SSH embarqué](components/ssh-executor.md)
 
 ## Ce qui fait foi

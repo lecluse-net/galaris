@@ -35,9 +35,5 @@ export const modules = [
     'bridge/whatsapp',
     'bridge/one_bot',
     'bridge/n8n',
-    'bridge/claude_agent',
-    'bridge/codex',
-    'bridge/deepseek_harness',
-    'bridge/hermes',
     'bridge/ollama',
 ]

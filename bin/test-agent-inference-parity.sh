@@ -62,7 +62,6 @@ if ! docker run --rm --network none "${reference_source[@]}" --entrypoint python
     fi
     python_image="$project:python"
     docker build --tag "$python_image" --target builder \
-        --build-context harness_manager=./harness_manager \
         --build-context code_executor=./code-executor \
         --build-context galaris_exec_source=./galaris-exec \
         --build-context product_docs=./docs \

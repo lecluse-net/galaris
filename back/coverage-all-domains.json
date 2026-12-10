@@ -300,26 +300,12 @@
     "line_min": 100,
     "branch_min": 100
   },
-  "bridge/claude_agent/": {
-    "prefixes": [
-      "bridge/claude_agent/"
-    ],
-    "line_min": 63,
-    "branch_min": 36
-  },
   "bridge/code_server/": {
     "prefixes": [
       "bridge/code_server/"
     ],
     "line_min": 74,
     "branch_min": 52
-  },
-  "bridge/codex/": {
-    "prefixes": [
-      "bridge/codex/"
-    ],
-    "line_min": 82,
-    "branch_min": 70
   },
   "bridge/cohere/": {
     "prefixes": [
@@ -334,13 +320,6 @@
     ],
     "line_min": 100,
     "branch_min": 100
-  },
-  "bridge/deepseek_harness/": {
-    "prefixes": [
-      "bridge/deepseek_harness/"
-    ],
-    "line_min": 58,
-    "branch_min": 36
   },
   "bridge/elevenlabs/": {
     "prefixes": [
@@ -369,20 +348,6 @@
     ],
     "line_min": 75,
     "branch_min": 35
-  },
-  "bridge/harness/": {
-    "prefixes": [
-      "bridge/harness/"
-    ],
-    "line_min": 75,
-    "branch_min": 64
-  },
-  "bridge/hermes/": {
-    "prefixes": [
-      "bridge/hermes/"
-    ],
-    "line_min": 68,
-    "branch_min": 51
   },
   "bridge/huggingface/": {
     "prefixes": [

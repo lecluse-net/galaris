@@ -117,8 +117,8 @@ documented and administered in **Preferences**.
 | `BACK_ALLOWED_HOSTS` | optional additional hostnames or IPs, comma-separated, without scheme or port |
 
 The backend automatically allows `localhost`, `127.0.0.1`, the Docker service name
-`backend`, `${APP_NAME}-back`, `${APP_NAME}-front`, and hostnames extracted from `APP_HOST`
-and the optional `HARNESS_MANAGER_GALARIS_API_URL`. These addresses work with their respective
+`backend`, `${APP_NAME}-back`, `${APP_NAME}-front`, and hostnames extracted from `APP_HOST`.
+These addresses work with their respective
 ports, directly or through Nginx. Leave `BACK_ALLOWED_HOSTS` empty unless you need other aliases
 or IPs, for example `api.internal.example,192.0.2.10`. An explicit `*` remains supported and
 disables host filtering, including in production; development adds it automatically.
@@ -287,7 +287,7 @@ subsequent updates. Configure the contact
 and delivery delay in **Preferences → Messaging → Chat**. New installations generate
 their pair automatically; set a `mailto:` or HTTPS contact appropriate for the instance.
 
-Messaging, n8n, and Hermes secrets are entered in Preferences, encrypted with
+Messaging and n8n secrets are entered in Preferences, encrypted with
 `ENCRYPTION_MASTER_KEY`, and are never returned in clear text by the API. The private SearXNG
 secret is generated directly in `data/search/settings.yml`.
 
@@ -648,136 +648,9 @@ semantic mechanisms then display a missing score and a `partial` run.
 
 ## 5. Agent Drivers
 
-The internal harness is always available. An external driver is offered on an Agent's
-record only when it is enabled and correctly configured in **Preferences → Harnesses**.
+The Python backend embeds Pydantic AI and Claude Agent. The Rust backend uses Rig and Claude Agent. Independently operated OpenAI Messages endpoints remain available under **Administer → Preferences → Harnesses → External harnesses**.
 
-This page has three tabs, using the same presentation as the Agents page, with no per-harness submenu:
-
-- **Managed harnesses**: directly visible Harness Manager information and configuration, activation switches and Hermes settings
-  shown as soon as Hermes is enabled. Disabling requires confirmation and returns assigned
-  agents to the internal harness. Shared Compose settings are collapsed in this tab.
-- **External harnesses**: a list of independent services, with creation and editing in a dialog.
-- **Advanced settings**: harness reliability and capabilities, available to administrators
-  allowed to edit preferences.
-
-### Internal Harness
-
-`WORK_PLAN_MAX_LEAVES` bounds the leaves of the plan skeleton and collection
-materialization waves, rather than the total number of documents in a collection.
-Each collection accepts at most 1,000 items and a JSON Dataset inventory of 2,000,000
-characters. `WORK_PLAN_MAX_DEPTH` includes the item level. An oversized collection or
-incomplete inventory fails explicitly instead of silently merging all work into one leaf.
-
-Code: `internal`.
-
-Under **Preferences → Harnesses → Advanced settings**, the maximum binary file size sent
-to the model defaults to 20 MiB (20,971,520 bytes). Changes apply to subsequent files
-without restarting; excluded files remain accessible by reference. This setting applies
-only to the internal Pydantic AI harness.
-
-- execution by Pydantic AI in the backend;
-- no implicit local-storage facade; local files pass exclusively through an
-  active Console;
-- planner enabled;
-- standard/high models resolved in the Galaris configuration.
-
-### Hermes Driver
-
-Code: `hermes`.
-
-Hermes remains an autonomous runtime. Galaris sends it a normalized request and supervises
-the result, but does not impose a planner on it in order to avoid two
-competing reasoning systems.
-
-The effort level selects the model, not a second scheduler:
-
-| Effort | Execution |
-|---|---|
-| `standard` | direct run in the usual Hermes session (`/v1/runs`) |
-| `high` | direct `/v1/runs` run with the High model |
-
-Kanban is disabled by an internal constant in the Hermes driver code. This choice is not
-configurable in `.env`, the settings, or the administration interface. The Kanban code and routes
-remain available only to resume a card created before deactivation and to enable a future
-reactivation.
-
-Configure the manager in **Preferences → Harnesses → Managed harnesses → Configure the Harness Manager**: URL, shared secret
-and API URL seen by harnesses. These preferences apply without restarting Galaris. The form also
-generates the host manager `.env` for copying or downloading and installing on its host.
-Local/remote guides and diagnostics help verify connectivity.
-
-No manager variables are needed in the Galaris `.env`. Legacy values are imported once during
-DbAdmin synchronization. Without an API override, `APP_HOST/api` remains the default and must be
-reachable from managed containers. Networks belong in the shared Compose configuration.
-`make test-harness-management` checks the generic service, not remote runtime or MCP execution.
-See the [installation guide](../components/harness-manager.md).
-
-The **OpenAI Codex** harness uses the Galaris Responses gateway. For an **OpenAI — ChatGPT**
-model, the gateway selects the requester's personal connection, set up under **My profile**.
-The harness does not receive that connection's OAuth tokens. Another user's connection is
-never used as a fallback. The SDK and Codex binary are pinned together and their compatibility
-is checked at build time.
-The container is non-root, resource-limited, connected to the Harness Manager network, and
-receives the MCP, skills, and persistent working directory specific to that Agent's runtime. This
-directory is not a `file_share` provider and is never announced as file storage.
-
-The **Hermes configuration** section in **Managed harnesses** contains instance defaults.
-It appears whenever the harness is enabled, even with no assigned agents. Its settings are
-retained when Hermes is disabled. Configure each agent in the **Hermes** tab of its own page;
-an information banner in preferences explains this path.
-
-Instance status, logs and actions use the shared harness management: `AGENT_ACCESS` or
-`AGENT_EDIT` for inspection, and `AGENT_EDIT` for actions, within the user's managed-agent
-scope. Harness Manager diagnostics require `HARNESS_CONFIG_ACCESS` or `HARNESS_CONFIG_EDIT`. The former
-`HERMES_ACCESS` and `HERMES_EDIT` privileges and the `/api/hermes/reachable` and
-`/api/hermes/agents` routes are removed. DbAdmin synchronization deletes these privileges
-and their role grants through `ON DELETE CASCADE`, preserving roles and privilege lists.
-No replacement privileges are granted automatically.
-
-Each Hermes Agent has its own instance, volume, and `<agent.code>-agent` container.
-The generic harness manager is only the control plane for these instances and does not execute
-any Hermes CLI. The historical Kanban transport is explicitly rejected and is no longer used
-for a new `high` Work.
-
-Conversation files retain their provider URI and do not pass through the Hermes file API,
-which is limited to 100 MiB. Compatible consumers read them through `file_share`, and technical
-materializations remain temporary. Compose overrides remain limited to the Agent's instance, and
-its update remains independent. The deployment contract is detailed in
-[`docs/en/components/hermes.md`](../components/hermes.md). The generic host
-server is documented in
-[`docs/en/components/harness-manager.md`](../components/harness-manager.md).
-
-An active **Console** connection in external mode also becomes the target of Hermes's native SSH
-terminal when the Agent is synchronized. Galaris projects the private key and `known_hosts`
-into the instance-specific volume with `0600` permissions, forces strict host-key verification,
-and never places the key in `config.yaml`. Embedded Console mode retains the operator-configured
-Hermes terminal. Disabling the external connection removes the projected files and restores this
-previous configuration.
-
-Use `make test-hermes-management` to then check the selected Hermes adapter. Hermes
-administration screens can call its bridge directly; all business
-executions, however, pass through `app.agent`.
-
-Historical Hermes fields in the Agent table are retained during migration.
-The driver-specific configuration table is the execution source; backfilling is
-idempotent and never logs secrets.
-
-Each Hermes Agent has a **Use a Galaris-provided LLM** setting:
-
-| Mode | Effective configuration | Visibility in Galaris |
-|---|---|---|
-| enabled, default value | Galaris injects its OpenAI endpoint, the selected model, and a limited token into `config.yaml` and `data/.env` | LLM calls, tools observed by the proxy, costs, and errors are traced |
-| disabled | the LLM sections of `config.yaml`, the keys in `data/.env`, and Docker Compose variables remain managed by Hermes | runs remain visible, but not LLM calls or their detailed cost |
-
-In Galaris LLM mode, the run context carries the work item, run, and model identifiers:
-calls therefore remain attached to the correct Work even if another execution of the same Agent exists.
-When the LLM is configured directly in Hermes, this detailed trace remains unavailable.
-
-When switching to the LLM configured directly in Hermes, synchronization removes only
-an old LLM injection that it recognizes as generated by Galaris. The global YAML
-and Agent-specific YAML values are then reapplied. Therefore, enter the provider, model, and
-secrets in the Hermes configuration before restarting the instance. Galaris MCP tools
-remain injected with both LLM configurations.
+The connection test lists models. Durable work also requires the run control and authorization protocol. External assignments run one work item at a time per agent. Agents assigned to a retired harness return to the internal engine. Valid selections and history are retained without replaying retired runs. Upgrading does not touch the old host services or volumes.
 
 ## 6. Scheduler and Reliability
 
@@ -803,9 +676,9 @@ rounds rather than Dispatcher results.
 Leases and retries are persisted. After a crash, an expired lease can be
 recovered, and a plan parent can be reconciled with a completed child step.
 
-The internal and Hermes drivers explicitly announce their cancellation capability. The internal
-driver cancels the run, cleans up Console/MCP/Browser sessions, and resumes from persisted
-Service checkpoints; Hermes relays cancellation to the correlated run. **Force finish** remains a
+Drivers report their cancellation capabilities. The internal driver cancels the run, cleans up
+Console/MCP/Browser sessions, and resumes from persisted Service checkpoints. A compatible
+external harness can confirm that the matching run has stopped. **Force finish** remains a
 recovery operation when normal cancellation can no longer reach the runtime.
 
 ## 7. Messaging, Services, and Processes
@@ -927,8 +800,7 @@ An update also requires rebuilding the `browser-executor` image to activate the 
 The normal text result is an accessible paginated snapshot. Visual captures are split
 into tiles, written under `console://browser/…` when a Console is active, and
 explicitly truncated if they exceed the limits. Without a Console, no implicit local
-destination is available. When this Service is active for Hermes, its native browser is disabled in order to
-preserve a single authorization policy.
+destination is available.
 
 ### Reserve Administration Capabilities for Specialized Agents
 
@@ -1135,7 +1007,7 @@ Back up together:
 - `.env` in a secure vault;
 - the Docker `browser_credentials` volume, preserving ownership and permissions;
 - the `data` volume or directory, especially workspaces, media, and embedded SSH Executor data;
-- the Hermes bridge and n8n configuration when they are external.
+- the configuration for n8n and external harnesses on their respective hosts.
 
 Example using the provided PostgreSQL service:
 
@@ -1212,11 +1084,6 @@ reported explicitly, with the redacted diagnostic falling back to the terminal. 
 remain available without Logfire; output from `docker compose exec` is not automatically
 appended to the container's main-process logs.
 
-The harness manager has an independent deployment cycle and may reside on another
-machine. `make update` never updates it and does not restart any external host service. Its
-update is performed on its own host with the `harness_manager` Makefile, explicitly coordinating
-compatibility with the Galaris deployments that consume it.
-
 ### Changes after 0.3.0
 
 To move from 0.3.0 to the current code, follow the normal backup procedure and run
@@ -1286,7 +1153,6 @@ Quick diagnosis:
 |---|---|
 | no Work starts | available driver, configured executor, active scheduler, non-saturated DB pool |
 | a work item remains running | lease, action timeout, LLM/MCP calls, provider connectivity |
-| Hermes unavailable | Agent instance status, `<code>-agent` container, harness manager URL and authentication, MCP URL as seen from Hermes |
 | pgvector error | selected embedding model and Memory semantic-index status |
 | browser unavailable | sidecar health, shared token, session limits, public destination, and egress proxy |
 | action claimed but not performed | tool calls/results, resources and delivery receipts; final text alone does not prove an effect |
@@ -1299,7 +1165,7 @@ Quick diagnosis:
 
 To report an incident, provide the Git version, Work identifier, time with
 time zone, and redacted logs. Never provide `.env`, an authorization header, or
-a Hermes configuration containing a key.
+a configuration containing a key.
 
 ## 12. Risky Commands
 
@@ -1308,11 +1174,6 @@ a Hermes configuration containing a key.
 - manually reducing a schema bypasses DbAdmin and may make the models incompatible.
 - running pytest directly in the development container is rejected: use
   `make tests`, which creates an isolated ephemeral database.
-
-The host procedure, security model, and systemd service for the harness manager are detailed
-in [`docs/en/components/harness-manager.md`](../components/harness-manager.md). Hermes-specific
-details remain in
-[`docs/en/components/hermes.md`](../components/hermes.md).
 
 ## Delegate functional domains
 

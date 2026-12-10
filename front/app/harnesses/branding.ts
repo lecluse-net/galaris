@@ -7,18 +7,15 @@ export interface HarnessBrand {
   accentSecondary: string
 }
 
-interface HarnessBrandModule {
-  default: HarnessBrand
-}
-
-const bridgeBrandModules = import.meta.glob<HarnessBrandModule>(
-  '../../bridge/*/harnessBrand.ts',
-  { eager: true },
-)
-
-const bridgeBrands = Object.values(bridgeBrandModules).map(module => module.default)
-
 const applicationBrands: HarnessBrand[] = [
+  {
+    providerCode: 'claude_embedded',
+    label: 'Claude Agent',
+    logo: '/harness-logos/anthropic.png',
+    icon: 'img:/harness-logos/anthropic.png',
+    accent: '#d97757',
+    accentSecondary: '#141413',
+  },
   {
     providerCode: 'openai_messages',
     label: 'OpenAI Messages',
@@ -38,7 +35,7 @@ const applicationBrands: HarnessBrand[] = [
 ]
 
 const brands = new Map(
-  [...bridgeBrands, ...applicationBrands].map(brand => [brand.providerCode, brand]),
+  applicationBrands.map(brand => [brand.providerCode, brand]),
 )
 
 const fallback: HarnessBrand = {
@@ -52,8 +49,4 @@ const fallback: HarnessBrand = {
 
 export function harnessBrand(providerCode: string): HarnessBrand {
   return brands.get(providerCode) ?? fallback
-}
-
-export function builtinHarnessBrands(): HarnessBrand[] {
-  return [...bridgeBrands]
 }

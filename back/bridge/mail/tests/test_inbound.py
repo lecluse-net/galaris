@@ -735,7 +735,8 @@ async def test_managed_mail_read_resumes_only_its_registered_waiter(inbox, monke
     from httpx import ASGITransport, AsyncClient
     from app.agent import AgentSnapshot, ResolvedExecutionTarget
     from app.agent.tests.test_driver_testkit import _request
-    from app.harnesses.models import AgentHarness
+    from app.agent import Agent
+    from app.harnesses.models import AgentHarness, Harness
     from app.mcp.service import ensure_system_token
     from app.work import work_service
     from app.work.agent_adapter import SqlAlchemyAgentWorkAdapter
@@ -743,15 +744,19 @@ async def test_managed_mail_read_resumes_only_its_registered_waiter(inbox, monke
     from app.services import build_agent_galaris_fastmcp
     from app.services.authorization_models import RuntimeRunGrant
     from app.services.runtime_authorization import issue_runtime_run_grant, renew_runtime_run_grant, runtime_authorizations_ready
-    from core.params import Params, params_service
     from main import app
 
     config, manager, _outsider, read = inbox
-    await params_service.get_all()
-    monkeypatch.setitem(params_service._params_cache, Params.HARNESS_DEEPSEEK_ENABLED, "true")
     async with get_db_session() as db:
-        assignment = AgentHarness(agent_id=config.agent_id, provider_code="deepseek_harness",
-            lifecycle_status="ready", runtime_base_url="http://synthetic.example.test/v1", runtime_model="synthetic")
+        agent = await db.get(Agent, config.agent_id)
+        harness = Harness(name="Synthetic mail endpoint", provider_code="openai_messages",
+            driver_code="openai_messages", enabled=True, base_url="http://synthetic.example.test/v1", model="synthetic")
+        db.add(harness)
+        await db.flush()
+        agent.agent_driver = "openai_messages"
+        agent.work_harness_id = harness.id
+        assignment = AgentHarness(agent_id=config.agent_id, provider_code="openai_messages",
+            harness_id=harness.id, lifecycle_status="ready")
         work = Work(agent_id=config.agent_id, label="Synthetic mail read", objective="<p>Read one email.</p>",
             status=WorkStatus.EXEC, lease_token=uuid4(),
             lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
@@ -765,7 +770,7 @@ async def test_managed_mail_read_resumes_only_its_registered_waiter(inbox, monke
         bearer = await ensure_system_token(config.agent_id)
     request = replace(_request(), work_id=work_id, attempt_id=attempt_id, driver_code="openai_messages",
         agent=AgentSnapshot(id=config.agent_id, code="synthetic", first_name="Synthetic", last_name="Reader", driver_code="openai_messages"),
-        target=ResolvedExecutionTarget(provider_code="deepseek_harness", target_ref=f"harness:{assignment_id}", revision="1"))
+        target=ResolvedExecutionTarget(provider_code="openai_messages", target_ref=f"harness:{assignment_id}", revision="1"))
     credential = await issue_runtime_run_grant(request)
     async with get_db_session() as db:
         grant = await db.scalar(select(RuntimeRunGrant).where(RuntimeRunGrant.run_key == request.run_id))

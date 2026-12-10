@@ -30,7 +30,6 @@ services:
         volumes:
             - ./back:/app
             - ./plugins/sample:/app/plugins/sample:ro
-            - ./harness_manager:/opt/galaris-harness-manager:ro
             - ./code-executor:/opt/galaris-code-deployment:ro
             - ./docs:/opt/galaris-documentation/docs:ro
             - ./project/decisions:/opt/galaris-documentation/project/decisions:ro

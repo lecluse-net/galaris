@@ -406,77 +406,13 @@ async def test_activity_tools_are_available_and_callable_through_the_real_mcp_bo
 
 
 @pytest.mark.asyncio
-async def test_managed_deepseek_http_mcp_uses_its_driver_and_keeps_activity_work_scope(inference_db, committed_native, monkeypatch):
-    from dataclasses import replace
-    from datetime import datetime, timedelta, timezone
-    from httpx import ASGITransport, AsyncClient
-    from app.agent import AgentSnapshot, ResolvedExecutionTarget
-    from app.agent.tests.test_driver_testkit import _request
-    from app.harnesses.models import AgentHarness
-    from app.mcp.service import rotate_system_token
-    from app.services.facade import issue_runtime_run_grant
-    from app.services.mandatory_services import sync_integrated_service_connections
-    from app.work import scheduler
-    from app.work.models import WorkAttempt
-    from main import app
-
-    db = inference_db
-    owner, _, _, _, _, work, _ = await setup_activity(db, committed_native, monkeypatch)
-    lease = uuid4()
-    work.lease_token = lease
-    work.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=2)
-    db.add(WorkAttempt(work_id=work.id, attempt_number=1, phase="DISPATCH",
-        status="CLAIMED", worker_id="synthetic-http-runtime", lease_token=lease))
-    assignment = AgentHarness(agent_id=owner.id, provider_code="deepseek_harness",
-        lifecycle_status="ready", runtime_base_url="http://synthetic-harness.invalid/v1",
-        runtime_model="synthetic", provider_metadata={"authorization_enabled": True})
-    db.add(assignment)
-    await db.flush()
-    assignment_id = assignment.id
-    bearer = await rotate_system_token(owner.id)
-    await sync_integrated_service_connections(owner.id)
-    await db.commit()
-    request = replace(_request(), work_id=work.id, driver_code="openai_messages",
-        agent=AgentSnapshot(id=owner.id, code=owner.code, first_name="Synthetic", last_name="Runtime", driver_code="openai_messages"),
-        target=ResolvedExecutionTarget(provider_code="deepseek_harness", target_ref=f"harness:{assignment_id}", revision="1"))
-    credential = await issue_runtime_run_grant(request)
-    headers = {"Authorization": f"Bearer {bearer}", "X-Galaris-Run-Context": credential,
-        "Accept": "application/json, text/event-stream"}
-    async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://localhost") as client:
-        async def invoke(method, params=None):
-            response = await client.post(f"/api/mcp/{owner.code}", headers=headers,
-                json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
-            assert response.status_code == 200, response.text
-            payload = next(json.loads(line[5:].strip()) for line in response.text.splitlines()
-                if line.startswith("data:")) if response.headers.get("Content-Type", "").startswith("text/event-stream") else response.json()
-            assert "error" not in payload, payload
-            return payload["result"]
-
-        catalog = await invoke("tools/list")
-        assert {"process_activity_complete", "process_activity_question"} <= {tool["name"] for tool in catalog["tools"]}
-        asked = await invoke("tools/call", {"name": "process_activity_question",
-            "arguments": {"question": "What is your age?", "variables": ["age"]}})
-        assert not asked.get("isError"), asked
-    await db.refresh(work)
-    assert not work.paused and await scheduler._renew_lease(work.id, lease)
-    await db.commit()
-    assert await work_service.get_children(work.id, refresh=True) == []
-    await _update_work_after_execution(work, ExecutionResult(prompt="Synthetic HTTP driver", result="Waiting for the reply."), base_cost=0)
-    assert work.paused and work.status == WorkStatus.DISPATCH
-    await scheduler._complete_claim(work.id, WorkStatus.DISPATCH, lease)
-    await db.refresh(work)
-    assert work.lease_token is None and work.paused and work.status == WorkStatus.DISPATCH
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("followup,transport_loss", [(False, False), (True, False), (False, True)])
 async def test_managed_activity_continues_after_human_reply_with_a_new_runtime_run(inference_db, committed_native, monkeypatch, followup, transport_loss):
     import asyncio
     import hashlib
     import httpx
-    from app.agent import agent_skill_revision
     from app.harnesses.driver import OpenAIMessagesDriver
-    from app.harnesses.models import AgentHarness
+    from app.harnesses.models import AgentHarness, Harness
     from app.harnesses.openai_client import OpenAIHarnessClient
     from app.llm.profile_models import LlmProfile
     from app.llm.provider_models import LLM, LLMProvider
@@ -498,10 +434,15 @@ async def test_managed_activity_continues_after_human_reply_with_a_new_runtime_r
     owner.agent_driver = "openai_messages"
     await sync_integrated_service_connections(owner.id)
     bearer = await rotate_system_token(owner.id)
-    db.add(AgentHarness(agent_id=owner.id, provider_code="deepseek_harness",
+    harness = Harness(name="Synthetic Process endpoint", provider_code="openai_messages",
+        driver_code="openai_messages", enabled=True, base_url="http://synthetic-harness.invalid/v1", model="synthetic")
+    db.add(harness)
+    await db.flush()
+    owner.work_harness_id = harness.id
+    db.add(AgentHarness(agent_id=owner.id, provider_code="openai_messages", harness_id=harness.id,
         lifecycle_status="ready", runtime_base_url="http://synthetic-harness.invalid/v1", runtime_model="synthetic",
         capabilities=["execute", "streaming", "checkpoints"],
-        provider_metadata={"authorization_enabled": True, "skill_revision": await agent_skill_revision(owner.id)}))
+        provider_metadata={}))
     transition(work, WorkEvent.INTERRUPT_EXECUTION)
     await work_service.save(work)
     started = []

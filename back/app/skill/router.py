@@ -543,11 +543,7 @@ async def update_agent_authorization(
         raise _http_error(exc) from exc
     return SkillAuthorizationResult(
         **authorization.model_dump(),
-        affected_agent_ids=(
-            [agent_id]
-            if await skill_service.runtime_requires_skill_sync(authorization.agent_id)
-            else []
-        ),
+        affected_agent_ids=[],
     )
 
 

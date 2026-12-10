@@ -8,7 +8,7 @@ use crate::{
             store::{CallAccounting, CallAdmission, InferenceStore, StoreError},
         },
     },
-    bridge::codex::FIXTURE_LOCK,
+    bridge::openai::codex::FIXTURE_LOCK,
     core::params::crypto::Encryption,
 };
 use chrono::Utc;

@@ -776,9 +776,7 @@ async def build_run_request(work: AgentWork) -> AgentRunRequest:
         selected_harness is not None
         and "skills" not in selected_harness.capabilities
     ):
-        # A configured network Harness has no provider-owned filesystem projector.
-        # Inject only bounded SKILL.md instructions; provisioned providers such as
-        # Hermes receive the complete immutable tree through their own projector.
+        # External endpoints receive bounded instructions, not a local skill tree.
         from app.skill import build_skill_prompt
 
         skill_prompt = await build_skill_prompt(int(agent.id))
@@ -1300,11 +1298,8 @@ async def deep_harness_target(agent_id: int, *, admitted_claude: bool = False) -
         return spec.code, deep_execution_target(ResolvedExecutionTarget(
             provider_code=selected.provider_code, target_ref=f"harness:{selected.id}",
             transport=spec.transport, revision=str(selected.revision),
-            metadata={**selected.metadata, "model": selected.model,
-                      **({"galaris_extensions": True} if spec.deep_model_source == "managed_gateway" else {})},
+            metadata={**selected.metadata, "model": selected.model},
         ))
-    if spec.deep_model_source == "managed_gateway":
-        raise PermissionError("Deep requires a managed harness assignment.")
     configuration = await _execution_driver_configuration(agent, spec.code)
     return spec.code, resolve_execution_target(spec, agent_id=agent_id, driver_config=configuration)
 
@@ -1429,9 +1424,6 @@ async def _stream_driver(
     await _publish_run_event(request, sequence=sequence, kind="run.started")
     driver_stream = validated_driver_stream(driver, request, spec=spec)
     try:
-        from .harness_port import harness_selection_port
-
-        await harness_selection_port.prepare_execution(request)
         mark_run_prepared(request.run_id)
         async for raw_event in driver_stream:
             event = AgentEvent.model_validate(raw_event)

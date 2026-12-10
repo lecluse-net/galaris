@@ -559,7 +559,7 @@ async fn test_connection(
         .or(profile.map(|p| p.display_name));
     let count = if profile.is_some_and(|p| p.code == CODEX) {
         if let Some(p) = &stored {
-            bridge::codex::catalog::models(&state, p.id, p.user_id)
+            bridge::openai::codex::catalog::models(&state, p.id, p.user_id)
                 .await
                 .map(|data| data.len())
         } else {
@@ -723,7 +723,7 @@ async fn start_device(
 ) -> Result<Json<Value>, ApiError> {
     require(&state, &actor, &headers, PROVIDER_EDIT).await?;
     Ok(Json(
-        bridge::codex::catalog::start(&state, id, actor.user.id).await?,
+        bridge::openai::codex::catalog::start(&state, id, actor.user.id).await?,
     ))
 }
 
@@ -732,11 +732,11 @@ async fn poll_device(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
-    Json(payload): Json<bridge::codex::catalog::DevicePoll>,
+    Json(payload): Json<bridge::openai::codex::catalog::DevicePoll>,
 ) -> Result<Json<Value>, ApiError> {
     require(&state, &actor, &headers, PROVIDER_EDIT).await?;
     Ok(Json(
-        bridge::codex::catalog::poll(&state, id, actor.user.id, actor.role_id, payload).await?,
+        bridge::openai::codex::catalog::poll(&state, id, actor.user.id, actor.role_id, payload).await?,
     ))
 }
 
@@ -747,7 +747,7 @@ async fn disconnect(
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
     require(&state, &actor, &headers, PROVIDER_EDIT).await?;
-    bridge::codex::catalog::disconnect(&state, id, actor.user.id).await?;
+    bridge::openai::codex::catalog::disconnect(&state, id, actor.user.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

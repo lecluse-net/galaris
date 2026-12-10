@@ -186,16 +186,6 @@ async def agent_skill_revision(agent_id: int) -> str:
     return (await build_skill_projection(agent_id)).revision
 
 
-async def projected_skill_agent_ids(agent_ids: list[int] | None = None) -> list[int]:
-    from .harness_port import harness_selection_port
-
-    return await harness_selection_port.projected_skill_agent_ids(agent_ids)
-
-
-async def request_skill_sync(agent_id: int) -> None:
-    from .harness_port import harness_selection_port
-
-    await harness_selection_port.request_skill_sync(agent_id)
 
 
 async def get_agent_record(agent_id: int) -> Agent | None:
@@ -367,8 +357,6 @@ __all__ = [
     "register_live_listener",
     "register_harness_selection_port",
     "agent_skill_revision",
-    "projected_skill_agent_ids",
-    "request_skill_sync",
     "registered_context_providers",
     "register_terminal_work_observer",
     "resolve_execution_model",

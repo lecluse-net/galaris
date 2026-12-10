@@ -40,7 +40,6 @@ contrat, les tests et cette documentation.
 | INV-30 | Le contexte implicite d'une tâche humaine est sélectionné par contact canonique, jamais par Topic ni par simple room. Son manifeste borné est figé sur la racine avant dispatch et partagé par tout le plan ; seul le Working Set courant reste dynamique. Sans contact prouvé, aucun historique collectif n'est injecté. | `app.agent.context`, providers Messenger/Memory/travail et ADR 0032 |
 | INV-31 | Toute ressource fichier échangée entre domaines, outils ou étapes possède une URI canonique résolue par `app.file_share`. Le schéma externe est le code de Service connecté, les protocoles et schémas natifs sont réservés, les chemins relatifs sont refusés et aucune URI ne contourne ACL ou validation SSRF. | `app.file_share`, Working Set et ADR 0046 |
 | INV-32 | Un paramètre effectif de connexion suit une seule cascade : valeur globale imposée, sinon surcharge locale non vide, sinon valeur globale non vide. Les secrets restent chiffrés et la synchronisation d’un Service intégré ne remplace jamais ses valeurs globales administrées. | `app.services.global_params`, `app.connection.connection_service` et ADR 0035 |
-| INV-33 | Le harness manager hôte ne connaît aucun runtime : il gère des instances Compose, des actions bornées et leurs fichiers. Images, configuration, CLI et API spécifiques restent dans `back/bridge/<runtime>`. | `harness_manager`, `back/bridge/hermes` et ADR 0038 |
 | INV-34 | Les dépendances inter-domaines restent sous les plafonds déclarés ; aucun nouvel import privé ni cycle nouveau ou élargi n'est admis sans réduction explicite des baselines backend et frontend. | `back/architecture.toml`, `back/architecture-baseline.json`, `front/architecture-baseline.json`, `architecture_check.py` |
 | INV-35 | Tout stream agentique est interrompu et échoue sans retry automatique lorsque le même motif de réflexion ou de texte généré se répète plus de 30 fois consécutives sans activité d'outil. | `app.agent.reasoning_guard`, façade `app.agent` et scheduler `app.work` |
 | INV-36 | Un Param de type prompt suit son défaut tant que sa valeur durable reste `NULL`. Une personnalisation conserve l’empreinte du bundle de défauts localisés sur lequel elle repose ; DbAdmin avance les seuls followers et l’administrateur résout explicitement tout défaut plus récent sans écrasement au démarrage. | `core.params`, composant `PromptSettingEditor` et ADR 0048 |
@@ -72,7 +71,7 @@ réponses publiques ne contiennent ni message d’exception, ni configuration, n
 `app.work.agent_adapter` enregistre le port durable consommé par `app.agent`. Le scheduler
 peut appeler la façade agentique, mais les contrats et drivers agentiques ne connaissent pas
 le modèle SQLAlchemy `Work`. Le harnais interne Pydantic AI reste dans `app.harness` et
-Hermès dans `bridge.hermes`.
+Claude Agent dans le même module.
 
 Une exception contrôlée existe pour `RESUME_COLLABORATION` : elle peut rouvrir la phase d’une
 travail terminé afin d’agréger des enfants de coordination sans rejouer les effets déjà

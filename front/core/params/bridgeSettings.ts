@@ -26,10 +26,6 @@ export const messagingBridgeSettings = contributions
 export const processBridgeSettings = contributions
     .filter(item => item.area === 'process')
 
-export const harnessBridgeSettings = contributions
-    .filter(item => item.area === 'harness' && item.placement !== 'overview')
-    .sort((left, right) => left.label.localeCompare(right.label))
-
 export const harnessOverviewSettings = contributions
     .filter(item => item.area === 'harness' && item.placement === 'overview')
 

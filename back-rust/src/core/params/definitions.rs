@@ -1,7 +1,5 @@
 use std::sync::OnceLock;
 
-use axum::http::Uri;
-use fernet::Fernet;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -51,8 +49,6 @@ enum Rule {
     Email,
     LogfireToken,
     WebPushSubject,
-    ManagerUrl,
-    FernetKey,
     ProcessUrl,
     MessengerChannels,
     ProviderSecret,
@@ -276,38 +272,6 @@ impl Rule {
                     return Err("Use a mailto: contact address or an HTTPS contact URL");
                 }
                 Ok(cleaned.to_owned())
-            }
-            Self::ManagerUrl => {
-                let cleaned = value.trim().trim_end_matches('/');
-                if cleaned.is_empty() {
-                    return Ok(String::new());
-                }
-                // Uri rejects malformed authorities that Url would silently repair.
-                let valid = !space_or_control(cleaned)
-                    && cleaned.parse::<Uri>().is_ok()
-                    && Url::parse(cleaned).is_ok_and(|parsed| {
-                        matches!(parsed.scheme(), "http" | "https")
-                            && parsed.host().is_some()
-                            && no_url_credentials(&parsed)
-                            && parsed.query().is_none()
-                            && parsed.fragment().is_none()
-                    });
-                if !valid {
-                    return Err("Use an HTTP(S) URL without credentials, query or fragment");
-                }
-                Ok(cleaned.to_owned())
-            }
-            Self::FernetKey => {
-                let cleaned = value.trim();
-                if cleaned.is_empty() {
-                    return Ok(String::new());
-                }
-                let unpadded = cleaned.trim_end_matches('=');
-                let padded = format!("{unpadded}{}", "=".repeat((4 - unpadded.len() % 4) % 4));
-                if Fernet::new(&padded).is_none() {
-                    return Err("Use a valid Fernet key");
-                }
-                Ok(padded)
             }
             Self::ProcessUrl => {
                 let normalized = value.trim().trim_end_matches('/');

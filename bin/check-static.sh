@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 tag="galaris-static-${CI_JOB_ID:-local}-$$"
 cleanup() { docker image rm "$tag-back" "$tag-front" "$tag-browser" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
-docker build --build-context harness_manager=./harness_manager \
+docker build \
   --build-context code_executor=./code-executor \
   --build-context galaris_exec_source=./galaris-exec \
   --build-context product_docs=./docs --build-context project_docs=./project \

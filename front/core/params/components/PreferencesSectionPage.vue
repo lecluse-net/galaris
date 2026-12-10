@@ -93,11 +93,6 @@
                             organized
                         />
 
-                        <PreferencesMenuGrid
-                            v-else-if="harnessMenuItems.length"
-                            :items="harnessMenuItems"
-                        />
-
                         <q-banner v-else rounded class="settings-guide">
                             {{ t('harnessSettings.noProviders') }}
                         </q-banner>
@@ -188,7 +183,7 @@ import { useI18n } from 'vue-i18n'
 import { PageHeader, defineAsyncView } from '@/core/util'
 import { storeCatalogueReadState } from '@/core/util/facade'
 import { apiErrorDetail } from '@/core/api'
-import { harnessBridgeSettings, harnessOverviewSettings, processBridgeSettings } from '../bridgeSettings'
+import { harnessOverviewSettings, processBridgeSettings } from '../bridgeSettings'
 import {
     audioMeetingSummaryFields,
     audioVideoSummaryFields,
@@ -206,14 +201,13 @@ import { useParamsStore } from '../stores/paramsStore'
 import { parameterReadPrivileges, sectionPrivileges } from '../access'
 import BridgeSettingsPanel from './BridgeSettingsPanel.vue'
 import PlatformSmtpSettings from './PlatformSmtpSettings.vue'
-import PreferencesMenuGrid from './PreferencesMenuGrid.vue'
 import SettingsFields from './SettingsFields.vue'
 import SettingsBlock from './SettingsBlock.vue'
 import SettingDraftConflict from './SettingDraftConflict.vue'
 import { useSettingDraft } from '../useSettingDraft'
 import type { SettingField } from '../settingsTypes'
 import { usePrivilegeStore } from '@/core/authorize'
-import { harnessSettingsPath, preferenceSections, type PreferenceSectionKey } from '../presentation'
+import { preferenceSections, type PreferenceSectionKey } from '../presentation'
 
 const DreamSettingsPanel = defineAsyncView(() => import('./DreamSettingsPanel.vue'))
 const LogCleanupPanel = defineAsyncView(() => import('./LogCleanupPanel.vue'))
@@ -250,16 +244,6 @@ function audioSummaryFields(fields: SettingField[]): SettingField[] {
 }
 const processBridge = computed(() => processBridgeSettings[0])
 const harnessOverview = computed(() => harnessOverviewSettings[0])
-const harnessMenuItems = computed(() => harnessBridgeSettings
-    .filter(contribution => contribution.isAvailable?.() ?? true)
-    .map(contribution => ({
-        key: contribution.kind,
-        title: contribution.label,
-        description: t('harnessSettings.providerSubtitle', { name: contribution.label }),
-        icon: contribution.icon,
-        to: harnessSettingsPath(contribution.kind),
-    })))
-
 function paramI18nKey(name: string): string {
     return name.replace(/[.-]/g, '_')
 }
@@ -300,7 +284,6 @@ watch([() => section, canViewSection], async ([, allowed]) => {
     if (!allowed) return
     await Promise.all([
         ...(section === 'instructions' || privilegeStore.hasAnyPrivilege(sectionPrivileges(section).slice(0, 2)) ? [paramsStore.fetchParams()] : []),
-        ...(section === 'harnesses' ? harnessBridgeSettings.map(contribution => contribution.refreshAvailability?.()) : []),
     ])
 }, { immediate: true })
 </script>

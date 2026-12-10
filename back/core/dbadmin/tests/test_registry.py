@@ -102,12 +102,10 @@ def test_composition_compiles_every_permanent_dataset_and_reconciler() -> None:
     # reconciler must not invalidate the existing composition contract.
     assert {
         "app.dream.topic_assignments",
-        "app.harnesses.catalogue_runtime_backfill",
         "app.memory.goal_document_paths",
         "app.memory.semantic_index",
         "app.memory.source_projections",
         "app.messenger.agent_identities",
         "app.messenger.contact_memory",
-        "bridge.hermes.data_env_encryption",
-        "bridge.hermes.session_bindings",
+        "app.harnesses.retire_managed_assignments",
     } <= {reconciler.key for reconciler in registry.reconcilers}

@@ -303,11 +303,11 @@ sortie publiée du modèle lorsqu'elle est connue. Aucun réglage n'est nécessa
 modèles déjà configurés. Cela évite les petits plafonds par défaut de certains fournisseurs ;
 leur limite physique reste applicable et une réponse coupée ne valide pas le travail.
 
-Si vous demandez de remplacer un travail Hermès en cours, le nouveau travail attend la
+Si vous remplacez un travail lancé sur un harnais externe qui confirme les annulations,
+le nouveau travail attend la
 confirmation de l'arrêt du précédent. Une coupure réseau ou un redémarrage de Galaris ne
 déclenche pas automatiquement le remplaçant : la vérification reprend depuis les informations
-enregistrées. Une pause que vous avez posée reste active après confirmation. Si l'attente
-persiste avec une ancienne instance Hermès, demandez à l'administrateur de vérifier sa mise à jour.
+enregistrées. Une pause que vous avez posée reste active après confirmation.
 
 Avec le harnais interne, trois erreurs identiques ou trois appels répétés sans progrès
 déclenchent une consigne à l’agent : changer de méthode, relire les compétences pertinentes ou

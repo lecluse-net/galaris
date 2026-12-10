@@ -118,7 +118,6 @@ impl DriverPolicy {
         let code = code.unwrap_or("internal").trim().to_ascii_lowercase();
         let (use_planner, supports_high_effort, uses_llm_calls) = match code.as_str() {
             "internal" | "claude_embedded" => (true, true, true),
-            "hermes" => (false, true, true),
             "openai_messages" => (false, false, false),
             _ => return Err(DispatchError::UnknownDriver),
         };

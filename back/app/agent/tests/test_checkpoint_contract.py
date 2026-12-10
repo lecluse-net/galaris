@@ -123,13 +123,6 @@ def test_amendment_preserves_effect_evidence_but_discards_old_reasoning():
     assert checkpoint.data["message_history"]
 
 
-def test_remote_history_cannot_be_rebased_without_driver_support(monkeypatch):
-    from bridge.hermes.checkpoint_policy import HermesCheckpointPolicy
-    monkeypatch.setattr(checkpoints, "checkpoint_policy", lambda _: HermesCheckpointPolicy())
-    with pytest.raises(HarnessCheckpointError):
-        checkpoints.rebase_checkpoint(AgentRunCheckpoint(driver_code="remote", runtime_run_id="r", status="running"))
-
-
 @pytest.mark.parametrize("scenario,active,allowed", [
     ("new", False, True), ("new", True, False),
     ("admitted", False, False), ("admitted", True, False),

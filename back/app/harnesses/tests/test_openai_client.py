@@ -249,7 +249,7 @@ async def test_client_prefers_persisted_gateway_accounting(
         update={
             "target": envelope.target.model_copy(
                 update={
-                    "provider_code": "claude_agent",
+                    "metadata": {**envelope.target.metadata, "model_gateway": "galaris"},
                 }
             )
         }
@@ -364,7 +364,7 @@ async def test_client_propagates_a_streaming_harness_error() -> None:
         return httpx.Response(
             200,
             text=(
-                'data: {"error":"deepseek_harness_failed","detail":"runtime stopped"}\n\n'
+                'data: {"error":"external_harness_failed","detail":"runtime stopped"}\n\n'
                 'data: [DONE]\n\n'
             ),
             headers={"content-type": "text/event-stream"},

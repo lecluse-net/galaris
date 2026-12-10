@@ -60,7 +60,7 @@ La [décision 0148](../../../project/decisions/0148-agent-admin-delegation.md) f
 | Appartenances | `agent_team_list`, `agent_team_set` |
 | Services | `agent_service_list` |
 | Connexions | `agent_connection_list`, `agent_connection_get`, `agent_connection_create`, `agent_connection_update`, `agent_connection_delete`, `agent_connection_params_set`, `agent_connection_param_delete`, `agent_connection_function_list`, `agent_connection_function_set` |
-| Harnais | `agent_harness_get`, `agent_harness_set`, `agent_harness_reset`, `agent_harness_status`, `agent_harness_action`, `agent_harness_logs`, `agent_harness_blockers` |
+| Harnais | `agent_harness_get`, `agent_harness_set`, `agent_harness_reset`, `agent_harness_blockers` |
 | Civilités | `agent_title_list`, `agent_title_create`, `agent_title_update`, `agent_title_delete` |
 | Groupes partagés | `agent_group_list`, `agent_group_create`, `agent_group_update`, `agent_group_delete` |
 
@@ -140,7 +140,7 @@ son URL temporaire est libérée.
 ## Vérification
 
 `back/app/agent/tests/test_agent_admin.py` vérifie le parcours CRUD sans contexte HTTP,
-le périmètre, les protections des connexions, les 34 fonctions, la révocation et la disponibilité
+le périmètre, les protections des connexions, les 31 fonctions, la révocation et la disponibilité
 image sur un serveur monté, ainsi que la génération directe sans Process et ses issues d’échec.
 Il exerce aussi le transfert URI réel derrière une frontière fournisseur synthétique,
 le nettoyage des temporaires et le parcours MCP des harnais avec travaux bloquantes.

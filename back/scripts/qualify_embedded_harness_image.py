@@ -1,4 +1,4 @@
-"""Verify embedded inference and managed work routing in an isolated backend image."""
+"""Verify embedded inference and external work routing in an isolated backend image."""
 
 from __future__ import annotations
 
@@ -37,12 +37,12 @@ AFTER_ROLLBACK = "SYNTHETIC-ROLLBACK-CHAT"
 WORK_INPUT = "SYNTHETIC-CLAUDE-WORK"
 INTERNAL_CHAT_INPUT = "SYNTHETIC-PYDANTIC-CHAT"
 INTERNAL_WORK_INPUT = "SYNTHETIC-PYDANTIC-WORK"
-MANAGED_PROVIDERS = ("codex", "deepseek_harness")
-MANAGED_CHATS = {provider: f"SYNTHETIC-MANAGED-CHAT-{provider}" for provider in MANAGED_PROVIDERS}
-MANAGED_WORK_ITEMS = {provider: f"SYNTHETIC-MANAGED-WORK-{provider}" for provider in MANAGED_PROVIDERS}
-INPUTS = (*ACTIVE_INPUTS, AFTER_ROLLBACK, WORK_INPUT, INTERNAL_CHAT_INPUT, INTERNAL_WORK_INPUT, *MANAGED_CHATS.values())
+EXTERNAL_PROVIDERS = ("openai_messages",)
+EXTERNAL_CHATS = {provider: f"SYNTHETIC-EXTERNAL-CHAT-{provider}" for provider in EXTERNAL_PROVIDERS}
+EXTERNAL_WORK_ITEMS = {provider: f"SYNTHETIC-EXTERNAL-WORK-{provider}" for provider in EXTERNAL_PROVIDERS}
+INPUTS = (*ACTIVE_INPUTS, AFTER_ROLLBACK, WORK_INPUT, INTERNAL_CHAT_INPUT, INTERNAL_WORK_INPUT, *EXTERNAL_CHATS.values())
 LINKED_WORK_INPUTS = {driver: f"SYNTHETIC-LINKED-{driver}-INPUT"
-                      for driver in ("internal", "claude_embedded", *MANAGED_PROVIDERS)}
+                      for driver in ("internal", "claude_embedded", *EXTERNAL_PROVIDERS)}
 TOOL_WORK_INPUTS = {driver: f"SYNTHETIC-TOOL-MISSION-{driver}-INPUT" for driver in LINKED_WORK_INPUTS}
 REVIEW_WORK_INPUTS = {decision: {driver: f"SYNTHETIC-WORK-{decision}-{driver}-INPUT"
                                for driver in ("internal", "claude_embedded")} for decision in ("approved", "denied")}
@@ -75,7 +75,7 @@ class BlockedStream:
 
 
 @dataclass(frozen=True, slots=True)
-class ManagedRun:
+class ExternalRun:
     provider: str
     work_id: str
     agent_id: int
@@ -106,18 +106,17 @@ async def server(app: ASGIApp, port: int = 0, *, lifespan: Literal["on", "off"] 
 
 def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: frozenset[str],
                  blocked_streams: dict[str, BlockedStream],
-                 managed_runs: dict[str, ManagedRun], *, real_managed: bool) -> FastAPI:
+                 external_runs: dict[str, ExternalRun]) -> FastAPI:
     provider = FastAPI()
     linked_inputs = frozenset(LINKED_WORK_INPUTS.values())
     tool_inputs = frozenset(TOOL_WORK_INPUTS.values())
     review_inputs = frozenset(marker for cases in REVIEW_WORK_INPUTS.values() for marker in cases.values())
     agent_tool_inputs = tool_inputs | review_inputs
-    direct_managed_inputs = frozenset(MANAGED_WORK_ITEMS.values()) if real_managed else frozenset[str]()
 
-    def managed_markers(code: str) -> tuple[str, ...]:
-        return MANAGED_WORK_ITEMS[code], LINKED_WORK_INPUTS[code], TOOL_WORK_INPUTS[code]
+    def external_markers(code: str) -> tuple[str, ...]:
+        return EXTERNAL_WORK_ITEMS[code], LINKED_WORK_INPUTS[code], TOOL_WORK_INPUTS[code]
 
-    def managed_answer(code: str) -> str:
+    def external_answer(code: str) -> str:
         return f"Ran in {code}."
 
     @provider.post("/v1/chat/completions", response_model=None)
@@ -132,7 +131,7 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
         if not matches:
             matches = [marker for marker in linked_inputs if marker in prompt]
         if not matches:
-            matches = [marker for marker in (*INPUTS, *load_inputs, *direct_managed_inputs) if marker in prompt]
+            matches = [marker for marker in (*INPUTS, *load_inputs) if marker in prompt]
         if not matches:
             if DEEP_FOLLOWUP in prompt:
                 assert any(message["role"] == "user" and DEEP_FOLLOWUP in json.dumps(message["content"])
@@ -140,7 +139,7 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
                 matches = [DEEP_FOLLOWUP]
             else:
                 matches = [marker for marker in (DEEP_LITERAL, LATE_OVERLOAD, CRASH_STREAM, CRASH_WORK) if marker in prompt]
-        if len(matches) != 1 or (not real_managed and not body.get("stream")):
+        if len(matches) != 1 or not body.get("stream"):
             raise ValueError(f"Unexpected provider request: markers={matches}, streaming={body.get('stream')}")
         marker = matches[0]
         purpose = None
@@ -198,15 +197,11 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
                                             else WORK_ACKNOWLEDGEMENT)
             else:
                 purpose = "agent.exec"
-                delta["content"] = (managed_answer("deepseek_harness") if real_managed and
-                                    marker == TOOL_WORK_INPUTS["deepseek_harness"] else f"Qualification result for {marker}.")
+                delta["content"] = f"Qualification result for {marker}."
             if name is not None:
                 delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_{uuid4().hex}",
                          "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}
                 finish_reason = "tool_calls"
-        if real_managed and marker in managed_markers("deepseek_harness") and purpose in (None, "agent.exec"):
-            purpose = "agent.exec"
-            delta["content"] = managed_answer("deepseek_harness")
         receipt = Receipt(marker, f"chatcmpl-qualification-{uuid4().hex}", purpose)
         receipts.append(receipt)
         headers = {"x-request-id": receipt.identifier}
@@ -242,67 +237,30 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
 
         return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)
 
-    @provider.post("/v1/responses", response_model=None)
-    async def complete_responses(request: Request) -> JSONResponse | StreamingResponse:
-        body: dict[str, Any] = await request.json()
-        assert real_managed
-        prompt = json.dumps(body["input"])
-        [marker] = [token for token in managed_markers("codex") if token in prompt]
-        receipt = Receipt(marker, f"resp_qualification_{uuid4().hex}", "agent.exec")
-        receipts.append(receipt)
-        headers = {"x-request-id": receipt.identifier}
-        answer = managed_answer("codex")
-        part: dict[str, object] = {"type": "output_text", "text": answer, "annotations": []}
-        item: dict[str, object] = {"id": f"msg_{uuid4().hex}", "type": "message", "status": "completed",
-                                  "role": "assistant", "content": [part]}
-        response: dict[str, object] = {"id": receipt.identifier, "object": "response", "created_at": 1,
-                                      "status": "completed", "model": body["model"], "output": [item],
-                                      "usage": {"input_tokens": 11, "output_tokens": 5, "total_tokens": 16}}
-        if not body.get("stream"):
-            return JSONResponse(response, headers=headers)
-
-        async def stream() -> AsyncIterator[str]:
-            part_ref = {"item_id": item["id"], "output_index": 0, "content_index": 0}
-            events: list[tuple[str, dict[str, object]]] = [
-                ("response.created", {"response": {**response, "status": "in_progress", "output": []}}),
-                ("response.output_item.added", {"output_index": 0, "item": {**item, "status": "in_progress", "content": []}}),
-                ("response.content_part.added", {**part_ref, "part": {**part, "text": ""}}),
-                ("response.output_text.delta", {**part_ref, "delta": answer}),
-                ("response.output_text.done", {**part_ref, "text": answer}),
-                ("response.content_part.done", {**part_ref, "part": part}),
-                ("response.output_item.done", {"output_index": 0, "item": item}),
-                ("response.completed", {"response": response}),
-            ]
-            for index, (kind, payload) in enumerate(events):
-                frame = {"type": kind, "sequence_number": index, **payload}
-                yield f"event: {kind}\ndata: {json.dumps(frame)}\n\n"
-
-        return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)
-
-    @provider.get("/managed/{code}/galaris/capabilities")
+    @provider.get("/external/{code}/galaris/capabilities")
     async def capabilities(code: str) -> dict[str, str | bool]:
-        assert code in MANAGED_PROVIDERS
+        assert code in EXTERNAL_PROVIDERS
         return {"authorization_protocol": "galaris.runtime-authorization/v1", "resumable_runs": True,
                 "run_scoped_llm": True}
 
-    @provider.post("/managed/{code}/galaris/runs")
-    async def start_managed(code: str, request: Request) -> dict[str, str]:
+    @provider.post("/external/{code}/galaris/runs")
+    async def start_external(code: str, request: Request) -> dict[str, str]:
         body: dict[str, Any] = await request.json()
         prompt = json.dumps(body["messages"])
-        assert sum(marker in prompt for marker in managed_markers(code)) == 1
+        assert sum(marker in prompt for marker in external_markers(code)) == 1
         assert body["model"] == f"synthetic-{code}"
         actor = sha256(request.headers["x-galaris-run-context"].encode()).hexdigest()
-        assert actor not in managed_runs
-        managed_runs[actor] = ManagedRun(code, request.headers["x-galaris-work-id"],
+        assert actor not in external_runs
+        external_runs[actor] = ExternalRun(code, request.headers["x-galaris-work-id"],
                                          int(request.headers["x-galaris-agent-id"]))
         return {"runtime_run_id": actor}
 
-    @provider.get("/managed/{code}/galaris/runs/{actor}")
-    async def read_managed(code: str, actor: str, request: Request) -> dict[str, str | bool]:
+    @provider.get("/external/{code}/galaris/runs/{actor}")
+    async def read_external(code: str, actor: str, request: Request) -> dict[str, str | bool]:
         assert actor == sha256(request.headers["x-galaris-run-context"].encode()).hexdigest()
-        run = managed_runs[actor]
+        run = external_runs[actor]
         assert run.provider == code and run.work_id == request.headers["x-galaris-work-id"]
-        return {"status": "completed", "stopped": True, "success": True, "result": managed_answer(code)}
+        return {"status": "completed", "stopped": True, "success": True, "result": external_answer(code)}
 
     return provider
 
@@ -350,22 +308,20 @@ async def seed(model_url: str) -> tuple[int, int, str]:
         return agent.id, model.id, token
 
 
-async def seed_comparison_agents(owner_agent: int, url: str, *, real_managed: bool) -> dict[str, int]:
-    from app.agent import Agent, agent_skill_revision
+async def seed_comparison_agents(owner_agent: int, url: str) -> dict[str, int]:
+    from app.agent import Agent
     from app.connection import Connection
-    from app.harnesses.models import AgentHarness
-    from app.mcp import AgentMcpToken, mcp_token_service
+    from app.harnesses.models import AgentHarness, Harness
+    from app.mcp import mcp_token_service
     from app.services import ServiceModel
     from core.database import get_db_session
-    from core.util.encryption import encrypt_value
-    from core.util.token_hash import hash_token
 
     agents: dict[str, int] = {}
     async with get_db_session() as db:
         reference = await db.get(Agent, owner_agent)
         service_id = await db.scalar(select(ServiceModel.id).where(ServiceModel.code == "chat"))
         assert reference is not None and service_id is not None
-        for provider in ("internal", *MANAGED_PROVIDERS):
+        for provider in ("internal", *EXTERNAL_PROVIDERS):
             agent = Agent(user_id=reference.user_id, title_id=reference.title_id, profile_id=reference.profile_id,
                           code=f"synthetic-{provider}", first_name="Synthetic", last_name=provider,
                           agent_driver="internal" if provider == "internal" else "openai_messages")
@@ -375,30 +331,24 @@ async def seed_comparison_agents(owner_agent: int, url: str, *, real_managed: bo
             agents[provider] = agent.id
             if provider == "internal":
                 continue
-            skill_revision = await agent_skill_revision(agent.id)
-            base_url, runtime_model = f"{url}/managed/{provider}", f"synthetic-{provider}"
-            runtime_token = None
-            if real_managed:
-                port = 8787 if provider == "codex" else 8080
-                base_url, runtime_model = f"http://qualification-{provider}:{port}/v1", "embedded-image-model"
-                runtime_token = encrypt_value(f"qualification-api-{provider}")
-                mcp_token = f"mcp_qualification_{provider}"
-                db.add(AgentMcpToken(agent_id=agent.id, label="Qualification", hidden=True,
-                                    token_encrypted=encrypt_value(mcp_token), token_hash=hash_token(mcp_token)))
-            db.add(AgentHarness(agent_id=agent.id, provider_code=provider, lifecycle_status="ready",
-                                runtime_base_url=base_url, runtime_model=runtime_model, runtime_token_encrypted=runtime_token,
-                                provider_metadata={"galaris_extensions": True, "run_scoped_llm": True,
-                                                   "skill_revision": skill_revision}))
-    if not real_managed:
-        async with get_db_session():
-            for provider in MANAGED_PROVIDERS:
-                await mcp_token_service.ensure_system_token(agents[provider])
+            harness = Harness(name="Synthetic external endpoint", provider_code=provider,
+                driver_code=provider, enabled=True, base_url=f"{url}/external/{provider}",
+                model=f"synthetic-{provider}", capabilities=["execute", "streaming"])
+            db.add(harness)
+            await db.flush()
+            agent.work_harness_id = harness.id
+            db.add(AgentHarness(agent_id=agent.id, harness_id=harness.id, provider_code=provider,
+                                lifecycle_status="ready", capabilities=["execute", "streaming"]))
+        await db.flush()
+    async with get_db_session():
+        for provider in EXTERNAL_PROVIDERS:
+            await mcp_token_service.ensure_system_token(agents[provider])
     return agents
 
 
 async def exercise(origin: str, agent: int, model: int, token: str, receipts: list[Receipt],
                    release: asyncio.Event, comparison_agents: dict[str, int],
-                   managed_runs: dict[str, ManagedRun], *, real_managed: bool,
+                   external_runs: dict[str, ExternalRun],
                    ) -> tuple[list[dict[str, str]], dict[str, str], dict[str, dict[str, str]]]:
     from app.connection import Connection
     from app.connection.connection_service import set_connection_function_state
@@ -408,7 +358,6 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
     from app.services.authorization_models import ActionAuthorization
     from app.work import Work
     from core.database import get_db_session
-    from core.params import Params
 
     async with httpx.AsyncClient(base_url=origin, timeout=15, trust_env=False, headers={
         "Authorization": f"Bearer {token}", "X-Editorial-Profile-Version": "1",
@@ -442,21 +391,10 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
 
             return await poll(completed, timeout=45)
 
-        async def managed_call(code: str, work_id: str, agent_id: int, metadata: dict[str, Any],
-                               round_id: str | None = None) -> dict[str, Any] | None:
+        async def assert_external_call(code: str, work_id: str, agent_id: int, metadata: dict[str, Any]) -> None:
             calls = await request("GET", "/api/llm-calls", params={"work_id": work_id})
-            execution_calls = [call for call in calls if call["purpose"] == "agent.exec"]
-            if not real_managed:
-                assert managed_runs[metadata["runtime_run_id"]] == ManagedRun(code, work_id, agent_id)
-                assert not execution_calls
-                return None
-            [call] = execution_calls
-            assert metadata["runtime_run_id"] and metadata["attempt_id"]
-            assert call["work_id"] == work_id and call["agent_id"] == agent_id and call["llm_id"] == model
-            assert call["agent_run_id"] == metadata["run_id"] and call["work_attempt_id"] == metadata["attempt_id"]
-            assert call["purpose"] == "agent.exec" and call["status"] == "completed" and call["total_tokens"] == 16
-            assert call["conversation_round_id"] == round_id, (code, work_id, call["conversation_round_id"], round_id)
-            return call
+            assert not [call for call in calls if call["purpose"] == "agent.exec"]
+            assert external_runs[metadata["runtime_run_id"]] == ExternalRun(code, work_id, agent_id)
 
         old = await asyncio.gather(*(submit(marker) for marker in ACTIVE_INPUTS))
         try:
@@ -482,30 +420,24 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                     (AFTER_ROLLBACK, new, "internal"), (WORK_INPUT, work, "claude_embedded")]
         internal_agent = comparison_agents["internal"]
         owners = {INTERNAL_CHAT_INPUT: internal_agent, INTERNAL_WORK_INPUT: internal_agent}
-        managed_work_items: dict[str, str] = {}
+        external_work_items: dict[str, str] = {}
         journal: list[dict[str, str]] = []
         expected.extend(((INTERNAL_CHAT_INPUT, await submit(INTERNAL_CHAT_INPUT, internal_agent), "internal"),
                          (INTERNAL_WORK_INPUT, await submit_work(INTERNAL_WORK_INPUT, internal_agent), "internal")))
-        for provider, enable in (("codex", Params.HARNESS_CODEX_ENABLED), ("deepseek_harness", Params.HARNESS_DEEPSEEK_ENABLED)):
-            await request("PUT", f"/api/params/{enable}", json={"value": "true"})
+        for provider in EXTERNAL_PROVIDERS:
             agent_id = comparison_agents[provider]
-            marker = MANAGED_CHATS[provider]
+            marker = EXTERNAL_CHATS[provider]
             expected.append((marker, await submit(marker, agent_id), "internal"))
             owners[marker] = agent_id
-            work_id = await submit_work(MANAGED_WORK_ITEMS[provider], agent_id)
+            work_id = await submit_work(EXTERNAL_WORK_ITEMS[provider], agent_id)
             row = await terminal(f"/api/work/{work_id}", "SUCCESS")
             execution: dict[str, Any] = row["execution_result"]
             metadata: dict[str, Any] = execution["metadata"]
             assert metadata["driver_code"] == "openai_messages" and metadata["agent_id"] == agent_id
             assert execution["result"] == f"Ran in {provider}."
-            if call := await managed_call(provider, work_id, agent_id, metadata):
-                marker = MANAGED_WORK_ITEMS[provider]
-                [receipt] = [item for item in receipts if item.prompt_marker == marker and item.purpose == "agent.exec"]
-                assert call["upstream_request_id"] == receipt.identifier
-                journal.append({"marker": marker, "driver": provider, "operation": work_id, "call": call["id"],
-                                "purpose": call["purpose"], "upstream_request_id": receipt.identifier})
-            managed_work_items[provider] = work_id
-        assert len(managed_runs) == (0 if real_managed else len(managed_work_items))
+            await assert_external_call(provider, work_id, agent_id, metadata)
+            external_work_items[provider] = work_id
+        assert len(external_runs) == len(external_work_items)
         for marker, identifier, driver in expected:
             agent_id = owners.get(marker, agent)
             is_work = marker in (WORK_INPUT, INTERNAL_WORK_INPUT)
@@ -534,7 +466,7 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
             assert [item.identifier for item in receipts if item.prompt_marker == marker] == [call["upstream_request_id"]]
             journal.append({"marker": marker, "driver": driver, "operation": identifier, "call": call["id"],
                             "purpose": call["purpose"], "upstream_request_id": call["upstream_request_id"]})
-        assert len(receipts) == len(journal) == len(expected) + (len(managed_work_items) if real_managed else 0)
+        assert len(receipts) == len(journal) == len(expected)
         linked: dict[str, dict[str, str]] = {}
         work_connections: dict[int, int] = {}
         async with get_db_session() as db:
@@ -657,7 +589,7 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
             message_id = await poll(delivered, timeout=45)
             execution = work_row["execution_result"]
             metadata = execution["metadata"]
-            managed = driver in MANAGED_PROVIDERS
+            managed = driver in EXTERNAL_PROVIDERS
             result = f"Ran in {driver}." if managed else f"Qualification result for {marker}."
             assert metadata["agent_id"] == agent_id and execution["result"] == result
             messages = (await request("GET", f"/api/chat/rooms/{round_row['room_id']}/messages"))["items"]
@@ -678,8 +610,7 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                 call_owners.append((dispatched, work_id, None))
             if managed:
                 assert metadata["driver_code"] == "openai_messages"
-                if exec_call := await managed_call(driver, work_id, agent_id, metadata, round_id):
-                    call_owners.append((exec_call, work_id, driver))
+                await assert_external_call(driver, work_id, agent_id, metadata)
             else:
                 [exec_call] = [call for call in work_calls if call["purpose"] == "agent.exec"]
                 assert metadata["driver_code"] == driver and exec_call["purpose"] == "agent.exec"
@@ -694,10 +625,10 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                                "conversation_driver": chat_driver, "work_driver": metadata["driver_code"]}
             if authorization_id is not None:
                 linked[case_key]["authorization"] = authorization_id
-        assert len(managed_runs) == (0 if real_managed else 3 * len(MANAGED_PROVIDERS))
+        assert len(external_runs) == 3 * len(EXTERNAL_PROVIDERS)
         assert len(receipts) == len(journal) == len({item["call"] for item in journal})
         assert {item["upstream_request_id"] for item in journal} == {receipt.identifier for receipt in receipts}
-        return journal, managed_work_items, linked
+        return journal, external_work_items, linked
 
 
 async def submit_claude_work(client: httpx.AsyncClient, agent: int, marker: str) -> UUID:
@@ -1246,7 +1177,7 @@ async def main() -> None:
     start = monotonic()
     release = asyncio.Event()
     receipts: list[Receipt] = []
-    managed_runs: dict[str, ManagedRun] = {}
+    external_runs: dict[str, ExternalRun] = {}
     mode = os.environ.get("QUALIFICATION_MODE", "full")
     if mode not in ("full", "smoke"):
         raise ValueError("Select the full or smoke image qualification")
@@ -1258,27 +1189,22 @@ async def main() -> None:
     load_inputs = frozenset((*work_items, *deep, LOAD_CANCEL)) if batch_size else frozenset[str]()
     blocked_streams = {LOAD_CANCEL: BlockedStream(), CRASH_STREAM: BlockedStream()}
     load_metrics: dict[str, float | int] = {}
-    managed_images = {provider: image for provider in MANAGED_PROVIDERS
-                      if (image := os.environ.get(f"QUALIFICATION_IMAGE_{provider}"))}
-    if managed_images and set(managed_images) != set(MANAGED_PROVIDERS):
-        raise ValueError("Select both real managed runtime images for this qualification")
-    real_managed = bool(managed_images)
-    if mode == "smoke" and (batch_size or real_managed):
+    if mode == "smoke" and batch_size:
         raise ValueError("The smoke qualification runs only the embedded Claude Work")
-    managed_work_items: dict[str, str] = {}
+    external_work_items: dict[str, str] = {}
     linked: dict[str, dict[str, str]] = {}
     crash_metrics: dict[str, float | int] = {}
     work_crash_metrics: dict[str, float | int] = {}
     async with server(provider_app(receipts, release, load_inputs, blocked_streams,
-                                   managed_runs, real_managed=real_managed)) as model_url:
+                                   external_runs)) as model_url:
         agent, model, token = await seed(model_url)
-        comparison_agents = await seed_comparison_agents(agent, model_url, real_managed=real_managed) if mode == "full" else {}
-        async with server(app, port=8000, lifespan="on", bind="0.0.0.0" if real_managed else "127.0.0.1") as origin:
+        comparison_agents = await seed_comparison_agents(agent, model_url) if mode == "full" else {}
+        async with server(app, port=8000, lifespan="on") as origin:
             if mode == "smoke":
                 journal = await exercise_smoke(origin, agent, model, token, receipts)
             else:
-                journal, managed_work_items, linked = await exercise(origin, agent, model, token, receipts, release,
-                                                                comparison_agents, managed_runs, real_managed=real_managed)
+                journal, external_work_items, linked = await exercise(origin, agent, model, token, receipts, release,
+                                                                comparison_agents, external_runs)
             if batch_size:
                 load_journal, load_metrics = await exercise_load(origin, agent, model, token, receipts, binary,
                                                                work_items, deep, blocked_streams[LOAD_CANCEL].ready,
@@ -1300,11 +1226,10 @@ async def main() -> None:
                       "unique_journal_calls": len(journal), "operations": journal,
                       "conversation_workers": settings.CONVERSATION_WORKER_CONCURRENCY, "claude_load": load_metrics,
                       "deep_crash": crash_metrics, "work_crash": work_crash_metrics,
-                      "managed_work_items": managed_work_items,
+                      "external_work_items": external_work_items,
                       "linked_work_items": {key: value for key, value in linked.items() if ":" not in key},
                       "tool_work_items": {key.removeprefix("tool:"): value for key, value in linked.items() if key.startswith("tool:")},
-                      "reviewed_tools": {key: value for key, value in linked.items() if key.split(":", 1)[0] in REVIEW_WORK_INPUTS},
-                      "managed_images": managed_images}))
+                      "reviewed_tools": {key: value for key, value in linked.items() if key.split(":", 1)[0] in REVIEW_WORK_INPUTS}}))
 
 
 if __name__ == "__main__":

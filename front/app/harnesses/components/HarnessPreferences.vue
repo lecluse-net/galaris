@@ -3,7 +3,6 @@
     <q-tabs :model-value="tab" align="left" active-color="primary" indicator-color="primary" class="text-primary"
       @update:model-value="selectTab">
       <q-tab name="internal" icon="smart_toy" :label="t('harnesses.preferences.internal')" />
-      <q-tab name="managed" icon="dns" :label="t('harnesses.preferences.managed')" />
       <q-tab name="external" icon="cloud" :label="t('harnesses.preferences.external')" />
     </q-tabs>
     <q-separator />
@@ -19,21 +18,10 @@
         <p>{{ t('harnesses.preferences.internalHint') }}</p>
         <h2 class="text-h6 q-mt-none">{{ t('harnesses.inputFiles.title') }}</h2>
         <SettingsFields :fields="inputFields" class="q-mb-lg" />
-        <HarnessExecutionSettings provider-code="internal" />
-      </q-tab-panel>
-      <q-tab-panel name="managed">
-        <HarnessManagerHelp />
-        <HarnessManagedProviders :entries="managed" />
-        <q-expansion-item class="harness-preferences__advanced q-mt-lg" icon="code"
-          :label="t('harnesses.catalog.composeTitle')" :caption="t('harnesses.preferences.composeHint')">
-          <div class="q-pa-md">
-            <p class="text-body2">{{ t('harnesses.catalog.composeHint') }}</p>
-            <SettingsFields :fields="managedComposeFields" />
-          </div>
-        </q-expansion-item>
+        <HarnessExecutionSettings provider-code="internal" embedded />
       </q-tab-panel>
       <q-tab-panel name="external">
-        <HarnessCatalogGrid :entries="external" />
+        <HarnessCatalogGrid :entries="catalogue.entries" />
       </q-tab-panel>
     </q-tab-panels>
   </section>
@@ -45,19 +33,16 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { SettingsFields } from '@/core/params'
 import { useHarnessCatalogueStore } from '../stores/harnessCatalogueStore'
-import { managedComposeFields } from '../managedSettings'
 import { inputFields } from '../runtimeSettings'
 import HarnessCatalogGrid from './HarnessCatalogGrid.vue'
 import HarnessExecutionSettings from './HarnessExecutionSettings.vue'
-import HarnessManagedProviders from './HarnessManagedProviders.vue'
-import HarnessManagerHelp from './HarnessManagerHelp.vue'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const tab = computed(() => {
   const requested = route.query.tab
-  if (requested === 'managed' || requested === 'external') return requested
+  if (requested === 'external') return requested
   return 'internal'
 })
 watch(() => route.query.tab, requested => {
@@ -66,11 +51,8 @@ watch(() => route.query.tab, requested => {
     void router.replace({ path: '/params/work', query })
   }
 }, { immediate: true })
-const catalogTab = computed(() => tab.value === 'managed' || tab.value === 'external')
+const catalogTab = computed(() => tab.value === 'external')
 const catalogue = useHarnessCatalogueStore()
-const entries = computed(() => catalogue.entries)
-const managed = computed(() => entries.value.filter(item => item.containerized))
-const external = computed(() => entries.value.filter(item => !item.containerized))
 const loading = ref(false)
 const failed = ref(false)
 let disposed = false
@@ -94,5 +76,4 @@ onBeforeUnmount(() => { disposed = true })
 
 <style scoped>
 .harness-preferences { min-width: 0; }
-.harness-preferences__advanced { border: 1px solid var(--solaire-gray-accent); border-radius: 12px; overflow: hidden; }
 </style>

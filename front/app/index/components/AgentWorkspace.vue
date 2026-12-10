@@ -9,18 +9,6 @@
       {{ t('agent.tabTitles') }} · {{ apiErrorDetail(catalogueRequests.fetchTitles.error) ?? t('common.anError') }}
       <template #action><q-btn outline color="primary" :label="t('common.retry')" @click="agentStore.fetchTitles(true)" /></template>
     </q-banner>
-    <q-banner
-      v-if="harnessManagerUnavailable"
-      class="bg-negative text-white q-mb-md"
-      rounded
-      role="alert"
-    >
-      <template #avatar>
-        <q-icon name="error" color="white" />
-      </template>
-      {{ $t('agent.harness.managerUnavailable') }}
-    </q-banner>
-
     <!-- One nested tab per group. -->
     <template v-if="!previewAgentId && groupTabs.length > 1">
       <q-tabs
@@ -44,14 +32,6 @@
     </template>
 
     <div v-if="!previewAgentId" class="agent-page-actions row justify-end q-mb-md q-gutter-sm">
-      <q-btn
-        v-if="canEdit && managedAgents.length"
-        color="solaire-iris"
-        icon="restart_alt"
-        :label="$t('agent.harness.restartAll')"
-        :loading="fleetRestarting"
-        @click="restartFleet"
-      />
       <q-btn v-if="canEditTeamMembers" outline color="primary" icon="group_add"
         :label="$t('team.addMembers')" :disable="currentTeamId === null" @click="showAddToTeamDialog = true" />
       <q-btn v-if="canEdit" color="primary" icon="add" :label="$t('agent.newAgent')" @click="openAgentDialog()" />
@@ -68,62 +48,10 @@
           :profile-label="getAgentProfileLabel(agent)" :compact="previewAgentId !== undefined"
           @open-summary="field => openRichTextDialog(agent, field)">
           <q-card-actions v-if="canInspectAgent(agent)" class="agent-card-actions q-pa-sm">
-            <q-chip
-              v-if="harnessName(agent) || isManagedRuntime(agent)"
-              dense
-              square
-              :clickable="hasHarnessCapability(agent, 'logs')"
-              :color="harnessStatusColor(harnessBadgeStatus(agent))"
-              text-color="white"
-              :icon="harnessBadgeStatus(agent) === 'loading' ? '' : harnessStatusIcon(harnessBadgeStatus(agent))"
-              size="sm"
-              @click="hasHarnessCapability(agent, 'logs') && openHarnessLogs(agent)"
-            >
-              <q-spinner v-if="harnessBadgeStatus(agent) === 'loading'" size="xs" class="q-mr-xs" />
+            <q-chip v-if="harnessName(agent)" dense square color="secondary" text-color="white" size="sm">
               <span class="ellipsis">{{ harnessName(agent) }}</span>
-              <q-tooltip>
-                <div>{{ harnessName(agent) }}</div>
-                <div v-if="isManagedRuntime(agent)">{{ harnessStatusLabel(harnessBadgeStatus(agent)) }}</div>
-                <div v-if="harnessState(agent).last_error">{{ harnessState(agent).last_error }}</div>
-                <div v-if="hasHarnessCapability(agent, 'logs')">{{ $t('agent.harness.showLogs') }}</div>
-              </q-tooltip>
             </q-chip>
             <div class="agent-action-buttons row items-center justify-end">
-              <template v-if="isManagedRuntime(agent) && canManageAgent(agent)">
-                <!-- eslint-disable-next-line galaris/ui-conventions -- Restore the borderless agent card action. -->
-                <q-btn flat
-                  v-if="hasHarnessAction(agent, 'start')"
-                  class="agent-action-button solaire-warning-action"
-                  color="warning" icon="play_arrow" :label="$t('agent.harness.start')" :aria-label="$t('agent.harness.start')" size="sm"
-                  :loading="Boolean(harnessActionLoading[agent.id])"
-                  :disable="harnessLifecycleBusy(agent)"
-                  @click="runHarnessAction(agent, 'start')"
-                >
-                  <q-tooltip>{{ $t('agent.harness.start') }}</q-tooltip>
-                </q-btn>
-                <!-- eslint-disable-next-line galaris/ui-conventions -- Restore the borderless agent card action. -->
-                <q-btn flat
-                  v-if="hasHarnessAction(agent, 'stop')"
-                  class="agent-action-button"
-                  style="color: #D1B306" icon="stop" :label="$t('agent.harness.stop')" :aria-label="$t('agent.harness.stop')" size="sm"
-                  :loading="Boolean(harnessActionLoading[agent.id])"
-                  :disable="harnessLifecycleBusy(agent)"
-                  @click="runHarnessAction(agent, 'stop')"
-                >
-                  <q-tooltip>{{ $t('agent.harness.stop') }}</q-tooltip>
-                </q-btn>
-                <!-- eslint-disable-next-line galaris/ui-conventions -- Restore the borderless agent card action. -->
-                <q-btn flat
-                  v-if="hasHarnessAction(agent, 'restart')"
-                  class="agent-action-button"
-                  color="solaire-iris" icon="restart_alt" :label="harnessRestartLabel(agent)" :aria-label="harnessRestartLabel(agent)" size="sm"
-                  :loading="harnessActionLoading[agent.id] === 'restart'"
-                  :disable="harnessLifecycleBusy(agent)"
-                  @click="runHarnessAction(agent, 'restart')"
-                >
-                  <q-tooltip>{{ harnessRestartLabel(agent) }}</q-tooltip>
-                </q-btn>
-              </template>
               <!-- eslint-disable-next-line galaris/ui-conventions -- Restore the borderless agent card action. -->
               <q-btn flat
                 v-if="canManageAgent(agent)"
@@ -446,38 +374,6 @@
     />
 
     <q-dialog data-confirmation
-      v-model="showHarnessChangeConfirm"
-      @hide="settleHarnessChangeConfirmation(false)"
-    >
-      <q-card class="galaris-dialog-card" style="width: 560px; max-width: 92vw">
-        <DialogHeader :title="$t('agent.harness.changeConfirmTitle')" :close-label="$t('common.close')" :close-popup="false" @close="settleHarnessChangeConfirmation(false)" />
-        <q-card-section class="galaris-dialog-body">
-          <q-banner rounded class="bg-warning text-dark">
-            <template v-slot:avatar><q-icon name="warning" /></template>
-            {{ $t('agent.harness.changeConfirmMessage') }}
-          </q-banner>
-          <p v-if="harnessCatalog.some(harness => harness.id === selectedHarness && harness.containerized)"
-            class="q-mb-none q-mt-md">{{ $t('agent.harness.changeConfirmNextStep') }}</p>
-        </q-card-section>
-        <q-separator />
-        <q-card-actions align="right" class="galaris-dialog-actions">
-          <q-btn outline
-
-            color="grey-7"
-            :label="$t('common.cancel')"
-            @click="settleHarnessChangeConfirmation(false)"
-          />
-          <q-btn data-autofocus
-            color="negative"
-            icon="delete_forever"
-            :label="$t('agent.harness.changeConfirmAction')"
-            @click="settleHarnessChangeConfirmation(true)"
-          />
-        </q-card-actions>
-      </q-card>
-    </q-dialog>
-
-    <q-dialog data-confirmation
       v-model="showPausedHarnessWorkItemsConfirm"
       @hide="settlePausedHarnessWorkItemsConfirmation(false)"
     >
@@ -588,16 +484,9 @@
     </q-dialog>
 
     <AgentAuxiliaryDialogs
-      v-model:show-harness-logs="showHarnessLogsDialog"
       v-model:show-delete="showDeleteDialog"
       :can-edit="canEdit"
-      :harness-logs-agent-name="harnessLogsAgentName"
-      :harness-logs="harnessLogs"
-      :harness-logs-loading="harnessLogsLoading"
-      :harness-log-color="harnessLogColor"
       :delete-message="deleteMessage"
-      @close-harness-logs="closeHarnessLogs"
-      @refresh-harness-logs="fetchHarnessLogs"
       @confirm-delete="confirmDelete"
     />
   </section>
@@ -630,7 +519,6 @@ import { storeCatalogueReadState, storeRequests } from '@/core/util/facade'
 import { AgentAuxiliaryDialogs, AvatarGenerationDialog, AgentMcpPanel } from '@/app/agent'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { TeamMembersDialog } from '@/core/team'
-import { useAgentHarnessRuntime } from '../composables/useAgentHarnessRuntime'
 
 const props = defineProps<{ previewAgent?: Agent; requestedAgentId?: number }>()
 const previewAgentId = computed(() => props.previewAgent?.id)
@@ -677,18 +565,27 @@ const canManageAllAgents = computed(() => (
 ))
 const canInspectAgent = (agent: Agent): boolean => agent.is_owner || canManageAllAgents.value
 const canManageAgent = (agent: Agent): boolean => canEdit.value && canInspectAgent(agent)
-const {
-  harnessName, harnessBadgeStatus, isManagedRuntime, managedAgents, harnessManagerUnavailable, harnessState,
-  harnessStatusColor, harnessStatusIcon, harnessStatusLabel, hasHarnessCapability, hasHarnessAction, harnessRestartLabel, harnessLifecycleBusy,
-  harnessActionLoading, runHarnessAction, restartFleet, fleetRestarting, markHarnessSelectionPending,
-  fetchHarnessStatus, showHarnessLogsDialog, harnessLogs, harnessLogsLoading, harnessLogsAgentName,
-  fetchHarnessLogs, openHarnessLogs, closeHarnessLogs, harnessLogColor,
-} = useAgentHarnessRuntime({
-  agents, previewAgentId, canViewAgents, canEdit, canInspectAgent, canManageAgent,
-  loadCatalogue: () => previewAgentId.value === undefined
-    ? Promise.all([agentStore.fetchAgents(), agentStore.fetchTitles(), agentStore.fetchGroups()])
-    : agentStore.fetchTitles(),
-})
+const harnessName = (agent: Agent): string => {
+  const entry = harnesses.entries.find(item => item.id === agent.work_harness_id)
+  if (entry) return entry.name
+  if (agent.agent_driver === 'internal') return t('harnesses.internal')
+  const driver = agentStore.drivers.find(item => item.name === agent.agent_driver)
+  return driver?.label_key ? t(driver.label_key) : ''
+}
+
+watch([canViewAgents, previewAgentId], ([allowed, id]) => {
+  if (!allowed) return
+  if (id === undefined) {
+    void Promise.all([agentStore.fetchAgents(), agentStore.fetchTitles(), agentStore.fetchGroups()])
+  } else {
+    void agentStore.fetchTitles()
+  }
+  void agentStore.loadDrivers().catch(() => undefined)
+}, { immediate: true })
+
+watch(() => canViewAgents.value && agents.value.some(agent => canInspectAgent(agent) && Boolean(agent.work_harness_id)), hasExternal => {
+  if (hasExternal) void harnesses.loadEntries().catch(() => undefined)
+}, { immediate: true })
 const canViewLlms = computed(() => (
   privilegeStore.hasAnyPrivilege([privileges.LLM_MODEL_ACCESS, privileges.LLM_MODEL_EDIT, privileges.LLM_PROFILE_ACCESS, privileges.LLM_PROFILE_EDIT])
 ))
@@ -808,8 +705,6 @@ const selectedHarness = ref<string | null>(null)
 const initialHarness = ref<HarnessSelection | null>(null)
 const harnessSelectionLoading = ref(false)
 const harnessSelectionLoaded = ref(false)
-const showHarnessChangeConfirm = ref(false)
-let harnessChangeConfirmation: ((confirmed: boolean) => void) | null = null
 const harnessChangePending = ref(false)
 const showPausedHarnessWorkItemsConfirm = ref(false)
 const { id: blockingWorkId, target: blockingWorkTarget } = useResourceDetail('work')
@@ -902,20 +797,6 @@ const fetchManagers = async (generation: number): Promise<void> => {
   } finally {
     if (isCurrentAgentDialog(generation)) managersLoading.value = false
   }
-}
-
-function confirmHarnessReplacement(): Promise<boolean> {
-  showHarnessChangeConfirm.value = true
-  return new Promise(resolve => {
-    harnessChangeConfirmation = resolve
-  })
-}
-
-function settleHarnessChangeConfirmation(confirmed: boolean): void {
-  const resolve = harnessChangeConfirmation
-  harnessChangeConfirmation = null
-  showHarnessChangeConfirm.value = false
-  resolve?.(confirmed)
 }
 
 const pausedHarnessWorkPreview = computed(() => pausedHarnessWorkItems.value.slice(0, 5))
@@ -1289,9 +1170,6 @@ const onAgentSubmit = async () => {
     && chosenHarness !== initialHarnessValue.value
   harnessChangePending.value = harnessChanged
   try {
-    if (harnessChanged && initialHarness.value?.containerized) {
-      if (!await confirmHarnessReplacement() || !inDialog()) return
-    }
     if (harnessChanged && privilegeStore.hasPrivilege(privileges.WORK_EDIT)) {
       try {
         const { data: blockers } = await harnessService.workBlockers(agentId)
@@ -1332,23 +1210,16 @@ const onAgentSubmit = async () => {
       const updated = await agentStore.updateAgent(agentId, data)
       if (session !== sessionGeneration()) return
       applyPreviewAgent(updated)
-      let nextMessage = 'agent.notify.agentUpdated'
       if (harnessChanged) {
         const { data: savedHarness } = choosesEmbedded
           ? await harnessService.selectEmbedded(agentId, chosenHarness)
           : await harnessService.install(agentId, chosenHarness)
         if (session !== sessionGeneration()) return
         if (inDialog()) initialHarness.value = savedHarness
-        if (savedHarness.containerized) nextMessage = 'agent.harness.preferenceSaved'
-        // The status endpoint owns lifecycle/action projection; do not reconstruct it
-        // from the selection response (which has no runtime observation).
-        markHarnessSelectionPending(agentId)
         await refreshVisibleAgents(true)
-        const savedAgent = agents.value.find(agent => agent.id === agentId)
-        if (savedAgent) await fetchHarnessStatus(savedAgent, true)
       }
       if (!inDialog()) return
-      $q.notify({ type: 'positive', message: t(nextMessage) })
+      $q.notify({ type: 'positive', message: t('agent.notify.agentUpdated') })
     } else {
       await agentStore.createAgent({
         ...data,

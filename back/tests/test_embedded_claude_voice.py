@@ -11,7 +11,7 @@ from app.agent import Agent, Title
 from app.connection import Connection
 from app.conversation import ConversationRound, ConversationRoundMessage
 from app.harness import claude_driver
-from app.harnesses.models import AgentHarness
+from app.harnesses.models import AgentHarness, Harness
 from app.llm import transcription_service, tts_service
 from app.llm.models import LLMCall
 from app.llm.profile_models import LlmProfile
@@ -31,13 +31,13 @@ from tests.test_inference_lifecycle import runtime  # noqa: F401 - shared provid
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("assignment", ["claude_embedded", "codex", "deepseek_harness"])
+@pytest.mark.parametrize("assignment", ["claude_embedded", "openai_messages"])
 async def test_native_voice_configuration_is_independent_of_the_work_harness(
     runtime, committed_database, monkeypatch, assignment,
 ):
     db, model, _, _ = runtime
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
-    managed = assignment != "claude_embedded"
+    external = assignment != "claude_embedded"
     model.provider.catalog_code = "openai-api"
     model.provider.api_key = get_encryption_service().encrypt("synthetic-openai-key")
     model.service_capabilities = ["realtime_conversation"]
@@ -47,15 +47,21 @@ async def test_native_voice_configuration_is_independent_of_the_work_harness(
     agent = Agent(
         user_id=user.id, title_id=await db.scalar(select(Title.id).limit(1)),
         code=f"native-voice-{uuid4().hex}", first_name="Synthetic", last_name="Voice",
-        agent_driver="openai_messages" if managed else assignment,
+        agent_driver="openai_messages" if external else assignment,
         voice=f"realtime:{model.id}:voice%3Amarin",
     )
     db.add(agent)
     await db.flush()
-    if managed:
+    if external:
+        harness = Harness(name="Synthetic external endpoint", provider_code=assignment,
+                          driver_code=assignment, enabled=True, base_url="https://unused-external-runtime.invalid/v1",
+                          model="synthetic")
+        db.add(harness)
+        await db.flush()
+        agent.work_harness_id = harness.id
         db.add(AgentHarness(
-            agent_id=agent.id, provider_code=assignment, lifecycle_status="ready",
-            runtime_base_url="https://unused-managed-runtime.invalid", runtime_model="synthetic",
+            agent_id=agent.id, provider_code=assignment, harness_id=harness.id, lifecycle_status="ready",
+            runtime_base_url="https://unused-external-runtime.invalid", runtime_model="synthetic",
             runtime_token_encrypted=get_encryption_service().encrypt("synthetic-credential"),
         ))
     await db.commit()
@@ -76,7 +82,7 @@ async def test_native_voice_configuration_is_independent_of_the_work_harness(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("assignment", ["internal", "claude_embedded", "codex", "deepseek_harness"])
+@pytest.mark.parametrize("assignment", ["internal", "claude_embedded", "openai_messages"])
 async def test_cascaded_voice_uses_pydantic_and_the_exact_round(
     runtime, committed_database, monkeypatch, tmp_path, assignment,
 ):
@@ -88,16 +94,22 @@ async def test_cascaded_voice_uses_pydantic_and_the_exact_round(
     profile = LlmProfile(label="Synthetic voice", text_low_llm_id=model.id, text_standard_llm_id=model.id)
     db.add_all([user, profile])
     await db.flush()
-    managed = assignment in {"codex", "deepseek_harness"}
-    persisted_driver = "openai_messages" if managed else "internal" if assignment == "internal" else "claude_embedded"
+    external = assignment == "openai_messages"
+    persisted_driver = "openai_messages" if external else "internal" if assignment == "internal" else "claude_embedded"
     agent = Agent(user_id=user.id, title_id=await db.scalar(select(Title.id).limit(1)),
                   code=f"synthetic-voice-{uuid4().hex}", first_name="Synthetic", last_name="Voice",
                   profile_id=profile.id, agent_driver=persisted_driver)
     db.add(agent)
     await db.flush()
-    if managed:
-        db.add(AgentHarness(agent_id=agent.id, provider_code=assignment, lifecycle_status="ready",
-            runtime_base_url="https://unused-managed-runtime.invalid", runtime_model="synthetic",
+    if external:
+        harness = Harness(name="Synthetic external endpoint", provider_code=assignment,
+                          driver_code=assignment, enabled=True, base_url="https://unused-external-runtime.invalid/v1",
+                          model="synthetic")
+        db.add(harness)
+        await db.flush()
+        agent.work_harness_id = harness.id
+        db.add(AgentHarness(agent_id=agent.id, provider_code=assignment, harness_id=harness.id, lifecycle_status="ready",
+            runtime_base_url="https://unused-external-runtime.invalid", runtime_model="synthetic",
             runtime_token_encrypted=get_encryption_service().encrypt("synthetic-credential")))
     chat = await db.scalar(select(ServiceModel).where(ServiceModel.code == "chat"))
     assert chat is not None

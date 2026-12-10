@@ -93,7 +93,7 @@ jobs:
             --format 'go-template={{.digest}}' \
             SOURCE_COMMIT:text/plain IMAGE_IDS:text/plain TESTED_IMAGE_IDS:text/plain \
             compose.release.yaml:application/yaml images.tar.gz:application/gzip \
-            MANAGED_HARNESSES:text/plain UPGRADE_QUALIFICATION.json:application/json \
+            UPGRADE_QUALIFICATION.json:application/json \
             QUALIFICATION.json:application/json SHA256SUMS:text/plain)
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf 'Server bundle for commit %s\n\n%s@%s\n' \

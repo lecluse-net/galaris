@@ -305,21 +305,8 @@ Les profils et les voix sont actualisés à l’ouverture de **Modèles**. L’a
 **Administrer → Préférences → Harnais** (`/params/harnesses`). Les entrées de harnais
 dépendent du catalogue serveur : utilisez le lien affiché, sans inventer leur identifiant.
 
-Pour appliquer la version de harnais livrée par Galaris, ouvrez sa supervision et choisissez
-**Mettre à jour** une fois les travaux de l’agent terminées. Cette action recrée l’instance
-du harnais et efface ses données locales.
-
-Une instance Codex ou DeepSeek Agent provisionnée avec la nouvelle
-version peut exécuter plusieurs travaux du même agent en parallèle. Le réglage **Nombre
-maximal de travaux simultanées** du harnais permet de limiter le nombre par agent. Quand
-il est vide, la capacité disponible du scheduler s’applique. Dans **Superviser →
-Activité → Activité LLM**, ouvrez un appel pour retrouver son travail et sa tentative.
-Les autres harnais externes acceptent un travail à la fois.
-
-Si un harnais géré refuse son identité technique (`Invalid runtime principal`), utiliser
-**Redémarrer** dans sa supervision pour recréer le runtime avec ses credentials, attendre
-sa disponibilité, puis réessayer le travail. **Actualiser** ne demande que la projection des
-compétences. La recréation du runtime ne relance aucune action métier.
+Le backend Python embarque Pydantic AI et Claude Agent. Le backend Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**.
+Dans l’onglet **Harnais interne**, un seul formulaire règle les limites communes aux deux moteurs embarqués.
 
 Dans **Modèles**, choisissez le **Profil principal** et, si nécessaire, un
 **Profil secondaire (secours)**, puis enregistrez la fiche. Un principal vide suit le
@@ -337,7 +324,7 @@ explicitement par l'API de profils et la voix native suivent leurs contrats prop
 
 Pour déléguer cette administration à un agent, activez sa connexion optionnelle **Agent**
 dans **Services & connexions**. Elle est active par défaut à la création de l’assistant **Galaris** ;
-une désactivation ultérieure est conservée. Ses 34 fonctions restent limitées aux droits et au périmètre de
+une désactivation ultérieure est conservée. Ses 31 fonctions restent limitées aux droits et au périmètre de
 son responsable humain. Le portrait généré utilise le modèle image de l’appelant ; attendez
 la confirmation d’enregistrement, puis rouvrez la fiche de la cible.
 Voir le [contrat Agent](../dev/agent-admin.md) pour les connexions, équipes et harnais.
@@ -458,8 +445,8 @@ et le libellé du choix restent ceux de la demande d’origine. Après enregistr
 réponse, la carte d’autorisation du **Chat** et la demande examinée dans **Permissions**
 affichent uniquement le bouton choisi.
 
-Pour une action locale d’un harnais comme Hermès, DeepSeek Agent, Codex
-ou un harnais OpenAI Messages configuré, choisissez
+Pour une action locale d’un harnais OpenAI Messages compatible avec les demandes
+d’autorisation, choisissez
 **Toujours autoriser ce type d’action** ou **Toujours interdire ce type d’action**.
 La décision concerne cet agent, ce harnais et le nom exact
 de l’action, quels que soient ses paramètres, y compris dans les travaux suivantes. Par exemple,

@@ -42,7 +42,6 @@ services:
         build:
             context: ./back
             additional_contexts:
-                harness_manager: ./harness_manager
                 code_executor: ./code-executor
                 galaris_exec_source: ./galaris-exec
                 product_docs: ./docs

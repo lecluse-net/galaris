@@ -1822,60 +1822,6 @@ consuming the reply, a second question in the next Work, process pause, an engin
 exactly one final notification. Tests also protect old references, concurrent withdrawal,
 rollback and a delegated activity that still exchanges messages in the launch conversation.
 
-`app/process/tests/test_decisions.py` covers both IF branches for AI/code/human, human
-authorization and receipts. `app/process/tests/test_llm_decisions.py` covers direct text and
-decision calls without a work item, acquired-result recovery, cancellation and failures without
-an implicit branch. It also covers single-call LLM work items: selected outputs, delegated AI
-and human lanes, no Work creation, recovery, cancellation and invalid outputs.
-`graphEditing.test.mjs` protects explicit creation of the four work types and preservation
-of processing when changing actors. `native-processes.spec.mjs` exercises the settings panel and processing/model selection,
-catalogue retry, saving and reopening read-only. The original decision tests also cover
-run-data updates from ordinary Python return values and the
-real Monty worker: denied host/network access and bounded loops/memory exhaustion.
-The Python broker test in `test_native_bpmn.py` uses the real Service facades and PostgreSQL
-and substitutes the runner transport. It covers MCP approval, a revoked REST connection,
-a foreign reference and receipt redelivery without repeating the effect. The direct REST and
-Python scenarios verify that a locally rejected request never reaches the provider. The lost
-REST reply scenario retains the uncertain intent.
-`test_python_reconciles_n8n_insert_with_read_only_evidence` verifies a single insert, rejection
-of missing, foreign, contradictory, or duplicate proof, the original connection, and a single
-receipt across two workers. `make qualify-process-n8n` also exercises a lost receipt against
-the real API of a disposable n8n 2.48.5 instance.
-`make qualify-process-harness` executes a BPMN v2 activity through the work item scheduler,
-the real Claude Agent SDK, and the Galaris MCP server on an isolated Docker network.
-The model is deterministic. The cases verify valid and incompatible output, then read a file
-through `file_read` and submit output through `process_activity_complete`. An enabled function
-proceeds without additional approval. In On demand mode, the test verifies that the receipt
-appears after approval, the same agent run resumes, and the revoked context rejects a late call.
-The cancellation cases verify Claude has stopped, a late approval is rejected, and data is
-preserved. If the first stop acknowledgement is lost, the Process remains in `cancelling`
-until the harness confirms the stop. Process launch and read permissions are also checked.
-Detailed results are retained under `artifacts/process-harness-qualification/`.
-Chromium components exercise the three diagram choices. The BPMN plan tracks supervisor
-and `runsc` qualification on a dedicated VM.
-The file journey uses the CPython bootstrap, real storage and real MCP file tools.
-It loses a broker reply and interrupts Work completion to verify a single creation
-and use of the resulting URI by the successor. Local scenarios also cover denial
-of a private URI, revocation after approval and an expired Python lease.
-`test_worker_concurrency.py` covers independent slots and restarts the real worker
-after its process exits against the isolated database. `test_python_supervisor.py`
-injects a Docker outage that outlasts the first cleanup attempts and lost Docker
-acknowledgements. `make qualify-process-python` exercises TLS, physical stop and the
-broker's capabilities on the test VM. `test_python_runner_endurance.py` qualifies 112
-calculations on that VM with four concurrent requests and measures time to the stop receipt.
-The Monty case checks cleanup after a lost submission response.
-The REST scenarios cover the assigned agent's
-connection, revocation, expiry at fifteen minutes, and rejection of a stale call ID
-or changed arguments. After a REST result is lost, run inspection still shows the
-reconciliation blocker and the debugger rejects resumption if the sandbox stops
-before the deadline.
-Two PostgreSQL sessions exercise delivery of a late REST receipt. The second worker
-sends no duplicate request, a concurrent run-data change is preserved, and the tracker
-clears the active blocker when stopping completes with the original receipt.
-The File Sharing scenario loses the broker receipt after an approved local creation.
-The Services journal supplies the evidence needed to close the context Work, and the
-test checks that a single file was created. Evidence from another agent, work, or call is rejected.
-
 `test_n8n_qualification_maps_a_result_between_two_native_runs` uses
 `back/bridge/n8n/tests/fixtures/qualification-cycle.json`, imported and published on a
 disposable n8n instance. From the test container, `QUALIFY_N8N_URL` points to that instance
@@ -2151,7 +2097,7 @@ errors or concurrent changes. The button journey in `e2e/specs/agent-admin.spec.
 display and reopening with a synthetic provider; `front/browser-tests/agents.spec.mjs`
 checks retry and late responses.
 `back/app/agent/tests/test_agent_admin.py` protects CRUD without an HTTP human context,
-manager scope, system services, human-only delegation, the exact 34 functions and live
+manager scope, system services, human-only delegation, the exact 31 functions and live
 revocation on a mounted MCP server. Direct calls without Processes cover valid images, uncertain provider
 outcomes, revocation, changed profiles, late avatars, deletion and authorization replay without resubmission.
 `back/app/process/tests/test_dbadmin.py` verifies targeted purging of obsolete avatar workflows,
@@ -2354,162 +2300,6 @@ share their computation within one SQL snapshot.
 corpus and verifies owner isolation. `app/work/tests/test_list_plan.py` compares buffers
 for the same page over 20,000 work items, with and without the temporal indexes, exclusively
 inside the ephemeral database.
-
-`app/browser/tests/test_network_permissions.py` covers durable permissions per agent/origin,
-text and button responses, denials, renewed questions after deletion or expiry, concurrent SQL
-sessions, connection priority, mixed DNS, filters and managers' HTTP rights.
-It also verifies public mode without questions, global inheritance and agent overrides,
-returning to per-site requests, explicit denials and preserved local-network blocking.
-The public default for new installations and preserved policy on existing instances, including
-those without a saved parameter, are verified through two consecutive synchronizations.
-`app/browser/tests/test_mcp.py` verifies that content and screenshots distinguish a local
-configuration block with no request created from an actual pending or denied permission,
-with explicit recovery guidance.
-`browser-executor/network-proxy.test.mjs` uses Chromium and synthetic servers to verify POST,
-redirects, owner isolation, HTTPS certificate validation, WebSockets and revocation.
-`front/browser-tests/permissions.spec.mjs` exercises the per-agent dashboard, search beyond the first
-page, Service filtering combined with state filters, the Service → functions hierarchy, deactivation and
-reactivation without losing the selected Service, inherited and denied MCP rules and selected toggle
-positions, one-time answers without permanent grants, contact decisions and retry on mobile and desktop.
-Former withdrawal confirmations are replaced by the On request toggle; action-review tests retain
-dialog backdrop dismissal. Former tab scenarios are replaced by
-preserved actions and late-response isolation between agents. `services.management_scope` is visible
-read-only or editable according to privileges, including retry and reset to default.
-`app/connection/tests/test_connections.py` covers human global delegation, valid choices, local
-persistence and protection of unrelated settings.
-The same backend suite checks all-sites consent, revocation, filter priority, local-network
-isolation, and French, Chinese, and the instance's default language.
-Historical single-site agreements are not broadened; earlier questions are replaced before
-collecting consent for all sites.
-`app/services/tests/test_action_authorizations.py` checks permanent consent per function and
-connection, resuming the original action without replay, and subsequent execution without a question.
-For every registered external Harness provider (Hermes, DeepSeek Harness, Codex,
-Claude Agent and configured OpenAI Messages) it also checks action-type consent, separate runtime and capability
-scopes, reuse in another context, revocation, and changes of configuration, assignment, manager and
-policy version. Browser scenarios `action-authorizations.spec.mjs` and `permissions.spec.mjs`
-cover the choice and revocation.
-These scenarios also cover **Always deny**: permanent function or action-type denial, no new
-question in another work item, withdrawal and blocking of approved actions that have not started.
-Chat projects the decision even when the question predates this option. Network denials,
-including all-sites denial, appear alongside approvals and can be withdrawn. All-sites denial
-takes priority over public-access mode.
-`mail-inbound.spec.mjs` and `bridge/mail/tests/test_inbound.py` also verify permanent denial
-of email processing: no body read, Work or new approval request for the next email.
-They cover following the exact Work from Reception on mobile and desktop with Work read access,
-recovering a receipt admitted without a work item, failed prefetch and selecting the source account
-when multiple mailboxes are connected.
-The assembled `tool-authorizations.spec.mjs` journey verifies actual blocking and withdrawal
-on mobile and desktop. Review dismissal uses its accessible button; component scenarios
-retain Escape and backdrop-dismissal coverage.
-The internal Harness is explicitly excluded from these runtime consents.
-It also covers concurrent claims, non-repeatable denial, expiry, quotas, context or configuration
-revocation, explicit approvals, and file preconditions. Permanent consent rejects changed MCP configuration,
-including changes between call preparation and creation of its question.
-Expiry scenarios compare a late answer, another invocation and reconciliation:
-each releases a real waiting work without dispatching the action. Cancellation and timeout
-after native tool dispatch preserve an unknown outcome and prevent replay.
-`app/voice/tests/test_conversation_service.py` verifies that approval or denial received
-before a turn suspends remains queued and wakes that turn once it enters its waiting state.
-`app/services/tests/test_action_authorizations.py` also checks that `voice_call_stop` arms
-hangup without approval by default, while preserving an explicit Ask or Blocked rule;
-after one-action approval, the same operation cannot be replayed.
-`front/browser-tests/execution.spec.mjs` checks on mobile and desktop that this wait
-produces no false failure in Chat or the shared result, before the activity refresh
-and after reopening. Resumption clears the wait and real errors remain visible;
-`runtimeState.test.mjs` covers the transition between attempts.
-`bridge/hermes/tests/test_executor_history.py` simulates a remote run disappearing at
-resumption: the wait ends in error without replay, preserving recorded effects and costs.
-A copy resumes after one-action or permanent consent only if the observed source
-is unchanged; changing the function mode does not discard its precondition.
-Real HTTP routes reject a system runtime token without its context, accept a valid
-context, reject a revoked context, and preserve independent MCP clients.
-`app/connection/tests/test_function_modes_migration.py`
-proves Boolean conversion, rollback and replay after a later human choice on PostgreSQL.
-`front/browser-tests/system-services.spec.mjs` checks the three choices at each level:
-a connection override deselects the global group without blocking it, and a global
-choice returns this connection to inheritance, including after reopening on desktop and mobile.
-It also checks immediate choices during a delayed response, ordered persistence,
-independent rows, rejections and lost responses after commit, connection changes,
-and reopening while saving.
-`app/connection/tests/test_connections.py` verifies that this combined save is atomic,
-preserves other connections and capability kinds, rejects a limited manager, and rolls
-back both effects after a commit failure. Global API calls without the reset option
-continue to preserve local overrides.
-Saving triggers no catalog rediscovery. Effective search stays filtered and indexes
-newly visible functions on the next request (`app/services/tests/test_tool_search_service.py`).
-The assembled journey in `e2e/specs/tool-authorizations.spec.mjs` delays a real API
-response, makes successive UI choices, reads back the policies and exercises their MCP effects.
-`app/harnesses/tests/test_runtime_control.py` checks suspended calls, lost claim replies and
-restart without re-execution. Mail and Process workflows check permits before effects and
-reconciliation after an unknown outcome.
-`bridge/mail/tests/test_inbound.py` drives an MCP read through message-owned consent,
-Work suspension and a new attempt: HTTP tracking without 404, no read before consent,
-denial and registered-waiter checks. DeepSeek qualification also runs Landlock against
-two writable mounts: workspace writes succeed and writes outside it fail.
-The same qualification reads a file outside the workspace through the actual native `read`
-tool without mutation consent, and refuses that read after revoking its run context.
-Mail MCP scenarios reject `has_attachments=false` before IMAP and an empty flag mutation
-before requesting consent; `true`/`null` filters and explicitly clearing a flag retain
-their normal paths.
-`bridge/mail/tests/test_browser.py` also verifies administrative discovery of excluded folders
-without message reads, with denial outside the management scope or without connection editing rights.
-`front/browser-tests/connections-loading.spec.mjs` covers folder checkboxes, saving, returning to
-all folders, errors, empty selection and late responses after switching mailboxes on mobile and desktop.
-`bridge/mail/tests/test_common_authorizations.py` also checks archiving the accepted MIME
-in Sent, repair after an IMAP outage or lost APPEND response, and no second SMTP submission.
-`test_imap_client.py` covers Message-ID readback and deduplication of an existing provider copy.
-The common authorization scenarios cover Chat/journal decisions, concurrent calls, denial of
-other users and opposite decisions, idempotent DbAdmin linking of older rows, and continuation
-with the exact MIME without SMTP at decision time. `e2e/specs/mail-approval.spec.mjs` exercises
-common approvals and denials from both interfaces as well as historical Mail approvals,
-including journal details and actions on mobile and desktop.
-Only external transports and the runtime continuation are synthetic.
-`app/process/tests/test_common_authorizations.py` exercises real MCP transport and transactions:
-pause, revocation, workflow changes, continuation after Work completion, lost replies,
-and precedence of a terminal callback over revoked observation.
-`bridge/deepseek_harness/tests/test_runtime_authorizations.py` exercises runtime HTTP routes
-for agreement, denial, revocation and cancellation, without restarting the SDK.
-`make tests-harness-runtimes` exercises the embedded Codex, Claude, Hermes and DeepSeek SDKs
-with synthetic model and external transports: no effect before agreement, denial, resumption
-of the exact call, and MCP continuation. This qualification does not prove a deployment.
-The Claude image probe also checks that the scheduler resumes a work item after a `SIGKILL`
-between document creation and receipt delivery, recovering the original URI with a single
-creation. See [Claude Agent](../components/claude-agent.md).
-For Codex, Claude Agent and DeepSeek Harness, the synthetic model waits for five concurrent
-calls and checks each execution identity. The gateway scenario in
-`app/services/tests/test_action_authorizations.py` covers Work, run and attempt attribution,
-missing or conflicting contexts, and revocation of a single run. The lineage test in
-`app/llm/tests/test_call_lineage.py` preserves the admitted attempt when a work item is retried.
-Scheduler and Agent façade tests cover both configured and blank limits.
-For Codex and Claude, cancellation is exercised while authorization is pending:
-the subprocess must have exited before `stopped`, late approval has no effect and
-the same context does not restart. `test_runtime_control.py` also verifies that repeated
-stops preserve cleanup, including after an SDK-internal cancellation or a peer wait.
-The scenarios also check tool names, arguments, results, identities and failures for
-Codex, Claude and DeepSeek; Hermes retains its native history. Work projection and
-reconnection tests preserve bounded, redacted previews without changing effect receipts.
-`execution.spec.mjs` exercises reading and keyboard reopening at 390 and 1280 pixels;
-the work item scenario in `e2e/specs/chat.spec.mjs` crosses WebSocket, reload and completion.
-The synthetic transport delays the DeepSeek authorization response: the test waits for
-the suspended state before answering and cancels any active workers if it fails.
-`test_runtime_adapter.py` sets an HTTP idle deadline shorter than human waiting:
-immediate headers, MCP and native keepalives, late agreement and denial, a single call
-and no effect before agreement. SDK qualification also exercises the real MCP client
-against the SSE response, with one effect after continuation and none after denial.
-Services diagnostics use successive synthetic HTTP/SSE servers and check catalogue bounds
-without executing its functions. Each server starts with a reset SSE shutdown flag, which
-the library retains at the test process level.
-`e2e/specs/document-authorization.spec.mjs` crosses the real Chat controller, internal harness,
-MCP, persisted approvals, Work scheduler and Documents: creation on request, continuation
-after approval and an update to the same document by a background Work with another approval.
-It also checks creation and update denials, reopening while waiting, lease release,
-no effect before approval and preservation of the initial content. Only model responses
-are deterministic; decisions use the Chat buttons and effects are read back from the
-database in an isolated stack.
-`e2e/specs/tool-authorizations.spec.mjs` checks agreement and denial, reopening, keyboard use,
-explicit approvals and blocked functions in the assembled application at 390 and 1440 pixels.
-`front/browser-tests/action-authorizations.spec.mjs` covers the permanent choice with its explicit
-scope, all three languages, keyboard use, mobile layouts, and retry after an HTTP rejection.
 
 `app/work/tests/test_agent_run_trace.py` protects generated argument activity without a
 visible result, run isolation and preserved receipts. `activity.test.mjs` and the silence
@@ -2941,96 +2731,6 @@ and semantic quality.
 Unless qualified, `test_*.py` files are in `back/app/<module>/tests/` and browser specifications
 are in `front/browser-tests/`.
 
-| Module | Behavior and risks | Suites to retain or strengthen |
-|---|---|---|
-| Provider usage and credits | Read windows, budgets and balances with provider privileges, without exposing credentials; display additional ChatGPT credits alongside subscription windows without a balance gauge; preserve units, account/key scope, zero and overages; show no gauge without a ceiling; display no Fireworks balance or usage panel; refresh and ignore obsolete responses; mask stored keys, retain omitted keys and explicitly remove each key after confirmation; deactivate a provider when its required key is removed; preserve input after errors; encrypt, replace and remove the OpenRouter management key without changing inference credentials | `back/bridge/openai/tests/test_quota.py`, `back/app/llm/tests/test_provider_quotas.py`, `front/browser-tests/provider-quota.spec.mjs`, `front/browser-tests/provider-autosave.spec.mjs`, `e2e/specs/provider-usage.spec.mjs` |
-| `agent` | Authorized agent selection, policy and a coherent terminal result | `test_management_scope.py`, `test_facade.py`, `test_executor_lifecycle.py`, `agents.spec.mjs` |
-| History attribution | Distinguish the current agent, another AI and a human with the same name in internal, Hermes and OpenAI projections; retain undated authors, quotations and files without promoting a participant-supplied role | `app/agent/tests/test_history_attribution.py`, `app/agent/tests/test_conversation_context.py`, `app/harness/tests/test_runtime_instructions.py`, `bridge/hermes/tests/test_executor_history.py`, `app/harnesses/tests/test_contracts.py` |
-| `harness` | Services and streaming, safe recovery, resource cleanup | `test_checkpoint.py`, `test_runtime_cancellation.py`, `test_executor_streaming.py` |
-| Skill loading | Load only authorized skills according to their configuration, independently of agent identity; discover and load supporting templates in text and turn-based voice conversations, preserve revocations and fallback for invalid configuration | `app/harness/tests/test_skills.py`, `app/harness/tests/test_conversation_prompt.py`, `app/harness/tests/test_executor_streaming.py` |
-| Harness boundary | Reject invalid results and events before publication, close streams, honor declared capabilities | `make tests-harness-contracts`, `app/agent/tests/test_driver_boundary.py` |
-| Harness policies | Shared configuration, SQL conflicts, call-time tool restrictions, opaque checkpoints and safe retry | `test_execution_configuration.py`, `test_checkpoint_contract.py`, `harness-policy.spec.mjs` |
-| Driver-owned retry | Preserve internal effect journals; explicit managed-network retry starts a new inference with the same Work parameters and archived receipts in simple work items and plans; stop or observe the previous actor before issuing fresh authority; automatic recovery observes the same actor without resubmission | `back/app/work/tests/test_work_service.py`, `back/app/harnesses/tests/test_checkpoint_recovery.py`, `back/app/agent/tests/test_checkpoint_contract.py`, `back/app/services/tests/test_action_authorizations.py` |
-| Real Harness SDKs | Execute all four pinned images against a local model; verify DeepSeek MCP loading. For Codex and Claude, exercise real SDK authorization/denial, cancellation while waiting, subprocess exit before `stopped`, no effect from late approval and no reopening on duplicate context submission. These interactions replace the old AST test requiring Claude's `query` function call; real SDKs still qualify streaming input and the permission callback. | `make tests-harness-runtimes`, `artifacts/harness-runtimes/summary.txt` |
-| `harnesses` | Runtime selection and configuration without losing active work | `test_service.py`, `test_runtime_actions.py`, `test_router.py`, `configuration.spec.mjs` |
-| `work` | Creation, pause, resume, completion and deletion; budgets and lease ownership | `test_work_service.py`, `test_workflow.py`, `test_active_lease.py`, `test_budget.py`, `work-panel.spec.mjs` |
-| Renewed request after failure | Preserve deliberate conversation and manual retry; independent creation preserves the failed Work's state, error and result and remains idempotent. The semantic choice between retry and creation is guided by model instructions | `back/app/services/tests/test_mcp_loader.py`, `back/app/conversation/tests/test_service.py`, `back/app/work/tests/test_work_service.py` |
-| Work Working Set | Preserve root/child resources, checkpoints and the first capsule across concurrent commits; idempotent registration and rollback with the caller | `back/app/work/tests/test_working_set.py` (independent PostgreSQL sessions) |
-| Work delivery evidence | Reject false success with a different file, destination, Work or stale file; preserve native receipts, Conversation delivery, exact in-place URIs and recovery without duplicate sends | `back/app/agent/tests/test_planner_service.py`, `back/app/agent/tests/test_executor_lifecycle.py`, `back/app/services/tests/test_resource_effects.py` |
-| Conversation amendment | Tolerate only technical revisions with a known definition; reject incompatible checkpoints or executions without a verifiable recovery point before interruption, including concurrent starts; preserve the target and allow explicit idempotent independent creation in the same document | `back/app/work/tests/test_amendment_service.py`, `back/app/conversation/tests/test_service.py`, `test_work_admission.py`, `back/app/agent/tests/test_checkpoint_contract.py`, `back/app/agent/tests/test_realtime.py` |
-| Explicit replacement | Persist one text/voice successor, wait for cleanup or valid stop evidence, recover across workers and preserve other holds and independent work items; block on predecessor restart, coordination or scope changes | `back/app/work/tests/test_replacement.py`, `back/app/conversation/tests/test_service.py`, `back/app/agent/tests/test_driver_boundary.py` |
-| Late owners and events | Reject expired lease renewal; an event from another round cannot replace the displayed round and requests server reconciliation | `back/app/work/tests/test_replacement.py`, `back/app/conversation/tests/test_service.py`, `front/app/chat/runtimeState.test.mjs` |
-| Chat recovery | Preserve the current conversation against late HTTP successes/denials; retain a useful response when a newer request fails; rearm stream gaps during HTTP and across selection changes; current revocation still purges content | `front/browser-tests/chat-recovery.spec.mjs` (real page/store, replaced HTTP boundary) |
-| Client caches, avatars, and catalogues | Share reads across fifty bubbles and consumer screens; bound the avatar cache; separate authorized scopes; invalidate on mutation or session change; preserve other readers after cancellation; reuse selector lists and update labels as soon as edits are saved | `front/browser-tests/chat-avatars.spec.mjs`, `front/browser-tests/avatar-cache.spec.mjs`, `front/browser-tests/select-lifecycle.spec.mjs`, `front/core/util/sessionReadCache.test.mjs` |
-| User photos | Show directory portraits on desktop and mobile; replacing or deleting the signed-in user's photo updates open views even when their lists are older; a failed write preserves the photo; an anonymous signal refreshes authorized projections without losing filters or changing messages; the profile signal reaches only the account's sessions | `front/browser-tests/avatar-cache.spec.mjs`, `front/browser-tests/user-administration.spec.mjs`, `front/app/chat/storeCatchUp.test.mjs`, `back/core/tests/test_websocket_subscriptions.py`, `back/app/chat/tests/test_native_facade.py` |
-| Chat reads and attachments | Coalesce acknowledgements, advance to the latest visible message without parallel requests, allow retry and isolate selections/sessions; defer offscreen attachments, share two transfer slots, retain loaded previews, cancel obsolete contexts and preserve opening, download and retry | `front/app/chat/storeCatchUp.test.mjs`, `front/browser-tests/attachment-previews.spec.mjs` |
-| Chat send recovery | Retain text and attachments after a disconnect, retry unchanged content with the same identity and attachment URIs, accept a canonical receipt despite a lost HTTP response; release the composer after the POST without waiting for refresh and preserve a newer draft or another conversation when a receipt arrives late | `front/browser-tests/chat-recovery.spec.mjs`, `front/browser-tests/chat.spec.mjs`, `back/app/messenger/tests/test_journal.py` |
-| First pending message | Immediately display the first message and its links; keep its temporary identifier local, then load Documents, work items, Process and previews with the persistent identifier after the receipt, without duplicates | `front/browser-tests/chat-recovery.spec.mjs`, `e2e/specs/chat.spec.mjs` |
-| Chat timeline cost | Activity bursts do not reload the conversation list, while concurrent message invalidations and reconnects still do; dates share their formatter per locale; long text preserves Unicode, links and code without creating a node for each character | `front/app/chat/storeCatchUp.test.mjs`, `front/browser-tests/chat-recovery.spec.mjs`, `front/browser-tests/presentation.spec.mjs` |
-| Agent selection | Order API responses by first and last name before pagination, preserving access rules; reuse the last non-null choice between Memory and Contacts and in the shared selector, without overriding an explicit choice or restoring an unavailable agent; clear the preference on session changes | `back/app/agent/tests/test_agents.py`, `test_selection.py`, `front/browser-tests/agent-selection.spec.mjs`, `select-lifecycle.spec.mjs` |
-| Shared catalogues | Reuse agents, titles, groups and parameters across openings; reload after F5, expiry, saves or forced refresh; isolate drafts and ignore superseded responses | `front/browser-tests/agents.spec.mjs`, `front/app/agent/agentStore.test.mjs`, `front/app/agent/services/agentService.test.mjs`, `front/core/params/paramsStore.test.mjs` |
-| Chat interruption and reconnection | A correction supersedes the active round; both inputs and one final response survive offline completion and reload across all three browser engines | `e2e/specs/chat.spec.mjs` (full stack, scripted controller at its public port) |
-| Conversation commands | Preserve the entire request when stopping needs interpretation; immediately stop a unique target on a simple command; file requests and document context reach the model without keyword-triggered delivery; superseded preparation preserves inputs without effects | `back/app/harness/tests/test_conversation_prompt.py`, `back/app/conversation/tests/test_service.py` |
-| Conversation preparation | Interrupt dispatch/objective preparation without consuming inputs or admitting an obsolete Work; stop the owned inference and retain useful continuation resources | `back/app/conversation/tests/test_service.py`, `test_scheduler.py`, `test_work_objective.py`, `back/app/harness/tests/test_conversation_interrupt.py`, `back/tests/test_structured_inference.py` |
-| `goal` | Pause/resume, schedule, cycle judgment and lineage | `test_goal_runner.py`, `test_goal_settings.py`, `test_referrer_wait.py`, `goals.spec.mjs`, `schedule.spec.mjs` |
-| Goal categories | Create, rename, assign, clear and filter; isolate categories by creator even between administrators and in events; audit deletion without losing Goals; preserve drafts after an error; sort by category then Agent in either direction before pagination | `back/app/goal/tests/test_categories.py`, `front/browser-tests/goals.spec.mjs` |
-| `messenger` | Admission, deduplication and delivery within the correct connection and room | `test_journal.py`, `test_ingest.py`, `test_interactions.py`, `test_mcp_routing.py`, `test_mcp_files.py` |
-| `conversation` | Context, admissions, results and delivery resolution without repeated effects | `test_service.py`, `test_work_admission.py`, `test_delivery_resolution_http.py`, `e2e/specs/reliability.spec.mjs` |
-| `chat` | Sending, archive/restore, streaming recovery, user/room isolation and choices without an LLM (buttons, recovery, expiry) | `test_authorization.py`, `test_events.py`, `test_native_facade.py`, `chat.spec.mjs`, `chat-interactions.spec.mjs`, `e2e/specs/chat.spec.mjs` |
-| Chat and document | Open and edit in the full editor; save before sending and pass the URL to the prompt only while the document is displayed; retain selection and cursor across composer focus, send a bounded visible excerpt and invalidate stale positions in HTML; preserve the draft on failure; reserve the integrated pane for desktop (≥ 1024 px), with controls in the document title bar; open a dialog on mobile; resize both desktop layouts with a mouse, touch and keyboard without losing edits; keep side-by-side documents at least 560 px wide, automatically stacking the panes when space is insufficient; keep the right sidebar visible on desktop and preserve content and conversation across reconnect | `front/browser-tests/chat-document-workspace.spec.mjs`, `back/app/conversation/tests/test_service.py`, `back/app/chat/tests/test_native_facade.py`, `back/app/memory/tests/test_document_library.py`, `back/app/memory/tests/test_document_grants.py` |
-| `voice` | Call setup/cancellation, correct channel and media cleanup | `test_session.py`, `test_multichannel_routing.py`, `test_realtime_engine.py`, `voice.spec.mjs` |
-| `memory` | Search, create and restore private memories and documents; share documents without losing content, revision or rights | `test_document_library.py`, `test_document_grants.py`, `test_editorial_html.py`, `test_semantic_search.py`, `memory.spec.mjs` |
-| Document/Memory separation | Protect historical archives, distinguish content and synthesis, their revisions and staleness, hide both after revocation, keep personal memories private and handle document content without a synthesis | `app/document/tests/test_migration_preservation.py`, `app/memory/tests/test_document_retrieval.py`, `front/browser-tests/memory.spec.mjs`, `document-deletion.spec.mjs`, `document-resources.spec.mjs`, `document-thumbnails.spec.mjs`, [historical contraction qualification](../../../back/tests/dbadmin-cutover-coverage.md) |
-| Retired memory types | Clean machine fields without changing keywords, JSON content, tested values or Lab experiments for other mechanisms; preserve rollback and idempotency | `back/tests/test_memory_snapshot_normalization.py` |
-| Dream actions on demand | Manual execution independent of the scheduler; ownership and permissions; preserved drafts and concurrent edits; regeneration of existing file, attachment and HTML document thumbnails; previous cache preserved on failure; toast results, retry and late responses on mobile/desktop | `back/app/memory/tests/test_manual_dream.py`, `test_file_catalogue.py`, `test_document_thumbnails.py`, `front/browser-tests/memory.spec.mjs`, `e2e/specs/memory-graph.spec.mjs` |
-| Unified memory search | List unites undated relevance matches and independent calendar matches; out-of-period dated memories cannot enter through ordinary recall; pagination and sorting after filtering; opening and forgetting results, explicit lexical fallback | `test_browse_filters.py`, `test_semantic_search.py`, `front/browser-tests/memory.spec.mjs` |
-| Conversational recall evidence | Names and aliases with composed/decomposed accents or compatible Unicode forms; projection refreshed on edit; complete name distinguished from words spread across several people; profiles and event fit a small budget through to prepared context; distinct roles of several people preserved; indirect target and relationship in lexical/hybrid recall without bypassing access, contact, validity or temporal scope; repeated facts downranked while preserving numbers, dates and contradictions | `test_document_retrieval.py`, `test_recall_admission.py` |
-| Robust memory admission | Each occurrence retains its own revision and path: a valid result does not readmit an obsolete excerpt or path for the same UUID, regardless of page order; valid duplicate occurrences keep their input order and every path edge must remain accepted; paginated search retains the current revision's excerpt. SQLAlchemy anonymous-name collisions do not fail recall; owned memories and shared documents remain accessible while another agent's private memories stay excluded | `test_recall_admission.py`, `test_document_structure.py`, `test_file_catalogue.py` |
-| Paired memory benchmark (opt-in) | Frozen versions on identical synthetic fixtures; current or reference admission consistent through the brief; reset state and alternating order; retrieved/injected recall, errors, latency and SQL; batches up to 500 results on 6,000 memories, deliberately invalidated revisions and paths | `back/tests/test_memory_benchmark_campaign.py`, `back/tests/test_memory_admission_benchmark.py`, protocol: `back/scripts/memory_benchmark/README.md` |
-| Memory temporality | Partial dates in Galaris's global timezone and daylight saving changes; cleanup of legacy zones preserves dates, history and acquisitions; correction, permissions and contact scope; query-free context, pagination and budgets; target-date filtering, HTTP authorization; required initial filter, input and display independent of browser timezone, desktop/mobile error recovery | `back/app/memory/tests/test_temporal.py`, `back/app/memory/tests/test_browse_filters.py`, `front/browser-tests/memory.spec.mjs`, `e2e/specs/memory-temporal.spec.mjs` |
-| Informational Memory agenda | Recurring occurrences and precise periods, stable identities, owner/contact scope and current validity; no event or trigger creation; shared agent chronology without duplicate injection, source failure recovery; configurable horizon and event count, saving and reopening; selectable source and original memory opening on desktop/mobile | `back/app/memory/tests/test_agenda.py`, `back/app/calendar/tests/test_context.py`, `front/browser-tests/calendar.spec.mjs`, `front/browser-tests/params-layout.spec.mjs`, `e2e/specs/calendar.spec.mjs` |
-| Document thumbnails | Reuse the print snapshot and its images for the entire first page; produce lossless WebP within 320 × 320 while preserving proportions; persist `Document.thumbnail_id` and retain one current file without JSON sidecars or thumbnail history; clean legacy caches; invalidate the pointer after edits and reject late captures; recheck permissions without rereading content or history; defer offscreen previews, bound concurrent loads and cancel stale work while keeping documents accessible | `back/core/preview/tests/test_thumbnails.py`, `back/app/memory/tests/test_document_thumbnails.py`, `front/browser-tests/document-thumbnails.spec.mjs`, `front/core/util/previewQueue.test.mjs`, `browser-executor/pdf.test.mjs` |
-| Office and spreadsheet thumbnails | Convert the first Office page and first printed spreadsheet page; skip OCR and analytical extraction; separate checkpoints from full analysis; preserve originals, access checks and the shared cache; retry failures and clean temporaries after cancellation; display and download on desktop and mobile, including after reopening; only download originals without fullscreen for formats without a viewer, across attachments, indexed files and chat | `back/app/memory/tests/test_document_thumbnails.py`, `front/browser-tests/document-thumbnails.spec.mjs`, `attachment-previews.spec.mjs`, `e2e/specs/office-thumbnails.spec.mjs` |
-| `contact` | Agent scope and `CONTACT_EDIT` (forgetting: also `MEMORY_EDIT`); single display name, checkbox/merge grouping, atomic splitting without identity deletion and with preserved history; email contacts independent of users/agents, validation and concurrent duplicates; projection rollback on split failure; reject direct attachment through the API; internal Chat uses only the Galaris user identity with idempotent cleanup; draft, cancellation, retry and late responses on mobile/desktop | `test_service.py`, `test_router.py`, `app/memory/tests/test_messenger_contact.py`, `app/memory/tests/test_source_projection.py`, `front/browser-tests/contacts.spec.mjs` |
-| `topic` | Classification, search beyond the first page and stale-response rejection | `test_service.py`, `test_router.py`, `test_sequential_detection.py`, `topics.spec.mjs` |
-| `dream` | Knowledge extraction/linking without rewriting existing content; resumable processing | `test_memory_extraction.py`, `test_claim_timeout.py` |
-| `skill` | Author/read procedures and preserve files/permissions; real MCP, isolation/budgets and runtime name collisions; new connections active with personal scope by default, preserving deactivations and explicit scopes; local usage/personal/team/all connection scope, team union and revocation, protected human delegation and atomic configuration; migration, replayable conversion and crash recovery; human inspection | `test_service.py`, `test_storage.py`, `test_learning.py`, `test_personal_packages.py`, `test_agent_reads.py`, `test_mcp.py`, `test_lifecycle.py`, `test_projection.py`, `app/services/tests/test_mandatory_services.py`, `skills.spec.mjs`, `service-parameters.spec.mjs` |
-| `process` | Start, observe, cancel and recover external work; immutable terminal outcomes | `test_recovery.py`, `test_process_core.py`, `test_router_scope.py`, `test_worker_concurrency.py`, `execution.spec.mjs` |
-| `tools` | Authorized discovery, access denial and secret redaction; revocation before effects on an already mounted native server, reactivation and agent isolation | `test_admin_access.py`, `test_agent_registry.py`, `test_secrets.py`, `test_resource_effects.py`, `test_live_authorization.py` |
-| Service REST API | Discovery by `service_code`, mailbox selection with `account_email`, approval of the exact request and rejection after revocation. Raw and multipart uploads, repeated fields, per-file access, aggregate size limit and consent bound to file contents. Credential inheritance and overrides, the agent's own active connection, authentication modes, HTTP errors, redirects, size and timeout limits; desktop/mobile form saving, reopening and disabling, and an assembled journey with masked credentials | `app/services/tests/test_rest.py`, `front/browser-tests/system-services.spec.mjs`, `e2e/specs/tools-rest.spec.mjs` |
-| Web search | Preserve query, encoding, order and configured language; distinguish empty, partial, degraded and failed searches; retain valid sources, redact raw exceptions and cancel transport without blocking the event loop | `back/app/services/tests/test_search.py` (replaced HTTP boundary, real client and tool) |
-| Service indexing parameters | Configure `services.fileindexing` per Service and connection with inheritance, overrides, imposed values and provider limits; carry over legacy preferences without reapplying them; respect effective values in search and automatic traversal; save from the embedded Console and retry failed writes; translate internal labels in all three languages | `back/app/services/tests/test_file_indexing.py`, `back/app/memory/tests/test_file_catalogue.py`, `front/browser-tests/service-parameters.spec.mjs`, `e2e/specs/service-parameters.spec.mjs` (desktop/mobile) |
-| Services administration | Test/create candidates without leaking secrets into model messages or checkpoints; initially inactive connection, inheritance, atomic batches, conflicts, dependencies and denied self-delegation; revocation and rotation in old FastMCP/Pydantic AI clients; bulk refresh returning results directly, rechecking rights and preserving business Processes | `back/app/services/tests/test_service_admin.py`, `test_admin_network.py`; `e2e/specs/tool-admin.spec.mjs` (assembled application, keyboard, backdrop dismissal/reopening, desktop/mobile) |
-| Search availability | HTTP 200 without sources does not pass the probe; degradation retains sources and produces a distinct verdict | `back/app/services/tests/test_search.py`; `make check-search` for the opt-in external corpus, with human relevance review |
-| Infrastructure image updates | Pull configured images, including SearXNG, in dev and prod before building and restarting; a failed pull leaves services running and fails the command | `make tests-update` (real Make recipes, Docker boundary replaced) |
-| `connection` | Configure connections and functions without leaking secrets or another agent's scope | `test_connections.py`, `test_encryption.py`, `test_function_states.py` |
-| MCP OAuth | Direct localhost return, CIMD/DCR and client-secret negotiation, pre-registered client fallback, PKCE, encryption, single-use expiring callbacks, isolation and HTTP denials; device authorization before the relay, interval/slow_down, terminal refusal and late token after disconnect; real HTTP/SSE clients; downloaded relay on a real HTTP port, Host/state checks, expiry and busy port; desktop/mobile browser flows, new tab, error recovery and cancellation on connection change | `app/connection/tests/test_mcp_oauth.py`, `app/connection/tests/test_oauth_loopback.py`, `front/browser-tests/mcp-oauth.spec.mjs` |
-| `mcp` | Expose capabilities and propagate execution identity | `back/tests/test_realtime_security.py`, `back/app/services/tests/test_mcp.py`, `back/core/authorize/tests/test_guard_provider.py` |
-| `file_share` | Canonical URI operations, ACLs, limits and temporary-file cleanup | `test_resource_service.py`, `test_transport.py`, `test_web_transport.py`, `test_galaris_provider.py` |
-| Harness File Share comparison | Verify the real MCP facade on a synthetic provider, continuations, access isolation, accounting and paired decisions; distinguish infrastructure errors from measured success | `back/tests/test_file_share_navigation.py`; [separate real campaign](file-share-navigation.md) |
-| Internal files and migration | Move only internal bytes with verified hashes and interruption recovery; preserve memory, documents, revisions, journal and old links; never open an external provider; erase an unused attachment without deleting referenced files; resume interrupted purges without UUID reuse | `back/core/storage/tests`, `back/app/memory/tests/test_managed_files.py`, `test_service.py`, `back/app/file_share/tests/test_managed_http.py`, `e2e/specs/office-thumbnails.spec.mjs` |
-| Nextcloud files | Preserve reserved names, traverse beyond 500 entries, reject concurrent writes, preserve a source changed during a move, reject folder deletion and false OCS success | `back/bridge/nextcloud/tests/test_file_share.py`: real facade and client, synthetic HTTP server |
-| Samba files | Enumerate accessible shares, browse, read, edit and transfer files. Preserve ETags, detect changes between pages, deny unauthorized writes and confine paths to the root. List 3,000 directories using bulk metadata and open the last folder in Files. | `back/bridge/samba/tests/test_file_share.py`, `test_share_rpc.py` and `front/browser-tests/file-browser.spec.mjs`. `make tests-samba` runs a real isolated Samba server. |
-| `console` | Scoped execution and file transport without path traversal | `test_console.py`, `make tests-executor` |
-| `browser` | Navigation and resource retrieval with session isolation, limits and explicit failures; bounded public codes, expiry without automatic action replay and explicit reopening | `test_service.py`, `test_mcp.py`, `make tests-browser` |
-| `llm` | Provider/model resolution, functional parameter preservation, budgets and access policy, traces and costs; pause/resume, readback and rejection of late writes | `test_subscription_policy.py`, `test_structured_service.py`, `test_call_lineage.py`, `back/tests/test_provider_catalog.py`, `back/tests/test_provider_parameters.py`, `back/tests/test_inference_lifecycle.py`, `back/tests/test_protocol_inference.py`, `back/tests/test_structured_inference.py`, `back/tests/test_dispatcher_inference.py`, `execution.spec.mjs` |
-| `audio` | Canonical media transcription and result delivery | `test_audio_mcp.py`, `test_audio_service.py`, `test_summary_service.py` |
-| `image` | Image generation/reading, resource identity and call trace; render a PDF page as a faithful PNG, preserve source and permissions, then launch an image-constrained Process; reject invalid PDFs, missing pages, access denials and existing destinations, enforce source/render budgets and drain cancellation | `test_image_mcp.py`, `test_image_service_trace.py`, `test_pdf_conversion.py` |
-| PDF export | Convert images and all frames, Office/OpenDocument files and text/HTML in a work item through the static renderer; validate existing PDFs, preserve the source and its permissions, and supply a Process that requires a PDF; reject unsupported formats and drain converter process groups on cancellation | `app/file_share/tests/test_pdf_export.py`, `tests/test_document_pipeline.py`, `app/document/tests/test_document_thumbnails.py`, `app/services/tests/test_mcp_loader.py` |
-| Native multimodal inputs | Supply uploaded and internally referenced images, audio, video and PDFs to compatible models; otherwise supply specialist text analysis/transcription, including visual PDF pages; retain provenance, access checks, byte budgets and media on resume; validate video sources with real FFprobe | `app/harness/tests/test_native_media.py`, `test_media_resource_policy.py`, `app/llm/tests/test_input_video.py`, `tests/test_pydantic_ai_internal_model.py`, `app/messenger/tests/test_ingest.py` |
-| `multimedia` | MCP tool launch and domain-owned tracking, long-running generations, authenticated callbacks and publication; video analysis prioritizes supplied/embedded subtitles then STT, preserving provenance, permissions, limits, errors and cancellation cleanup | `test_multimedia.py`, `test_callback_security.py`, `test_providers.py`, `test_video_read.py` |
-| `lab` | Dataset/item isolation, parameters, rights and two passes; resume repetitions without duplicates, stop at budget and preserve independent reviews before judge disclosure; generate complete synthetic datasets for each contract without overwriting saved data or drafts; retain original inputs while showing plain previews, per-result percentages and a filter-independent mean that excludes absent scores and counts zero | `test_authorization.py`, `test_contracts_and_passes.py`, `test_run_publication.py`, `test_stability_and_review.py`, `test_synthetic_datasets.py`, `lab.spec.mjs`, `lab-access.spec.mjs`, `lab-insights.spec.mjs`, `lab-synthetic.spec.mjs` |
-| Lab comparison | Read two evaluations in each of the ten Labs with mechanism-specific privileges; preserve zero/absent scores, incompatibility and missing results; page-independent global counts distinguish cases/repetitions, missing judgments and errors; ambiguity across complete runs; find off-page critical and criterion regressions despite higher overall scores; paired medians and counts; navigation without stale responses | `app/lab/tests/test_comparison.py`, `app/lab/tests/test_mcp.py`, `lab-comparison.spec.mjs` |
-| Lab latency/cost/quality campaign | Import four synthetic FR/EN journeys without model calls or overwrites; execute their simulated tools; measure first text/tool output while draining the stream to completion; preserve candidate cost, duration and measurement through rejudging | `app/lab/tests/test_reference_corpus.py`, `app/llm/tests/test_structured_service.py`, `app/lab/tests/test_contracts_and_passes.py` |
-| Call accounting and economics | Distinguish unknown and free tariffs; freeze rates and provenance; retain failed paid retries; deduplicate lineage and lost-lease calls; survive trace deletion; separate candidate and judge; withhold unsupported ratios; enforce scope and discard stale Work cost responses | `app/llm/tests/test_cost_accounting.py`, `app/work/tests/test_cost_report.py`, `app/lab/tests/test_cost_report.py`, `app/lab/tests/test_publication_guarantees.py`, `work-budget.spec.mjs`, `lab-comparison.spec.mjs` |
-| First useful output | Ignore reasoning, internal decisions and empty text; retain initial measurements after retries; count concurrent calls once; keep missing evidence unknown and preserve agent scope | `app/llm/tests/test_timing.py`, `app/work/tests/test_activity_snapshot.py`, `app/conversation/tests/test_monitoring_service.py`, `execution.spec.mjs` |
-| Older document continuity | Recover the URI after fifty exchanges without documents, with current title/revision and provenance; exclude other contacts and forbidden, absent or deleted documents | `app/conversation/tests/test_context.py` |
-| `incident` | Group, diagnose and resolve failures with authorization and correction evidence | `test_incident_service.py`, `test_router.py`, `test_retention.py`, `lab-access.spec.mjs`, `e2e/specs/incident.spec.mjs` |
-| `dashboard` / frontend `index` | Scoped metrics with bounded aggregations; reuse visited months, refresh and invalidate the cache when access changes; preload every avatar once and share its cache; cancel reads on closing, release Blob URLs and pause hidden periodic reads with immediate reconciliation on return | `test_dashboard_service.py`, `dashboardStore.test.mjs`, `dashboard.spec.mjs`, `shell.spec.mjs`, `preferences.spec.mjs` |
-| MCP Lab | Control all ten contracts through the real catalogue; atomic effects and receipts, revisions, live authorizations and pagination; publish generation once, compare treatments, retain separate agent opinions and assign/revoke the dedicated skill | `app/lab/tests/test_mcp.py`, `app/skill/tests/test_storage.py`, `lab-insights.spec.mjs` |
-| `onboarding` | Initialize without overwriting configuration; keep Welcome even when preconfigured until persisted personal confirmation; errors, retry, account changes, mobile and reopening | `test_services.py`, `front/browser-tests/onboarding.spec.mjs`, `e2e/specs/onboarding.spec.mjs` |
-| `webhook` | Authenticate and identify incoming deliveries without duplicate admission | `test_router.py`, `test_delivery_identity.py` |
-
 `test_scheduler.py` verifies admission of a new internal-harness Work with one or four active
 Work items for the same agent; the external harness keeps its separate limit.
 `tests/test_document_pipeline.py` checks that a twenty-page PDF's context contains its last page
@@ -3208,23 +2908,6 @@ persistence and reopening on mobile, alongside external reception and manager de
 Bridge suites are under `back/bridge/<module>/tests/`. Shared messaging and process rules
 belong in their canonical domains. Network doubles prove local requests, conversions,
 denials and retries, not delivery to a real remote account.
-
-| Module(s) | Adaptation contract | Evidence |
-|---|---|---|
-| `matrix` | Identity, messaging and voice | `test_client.py`, `test_messenger.py`, `test_voice.py` |
-| `nextcloud` | Talk credentials, messages, calls and signaling | `test_credentials.py`, `test_messenger.py`, `test_call_listener.py`, `test_signaling.py` |
-| `one_bot` | Numeric identifiers, socket and connection isolation, uncertain sends, reconnection, invalid frames and bounded queues; consent and replies over a real local WebSocket, paginated history | `test_hub.py`, `test_router_routing.py`, `test_messenger_routing.py`, `test_messenger_search.py`; shared journey `app/conversation/tests/test_contact_authorization.py` |
-| `telegram` | Token-only reception and replies, explicit legacy restrictions, group mentions and delivery retry | `test_messenger.py`, `test_delivery_retry.py` |
-| `whatsapp` | Signed webhooks, malformed verification input, reception without a legacy allowlist, manager approval/denial and deduplication, response window and bounded media errors | `test_bridge.py`, `test_router.py`, `test_client.py`, `test_messenger_send.py`; shared journey `app/conversation/tests/test_contact_authorization.py` |
-| `mail` | MIME, identity, authorized connections, files and private Chat/journal approval; reception before reading, agent-private contacts, one-time/permanent consent, rejection, concurrent duplicates and crash recovery | `test_assertions.py`, `test_connection_resolution.py`, `test_mime.py`, `test_messenger.py`, `test_file_transport.py`, `test_chat_approvals.py`, `test_inbound.py`; browser `mail-inbound.spec.mjs`; E2E `mail-approval.spec.mjs`, `mail-inbound.spec.mjs` |
-| `calendar` | Dates/recurrence, limits and authorized operations | `test_ical.py`, `test_calculation_limits.py`, `test_service.py`, `test_mcp.py` |
-| `n8n` | Translate startup, callbacks and cancellation to Process | `test_n8n_bridge.py` |
-| `harness` | Manager diagnostics and container lifecycle | `test_manager.py`, `test_diagnostics.py`, `make tests-harness-manager` |
-| `hermes` | Execution, cancellation, history, secrets and session binding | `test_executor_cancellation.py`, `test_executor_history.py`, `test_session_binding.py`, `back/tests/test_driver_conformance.py` |
-| `claude_agent`, `codex`, `deepseek_harness` | Provider and runtime adaptation contracts | Their `test_harness_provider.py`; `test_stream_trace.py` for Claude/Codex; `test_runtime_adapter.py` for DeepSeek |
-| `openai` | Resources, authentication and realtime protocol | `test_resources.py`, `test_runtime_auth.py`, `test_realtime.py` |
-| Other conditional providers | Shared catalogue registration, configuration, discovery and adaptation | `back/tests/test_provider_catalog.py`, `test_provider_bridges_register_profiles_and_service_facades`, and `app.llm` / `app.multimedia` suites |
-| `youtube` support | Transcript retrieval and errors | `test_transcript_service.py` |
 
 Other declared providers are `openrouter`, `mammouth`, `anthropic`, `deepseek`, `fireworks`,
 `groq`, `mistral`, `models_dev`, `together`, `cerebras`, `google`, `xai`, `nvidia`, `huggingface`,

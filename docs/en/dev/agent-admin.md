@@ -57,7 +57,7 @@ an already mounted MCP server, whose discovery evaluates current rights.
 | Membership | `agent_team_list`, `agent_team_set` |
 | Services | `agent_service_list` |
 | Connections | `agent_connection_list`, `agent_connection_get`, `agent_connection_create`, `agent_connection_update`, `agent_connection_delete`, `agent_connection_params_set`, `agent_connection_param_delete`, `agent_connection_function_list`, `agent_connection_function_set` |
-| Harnesses | `agent_harness_get`, `agent_harness_set`, `agent_harness_reset`, `agent_harness_status`, `agent_harness_action`, `agent_harness_logs`, `agent_harness_blockers` |
+| Harnesses | `agent_harness_get`, `agent_harness_set`, `agent_harness_reset`, `agent_harness_blockers` |
 | Titles | `agent_title_list`, `agent_title_create`, `agent_title_update`, `agent_title_delete` |
 | Shared groups | `agent_group_list`, `agent_group_create`, `agent_group_update`, `agent_group_delete` |
 
@@ -132,7 +132,7 @@ An older list load cannot remove a current portrait; its temporary URL is releas
 ## Verification
 
 `back/app/agent/tests/test_agent_admin.py` covers CRUD without HTTP context, scope, connection
-protections, the exact 34 functions, revocation and image availability on a mounted server,
+protections, the exact 31 functions, revocation and image availability on a mounted server,
 and direct generation without Processes with failure outcomes. `e2e/specs/agent-admin.spec.mjs` exercises
 the assembled API/UI with a synthetic provider: creation, generation, replacement, reopening
 through Vue navigation without a full reload, renamed titles and refusal after revocation.

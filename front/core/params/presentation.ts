@@ -111,9 +111,6 @@ export function preferenceSectionPath(slug: string): string {
   return `/params/${slug}`
 }
 
-export function harnessSettingsPath(providerCode: string): string {
-  return `/params/harnesses/${encodeURIComponent(providerCode)}`
-}
 
 export function findPreferenceSectionBySlug(slug: string) {
   return preferenceSections.find(section => section.slug === slug)

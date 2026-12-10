@@ -199,16 +199,6 @@ Les changements non commités ne font pas partie de cet
 artefact. Les bases sont figées par digest ; les paquets système sont résolus à la construction.
 L’objectif est de promouvoir les mêmes images, sans promettre une reconstruction bit à bit.
 
-Exécuter `make tests-release RELEASE_DIR=<dossier>` : les parcours navigateur utilisent les
-images exactes, sans montage du code applicatif, puis les exécuteurs sont testés et toutes
-les images scannées. `TESTED_IMAGE_IDS` lie cette qualification au manifeste. Promouvoir avec
-`APP_ENV=prod make update RELEASE_DIR=<dossier>` : import et vérification des identités,
-`--no-build --pull never --wait`, puis contrôle des conteneurs démarrés. Sans `RELEASE_DIR`,
-`make update` construit le checkout courant sur toute branche ou tag, quel que soit `APP_ENV`.
-`RELEASE_DIR` sélectionne explicitement la livraison par images qualifiées.
-`MANAGED_HARNESSES` précise les images de harnais incluses via `RELEASE_HARNESS_IMAGES_FILE`
-ou leur statut externe. Conserver le dossier précédent et une sauvegarde DB/fichiers/clés.
-
 Un retour arrière d’image ne restaure pas les données supprimées par une contraction. Vérifier
 d’abord la compatibilité du schéma ; sinon restaurer ensemble DB, fichiers et clés.
 

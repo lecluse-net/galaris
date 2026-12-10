@@ -57,7 +57,7 @@ def parameter_domain(name: str) -> str:
         return "search"
     if name in {"LOGFIRE_TOKEN", "INCIDENT_TRACE_RETENTION_DAYS", "LLM_TRACE_RETENTION_DAYS"}:
         return "logs"
-    if name == "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES" or name.startswith(("HARNESS_MANAGER_", "harness.", "hermes.default.")):
+    if name == "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES":
         return "harnesses"
     if name in {"goal.runtime.settings", "ai.goal-tracking-system-prompt"}:
         return "goals"

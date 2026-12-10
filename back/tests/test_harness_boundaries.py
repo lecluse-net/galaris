@@ -4,12 +4,11 @@ import ast
 from pathlib import Path
 
 from app.agent.registry import all_driver_specs
-from app.harnesses.registry import all_providers
 
 
 def test_generic_orchestration_does_not_branch_on_concrete_harness_names():
     root = Path(__file__).resolve().parents[1]
-    names = {spec.code for spec in all_driver_specs()} | {provider.code for provider in all_providers()}
+    names = {spec.code for spec in all_driver_specs()}
     paths = [*root.joinpath("app/agent").glob("*.py"), *root.joinpath("app/work").glob("*.py"),
              root / "app/services/mcp_loader.py"]
     violations = []

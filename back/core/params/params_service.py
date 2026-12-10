@@ -41,6 +41,10 @@ def is_internal(name: str) -> bool:
     return name in INTERNAL_PARAMS
 
 
+def is_declared(name: str) -> bool:
+    return name in DEFAULT_PARAMS
+
+
 def is_prompt(name: str) -> bool:
     """Return whether a parameter follows the governed prompt lifecycle."""
 
@@ -369,6 +373,8 @@ def declared_rows() -> tuple[dict[str, object], ...]:
 
 
 async def get_all_with_metadata() -> Sequence[Param]:
-    """Return all parameter names and values sorted by name."""
-    result = await get_db().execute(select(Param).order_by(Param.name))
+    """List declared parameters even before DbAdmin has removed obsolete rows."""
+    result = await get_db().execute(
+        select(Param).where(Param.name.in_(tuple(DEFAULT_PARAMS))).order_by(Param.name)
+    )
     return result.scalars().all()

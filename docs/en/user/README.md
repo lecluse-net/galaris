@@ -270,11 +270,11 @@ output capacity when known. Existing configured models need no extra setting. Th
 small provider defaults; their physical limit still applies, and a cut-off response does
 not complete the work item successfully.
 
-If you ask to replace a running Hermes work, the new work waits for confirmation that its
+If you replace work running on an external harness that acknowledges cancellations,
+the new work waits for confirmation that its
 predecessor has stopped. A network outage or Galaris restart does not automatically launch
 the replacement: verification resumes from the saved information. A pause you requested
-still applies after confirmation. If an older Hermes instance remains waiting, ask your
-administrator to check its update status.
+still applies after confirmation.
 
 With the internal harness, three identical errors or three repeated calls without progress
 prompt the agent to change approach, reread relevant skills, or check arguments. Services remain

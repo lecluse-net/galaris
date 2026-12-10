@@ -133,7 +133,6 @@ async fn assigned_authorization(
     library: Library,
     rows: Vec<policy::Row>,
     agent: i32,
-    affected: Vec<i32>,
 ) -> Result<Json<AuthorizationResult>, ApiError> {
     let selected = rows
         .into_iter()
@@ -146,7 +145,7 @@ async fn assigned_authorization(
     .await?;
     Ok(Json(AuthorizationResult {
         authorization,
-        affected_agent_ids: affected,
+        affected_agent_ids: Vec::new(),
     }))
 }
 
@@ -180,11 +179,9 @@ async fn set_global(
         skill_id: Some(id),
         ..policy::Filters::default()
     };
-    let before = policy::touched(&policy::matrix(&mut db, &filters, actor.user.id, true).await?);
     policy::change_global(&mut db, id, value).await?;
     let after = policy::matrix(&mut db, &filters, actor.user.id, true).await?;
-    let affected = policy::changed(before, &after);
-    let response = assigned_authorization(library, after, query.agent_id, affected).await?;
+    let response = assigned_authorization(library, after, query.agent_id).await?;
     db.commit().await?;
     Ok(response)
 }
@@ -209,12 +206,7 @@ async fn set_agent(
         category_id: None,
     };
     let rows = policy::matrix(&mut db, &filters, actor.user.id, global).await?;
-    let affected = if policy::touched(&rows).is_empty() {
-        vec![]
-    } else {
-        vec![agent]
-    };
-    let response = assigned_authorization(library, rows, agent, affected).await?;
+    let response = assigned_authorization(library, rows, agent).await?;
     db.commit().await?;
     Ok(response)
 }
@@ -292,18 +284,11 @@ async fn delete_category(
 ) -> Result<Json<CategoryDeleted>, ApiError> {
     let mut db = global_edit(&state, &actor, &headers).await?;
     require_category(&mut db, id).await?;
-    let filters = policy::Filters {
-        category_id: Some(id),
-        ..policy::Filters::default()
-    };
-    let before = policy::touched(&policy::matrix(&mut db, &filters, actor.user.id, true).await?);
     let affected_skill_ids = policy::remove_category(&mut db, id, actor.user.id).await?;
-    let after = policy::matrix(&mut db, &policy::Filters::default(), actor.user.id, true).await?;
-    let affected_agent_ids = policy::changed(before, &after);
     db.commit().await?;
     Ok(Json(CategoryDeleted {
         affected_skill_ids,
-        affected_agent_ids,
+        affected_agent_ids: Vec::new(),
     }))
 }
 
@@ -327,12 +312,6 @@ async fn set_category_for_agent(
     let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
     require_agent(&mut db, agent, &actor, global).await?;
     require_category(&mut db, id).await?;
-    let filters = policy::Filters {
-        category_id: Some(id),
-        agent_id: Some(agent),
-        skill_id: None,
-    };
-    let before = policy::touched(&policy::matrix(&mut db, &filters, actor.user.id, global).await?);
     policy::assign(
         &mut db,
         policy::Assignment::Category(id),
@@ -340,14 +319,12 @@ async fn set_category_for_agent(
         payload.state,
     )
     .await?;
-    let after = policy::matrix(&mut db, &filters, actor.user.id, global).await?;
-    let affected_agent_ids = policy::changed(before, &after);
     db.commit().await?;
     Ok(Json(CategoryAuthorization {
         category_id: id,
         agent_id: agent,
         state: payload.state,
-        affected_agent_ids,
+        affected_agent_ids: Vec::new(),
     }))
 }
 
@@ -375,19 +352,12 @@ async fn assign_category(
     if let Some(category) = payload.category_id {
         require_category(&mut db, category).await?;
     }
-    let filters = policy::Filters {
-        skill_id: Some(id),
-        ..policy::Filters::default()
-    };
-    let before = policy::touched(&policy::matrix(&mut db, &filters, actor.user.id, true).await?);
     policy::set_category(&mut db, id, payload.category_id).await?;
-    let after = policy::matrix(&mut db, &filters, actor.user.id, true).await?;
-    let affected_agent_ids = policy::changed(before, &after);
     let row = record(&mut db, id).await?;
     let skill = io(move || Ok(row.inspect(&library))).await?;
     db.commit().await?;
     Ok(Json(CategoryAssignment {
         skill,
-        affected_agent_ids,
+        affected_agent_ids: Vec::new(),
     }))
 }

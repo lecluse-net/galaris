@@ -10,7 +10,6 @@ from app.agent import WorkMessage, AgentRunEnvelopeV1, AgentRunIdentityV1, Agent
 from app.agent.conversation_context import message_history_role, message_prompt
 from app.harness.runtime import _convert_message_history_to_pydantic
 from app.harnesses.openai_client import _messages
-from bridge.hermes.executor import _request_conversation_history
 
 
 def _participants(timestamp, language):
@@ -29,7 +28,7 @@ def _participants(timestamp, language):
 
 @pytest.mark.parametrize("timestamp", [0, 1_700_000_000])
 @pytest.mark.parametrize("language", ["fr", "en"])
-@pytest.mark.parametrize("projection", ["internal", "hermes", "openai"])
+@pytest.mark.parametrize("projection", ["internal", "openai"])
 def test_peer_agent_is_external_and_homonyms_keep_their_own_statements(timestamp, language, projection):
     history = _participants(timestamp, language)
     if projection == "internal":
@@ -37,11 +36,6 @@ def test_peer_agent_is_external_and_homonyms_keep_their_own_statements(timestamp
         assert [type(message) for message in projected] == [ModelRequest, ModelRequest, ModelResponse]
         contents = [str(message.parts[0].content) for message in projected]
         assert projected[1].metadata["sender"]["kind"] == "AI"
-    elif projection == "hermes":
-        projected = _request_conversation_history(SimpleNamespace(
-            agent=SimpleNamespace(id=7), conversation_history=tuple(message.model_dump(mode="json") for message in history)))
-        assert [message["role"] for message in projected] == ["user", "user", "assistant"]
-        contents = [message["content"] for message in projected]
     else:
         envelope = AgentRunEnvelopeV1(identity=AgentRunIdentityV1(run_id=uuid4()),
             target=ResolvedExecutionTarget(provider_code="openai_messages", target_ref="synthetic-target"),

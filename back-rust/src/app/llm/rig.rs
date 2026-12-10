@@ -33,7 +33,7 @@ use crate::app::agent::contracts::{
     InferenceRequest, MessageType, Output, PromptRole, StreamMode, Usage, UsageQuality,
 };
 use crate::app::agent::inference::InferenceFacade;
-use crate::bridge::codex::{CodexSession, is_pinned_endpoint};
+use crate::bridge::openai::codex::{CodexSession, is_pinned_endpoint};
 use crate::bridge::{cerebras, cohere, fireworks, groq, mistral, perplexity, together};
 
 #[cfg(test)]

@@ -110,11 +110,10 @@ de poursuivre le travail indépendant et de solliciter d'autres contributions av
 en fin de tour. Les deux harnais embarqués terminent le lot d’outils avant toute nouvelle
 inférence. Pour Claude, la passerelle relit le checkpoint de la tentative avant d’admettre
 l’appel modèle suivant. Un worker de remplacement peut appliquer l’attente enregistrée sans
-relancer le SDK. Les runtimes réseau managés bloquent les nouveaux départs, conservent les reçus
+relancer le SDK. Les harnais externes compatibles bloquent les nouveaux départs, conservent les reçus
 des appels engagés puis ferment l’inférence. Un effet incertain conserve sa réconciliation.
 Work applique ensuite sa suspension et reprend une fois avec les résultats durables,
-y compris lorsque le collègue a répondu avant la suspension. Les images managées doivent
-être actualisées pour appliquer ce signal. Voir [0260](../../../../project/decisions/0260-peer-wait-at-tool-boundary.md).
+y compris lorsque le collègue a répondu avant la suspension. Voir [0260](../../../../project/decisions/0260-peer-wait-at-tool-boundary.md).
 
 Pour un travail, le Dispatcher choisit `direct`, `tracked` ou `clarify` dans son inférence
 de routage existante. Une action simple reste directe. Une mission longue ou complexe
@@ -426,10 +425,7 @@ Work PostgreSQL ── app.work scheduler/agent_adapter ──► AgentWorkPort
                       ┌───────┴────────┐
                       ▼                ▼
        app.harness           app.harnesses
-   Pydantic AI / Claude    Chat Completions
-                         ├─ URL configurée
-                         ├─ bridge.deepseek_harness
-                         └─ bridge.codex
+ Pydantic AI / Rig / Claude  OpenAI Messages externe
                       └───────┬────────┘
                               ▼
               messages* + ExecutionResult unique
@@ -462,86 +458,26 @@ Deep. Voir la [décision 0332](../../../../project/decisions/0332-embedded-claud
 | Activation du planner | `DriverPipelinePolicy` |
 | Tous les usages LLM | niveau texte ou colonne spécialisée du profil effectif, sauf surcharge durable de raisonnement portée par le travail |
 | Modèle standard/high | resolver `app.agent`, une fois par run |
-| Adaptateur direct ou Kanban interne à Hermès | `bridge.hermes.driver` |
 | Session conversationnelle | projection du journal `app.messenger` |
 | Rappel de mémoire durable | `app.memory`, ACL et budget avant le driver |
 | Ressources actives du travail | Working Set racine possédé par `app.work` |
 | Adaptation au runtime Pydantic AI | `app.harness` |
 | Adaptation aux Harness réseau | client commun `app.harnesses` |
-| Provisionnement DeepSeek Harness | `bridge.deepseek_harness` via `bridge.harness` |
 | Claude Agent | SDK embarqué dans `app.harness` |
-| Provisionnement OpenAI Codex SDK | `bridge.codex` via `bridge.harness` |
-| Adaptation historique au runtime Hermès | `bridge.hermes` |
 | Validation du stream et application du résultat | façade `app.agent` |
 | Projection d'un résultat terminal dans une conversation | `app.conversation` |
 
 `app.work` ne choisit ni le driver, ni le modèle, ni l’activation des aides. Un driver ne
 recalcule pas ces décisions après réception de l’`AgentRunRequest`.
-Le driver Hermès refuse tout `AgentRunRequest` sans `work_id` : les rounds conversationnels et
-vocaux sans travail sélectionnent explicitement le harnais interne avant l’appel d’un driver.
-Le proxy LLM applique le même invariant aux requêtes authentifiées d'un runtime géré. Le handshake
-MCP reste autorisé avant un travail, car le client Hermès s'initialise au démarrage du conteneur ; la
-Travail active est injectée dans le contexte des requêtes d'outils. Les jetons MCP créés explicitement
-par un utilisateur conservent leur contrat générique.
-Les affectations Codex et DeepSeek Harness provisionnées avec la capacité
-`run_scoped_llm` peuvent exécuter plusieurs travaux du même agent selon la capacité du
-scheduler et le plafond facultatif de l'opérateur pour le harnais. Le runtime attache
-le justificatif Galaris de l'exécution à chaque appel LLM. La passerelle valide l'agent,
-l'affectation et la tentative active, puis fige travail, run et tentative avant l'admission
-de l'inférence. Une identité contradictoire, absente ou périmée provoque un refus.
-Les autres affectations externes disposent d'un seul créneau. Pour ces runtimes, le repli
-sur `agent_id` exige une unique travail actif, issue du registre local ou de son lease durable.
-Le scheduler applique la limite sous le verrou transactionnel de l'agent en comptant les
-leases non expirés. Le harnais interne transporte explicitement `work_id` et `agent_run_id`.
-Le service LLM redérive le round et le Process depuis la Travail.
-Voir [0304](../../../../project/decisions/0304-runtime-llm-call-attribution.md).
-Le contrôleur conversationnel embarqué conserve le `conversation_round_id` pour ses appels
-sans travail. Pour un round historique Claude, le jeton de la tentative lie le round, l'agent, le modèle
-et l'exécution à la passerelle locale. Celle-ci contrôle la tentative avant l'envoi au fournisseur.
-Le pipeline vocal transcription et synthèse utilise la même règle d’admission que Chat.
-Voir [0327](../../../../project/decisions/0327-embedded-conversation-inference-origin.md). La configuration
-opérateur d'Hermès est possédée par `/api/hermes/configurations` et n'est plus exposée par le CRUD
-Agent générique. Sa présentation reste une contribution de `front/bridge/hermes` à l'onglet de la
-fiche Agent et au sous-menu `Préférences > Harnais`, sans entrée de navigation autonome.
-La cible OpenAI-compatible Hermès — URL, token, modèle et port publié — est une donnée interne
-générée par Galaris et n'appartient ni à cette API de configuration opérateur ni à son formulaire.
-Le bridge injecte obligatoirement le modèle effectif via le gateway LLM Galaris après toutes les
-surcharges Hermès et retire les credentials de fournisseurs directs ; cette politique n'est pas
-configurable par agent.
-Lorsqu'une connexion Console externe est active, le même bridge résout ses paramètres effectifs
-par la surface publique d'`app.connection`, puis les projette dans le backend terminal natif
-d'Hermès après les surcharges opérateur. La clé privée déchiffrée et
-la confiance d'hôte restent dans des fichiers d’instance bornés (`0600`) ; seul leur chemin apparaît
-dans l'environnement Hermès. Des wrappers OpenSSH propres à l’instance imposent le `known_hosts`
-Galaris à `ssh` comme à `scp`. Une connexion embarquée ne modifie pas le terminal natif, et la
-suppression de la cible externe restaure les valeurs précédentes.
+Les tours conversationnels et vocaux sans travail ne dépendent pas du catalogue de harnais
+externes. Pour le travail durable, une affectation externe autorise un seul run à la fois et le
+contrat d’autorisation vérifie l’agent, l’affectation et la tentative avant d’admettre les effets.
+Voir [0304](../../../../project/decisions/0304-runtime-llm-call-attribution.md) et
+[0327](../../../../project/decisions/0327-embedded-conversation-inference-origin.md).
 
-La supervision opérationnelle est distincte de cette configuration. L'écran Agents appelle les
-routes génériques `/api/harnesses/agents/{id}/...` de `app.harnesses`. La façade résout la
-contribution du driver et n'expose que les capacités réellement disponibles. Hermès contribue son
-adaptateur et utilise exclusivement le manager hôte `bridge.harness`. Chaque agent Hermès possède
-une instance et un conteneur `<agent.code>-agent` propres ; les boutons de statut, logs,
-démarrage, arrêt, mise à jour et redémarrage ne dépendent toutefois pas du nom Hermès dans le
-frontend.
-
-Le catalogue `app.harnesses` fusionne deux sources sans les confondre : chaque provider de bridge
-fourni par le code possède un Param booléen global d'activation, tandis que la table `Harness` est
-réservée aux configurations OpenAI Messages réutilisables et autorise plusieurs occurrences.
-Toutes partagent la même grille de cartes et chaque agent ne possède au plus qu'une affectation
-runtime `AgentHarness`. L'activation rend une carte sélectionnable sans la masquer lorsqu'elle est
-inactive. Une configuration OpenAI Messages, son secret et son modèle sont saisis uniquement sur
-sa page de catalogue, jamais dans la fiche Agent. Désactiver une carte ou supprimer une
-configuration OpenAI Messages détruit les runtimes affectés puis repasse leurs agents sur le
-harnais interne ; l'opération reste interdite pendant un travail non terminale.
-
-Modifier un agent ne provisionne jamais un conteneur. Un changement de Harness persiste d'abord
-la nouvelle préférence, marque son runtime `absent` et détruit l'ancien runtime en arrière-plan
-après confirmation explicite de la perte de données. Les actions `restart` et `update` de la carte
-Agent sont les seules commandes de recréation : elles suppriment l'instance éventuelle, puis la
-reprovisionnent en arrière-plan. Tous les providers conteneurisés utilisent l'unique répertoire
-d'instance `<agent.code>` et l'unique nom de conteneur `<agent.code>-agent`, indépendamment du
-Harness sélectionné. Les configurations OpenAI Messages non conteneurisées deviennent directement
-`ready` puisqu'elles ne possèdent aucun runtime local à construire.
+Le catalogue `app.harnesses` ne contient que les configurations OpenAI Messages réutilisables.
+Une sélection devient directement disponible sans provisionner de conteneur. Désactiver ou
+supprimer un endpoint le détache des agents concernés, sans arrêter le service distant.
 
 La fiche Agent inspecte les travaux racines non terminales avant ce changement. Lorsqu'elles sont
 en pause, elle les nomme, explique qu'une terminaison forcée les marquera en erreur et demande une
@@ -699,34 +635,7 @@ leur fin.
    signaux de contrôle ordonnés (`started`, `reset`, `finished`), mais ne définissent jamais un
    second DTO de message, ne reconstruisent jamais un faux flux depuis le texte terminal et ne
    mélangent jamais les blocs `thinking` à la réponse conversationnelle visible.
-   Un Harness possédé par Galaris peut activer l'extension SSE facultative du client commun. Le
-   runtime Claude Agent publie ainsi ses fins d'outils et ses blocs de raisonnement publics comme
-   `AIMessage` pendant le run, puis la réponse finale autoritaire et son identifiant de session dans
-   le résultat terminal. Ses appels modèle traversent le gateway Anthropic Galaris. DeepSeek
-   consomme le callback de notifications
-   de son SDK épinglé : ses vrais deltas `assistant/chunk`, raisonnements et résultats d'outils
-   remplacent les anciens keepalives sans contenu. Ses appels modèles traversent parallèlement les
-   gateways Galaris et peuplent les `LLMCall` corrélés.
-   Le runtime Codex embarque le SDK Python officiel et son App Server local dans un conteneur
-   dédié. Il traduit sa réponse finale en chunks Chat Completions et ses commentaires ou résumés
-   publics de raisonnement en événements sémantiques `thinking`, conservés dans les étapes de
-   réflexion du travail. Les deltas publics sont diffusés immédiatement avec un `stream_id` stable
-   par bloc ; les projections live les concatènent sans persister une étape par fragment. Aucun
-   delta `agentMessage` n'est considéré terminal avant la fin du tour :
-   le dernier item final devient la réponse et tous ses prédécesseurs restent des réflexions.
-   Chaque couple App Server `itemId` + `summaryIndex` forme un bloc distinct ;
-   une complétion tardive ne remplace jamais un fragment déjà observé et toute divergence est
-   ajoutée comme un nouveau bloc. Il interrompt le tour si le client ferme le stream, monte le
-   répertoire de travail persistant propre au runtime et projette les compétences dans `CODEX_HOME`. Son
-   serveur MCP Galaris est obligatoire et authentifié par un token système propre à l'agent ; les
-   ressources canoniques et la mémoire restent donc gouvernées par Galaris. Ce token authentifie
-   aussi le provider Responses privé de l'App Server sur `/api/llm/openai`. Codex reçoit le nom
-   natif du modèle figé par `app.agent`, tandis que le code Galaris correspondant est propagé dans
-   un en-tête corrélé : le gateway résout ainsi exactement le modèle `Agent Executor` en mode
-   standard ou `Agent Executor high` en mode high du profil effectif, sans seconde résolution dans
-   le runtime. Chaque requête Responses produit un `LLMCall` corrélé au run ; son usage natif et le
-   coût fournisseur éventuel sont conservés avant tout repli sur les tarifs configurés. Le runtime
-   Codex ne contacte donc plus directement l'authentification ChatGPT.
+   Un endpoint externe peut produire des événements sémantiques compatibles avec le client.
    Le harnais interne applique le même invariant terminal aux événements Pydantic AI : les deltas
    précédant des outils restent visibles comme progrès, puis le `AgentRunResultEvent.output`
    remplace exactement le résultat final. Pour un profil et un modèle dont le bridge déclare une
@@ -734,8 +643,7 @@ leur fin.
    travers le proxy en processus de Galaris, sans conversion Chat Completions. La politique choisit
    le profil du modèle routé et les extensions compatibles afin de conserver le raisonnement et les
    appels d'outils sans envoyer de champ propre à un autre fournisseur. Les autres modèles restent
-   sur l'adaptateur Chat Completions compatible. Hermès garde `assistant.completed` autoritaire et
-   publie désormais en direct les blocs `thinking` et les fins d'outils restaurées depuis sa session.
+   sur l’adaptateur Chat Completions compatible.
 8. Le résultat structuré est appliqué au contrat de travail, puis le port SQLAlchemy persiste la
    transition et les données produites.
 9. Les observers terminaux inscrivent uniquement les projections déterministes nécessaires. Aucun
@@ -1375,19 +1283,8 @@ clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propre
 | Driver | Effort `standard` | Effort `high` |
 |---|---|---|
 | `internal` | exécution Pydantic AI directe | exécution Pydantic AI directe |
-| `hermes` | session `/v1/runs` directe | session `/v1/runs` directe, modèle `high` |
-
-La constante interne `HERMES_HIGH_KANBAN_ENABLED` est actuellement désactivée. Elle n’est ni un
-paramètre d’environnement, ni un paramètre administrable : les nouvelles exécutions Hermès
-`standard` et `high` utilisent donc toutes les deux le runtime direct. Le code Kanban reste isolé
-sans backend de management actif, et la récupération de ses appels de fonction depuis
-`LLMCall.tool_calls` est inactive et le chemin direct s’appuie sur le stream et la session
-persistante Hermès.
-
-Le travail PostgreSQL reste l’autorité sur le lease, les tentatives et l’état final. Une carte créée
-avant cette désactivation demeure un handle de runtime subordonné. Elle n’est jamais convertie en
-run direct au risque de rejouer ses effets, mais son ancien transport partagé n’est plus disponible
-depuis l’ADR 0058 et la reprise échoue explicitement.
+| `claude_embedded` | SDK Claude Agent embarqué | SDK Claude Agent embarqué |
+| `openai_messages` | Endpoint externe compatible | Non disponible |
 
 ## Erreur, annulation et reprise
 
@@ -1402,12 +1299,6 @@ depuis l’ADR 0058 et la reprise échoue explicitement.
   des travaux conserve le dernier instantané en attente si un envoi est déjà en cours.
   Les checkpoints de reprise et les résultats terminaux restent indépendants de l’affichage.
 
-- DeepSeek reprend automatiquement un tour terminé sur une erreur HTTP fournisseur temporaire
-  (408, 429, 500, 502, 503 ou 504) dans la même instance SDK et la même session, avant de fermer
-  l'acteur. Le nouveau tour conserve l'historique et les résultats d'outils ; il ne resoumet pas
-  l'objectif initial. Les limites réseau existantes sont figées au lancement. Une autorisation
-  ou un reçu encore en attente, un appel sans résultat, une annulation ou l'épuisement des
-  tentatives interdit cette continuation. Un texte partiel d'un tour en erreur n'est pas un succès.
 - Une erreur retryable programme `next_attempt_at` et conserve la phase de reprise.
 - Une défaillance de transport pendant la décomposition initiale d'un plan n'a encore produit
   ni enfant ni effet : le planner laisse donc le scheduler appliquer ses retries réseau bornés.
@@ -1458,11 +1349,7 @@ depuis l’ADR 0058 et la reprise échoue explicitement.
 - La livraison Messenger de secours, exécutée hors MCP, suit le même protocole. Après accusé
   durable, une reprise retourne directement le résultat terminal sans rappeler le modèle ni
   renvoyer le message.
-- Une reprise Hermès respecte la stratégie du checkpoint. Les checkpoints historiques sans
-  stratégie restent des runs directs ; un checkpoint Kanban existant n’est ni recréé ni converti
-  et échoue explicitement puisque son transport de management n’est plus disponible.
-- L’annulation d’un run Hermès direct arrête `/v1/runs/{id}`. Celle d’un run Kanban reclaim le
-  worker puis archive sa carte pour empêcher une nouvelle distribution.
+- Un checkpoint d’un harnais retiré ne redémarre jamais sur un moteur différent.
 - `Work.paused` et les raisons de pause suspendent l’ordonnancement sans remplacer la phase.
 - `PAUSE` reste une valeur PostgreSQL héritée et ne doit pas être réutilisée.
 - Une coordination attendue suspend la progression puis revient par l’événement explicite

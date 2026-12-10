@@ -256,8 +256,9 @@ An authorization request suspends the call before its effect. Internal checkpoin
 Pydantic AI deferred requests and their identities; agreement resumes the same call without
 a new model decision. Result v2 exposes `waiting_for_authorization` and exact request UUIDs.
 The work item attempt releases its lease while waiting; text and voice rounds retain the same
-disposition. Managed runtimes retain callbacks in a runtime actor and verify authorization
-protocol support before starting an older SDK. Unknown outcomes prohibit automatic replay.
+disposition. Compatible external runtimes retain callbacks in a runtime actor. Galaris
+verifies support for the authorization protocol before starting it. Unknown outcomes
+prohibit automatic replay.
 The result uses JSON-mode serialization before JSONB persistence, including approval-request
 UUIDs; reloading preserves their identities.
 See [0153](../../../../project/decisions/0153-common-action-authorizations.md).
@@ -403,10 +404,7 @@ Work PostgreSQL ── app.work scheduler/agent_adapter ──► AgentWorkPort
                       ┌───────┴────────┐
                       ▼                ▼
        app.harness           app.harnesses
-   Pydantic AI / Claude    Chat Completions
-                         ├─ configured URL
-                         ├─ bridge.deepseek_harness
-                         └─ bridge.codex
+ Pydantic AI / Rig / Claude  External OpenAI Messages
                       └───────┬────────┘
                               ▼
               messages* + unique ExecutionResult
@@ -439,83 +437,26 @@ encrypted transcript. See [decision 0332](../../../../project/decisions/0332-emb
 | Planner activation | `DriverPipelinePolicy` |
 | All LLM usage | Text level or specialized column of the effective profile, except for the durable reasoning override carried by the work item |
 | Standard/high model | `app.agent` resolver, once per run |
-| Direct adapter or internal Kanban in Hermes | `bridge.hermes.driver` |
 | Conversational session | `app.messenger` journal projection |
 | Durable memory recall | `app.memory`, ACL, and budget before the driver |
 | Active work resources | Root Working Set owned by `app.work` |
 | Adaptation to the Pydantic AI runtime | `app.harness` |
 | Adaptation to network Harnesses | Shared `app.harnesses` client |
-| DeepSeek Harness provisioning | `bridge.deepseek_harness` via `bridge.harness` |
 | Claude Agent | Embedded SDK in `app.harness` |
-| OpenAI Codex SDK provisioning | `bridge.codex` via `bridge.harness` |
-| Historical adaptation to the Hermes runtime | `bridge.hermes` |
 | Stream validation and result application | `app.agent` facade |
 | Projection of a terminal result into a conversation | `app.conversation` |
 
 `app.work` chooses neither the driver, the model, nor the activation of assistance features. A
 driver does not recalculate these decisions after receiving the `AgentRunRequest`.
-The Hermes driver rejects any `AgentRunRequest` without a `work_id`: conversational and voice
-rounds without a work item explicitly select the internal harness before calling a driver.
-The LLM proxy applies the same invariant to authenticated requests from a managed runtime. The MCP
-handshake remains authorized before a work item, because the Hermes client initializes when the
-container starts; the active Work is injected into the tool request context. MCP tokens explicitly
-created by a user retain their generic contract.
-Codex and DeepSeek Harness assignments provisioned with the `run_scoped_llm`
-capability can run concurrent work items for one agent, subject to scheduler capacity and the
-optional operator limit for the harness. The runtime attaches its Galaris
-execution grant to each LLM request. The gateway validates the agent, assignment and active
-attempt, then freezes the work item, run and attempt before inference admission. Missing,
-stale or conflicting execution identity causes rejection.
-Other external assignments have one slot. For those runtimes, fallback by `agent_id`
-requires a single active Work from the local registry or its durable lease.
-The scheduler counts unexpired leases under the agent's transaction lock. The internal
-harness carries explicit `work_id` and `agent_run_id`. The LLM service derives the room's
-round and Process from the work item. See [0304](../../../../project/decisions/0304-runtime-llm-call-attribution.md).
-The embedded conversation controller retains the `conversation_round_id` on calls without a work item.
-For a historical Claude round, an attempt credential binds the round, agent, model and run to the
-local gateway. The gateway checks the attempt before sending the request to the provider.
-The voice transcription and synthesis pipeline uses the same admission rule as Chat.
-See [0327](../../../../project/decisions/0327-embedded-conversation-inference-origin.md).
-Hermes operator configuration is owned by
-`/api/hermes/configurations` and is no longer exposed by the generic Agent CRUD. Its presentation
-remains a contribution from `front/bridge/hermes` to the Agent record tab and the
-`Preferences > Harnesses` submenu, without an independent navigation entry.
-The OpenAI-compatible Hermes target—URL, token, model, and published port—is internal data
-generated by Galaris and belongs neither to this operator configuration API nor to its form.
-The bridge must inject the effective model through the Galaris LLM gateway after all Hermes
-overrides and remove direct provider credentials; this policy is not configurable per agent.
-When an external Console connection is active, the same bridge resolves its effective parameters
-through the public surface of `app.connection`, then projects them into Hermes's native terminal
-backend after operator overrides. The decrypted private key and host trust remain in
-instance-bounded files (`0600`); only their path appears in the Hermes environment. Instance-local
-OpenSSH wrappers enforce the Galaris `known_hosts` for both `ssh` and `scp`. An embedded
-connection does not modify the native terminal, and removing the external target restores the
-previous values.
+Chat and voice rounds without a work item do not depend on the external harness catalogue.
+For durable work, a selected external endpoint has one run slot per agent. Run authorization
+checks the agent, assignment and attempt before admitting effects. See
+[0304](../../../../project/decisions/0304-runtime-llm-call-attribution.md) and
+[0327](../../../../project/decisions/0327-embedded-conversation-inference-origin.md).
 
-Operational monitoring is separate from this configuration. The Agents screen calls the generic
-`/api/harnesses/agents/{id}/...` routes of `app.harnesses`. The facade resolves the driver's
-contribution and exposes only the capabilities actually available. Hermes contributes its adapter
-and uses exclusively the host manager `bridge.harness`. Each Hermes agent has its own instance and
-container `<agent.code>-agent`; the status, logs, start, stop, update, and restart buttons do not,
-however, depend on the Hermes name in the frontend.
-
-The `app.harnesses` catalog merges two sources without conflating them: each bridge provider
-supplied by the code has a global activation Param of type bool, while the `Harness` table is
-reserved for reusable OpenAI Messages configurations and permits multiple occurrences.
-They all share the same card grid, and each agent has at most one runtime `AgentHarness`
-assignment. Activation makes a card selectable without hiding it when inactive. An OpenAI Messages
-configuration, its secret, and its model are entered only on its catalog page, never on the Agent
-record. Disabling a card or deleting an OpenAI Messages configuration destroys the assigned
-runtimes and then switches their agents back to the internal harness; the operation remains
-forbidden during a nonterminal Work.
-
-Editing an agent never provisions a container. A Harness change first persists the new preference,
-marks its runtime `absent`, and destroys the old runtime in the background after explicit
-confirmation of data loss. The Agent card's `restart` and `update` actions are the only
-recreation commands: they remove any existing instance, then reprovision it in the background. All
-containerized providers use the single instance directory `<agent.code>` and the single container
-name `<agent.code>-agent`, regardless of the selected Harness. Non-containerized OpenAI Messages
-configurations become directly `ready` because they have no local runtime to build.
+The `app.harnesses` catalogue stores reusable OpenAI Messages configurations. Selection
+requires no provisioning. Disabling or deleting a configuration detaches its agents without
+stopping the remote service. Work blockers remain authoritative before a selection changes.
 
 The Agent record checks nonterminal root work items before this change. When they are paused, it names
 them, explains that forced termination will mark them as failed, and requests explicit confirmation
@@ -666,42 +607,14 @@ automatically; they remain flagged as blockers until completion.
    (`started`, `reset`, `finished`), but never define a second message DTO, never reconstruct a
    false stream from terminal text, and never mix `thinking` blocks into the visible
    conversational response.
-   A Galaris-owned Harness may activate the shared client's optional SSE extension. The Claude
-   Agent runtime thus publishes tool completions and public reasoning blocks as `AIMessage` during
-   the run, then the authoritative final response and its session identifier in the terminal
-   result. Its model calls pass through the Galaris Anthropic gateway. DeepSeek consumes the
-   notification callback from its pinned SDK: its actual `assistant/chunk` deltas, reasoning, and
-   tool results replace the former content-free keepalives. Its model calls likewise pass through
-   the Galaris gateways and populate correlated `LLMCall` records.
-   The Codex runtime embeds the official Python SDK and its local App Server in a dedicated
-   container. It translates its final response into Chat Completions chunks and its public
-   reasoning comments or summaries into semantic `thinking` events, retained in the Work's
-   reasoning steps. Public deltas are streamed immediately with a stable `stream_id` per block;
-   live projections concatenate them without persisting a step for each fragment. No
-   `agentMessage` delta is considered terminal before the end of the turn: the last final item
-   becomes the response, and all its predecessors remain reasoning. Each App Server
-   `itemId` + `summaryIndex` pair forms a distinct block; late completion never replaces an
-   already observed fragment, and every divergence is added as a new block. It interrupts the
-   turn if the client closes the stream, mounts the runtime's own persistent working directory,
-   and projects skills into `CODEX_HOME`. Its Galaris MCP server is mandatory and authenticated
-   with an agent-specific system token; canonical resources and memory therefore remain governed
-   by Galaris. This token also authenticates the App Server's private Responses provider at
-   `/api/llm/openai`. Codex receives the native model name frozen by `app.agent`, while the
-   corresponding Galaris code is propagated in a correlated header: the gateway thus resolves
-   exactly the `Agent Executor` model in standard mode or `Agent Executor high` in high mode of
-   the effective profile, without a second resolution in the runtime. Each Responses request
-   produces an `LLMCall` correlated with the run; its native usage and any provider cost are
-   retained before falling back to configured pricing. The Codex runtime therefore no longer
-   contacts ChatGPT authentication directly.
+   A compatible external endpoint may emit structured events over the common client.
    The internal harness applies the same terminal invariant to Pydantic AI events: deltas
    preceding tools remain visible as progress, then the `AgentRunResultEvent.output` exactly
    replaces the final result. For a profile and model whose bridge declares a native Responses
    policy, it directly uses Pydantic AI's Responses adapter through Galaris's in-process proxy,
    without Chat Completions conversion. The policy selects the routed model profile and compatible
    extensions so that reasoning and tool calls are preserved without sending a field specific to
-   another provider. Other models remain on the compatible Chat Completions adapter. Hermes
-   retains `assistant.completed` as authoritative and now publishes the `thinking` blocks and
-   tool completions restored from its session live.
+   another provider. Other models remain on the compatible Chat Completions adapter.
 8. The structured result is applied to the work item contract, then the SQLAlchemy port persists the
    transition and produced data.
 9. Terminal observers record only the necessary deterministic projections. No driver or Harness
@@ -1312,18 +1225,8 @@ round and preserves its evidence. The next round uses its own input messages.
 | Driver | `standard` effort | `high` effort |
 |---|---|---|
 | `internal` | Direct Pydantic AI execution | Direct Pydantic AI execution |
-| `hermes` | Direct `/v1/runs` session | Direct `/v1/runs` session, `high` model |
-
-The internal constant `HERMES_HIGH_KANBAN_ENABLED` is currently disabled. It is neither an
-environment parameter nor an administrable parameter: new Hermes `standard` and `high`
-executions therefore both use the direct runtime. The Kanban code remains isolated without an
-active management backend, and recovery of its function calls from `LLMCall.tool_calls` is
-inactive; the direct path relies on the Hermes stream and persistent session.
-
-The PostgreSQL Work remains authoritative for the lease, attempts, and final state. A card
-created before this deactivation remains a subordinate runtime handle. It is never converted
-into a direct run at the risk of replaying its effects, but its former shared transport has no
-longer been available since ADR 0058, and resumption fails explicitly.
+| `claude_embedded` | Embedded Claude Agent SDK | Embedded Claude Agent SDK |
+| `openai_messages` | Compatible external endpoint | Not available |
 
 ## Error, Cancellation, and Resumption
 
@@ -1392,11 +1295,7 @@ longer been available since ADR 0058, and resumption fails explicitly.
 - Fallback Messenger delivery, executed outside MCP, follows the same protocol. After durable
   acknowledgment, resumption returns the terminal result directly without calling the model or
   resending the message.
-- Hermes resumption follows the checkpoint strategy. Historical checkpoints without a strategy
-  remain direct runs; an existing Kanban checkpoint is neither recreated nor converted and fails
-  explicitly because its management transport is no longer available.
-- Cancellation of a direct Hermes run stops `/v1/runs/{id}`. Cancellation of a Kanban run reclaims
-  the worker and then archives its card to prevent new distribution.
+- A checkpoint bound to a retired harness cannot be restarted on a different engine.
 - `Work.paused` and pause reasons suspend scheduling without replacing the phase.
 - `PAUSE` remains a legacy PostgreSQL value and must not be reused.
 - Expected coordination suspends progress and then returns through the explicit

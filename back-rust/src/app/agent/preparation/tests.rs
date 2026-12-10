@@ -152,7 +152,7 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
         .collect();
     assert_eq!(
         codes,
-        ["internal", "claude_embedded", "openai_messages", "hermes"]
+        ["internal", "claude_embedded", "openai_messages"]
     );
     assert_eq!(drivers[1]["default_for_creation"], true);
     assert_eq!(drivers[1]["available"], false);

@@ -80,7 +80,7 @@ This path covers installation and operations:
 This path describes the code contract:
 
 - `core`, `app`, and `bridge` modularity;
-- separation of `app.agent`, `app.harness`, `bridge.hermes`, and `app.work`;
+- separation of `app.agent`, `app.harness`, `app.harnesses`, and `app.work`;
 - control planes for text and voice conversations, governed memory, Dream, and AI Lab;
 - creation of a module and a future `AgentDriver`;
 - SQLAlchemy, Atlas, RBAC, API, MCP toolsets, Vue, Pinia, and i18n;
@@ -96,10 +96,7 @@ in the [project decisions](../../project/decisions/README.md).
 
 ## Component Technical Documentation
 
-- [Hermes bridge](components/hermes.md)
 - [Claude Agent Harness](components/claude-agent.md)
-- [DeepSeek Harness](components/deepseek-harness.md)
-- [Containerized Harness Manager](components/harness-manager.md)
 - [Embedded SSH Executor](components/ssh-executor.md)
 
 ## What Takes Precedence

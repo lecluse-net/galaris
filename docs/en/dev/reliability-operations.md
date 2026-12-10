@@ -183,16 +183,6 @@ Uncommitted changes are excluded. Base images use digests;
 system packages are resolved at build time. Promote the same images without rebuilding; a bitwise
 reproducible rebuild is not promised.
 
-Run `make tests-release RELEASE_DIR=<directory>` to exercise the exact application images
-without application source mounts, test the executors, and scan every image. The resulting
-`TESTED_IMAGE_IDS` binds qualification to the manifest. Promote with
-`APP_ENV=prod make update RELEASE_DIR=<directory>`: identities are verified, Compose uses
-`--no-build --pull never --wait`, and running container images are checked. Without `RELEASE_DIR`,
-`make update` builds the current checkout on any branch or tag, independently of `APP_ENV`.
-`MANAGED_HARNESSES` records images included
-through `RELEASE_HARNESS_IMAGES_FILE`, or explicitly states that harnesses are external.
-Keep the previous bundle and a consistent database/files/keys backup.
-
 An image rollback cannot undo destructive schema contraction. Verify schema compatibility first;
 otherwise restore the database, files and keys together.
 

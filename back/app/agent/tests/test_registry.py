@@ -39,22 +39,21 @@ def test_execution_choice_works_with_current_and_legacy_snapshots(current_decisi
 
 def test_driver_policies_are_explicit_and_immutable() -> None:
     internal_spec = get_driver_spec("internal")
-    hermes_spec = get_driver_spec("hermes")
+    external_spec = get_driver_spec("openai_messages")
     internal = pipeline_policy_for("internal")
-    hermes = pipeline_policy_for("hermes")
+    external = pipeline_policy_for("openai_messages")
     claude = pipeline_policy_for("claude_embedded")
 
     assert internal.use_planner is True
-    assert hermes.use_planner is False
+    assert external.use_planner is False
     assert claude.dispatch_choices() == internal.dispatch_choices()
     assert internal_spec.execution_strategy_for("standard") == "direct"
     assert internal_spec.execution_strategy_for("high") == "direct"
-    assert hermes_spec.execution_strategy_for("standard") == "direct"
-    assert hermes_spec.execution_strategy_for("high") == "direct"
+    assert external_spec.execution_strategy_for("standard") == "direct"
     assert "checkpoints" in internal_spec.execution_capabilities
     assert "taskless_runs" not in get_driver_spec("claude_embedded").execution_capabilities
-    assert "normalized_usage" in hermes_spec.execution_capabilities
-    assert "update" in hermes_spec.management_capabilities
+    assert "normalized_usage" in external_spec.execution_capabilities
+    assert not external_spec.management_capabilities
     assert "update" not in internal_spec.management_capabilities
 
 
@@ -63,7 +62,7 @@ def test_unknown_driver_never_falls_back_to_internal() -> None:
         get_driver_spec("typo")
 
 
-@pytest.mark.parametrize("driver_code", ["internal", "claude_embedded", "hermes"])
+@pytest.mark.parametrize("driver_code", ["internal", "claude_embedded", "openai_messages"])
 def test_drivers_available_without_a_global_switch(driver_code: str) -> None:
     status = driver_status(driver_code)
     assert status.enabled is True
@@ -141,22 +140,12 @@ def test_network_driver_advertises_managed_actor_cancellation():
     assert "cancellation" in get_driver_spec("openai_messages").execution_capabilities
 
 
-def test_hermes_driver_has_no_ui_managed_transport_requirements() -> None:
-    status = driver_status("hermes")
-
-    assert status.enabled is True
-    assert status.configured is True
-    assert status.ready is True
-    assert status.reason is None
-
-
 @pytest.mark.parametrize(
     ("driver_code", "effort", "expected"),
     [
         ("internal", "standard", WorkStatus.DISPATCH),
         ("internal", "high", WorkStatus.DISPATCH),
-        ("hermes", "standard", WorkStatus.DISPATCH),
-        ("hermes", "high", WorkStatus.DISPATCH),
+        ("openai_messages", "standard", WorkStatus.DISPATCH),
     ],
 )
 def test_driver_pipeline_matrix_is_applied_before_execution(

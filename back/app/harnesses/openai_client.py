@@ -27,9 +27,6 @@ from app.agent.contracts import HarnessFailure
 
 
 _TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)
-_GALARIS_MODEL_HARNESS_PROVIDERS = frozenset(
-    {"claude_agent", "codex", "deepseek_harness"}
-)
 
 
 def _mapping(payload: object) -> Mapping[str, object]:
@@ -132,10 +129,7 @@ async def _authoritative_gateway_usage(
     """Prefer persisted Galaris accounting over runtime-reported telemetry."""
 
     gateway = str(envelope.target.metadata.get("model_gateway") or "")
-    if (
-        envelope.target.provider_code not in _GALARIS_MODEL_HARNESS_PROVIDERS
-        and not gateway.startswith("galaris")
-    ):
+    if not gateway.startswith("galaris"):
         return fallback, {}
     try:
         from app.agent import aggregate_llm_run_usage
@@ -227,8 +221,7 @@ def _messages(envelope: AgentRunEnvelopeV1, *, deep: bool = False) -> list[dict[
     system = "\n\n".join(part for part in system_parts if part)
     if system:
         messages.append({"role": "system", "content": system})
-    native_deep = deep and envelope.target.provider_code in {"codex", "deepseek_harness"}
-    for raw in () if native_deep else envelope.conversation_history:
+    for raw in envelope.conversation_history:
         role = message_history_role(raw, self_agent_id=envelope.agent_id)
         if role is None or (deep and role == "system"):
             continue
@@ -309,11 +302,11 @@ class OpenAIHarnessClient:
             response.raise_for_status()
         capability = _mapping(response.json())
         if capability.get("authorization_protocol") != "galaris.runtime-authorization/v1" or capability.get("resumable_runs") is not True:
-            raise RuntimeError("The managed Harness has no qualified one-action authorization control")
+            raise RuntimeError("The external Harness has no qualified one-action authorization control")
         if require_run_scoped_llm and capability.get("run_scoped_llm") is not True:
-            raise RuntimeError("The managed Harness does not support run-scoped LLM requests")
+            raise RuntimeError("The external Harness does not support run-scoped LLM requests")
         if require_deep_sessions and capability.get("deep_sessions") is not True:
-            raise RuntimeError("Update the managed Harness to a version that supports Deep sessions")
+            raise RuntimeError("Update the external Harness to a version that supports Deep sessions")
 
     async def cancel_control_run(self, runtime_run_id: str) -> bool:
         async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, trust_env=False, transport=self.transport) as client:
@@ -322,15 +315,6 @@ class OpenAIHarnessClient:
             response = await client.get(f"{self.base_url}/galaris/runs/{runtime_run_id}", headers=self._headers())
             response.raise_for_status()
         return _mapping(response.json()).get("stopped") is True
-
-    async def steer_deep(self, session_id: UUID, control: str, text: str) -> bool:
-        async with httpx.AsyncClient(timeout=8, follow_redirects=False, trust_env=False, transport=self.transport) as client:
-            response = await client.post(f"{self.base_url}/galaris/deep/{session_id}/steer",
-                headers={**self._headers(), "X-Galaris-Deep-Control": control}, json={"text": text})
-            if response.status_code in {404, 409}:
-                return False
-            response.raise_for_status()
-            return True
 
     async def stop_control_run_for_retry(self, runtime_run_id: str, *, timeout_seconds: float = 10) -> None:
         """Retire an existing actor before explicitly starting another inference."""
@@ -359,7 +343,7 @@ class OpenAIHarnessClient:
                           on_progress: Callable[[AIMessage], Awaitable[None]] | None = None,
                           cursor: Mapping[str, object] | None = None) -> ExecutionResult:
         if not self.run_context:
-            raise RuntimeError("A server-issued managed run context is required")
+            raise RuntimeError("A server-issued external run context is required")
         message_count = max(0, int(_float((cursor or {}).get("messages"))))
         text_offset = max(0, int(_float((cursor or {}).get("text"))))
         body = {"model": _model(envelope), "messages": _messages(envelope)}
@@ -376,7 +360,7 @@ class OpenAIHarnessClient:
                         }})
                 created.raise_for_status()
                 if _mapping(created.json()).get("runtime_run_id") != runtime_run_id:
-                    raise RuntimeError("The managed runtime returned a foreign run identity")
+                    raise RuntimeError("The external runtime returned a foreign run identity")
             while True:
                 response = await client.get(f"{self.base_url}/galaris/runs/{runtime_run_id}", headers=self._headers(envelope))
                 response.raise_for_status()
@@ -420,7 +404,7 @@ class OpenAIHarnessClient:
         unknown = status == "outcome_unknown"
         failure: HarnessFailure | None = None
         if unknown:
-            failure = HarnessFailure(code="effect_unknown", message="The managed runtime outcome is unknown; no action was replayed",
+            failure = HarnessFailure(code="effect_unknown", message="The external runtime outcome is unknown; no action was replayed",
                 retry="reconcile", effects="possible")
         elif status == "failed" and state.get("failure"):
             failure = HarnessFailure.model_validate(state["failure"])

@@ -13,7 +13,7 @@ use crate::{
         agent::contracts::{InferenceError, InferenceRequest, Usage, UsageQuality},
         conversation::inference::NativeRoundSubscriber,
     },
-    bridge::codex::{self, CodexCredentialBinding, CodexSession},
+    bridge::openai::codex::{self, CodexCredentialBinding, CodexSession},
     core::params::crypto::Encryption,
 };
 

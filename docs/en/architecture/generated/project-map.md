@@ -9,18 +9,18 @@ tests remain authoritative for behavior.
 
 ## Summary
 
-- 80 declared backend modules;
-- 41 declared frontend modules;
-- 663 backend dependency edges;
-- 230 frontend dependency edges;
-- 311 edges between `app`/`bridge` domains;
+- 75 declared backend modules;
+- 37 declared frontend modules;
+- 618 backend dependency edges;
+- 225 frontend dependency edges;
+- 283 edges between `app`/`bridge` domains;
 - 30 directly bidirectional domain pairs;
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
-- 880 detected HTTP/WebSocket handlers;
-- 225 detected SQLAlchemy tables;
-- 290 detected native MCP tools;
-- 61 detected Vue pages.
+- 847 detected HTTP/WebSocket handlers;
+- 223 detected SQLAlchemy tables;
+- 287 detected native MCP tools;
+- 60 detected Vue pages.
 
 ## Backend Modules
 
@@ -38,7 +38,7 @@ tests remain authoritative for behavior.
 | `app.documentation` | app | no | yes | `contracts.py`, `facade.py`, `models.py`, `tests/` |
 | `app.agent` | app | no | yes | `contracts.py`, `facade.py`, `i18n/`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.share` | app | no | yes | `contracts.py`, `models.py`, `tests/` |
-| `app.harness` | app | no | yes | `contracts.py`, `facade.py`, `router.py`, `schemas.py`, `tests/` |
+| `app.harness` | app | no | yes | `tests/` |
 | `app.harnesses` | app | no | yes | `contracts.py`, `facade.py`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.connection` | app | no | yes | `facade.py`, `i18n/`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.calendar` | app | no | yes | `contracts.py`, `facade.py`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
@@ -69,15 +69,10 @@ tests remain authoritative for behavior.
 | `app.process` | app | no | yes | `facade.py`, `i18n/`, `interface.py`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.multimedia` | app | no | yes | `mcp.py`, `models.py`, `router.py`, `tests/` |
 | `app.mcp` | app | no | yes | `i18n/`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
-| `bridge.harness` | bridge | no | yes | `i18n/`, `router.py`, `tests/` |
-| `bridge.claude_agent` | bridge | no | yes | `tests/` |
-| `bridge.codex` | bridge | no | yes | `router.py`, `tests/` |
-| `bridge.deepseek_harness` | bridge | no | yes | `tests/` |
 | `bridge.n8n` | bridge | no | yes | `router.py`, `schemas.py`, `tests/` |
 | `bridge.code_server` | bridge | no | yes | — |
 | `bridge.mail` | bridge | no | yes | `contracts.py`, `i18n/`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `bridge.calendar` | bridge | no | yes | — |
-| `bridge.hermes` | bridge | no | yes | `i18n/`, `models.py`, `router.py`, `schemas.py`, `tests/` |
 | `bridge.one_bot` | bridge | no | yes | `router.py`, `tests/` |
 | `bridge.matrix` | bridge | no | yes | `router.py`, `schemas.py`, `tests/` |
 | `bridge.nextcloud` | bridge | no | yes | `router.py`, `tests/` |
@@ -114,7 +109,7 @@ tests remain authoritative for behavior.
 | `core/user` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 5 |
 | `core/team` | yes | `components`, `i18n.ts`, `pages`, `services`, `stores` | 1 |
 | `core/authorize` | yes | `components`, `i18n.ts`, `pages`, `presentation.ts`, `services`, `stores` | 2 |
-| `core/params` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 3 |
+| `core/params` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 2 |
 | `app/index` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 11 |
 | `app/agent` | yes | `components`, `i18n.ts`, `navigation.ts`, `services`, `stores` | 0 |
 | `app/harnesses` | yes | `components`, `i18n.ts`, `pages`, `services`, `stores` | 1 |
@@ -147,10 +142,6 @@ tests remain authoritative for behavior.
 | `bridge/whatsapp` | yes | `i18n.ts` | 0 |
 | `bridge/one_bot` | yes | `i18n.ts` | 0 |
 | `bridge/n8n` | yes | `components`, `i18n.ts`, `services` | 0 |
-| `bridge/claude_agent` | yes | — | 0 |
-| `bridge/codex` | yes | — | 0 |
-| `bridge/deepseek_harness` | yes | — | 0 |
-| `bridge/hermes` | yes | `components`, `i18n.ts`, `services`, `stores` | 0 |
 | `bridge/ollama` | yes | `i18n.ts` | 0 |
 
 ## Inter-module Backend Dependencies
@@ -372,7 +363,7 @@ tests remain authoritative for behavior.
 | `app.goal` | `core.storage` | `back/app/goal/dbadmin.py` |
 | `app.goal` | `core.user` | `back/app/goal/category_service.py`, `back/app/goal/events.py`, `back/app/goal/goal_service.py`, `back/app/goal/hierarchy.py`, `back/app/goal/router.py` |
 | `app.goal` | `core.util` | `back/app/goal/router.py`, `back/app/goal/schemas.py` |
-| `app.harness` | `app.agent` | `back/app/harness/__init__.py`, `back/app/harness/checkpoint.py`, `back/app/harness/checkpoint_policy.py`, `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_diagnostics.py`, `back/app/harness/claude_driver.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_media.py`, `back/app/harness/claude_runtime.py`, `back/app/harness/claude_tool_discovery.py`, `back/app/harness/contracts.py`, `back/app/harness/conversation.py`, `back/app/harness/conversation_protocol.py`, `back/app/harness/driver.py`, `back/app/harness/executor.py`, `back/app/harness/facade.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/media.py`, `back/app/harness/prompt.py`, `back/app/harness/router.py`, `back/app/harness/run_control.py`, `back/app/harness/runtime.py`, `back/app/harness/work_tool_scope.py` |
+| `app.harness` | `app.agent` | `back/app/harness/checkpoint.py`, `back/app/harness/checkpoint_policy.py`, `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_diagnostics.py`, `back/app/harness/claude_driver.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_media.py`, `back/app/harness/claude_runtime.py`, `back/app/harness/claude_tool_discovery.py`, `back/app/harness/conversation.py`, `back/app/harness/conversation_protocol.py`, `back/app/harness/driver.py`, `back/app/harness/executor.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/media.py`, `back/app/harness/prompt.py`, `back/app/harness/run_control.py`, `back/app/harness/runtime.py`, `back/app/harness/work_tool_scope.py` |
 | `app.harness` | `app.console` | `back/app/harness/claude_driver.py`, `back/app/harness/claude_memory.py`, `back/app/harness/executor.py`, `back/app/harness/work_tool_scope.py` |
 | `app.harness` | `app.conversation` | `back/app/harness/conversation.py` |
 | `app.harness` | `app.file_share` | `back/app/harness/claude_driver.py`, `back/app/harness/claude_media.py`, `back/app/harness/claude_memory.py`, `back/app/harness/executor.py`, `back/app/harness/media.py`, `back/app/harness/runtime.py`, `back/app/harness/work_tool_scope.py` |
@@ -380,20 +371,19 @@ tests remain authoritative for behavior.
 | `app.harness` | `app.messenger` | `back/app/harness/conversation.py`, `back/app/harness/executor.py` |
 | `app.harness` | `app.process` | `back/app/harness/conversation.py`, `back/app/harness/executor.py` |
 | `app.harness` | `app.services` | `back/app/harness/checkpoint.py`, `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_driver.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_tool_discovery.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/runtime.py`, `back/app/harness/work_tool_scope.py` |
-| `app.harness` | `app.skill` | `back/app/harness/__init__.py`, `back/app/harness/claude_skills.py`, `back/app/harness/skills.py` |
-| `app.harness` | `core.authorize` | `back/app/harness/router.py` |
+| `app.harness` | `app.skill` | `back/app/harness/claude_skills.py`, `back/app/harness/skills.py` |
 | `app.harness` | `core.database` | `back/app/harness/claude_driver.py`, `back/app/harness/claude_memory.py`, `back/app/harness/claude_skills.py`, `back/app/harness/claude_tool_discovery.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/mcp_toolset.py`, `back/app/harness/runtime.py`, `back/app/harness/work_tool_scope.py` |
 | `app.harness` | `core.document` | `back/app/harness/media.py` |
 | `app.harness` | `core.failure_journal` | `back/app/harness/runtime.py` |
 | `app.harness` | `core.i18n` | `back/app/harness/claude_runtime.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/media.py`, `back/app/harness/runtime.py` |
 | `app.harness` | `core.params` | `back/app/harness/claude_driver.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/media.py`, `back/app/harness/runtime.py` |
 | `app.harness` | `core.util` | `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_memory.py`, `back/app/harness/claude_runtime.py`, `back/app/harness/media.py`, `back/app/harness/tool_results.py` |
-| `app.harnesses` | `app.agent` | `back/app/harnesses/agent_adapter.py`, `back/app/harnesses/agent_driver.py`, `back/app/harnesses/checkpoint_policy.py`, `back/app/harnesses/configuration.py`, `back/app/harnesses/contracts.py`, `back/app/harnesses/dbadmin.py`, `back/app/harnesses/driver.py`, `back/app/harnesses/facade.py`, `back/app/harnesses/mcp.py`, `back/app/harnesses/models.py`, `back/app/harnesses/openai_client.py`, `back/app/harnesses/openai_provider.py`, `back/app/harnesses/router.py`, `back/app/harnesses/service.py`, `back/app/harnesses/skill_sync.py`, `back/app/harnesses/supervision.py` |
+| `app.harnesses` | `app.agent` | `back/app/harnesses/agent_adapter.py`, `back/app/harnesses/agent_driver.py`, `back/app/harnesses/checkpoint_policy.py`, `back/app/harnesses/configuration.py`, `back/app/harnesses/contracts.py`, `back/app/harnesses/driver.py`, `back/app/harnesses/facade.py`, `back/app/harnesses/mcp.py`, `back/app/harnesses/models.py`, `back/app/harnesses/openai_client.py`, `back/app/harnesses/router.py`, `back/app/harnesses/service.py` |
 | `app.harnesses` | `app.services` | `back/app/harnesses/driver.py`, `back/app/harnesses/mcp.py`, `back/app/harnesses/openai_client.py` |
 | `app.harnesses` | `core.authorize` | `back/app/harnesses/router.py` |
-| `app.harnesses` | `core.database` | `back/app/harnesses/configuration.py`, `back/app/harnesses/models.py`, `back/app/harnesses/service.py`, `back/app/harnesses/skill_sync.py` |
+| `app.harnesses` | `core.database` | `back/app/harnesses/configuration.py`, `back/app/harnesses/models.py`, `back/app/harnesses/service.py` |
 | `app.harnesses` | `core.dbadmin` | `back/app/harnesses/dbadmin.py` |
-| `app.harnesses` | `core.params` | `back/app/harnesses/openai_client.py`, `back/app/harnesses/service.py` |
+| `app.harnesses` | `core.params` | `back/app/harnesses/openai_client.py` |
 | `app.harnesses` | `core.util` | `back/app/harnesses/driver.py`, `back/app/harnesses/service.py` |
 | `app.image` | `app.file_share` | `back/app/image/mcp.py` |
 | `app.image` | `app.llm` | `back/app/image/image_service.py`, `back/app/image/mcp.py` |
@@ -629,11 +619,6 @@ tests remain authoritative for behavior.
 | `bridge.calendar` | `app.calendar` | `back/bridge/calendar/__init__.py`, `back/bridge/calendar/caldav.py`, `back/bridge/calendar/providers.py`, `back/bridge/calendar/rest.py`, `back/bridge/calendar/transport.py` |
 | `bridge.calendar` | `app.file_share` | `back/bridge/calendar/transport.py` |
 | `bridge.cerebras` | `app.llm` | `back/bridge/cerebras/__init__.py` |
-| `bridge.claude_agent` | `app.agent` | `back/bridge/claude_agent/harness_provider.py` |
-| `bridge.claude_agent` | `app.harnesses` | `back/bridge/claude_agent/harness_provider.py` |
-| `bridge.claude_agent` | `app.mcp` | `back/bridge/claude_agent/harness_provider.py` |
-| `bridge.claude_agent` | `bridge.harness` | `back/bridge/claude_agent/harness_provider.py` |
-| `bridge.claude_agent` | `core.params` | `back/bridge/claude_agent/harness_provider.py` |
 | `bridge.code_server` | `app.agent` | `back/bridge/code_server/adapter.py` |
 | `bridge.code_server` | `app.code` | `back/bridge/code_server/__init__.py`, `back/bridge/code_server/adapter.py`, `back/bridge/code_server/deployment.py`, `back/bridge/code_server/native.py` |
 | `bridge.code_server` | `app.console` | `back/bridge/code_server/__init__.py`, `back/bridge/code_server/adapter.py`, `back/bridge/code_server/deployment.py`, `back/bridge/code_server/native.py` |
@@ -641,53 +626,15 @@ tests remain authoritative for behavior.
 | `bridge.code_server` | `core.database` | `back/bridge/code_server/adapter.py`, `back/bridge/code_server/deployment.py` |
 | `bridge.code_server` | `core.i18n` | `back/bridge/code_server/deployment.py` |
 | `bridge.code_server` | `core.update_diagnostics` | `back/bridge/code_server/deployment.py`, `back/bridge/code_server/native.py` |
-| `bridge.codex` | `app.agent` | `back/bridge/codex/harness_provider.py`, `back/bridge/codex/runtime_credentials.py` |
-| `bridge.codex` | `app.harnesses` | `back/bridge/codex/harness_provider.py`, `back/bridge/codex/runtime_credentials.py` |
-| `bridge.codex` | `app.llm` | `back/bridge/codex/runtime_credentials.py` |
-| `bridge.codex` | `app.mcp` | `back/bridge/codex/harness_provider.py`, `back/bridge/codex/runtime_credentials.py` |
-| `bridge.codex` | `app.skill` | `back/bridge/codex/harness_provider.py` |
-| `bridge.codex` | `bridge.harness` | `back/bridge/codex/harness_provider.py` |
-| `bridge.codex` | `core.authorize` | `back/bridge/codex/router.py` |
-| `bridge.codex` | `core.params` | `back/bridge/codex/harness_provider.py` |
 | `bridge.cohere` | `app.llm` | `back/bridge/cohere/__init__.py` |
 | `bridge.deepseek` | `app.llm` | `back/bridge/deepseek/__init__.py`, `back/bridge/deepseek/parameters.py`, `back/bridge/deepseek/quota.py` |
 | `bridge.deepseek` | `core.util` | `back/bridge/deepseek/quota.py` |
-| `bridge.deepseek_harness` | `app.agent` | `back/bridge/deepseek_harness/harness_provider.py` |
-| `bridge.deepseek_harness` | `app.harnesses` | `back/bridge/deepseek_harness/harness_provider.py`, `back/bridge/deepseek_harness/runtime_adapter.py` |
-| `bridge.deepseek_harness` | `app.llm` | `back/bridge/deepseek_harness/harness_provider.py` |
-| `bridge.deepseek_harness` | `app.mcp` | `back/bridge/deepseek_harness/harness_provider.py` |
-| `bridge.deepseek_harness` | `app.skill` | `back/bridge/deepseek_harness/harness_provider.py` |
-| `bridge.deepseek_harness` | `bridge.harness` | `back/bridge/deepseek_harness/harness_provider.py` |
-| `bridge.deepseek_harness` | `core.params` | `back/bridge/deepseek_harness/harness_provider.py` |
 | `bridge.elevenlabs` | `app.llm` | `back/bridge/elevenlabs/__init__.py`, `back/bridge/elevenlabs/multimedia.py`, `back/bridge/elevenlabs/quota.py`, `back/bridge/elevenlabs/resources.py`, `back/bridge/elevenlabs/speech.py`, `back/bridge/elevenlabs/transcription.py` |
 | `bridge.elevenlabs` | `core.util` | `back/bridge/elevenlabs/resources.py`, `back/bridge/elevenlabs/speech.py`, `back/bridge/elevenlabs/transcription.py` |
 | `bridge.fireworks` | `app.llm` | `back/bridge/fireworks/__init__.py`, `back/bridge/fireworks/image.py` |
 | `bridge.google` | `app.llm` | `back/bridge/google/__init__.py`, `back/bridge/google/image.py`, `back/bridge/google/parameters.py`, `back/bridge/google/resources.py`, `back/bridge/google/speech.py` |
 | `bridge.google` | `core.util` | `back/bridge/google/image.py`, `back/bridge/google/resources.py`, `back/bridge/google/speech.py` |
 | `bridge.groq` | `app.llm` | `back/bridge/groq/__init__.py`, `back/bridge/groq/parameters.py` |
-| `bridge.harness` | `core.authorize` | `back/bridge/harness/router.py` |
-| `bridge.harness` | `core.i18n` | `back/bridge/harness/manager.py` |
-| `bridge.harness` | `core.params` | `back/bridge/harness/compose.py`, `back/bridge/harness/configuration.py`, `back/bridge/harness/diagnostics.py`, `back/bridge/harness/manager.py`, `back/bridge/harness/router.py` |
-| `bridge.harness` | `core.settings` | `back/bridge/harness/diagnostics.py`, `back/bridge/harness/distribution.py` |
-| `bridge.harness` | `core.util` | `back/bridge/harness/compose.py`, `back/bridge/harness/diagnostics.py`, `back/bridge/harness/manager.py` |
-| `bridge.hermes` | `app.agent` | `back/bridge/hermes/agent_driver.py`, `back/bridge/hermes/checkpoint_policy.py`, `back/bridge/hermes/driver.py`, `back/bridge/hermes/executor.py`, `back/bridge/hermes/harness_provider.py`, `back/bridge/hermes/harness_supervisor.py`, `back/bridge/hermes/kanban.py`, `back/bridge/hermes/manager.py`, `back/bridge/hermes/media.py`, `back/bridge/hermes/prompt.py`, `back/bridge/hermes/router.py`, `back/bridge/hermes/session_binding.py`, `back/bridge/hermes/skill_sync.py` |
-| `bridge.hermes` | `app.connection` | `back/bridge/hermes/manager.py` |
-| `bridge.hermes` | `app.file_share` | `back/bridge/hermes/paths.py` |
-| `bridge.hermes` | `app.harnesses` | `back/bridge/hermes/harness_provider.py`, `back/bridge/hermes/manager.py` |
-| `bridge.hermes` | `app.llm` | `back/bridge/hermes/executor.py`, `back/bridge/hermes/kanban.py`, `back/bridge/hermes/manager.py`, `back/bridge/hermes/media.py` |
-| `bridge.hermes` | `app.mcp` | `back/bridge/hermes/manager.py`, `back/bridge/hermes/router.py` |
-| `bridge.hermes` | `app.memory` | `back/bridge/hermes/router.py`, `back/bridge/hermes/schemas.py` |
-| `bridge.hermes` | `app.messenger` | `back/bridge/hermes/approvals.py`, `back/bridge/hermes/executor.py`, `back/bridge/hermes/media.py` |
-| `bridge.hermes` | `app.process` | `back/bridge/hermes/prompt.py` |
-| `bridge.hermes` | `app.services` | `back/bridge/hermes/agent_driver.py`, `back/bridge/hermes/executor.py`, `back/bridge/hermes/manager.py`, `back/bridge/hermes/prompt.py` |
-| `bridge.hermes` | `app.skill` | `back/bridge/hermes/prompt.py`, `back/bridge/hermes/skill_sync.py` |
-| `bridge.hermes` | `bridge.harness` | `back/bridge/hermes/manager.py` |
-| `bridge.hermes` | `core.authorize` | `back/bridge/hermes/router.py` |
-| `bridge.hermes` | `core.database` | `back/bridge/hermes/agent_driver.py`, `back/bridge/hermes/config_service.py`, `back/bridge/hermes/manager.py`, `back/bridge/hermes/media.py`, `back/bridge/hermes/models.py`, `back/bridge/hermes/session_binding.py`, `back/bridge/hermes/skill_sync.py` |
-| `bridge.hermes` | `core.dbadmin` | `back/bridge/hermes/dbadmin.py` |
-| `bridge.hermes` | `core.i18n` | `back/bridge/hermes/client.py`, `back/bridge/hermes/config_service.py`, `back/bridge/hermes/executor.py`, `back/bridge/hermes/kanban.py`, `back/bridge/hermes/manager.py`, `back/bridge/hermes/router.py` |
-| `bridge.hermes` | `core.params` | `back/bridge/hermes/executor.py`, `back/bridge/hermes/harness_provider.py`, `back/bridge/hermes/manager.py`, `back/bridge/hermes/session_binding.py` |
-| `bridge.hermes` | `core.util` | `back/bridge/hermes/client.py`, `back/bridge/hermes/config_service.py`, `back/bridge/hermes/dbadmin.py`, `back/bridge/hermes/driver.py`, `back/bridge/hermes/executor.py`, `back/bridge/hermes/harness_provider.py`, `back/bridge/hermes/kanban.py`, `back/bridge/hermes/manager.py`, `back/bridge/hermes/session_binding.py` |
 | `bridge.huggingface` | `app.llm` | `back/bridge/huggingface/__init__.py`, `back/bridge/huggingface/inference.py`, `back/bridge/huggingface/resources.py` |
 | `bridge.huggingface` | `core.util` | `back/bridge/huggingface/inference.py`, `back/bridge/huggingface/resources.py` |
 | `bridge.mail` | `app.agent` | `back/bridge/mail/approvals.py`, `back/bridge/mail/browser_service.py`, `back/bridge/mail/connection_service.py`, `back/bridge/mail/dbadmin.py`, `back/bridge/mail/router.py`, `back/bridge/mail/service.py` |
@@ -769,7 +716,6 @@ tests remain authoritative for behavior.
 | `core.api` | `core.database` | `back/core/api.py` |
 | `core.api` | `core.logging` | `back/core/api.py` |
 | `core.api` | `core.observability` | `back/core/api.py` |
-| `core.api` | `core.params` | `back/core/api.py` |
 | `core.api` | `core.rate_limit` | `back/core/api.py` |
 | `core.api` | `core.user` | `back/core/api.py` |
 | `core.api` | `core.util` | `back/core/api.py` |
@@ -795,7 +741,7 @@ tests remain authoritative for behavior.
 | `core.params` | `core.dbadmin` | `back/core/params/dbadmin.py` |
 | `core.params` | `core.i18n` | `back/core/params/router.py` |
 | `core.params` | `core.secrets` | `back/core/params/internal_secrets.py`, `back/core/params/params_service.py` |
-| `core.params` | `core.settings` | `back/core/params/middleware.py`, `back/core/params/runtime_settings.py` |
+| `core.params` | `core.settings` | `back/core/params/runtime_settings.py` |
 | `core.params` | `core.user` | `back/core/params/router.py` |
 | `core.params` | `core.util` | `back/core/params/dbadmin.py`, `back/core/params/params_service.py` |
 | `core.preview` | `core.secrets` | `back/core/preview/model3d.py`, `back/core/preview/pdf.py`, `back/core/preview/svg.py` |
@@ -825,11 +771,11 @@ tests remain authoritative for behavior.
 
 | Source | Target | Files |
 |---|---|---|
-| `app/agent` | `core/api` | `front/app/agent/components/AgentAvatar.vue`, `front/app/agent/components/AgentSelect.vue`, `front/app/agent/composables/useAgentMcp.ts`, `front/app/agent/composables/useHarnessLogs.ts`, `front/app/agent/services/agentDialogueService.ts`, `front/app/agent/services/agentSelectionService.ts`, `front/app/agent/services/agentService.ts`, `front/app/agent/services/mcpTokenService.ts`, `front/app/agent/services/teamService.ts`, `front/app/agent/stores/agentStore.ts` |
+| `app/agent` | `core/api` | `front/app/agent/components/AgentAvatar.vue`, `front/app/agent/components/AgentSelect.vue`, `front/app/agent/composables/useAgentMcp.ts`, `front/app/agent/services/agentDialogueService.ts`, `front/app/agent/services/agentSelectionService.ts`, `front/app/agent/services/agentService.ts`, `front/app/agent/services/mcpTokenService.ts`, `front/app/agent/services/teamService.ts`, `front/app/agent/stores/agentStore.ts` |
 | `app/agent` | `core/authorize` | `front/app/agent/components/AgentTitlesPanel.vue`, `front/app/agent/navigation.ts` |
 | `app/agent` | `core/navigation` | `front/app/agent/navigation.ts` |
 | `app/agent` | `core/team` | `front/app/agent/components/TeamAgentMembers.vue`, `front/app/agent/stores/agentStore.ts`, `front/app/agent/team.ts` |
-| `app/agent` | `core/util` | `front/app/agent/components/AgentAvatar.vue`, `front/app/agent/components/AgentCard.vue`, `front/app/agent/components/AgentMcpPanel.vue`, `front/app/agent/components/AgentTitlesPanel.vue`, `front/app/agent/components/AvatarGenerationDialog.vue`, `front/app/agent/composables/useAgentMcp.ts`, `front/app/agent/composables/useHarnessLogs.ts`, `front/app/agent/index.ts`, `front/app/agent/richContent.ts`, `front/app/agent/services/agentDialogueService.ts`, `front/app/agent/services/agentOptionGroups.ts`, `front/app/agent/services/agentService.ts`, `front/app/agent/services/teamService.ts`, `front/app/agent/stores/agentStore.ts` |
+| `app/agent` | `core/util` | `front/app/agent/components/AgentAvatar.vue`, `front/app/agent/components/AgentCard.vue`, `front/app/agent/components/AgentMcpPanel.vue`, `front/app/agent/components/AgentTitlesPanel.vue`, `front/app/agent/components/AvatarGenerationDialog.vue`, `front/app/agent/composables/useAgentMcp.ts`, `front/app/agent/index.ts`, `front/app/agent/richContent.ts`, `front/app/agent/services/agentDialogueService.ts`, `front/app/agent/services/agentOptionGroups.ts`, `front/app/agent/services/agentService.ts`, `front/app/agent/services/teamService.ts`, `front/app/agent/stores/agentStore.ts` |
 | `app/browser` | `app/connection` | `front/app/browser/stores/browserSettingsStore.ts` |
 | `app/browser` | `core/api` | `front/app/browser/services/browserService.ts` |
 | `app/browser` | `core/authorize` | `front/app/browser/navigation.ts`, `front/app/browser/stores/browserSettingsStore.ts` |
@@ -908,32 +854,32 @@ tests remain authoritative for behavior.
 | `app/goal` | `core/user` | `front/app/goal/pages/index.vue`, `front/app/goal/stores/goalStore.ts` |
 | `app/goal` | `core/util` | `front/app/goal/components/GoalAgendaPanel.vue`, `front/app/goal/components/GoalCategoryManager.vue`, `front/app/goal/components/GoalOverview.vue`, `front/app/goal/components/GoalProcessRunButton.vue`, `front/app/goal/components/GoalRecurrenceEditor.vue`, `front/app/goal/pages/index.vue`, `front/app/goal/presentation.ts`, `front/app/goal/richContent.ts`, `front/app/goal/stores/goalCategoryStore.ts` |
 | `app/goal` | `core/websocket` | `front/app/goal/stores/goalStore.ts` |
-| `app/harnesses` | `core/api` | `front/app/harnesses/services/harnessService.ts`, `front/app/harnesses/services/managerService.ts`, `front/app/harnesses/stores/harnessCatalogueStore.ts` |
-| `app/harnesses` | `core/authorize` | `front/app/harnesses/components/HarnessCatalogGrid.vue`, `front/app/harnesses/components/HarnessEditor.vue`, `front/app/harnesses/components/HarnessExecutionSettings.vue`, `front/app/harnesses/components/HarnessManagedProviders.vue`, `front/app/harnesses/components/HarnessManagerConfiguration.vue` |
-| `app/harnesses` | `core/params` | `front/app/harnesses/components/HarnessEditor.vue`, `front/app/harnesses/components/HarnessManagedProviders.vue`, `front/app/harnesses/components/HarnessPipelineSettings.vue`, `front/app/harnesses/components/HarnessPreferences.vue`, `front/app/harnesses/components/WorkExecutionSettings.vue`, `front/app/harnesses/managedSettings.ts`, `front/app/harnesses/runtimeSettings.ts`, `front/app/harnesses/settings.ts` |
-| `app/harnesses` | `core/util` | `front/app/harnesses/components/HarnessCatalogGrid.vue`, `front/app/harnesses/components/HarnessEditor.vue`, `front/app/harnesses/components/HarnessExecutionSettings.vue`, `front/app/harnesses/components/HarnessManagedProviders.vue`, `front/app/harnesses/components/HarnessManagerConfiguration.vue`, `front/app/harnesses/components/HarnessManagerHelp.vue`, `front/app/harnesses/components/HarnessManagerRelease.vue`, `front/app/harnesses/settings.ts`, `front/app/harnesses/stores/harnessCatalogueStore.ts` |
+| `app/harnesses` | `core/api` | `front/app/harnesses/services/harnessService.ts`, `front/app/harnesses/stores/harnessCatalogueStore.ts` |
+| `app/harnesses` | `core/authorize` | `front/app/harnesses/components/HarnessCatalogGrid.vue`, `front/app/harnesses/components/HarnessEditor.vue`, `front/app/harnesses/components/HarnessExecutionSettings.vue` |
+| `app/harnesses` | `core/params` | `front/app/harnesses/components/HarnessPipelineSettings.vue`, `front/app/harnesses/components/HarnessPreferences.vue`, `front/app/harnesses/components/WorkExecutionSettings.vue`, `front/app/harnesses/runtimeSettings.ts`, `front/app/harnesses/settings.ts` |
+| `app/harnesses` | `core/util` | `front/app/harnesses/components/HarnessCatalogGrid.vue`, `front/app/harnesses/components/HarnessEditor.vue`, `front/app/harnesses/components/HarnessExecutionSettings.vue`, `front/app/harnesses/settings.ts`, `front/app/harnesses/stores/harnessCatalogueStore.ts` |
 | `app/incident` | `core/api` | `front/app/incident/pages/index.vue`, `front/app/incident/services/incidentService.ts` |
 | `app/incident` | `core/authorize` | `front/app/incident/navigation.ts`, `front/app/incident/pages/index.vue` |
 | `app/incident` | `core/navigation` | `front/app/incident/navigation.ts`, `front/app/incident/pages/index.vue` |
 | `app/incident` | `core/util` | `front/app/incident/pages/index.vue` |
-| `app/index` | `app/agent` | `front/app/index/components/AgentPreview.vue`, `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardAgentTable.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/HomeAgentProfile.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/composables/useAgentHarnessRuntime.ts`, `front/app/index/pages/agent.vue` |
+| `app/index` | `app/agent` | `front/app/index/components/AgentPreview.vue`, `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardAgentTable.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/HomeAgentProfile.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/pages/agent.vue` |
 | `app/index` | `app/connection` | `front/app/index/pages/services.vue` |
 | `app/index` | `app/conversation` | `front/app/index/pages/work.vue` |
-| `app/index` | `app/harnesses` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/composables/useAgentHarnessRuntime.ts` |
+| `app/index` | `app/harnesses` | `front/app/index/components/AgentWorkspace.vue` |
 | `app/index` | `app/llm` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/Sidebar.vue`, `front/app/index/pages/work.vue` |
 | `app/index` | `app/onboarding` | `front/app/index/components/HomeActionCenter.vue`, `front/app/index/pages/index.vue`, `front/app/index/pages/welcome.vue` |
 | `app/index` | `app/process` | `front/app/index/pages/work.vue` |
 | `app/index` | `app/services` | `front/app/index/pages/services.vue`, `front/app/index/pages/tool-inventory.vue` |
 | `app/index` | `app/voice` | `front/app/index/pages/work.vue` |
 | `app/index` | `app/work` | `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/pages/work.vue` |
-| `app/index` | `core/api` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/composables/useAgentHarnessRuntime.ts`, `front/app/index/pages/agent.vue`, `front/app/index/pages/work.vue`, `front/app/index/services/dashboardService.ts`, `front/app/index/services/homeService.ts`, `front/app/index/stores/dashboardStore.ts` |
+| `app/index` | `core/api` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/pages/agent.vue`, `front/app/index/pages/work.vue`, `front/app/index/services/dashboardService.ts`, `front/app/index/services/homeService.ts`, `front/app/index/stores/dashboardStore.ts` |
 | `app/index` | `core/authorize` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomeConnected.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/navigation.ts`, `front/app/index/pages/agent.vue`, `front/app/index/pages/index.vue`, `front/app/index/pages/services.vue`, `front/app/index/pages/welcome.vue`, `front/app/index/pages/work.vue`, `front/app/index/stores/dashboardStore.ts` |
 | `app/index` | `core/navigation` | `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomeConnected.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/components/MainLayout.vue`, `front/app/index/components/Sidebar.vue`, `front/app/index/navigation.ts`, `front/app/index/pages/agent.vue`, `front/app/index/pages/services.vue`, `front/app/index/pages/work.vue` |
 | `app/index` | `core/params` | `front/app/index/components/AgentWorkspace.vue` |
 | `app/index` | `core/settings` | `front/app/index/components/HomePublic.vue`, `front/app/index/components/MainLayout.vue`, `front/app/index/components/Sidebar.vue`, `front/app/index/components/SidebarFooter.vue`, `front/app/index/environmentPresentation.ts`, `front/app/index/navigation.ts`, `front/app/index/pages/about.vue`, `front/app/index/pages/graphic-reference.vue`, `front/app/index/pages/tool-inventory.vue`, `front/app/index/router.ts` |
 | `app/index` | `core/team` | `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/pages/agent.vue` |
 | `app/index` | `core/user` | `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomePublic.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/components/MainLayout.vue`, `front/app/index/pages/index.vue`, `front/app/index/pages/welcome.vue`, `front/app/index/stores/dashboardStore.ts` |
-| `app/index` | `core/util` | `front/app/index/components/AgentPreview.vue`, `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardAgentTable.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/DashboardUsageChart.vue`, `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomeAgentProfile.vue`, `front/app/index/components/HomeConnected.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/composables/useAgentHarnessRuntime.ts`, `front/app/index/environmentPresentation.ts`, `front/app/index/graphic-reference/GalleryDialogCard.vue`, `front/app/index/graphic-reference/GalleryForms.vue`, `front/app/index/graphic-reference/GalleryNavigation.vue`, `front/app/index/graphic-reference/GalleryPatterns.vue`, `front/app/index/index.ts`, `front/app/index/pages/about.vue`, `front/app/index/pages/agent.vue`, `front/app/index/pages/graphic-reference.vue`, `front/app/index/pages/license.vue`, `front/app/index/pages/services.vue`, `front/app/index/pages/work.vue` |
+| `app/index` | `core/util` | `front/app/index/components/AgentPreview.vue`, `front/app/index/components/AgentWorkspace.vue`, `front/app/index/components/DashboardAgentTable.vue`, `front/app/index/components/DashboardLiveActivity.vue`, `front/app/index/components/DashboardUsageChart.vue`, `front/app/index/components/HomeActionCenter.vue`, `front/app/index/components/HomeAgentProfile.vue`, `front/app/index/components/HomeConnected.vue`, `front/app/index/components/HomeUser.vue`, `front/app/index/environmentPresentation.ts`, `front/app/index/graphic-reference/GalleryDialogCard.vue`, `front/app/index/graphic-reference/GalleryForms.vue`, `front/app/index/graphic-reference/GalleryNavigation.vue`, `front/app/index/graphic-reference/GalleryPatterns.vue`, `front/app/index/index.ts`, `front/app/index/pages/about.vue`, `front/app/index/pages/agent.vue`, `front/app/index/pages/graphic-reference.vue`, `front/app/index/pages/license.vue`, `front/app/index/pages/services.vue`, `front/app/index/pages/work.vue` |
 | `app/index` | `core/websocket` | `front/app/index/components/DashboardLiveActivity.vue` |
 | `app/lab` | `app/work` | `front/app/lab/pages/ai-evaluations.vue` |
 | `app/lab` | `core/api` | `front/app/lab/components/LabComparisonDialog.vue`, `front/app/lab/components/LabHumanReviewDialog.vue`, `front/app/lab/components/LabSyntheticDatasetDialog.vue`, `front/app/lab/components/LabWorkbench.vue`, `front/app/lab/services/dispatcherEvaluationService.ts`, `front/app/lab/services/evaluationService.ts`, `front/app/lab/services/labWorkbenchService.ts`, `front/app/lab/services/mechanismEvaluationService.ts`, `front/app/lab/services/processCampaignService.ts` |
@@ -1008,11 +954,6 @@ tests remain authoritative for behavior.
 | `app/work` | `core/user` | `front/app/work/components/WorkDetail.vue`, `front/app/work/stores/workStore.ts` |
 | `app/work` | `core/util` | `front/app/work/components/ActiveWorkItemsPanel.vue`, `front/app/work/components/ActiveWorkNode.vue`, `front/app/work/components/DispatchResult.vue`, `front/app/work/components/ExecutionResult.vue`, `front/app/work/components/MemoryItemCard.vue`, `front/app/work/components/PlannerResult.vue`, `front/app/work/components/WorkCosts.vue`, `front/app/work/components/WorkDetail.vue`, `front/app/work/components/WorkFormDialog.vue`, `front/app/work/components/WorkRowMenu.vue`, `front/app/work/index.ts`, `front/app/work/richContent.ts`, `front/app/work/services/workStatusService.ts`, `front/app/work/useWorkActivity.ts` |
 | `app/work` | `core/websocket` | `front/app/work/stores/workStore.ts`, `front/app/work/useWorkActivity.ts` |
-| `bridge/hermes` | `app/agent` | `front/bridge/hermes/agentTab.ts` |
-| `bridge/hermes` | `core/api` | `front/bridge/hermes/services/hermesService.ts`, `front/bridge/hermes/stores/hermesCatalogueStore.ts` |
-| `bridge/hermes` | `core/authorize` | `front/bridge/hermes/components/HermesAgentConfiguration.vue` |
-| `bridge/hermes` | `core/params` | `front/bridge/hermes/settings.ts` |
-| `bridge/hermes` | `core/util` | `front/bridge/hermes/components/HermesAgentConfiguration.vue`, `front/bridge/hermes/stores/hermesCatalogueStore.ts` |
 | `bridge/matrix` | `core/params` | `front/bridge/matrix/settings.ts` |
 | `bridge/n8n` | `core/api` | `front/bridge/n8n/services/configurationService.ts` |
 | `bridge/n8n` | `core/authorize` | `front/bridge/n8n/components/N8nSettingsPanel.vue` |
@@ -1040,9 +981,9 @@ tests remain authoritative for behavior.
 | `core/main` | `core/i18n` | `front/core/main.ts` |
 | `core/navigation` | `core/authorize` | `front/core/navigation/composables/useNavigation.ts`, `front/core/navigation/index.ts` |
 | `core/params` | `core/api` | `front/core/params/components/PreferencesSectionPage.vue`, `front/core/params/services/configurationService.ts`, `front/core/params/services/paramsService.ts`, `front/core/params/stores/paramsStore.ts`, `front/core/params/useSettingDraft.ts` |
-| `core/params` | `core/authorize` | `front/core/params/components/BridgeSettingsPanel.vue`, `front/core/params/components/DreamSettingsPanel.vue`, `front/core/params/components/LogCleanupPanel.vue`, `front/core/params/components/MessagingSettingsPanel.vue`, `front/core/params/components/PreferencesSectionPage.vue`, `front/core/params/components/PromptSettingEditor.vue`, `front/core/params/components/SettingFieldControl.vue`, `front/core/params/components/SettingsFields.vue`, `front/core/params/pages/harnesses/[provider].vue` |
+| `core/params` | `core/authorize` | `front/core/params/components/BridgeSettingsPanel.vue`, `front/core/params/components/DreamSettingsPanel.vue`, `front/core/params/components/LogCleanupPanel.vue`, `front/core/params/components/MessagingSettingsPanel.vue`, `front/core/params/components/PreferencesSectionPage.vue`, `front/core/params/components/PromptSettingEditor.vue`, `front/core/params/components/SettingFieldControl.vue`, `front/core/params/components/SettingsFields.vue` |
 | `core/params` | `core/navigation` | `front/core/params/components/PreferencesMenuGrid.vue`, `front/core/params/components/PreferencesSectionPage.vue`, `front/core/params/navigation.ts`, `front/core/params/pages/index.vue` |
-| `core/params` | `core/util` | `front/core/params/components/MessagingSettingsPanel.vue`, `front/core/params/components/PreferencesMenuGrid.vue`, `front/core/params/components/PreferencesSectionPage.vue`, `front/core/params/components/PromptSettingEditor.vue`, `front/core/params/components/SettingFieldControl.vue`, `front/core/params/pages/harnesses/[provider].vue`, `front/core/params/pages/index.vue`, `front/core/params/settingsTypes.ts`, `front/core/params/stores/paramsStore.ts` |
+| `core/params` | `core/util` | `front/core/params/components/MessagingSettingsPanel.vue`, `front/core/params/components/PreferencesMenuGrid.vue`, `front/core/params/components/PreferencesSectionPage.vue`, `front/core/params/components/PromptSettingEditor.vue`, `front/core/params/components/SettingFieldControl.vue`, `front/core/params/pages/index.vue`, `front/core/params/settingsTypes.ts`, `front/core/params/stores/paramsStore.ts` |
 | `core/team` | `core/api` | `front/core/team/components/TeamEditor.vue`, `front/core/team/services/teamService.ts`, `front/core/team/stores/teamStore.ts` |
 | `core/team` | `core/authorize` | `front/core/team/components/TeamEditor.vue`, `front/core/team/components/TeamManager.vue`, `front/core/team/components/TeamMembersDialog.vue` |
 | `core/team` | `core/user` | `front/core/team/components/TeamEditor.vue`, `front/core/team/components/TeamHumanSummary.vue`, `front/core/team/userTeams.ts` |
@@ -1068,7 +1009,6 @@ tests remain authoritative for behavior.
 | `app.file_share` | 15 | `app.agent`, `app.connection`, `app.console`, `app.conversation`, `app.document`, `app.documentation`, `app.goal`, `app.image`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.work`, `bridge.affine` |
 | `app.lab` | 15 | `app.agent`, `app.connection`, `app.conversation`, `app.dataset`, `app.dream`, `app.goal`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work` |
 | `app.dream` | 14 | `app.agent`, `app.connection`, `app.contact`, `app.conversation`, `app.dataset`, `app.document`, `app.goal`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.topic`, `app.voice`, `app.work` |
-| `bridge.hermes` | 12 | `app.agent`, `app.connection`, `app.file_share`, `app.harnesses`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `bridge.harness` |
 | `app.topic` | 11 | `app.agent`, `app.connection`, `app.conversation`, `app.dataset`, `app.document`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.work` |
 | `app.chat` | 10 | `app.agent`, `app.browser`, `app.code`, `app.conversation`, `app.document`, `app.file_share`, `app.messenger`, `app.services`, `app.topic`, `app.voice` |
 | `app.document` | 10 | `app.agent`, `app.conversation`, `app.file_share`, `app.goal`, `app.llm`, `app.memory`, `app.process`, `app.services`, `app.share`, `app.work` |
@@ -1086,8 +1026,6 @@ tests remain authoritative for behavior.
 | `app.goal` | 7 | `app.agent`, `app.connection`, `app.llm`, `app.messenger`, `app.process`, `app.services`, `app.work` |
 | `app.onboarding` | 7 | `app.agent`, `app.connection`, `app.llm`, `app.messenger`, `app.process`, `app.services`, `app.skill` |
 | `app.audio` | 6 | `app.file_share`, `app.llm`, `app.messenger`, `app.services`, `app.work`, `bridge.youtube` |
-| `bridge.codex` | 6 | `app.agent`, `app.harnesses`, `app.llm`, `app.mcp`, `app.skill`, `bridge.harness` |
-| `bridge.deepseek_harness` | 6 | `app.agent`, `app.harnesses`, `app.llm`, `app.mcp`, `app.skill`, `bridge.harness` |
 | `bridge.mail` | 6 | `app.agent`, `app.connection`, `app.contact`, `app.file_share`, `app.messenger`, `app.services` |
 | `bridge.nextcloud` | 6 | `app.agent`, `app.connection`, `app.file_share`, `app.messenger`, `app.services`, `app.voice` |
 | `app.multimedia` | 5 | `app.agent`, `app.audio`, `app.file_share`, `app.llm`, `app.services` |
@@ -1096,7 +1034,6 @@ tests remain authoritative for behavior.
 | `app.browser` | 4 | `app.connection`, `app.file_share`, `app.messenger`, `app.services` |
 | `app.console` | 4 | `app.agent`, `app.connection`, `app.file_share`, `app.services` |
 | `app.webhook` | 4 | `app.agent`, `app.connection`, `app.services`, `app.work` |
-| `bridge.claude_agent` | 4 | `app.agent`, `app.harnesses`, `app.mcp`, `bridge.harness` |
 | `bridge.code_server` | 4 | `app.agent`, `app.code`, `app.console`, `app.file_share` |
 | `app.dashboard` | 3 | `app.agent`, `app.llm`, `app.work` |
 | `app.image` | 3 | `app.file_share`, `app.llm`, `app.services` |
@@ -1140,26 +1077,23 @@ tests remain authoritative for behavior.
 
 | Module | Count | Dependents |
 |---|---:|---|
-| `app.llm` | 45 | `app.agent`, `app.audio`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.goal`, `app.harness`, `app.image`, `app.lab`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.process`, `app.services`, `app.topic`, `app.voice`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.byteplus`, `bridge.cerebras`, `bridge.codex`, `bridge.cohere`, `bridge.deepseek`, `bridge.deepseek_harness`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.hermes`, `bridge.huggingface`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.ollama`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.together`, `bridge.xai` |
-| `app.agent` | 35 | `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.process`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.webhook`, `app.work`, `bridge.claude_agent`, `bridge.code_server`, `bridge.codex`, `bridge.deepseek_harness`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud` |
-| `app.services` | 35 | `app.agent`, `app.audio`, `app.browser`, `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.contact`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.plugin`, `app.process`, `app.skill`, `app.topic`, `app.voice`, `app.webhook`, `app.work`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.whatsapp` |
-| `app.messenger` | 24 | `app.agent`, `app.audio`, `app.browser`, `app.chat`, `app.contact`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.onboarding`, `app.services`, `app.topic`, `app.voice`, `app.work`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.telegram`, `bridge.whatsapp` |
-| `app.connection` | 22 | `app.browser`, `app.calendar`, `app.console`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.messenger`, `app.onboarding`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.webhook`, `bridge.hermes`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.whatsapp` |
-| `app.file_share` | 21 | `app.agent`, `app.audio`, `app.browser`, `app.calendar`, `app.chat`, `app.console`, `app.conversation`, `app.document`, `app.harness`, `app.image`, `app.llm`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `bridge.calendar`, `bridge.code_server`, `bridge.hermes`, `bridge.mail`, `bridge.nextcloud`, `bridge.samba` |
+| `app.llm` | 42 | `app.agent`, `app.audio`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.goal`, `app.harness`, `app.image`, `app.lab`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.process`, `app.services`, `app.topic`, `app.voice`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.byteplus`, `bridge.cerebras`, `bridge.cohere`, `bridge.deepseek`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.huggingface`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.ollama`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.together`, `bridge.xai` |
+| `app.services` | 34 | `app.agent`, `app.audio`, `app.browser`, `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.contact`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.plugin`, `app.process`, `app.skill`, `app.topic`, `app.voice`, `app.webhook`, `app.work`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.whatsapp` |
+| `app.agent` | 31 | `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.onboarding`, `app.process`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.webhook`, `app.work`, `bridge.code_server`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud` |
+| `app.messenger` | 23 | `app.agent`, `app.audio`, `app.browser`, `app.chat`, `app.contact`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.onboarding`, `app.services`, `app.topic`, `app.voice`, `app.work`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.telegram`, `bridge.whatsapp` |
+| `app.connection` | 21 | `app.browser`, `app.calendar`, `app.console`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.messenger`, `app.onboarding`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.webhook`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.whatsapp` |
+| `app.file_share` | 20 | `app.agent`, `app.audio`, `app.browser`, `app.calendar`, `app.chat`, `app.console`, `app.conversation`, `app.document`, `app.harness`, `app.image`, `app.llm`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `bridge.calendar`, `bridge.code_server`, `bridge.mail`, `bridge.nextcloud`, `bridge.samba` |
 | `app.work` | 17 | `app.audio`, `app.contact`, `app.conversation`, `app.dashboard`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.topic`, `app.voice`, `app.webhook` |
-| `app.process` | 16 | `app.agent`, `app.calendar`, `app.conversation`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.memory`, `app.onboarding`, `app.topic`, `app.voice`, `bridge.hermes`, `bridge.n8n` |
+| `app.process` | 15 | `app.agent`, `app.calendar`, `app.conversation`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.memory`, `app.onboarding`, `app.topic`, `app.voice`, `bridge.n8n` |
 | `app.conversation` | 12 | `app.chat`, `app.contact`, `app.document`, `app.dream`, `app.file_share`, `app.harness`, `app.lab`, `app.llm`, `app.memory`, `app.messenger`, `app.topic`, `app.voice` |
-| `app.memory` | 11 | `app.calendar`, `app.contact`, `app.document`, `app.dream`, `app.file_share`, `app.lab`, `app.messenger`, `app.process`, `app.topic`, `app.voice`, `bridge.hermes` |
-| `app.skill` | 8 | `app.agent`, `app.file_share`, `app.harness`, `app.lab`, `app.onboarding`, `bridge.codex`, `bridge.deepseek_harness`, `bridge.hermes` |
+| `app.memory` | 10 | `app.calendar`, `app.contact`, `app.document`, `app.dream`, `app.file_share`, `app.lab`, `app.messenger`, `app.process`, `app.topic`, `app.voice` |
 | `app.document` | 7 | `app.chat`, `app.dataset`, `app.dream`, `app.file_share`, `app.memory`, `app.process`, `app.topic` |
 | `app.goal` | 6 | `app.document`, `app.dream`, `app.file_share`, `app.lab`, `app.memory`, `app.work` |
 | `app.voice` | 6 | `app.chat`, `app.dream`, `app.lab`, `app.memory`, `bridge.matrix`, `bridge.nextcloud` |
 | `app.console` | 5 | `app.file_share`, `app.harness`, `app.process`, `app.services`, `bridge.code_server` |
-| `app.mcp` | 5 | `app.llm`, `bridge.claude_agent`, `bridge.codex`, `bridge.deepseek_harness`, `bridge.hermes` |
+| `app.skill` | 5 | `app.agent`, `app.file_share`, `app.harness`, `app.lab`, `app.onboarding` |
 | `app.dataset` | 4 | `app.dream`, `app.lab`, `app.process`, `app.topic` |
-| `app.harnesses` | 4 | `bridge.claude_agent`, `bridge.codex`, `bridge.deepseek_harness`, `bridge.hermes` |
 | `app.topic` | 4 | `app.chat`, `app.dream`, `app.lab`, `app.memory` |
-| `bridge.harness` | 4 | `bridge.claude_agent`, `bridge.codex`, `bridge.deepseek_harness`, `bridge.hermes` |
 | `app.code` | 3 | `app.chat`, `app.conversation`, `bridge.code_server` |
 | `app.contact` | 3 | `app.calendar`, `app.dream`, `bridge.mail` |
 | `app.share` | 3 | `app.agent`, `app.document`, `app.process` |
@@ -1169,6 +1103,7 @@ tests remain authoritative for behavior.
 | `app.browser` | 1 | `app.chat` |
 | `app.calendar` | 1 | `bridge.calendar` |
 | `app.dream` | 1 | `app.lab` |
+| `app.mcp` | 1 | `app.llm` |
 | `app.util` | 1 | `app.services` |
 | `bridge.affine` | 1 | `app.file_share` |
 | `bridge.youtube` | 1 | `app.audio` |
@@ -1237,14 +1172,13 @@ tests remain authoritative for behavior.
 | `app/llm` | 1 | `app/agent` |
 | `app/services` | 1 | `app/agent` |
 | `app/skill` | 1 | `app/agent` |
-| `bridge/hermes` | 1 | `app/agent` |
 | `bridge/ollama` | 1 | `app/llm` |
 
 ### Fan-in frontend
 
 | Module | Count | Dependents |
 |---|---:|---|
-| `app/agent` | 16 | `app/calendar`, `app/chat`, `app/connection`, `app/conversation`, `app/document`, `app/file_share`, `app/goal`, `app/index`, `app/llm`, `app/memory`, `app/process`, `app/services`, `app/skill`, `app/voice`, `app/work`, `bridge/hermes` |
+| `app/agent` | 15 | `app/calendar`, `app/chat`, `app/connection`, `app/conversation`, `app/document`, `app/file_share`, `app/goal`, `app/index`, `app/llm`, `app/memory`, `app/process`, `app/services`, `app/skill`, `app/voice`, `app/work` |
 | `app/llm` | 6 | `app/conversation`, `app/dream`, `app/index`, `app/voice`, `app/work`, `bridge/ollama` |
 | `app/work` | 6 | `app/chat`, `app/conversation`, `app/index`, `app/lab`, `app/process`, `app/voice` |
 | `app/topic` | 5 | `app/chat`, `app/conversation`, `app/document`, `app/voice`, `app/work` |
@@ -1491,7 +1425,6 @@ No cyclic component detected.
 | POST | `/code/sessions/{identifier}/resume` | `app.code` | `resume` | yes | `back/app/code/router.py:143` |
 | GET | `/code/workspaces/{identifier}` | `app.code` | `get_workspace` | yes | `back/app/code/router.py:41` |
 | POST | `/code/workspaces/{identifier}/sessions` | `app.code` | `create_session` | yes | `back/app/code/router.py:68` |
-| GET | `/codex/runtime-credential` | `bridge.codex` | `runtime_credential` | no | `back/bridge/codex/router.py:31` |
 | GET | `/connections` | `app.connection` | `list_connections` | yes | `back/app/connection/router.py:340` |
 | POST | `/connections` | `app.connection` | `create_connection` | yes | `back/app/connection/router.py:370` |
 | GET | `/connections/find-by-param` | `app.connection` | `find_agents_by_param` | yes | `back/app/connection/router.py:228` |
@@ -1771,41 +1704,21 @@ No cyclic component detected.
 | POST | `/goals/{goal_id}/pause` | `app.goal` | `pause_goal` | yes | `back/app/goal/router.py:312` |
 | POST | `/goals/{goal_id}/resume` | `app.goal` | `resume_goal` | yes | `back/app/goal/router.py:325` |
 | POST | `/goals/{goal_id}/run-now` | `app.goal` | `run_goal_now` | yes | `back/app/goal/router.py:351` |
-| GET | `/harness-manager/configuration` | `bridge.harness` | `read_configuration` | yes | `back/bridge/harness/router.py:27` |
-| PUT | `/harness-manager/configuration` | `bridge.harness` | `update_configuration` | yes | `back/bridge/harness/router.py:33` |
-| GET | `/harness-manager/diagnostics` | `bridge.harness` | `manager_diagnostics` | yes | `back/bridge/harness/router.py:21` |
-| POST | `/harness-manager/environment` | `bridge.harness` | `manager_environment` | yes | `back/bridge/harness/router.py:46` |
-| POST | `/harness-manager/generate-secret` | `bridge.harness` | `generate_secret` | yes | `back/bridge/harness/router.py:39` |
-| POST | `/harness-manager/installation.zip` | `bridge.harness` | `installation_archive` | yes | `back/bridge/harness/router.py:84` |
-| GET | `/harness-manager/release` | `bridge.harness` | `release_manifest` | yes | `back/bridge/harness/router.py:72` |
-| GET | `/harness-manager/release.zip` | `bridge.harness` | `release_archive` | yes | `back/bridge/harness/router.py:78` |
-| GET | `/harness-manager/updates/archive/{digest}.zip` | `bridge.harness` | `update_archive` | no | `back/bridge/harness/router.py:113` |
-| GET | `/harness-manager/updates/manifest` | `bridge.harness` | `update_manifest` | no | `back/bridge/harness/router.py:105` |
-| DELETE | `/harnesses/agents/{id}` | `app.harnesses` | `select_internal_harness` | yes | `back/app/harnesses/router.py:246` |
-| GET | `/harnesses/agents/{id}` | `app.harnesses` | `read_agent_harness` | yes | `back/app/harnesses/router.py:210` |
-| PUT | `/harnesses/agents/{id}` | `app.harnesses` | `install_agent_harness` | yes | `back/app/harnesses/router.py:223` |
-| POST | `/harnesses/agents/{id}/actions/{action}` | `app.harness` | `run_harness_action` | yes | `back/app/harness/router.py:60` |
-| POST | `/harnesses/agents/{id}/actions/{action}` | `app.harnesses` | `run_harness_action` | yes | `back/app/harnesses/router.py:309` |
-| GET | `/harnesses/agents/{id}/logs` | `app.harness` | `harness_logs` | yes | `back/app/harness/router.py:74` |
-| GET | `/harnesses/agents/{id}/logs` | `app.harnesses` | `harness_logs` | yes | `back/app/harnesses/router.py:338` |
-| POST | `/harnesses/agents/{id}/refresh` | `app.harness` | `refresh_harness` | yes | `back/app/harness/router.py:84` |
-| GET | `/harnesses/agents/{id}/status` | `app.harness` | `harness_status` | yes | `back/app/harness/router.py:46` |
-| GET | `/harnesses/agents/{id}/status` | `app.harnesses` | `harness_status` | yes | `back/app/harnesses/router.py:295` |
-| GET | `/harnesses/agents/{id}/work-blockers` | `app.harnesses` | `harness_work_blockers` | yes | `back/app/harnesses/router.py:264` |
-| POST | `/harnesses/agents/{id}/work-blockers/terminate-paused` | `app.harnesses` | `terminate_harness_paused_work_items` | yes | `back/app/harnesses/router.py:273` |
-| GET | `/harnesses/catalog` | `app.harnesses` | `list_harness_catalogue` | yes | `back/app/harnesses/router.py:129` |
-| POST | `/harnesses/catalog` | `app.harnesses` | `create_harness` | yes | `back/app/harnesses/router.py:141` |
-| POST | `/harnesses/catalog/probe` | `app.harnesses` | `probe_harness` | yes | `back/app/harnesses/router.py:150` |
-| DELETE | `/harnesses/catalog/{harness_id}` | `app.harnesses` | `delete_harness` | yes | `back/app/harnesses/router.py:191` |
-| GET | `/harnesses/catalog/{harness_id}` | `app.harnesses` | `read_harness` | yes | `back/app/harnesses/router.py:159` |
-| PUT | `/harnesses/catalog/{harness_id}` | `app.harnesses` | `update_harness` | yes | `back/app/harnesses/router.py:172` |
-| GET | `/harnesses/execution-configurations` | `app.harnesses` | `read_execution_configurations` | yes | `back/app/harnesses/router.py:59` |
-| PUT | `/harnesses/execution-configurations/{provider_code}` | `app.harnesses` | `save_execution_configuration` | yes | `back/app/harnesses/router.py:65` |
-| GET | `/harnesses/pipeline-options` | `app.harnesses` | `read_pipeline_options` | yes | `back/app/harnesses/router.py:52` |
-| GET | `/harnesses/providers` | `app.harnesses` | `list_harness_providers` | yes | `back/app/harnesses/router.py:106` |
-| GET | `/healthz` | `bridge.codex` | `health` | no | `back/bridge/codex/default-agent/server.py:200` |
-| GET | `/hermes/configurations` | `bridge.hermes` | `list_hermes_configurations` | yes | `back/bridge/hermes/router.py:66` |
-| PUT | `/hermes/configurations/{id}` | `bridge.hermes` | `update_hermes_configuration` | yes | `back/bridge/hermes/router.py:84` |
+| DELETE | `/harnesses/agents/{id}` | `app.harnesses` | `select_internal_harness` | yes | `back/app/harnesses/router.py:234` |
+| GET | `/harnesses/agents/{id}` | `app.harnesses` | `read_agent_harness` | yes | `back/app/harnesses/router.py:203` |
+| PUT | `/harnesses/agents/{id}` | `app.harnesses` | `install_agent_harness` | yes | `back/app/harnesses/router.py:216` |
+| GET | `/harnesses/agents/{id}/work-blockers` | `app.harnesses` | `harness_work_blockers` | yes | `back/app/harnesses/router.py:248` |
+| POST | `/harnesses/agents/{id}/work-blockers/terminate-paused` | `app.harnesses` | `terminate_harness_paused_work_items` | yes | `back/app/harnesses/router.py:257` |
+| GET | `/harnesses/catalog` | `app.harnesses` | `list_harness_catalogue` | yes | `back/app/harnesses/router.py:122` |
+| POST | `/harnesses/catalog` | `app.harnesses` | `create_harness` | yes | `back/app/harnesses/router.py:134` |
+| POST | `/harnesses/catalog/probe` | `app.harnesses` | `probe_harness` | yes | `back/app/harnesses/router.py:143` |
+| DELETE | `/harnesses/catalog/{harness_id}` | `app.harnesses` | `delete_harness` | yes | `back/app/harnesses/router.py:184` |
+| GET | `/harnesses/catalog/{harness_id}` | `app.harnesses` | `read_harness` | yes | `back/app/harnesses/router.py:152` |
+| PUT | `/harnesses/catalog/{harness_id}` | `app.harnesses` | `update_harness` | yes | `back/app/harnesses/router.py:165` |
+| GET | `/harnesses/execution-configurations` | `app.harnesses` | `read_execution_configurations` | yes | `back/app/harnesses/router.py:53` |
+| PUT | `/harnesses/execution-configurations/{provider_code}` | `app.harnesses` | `save_execution_configuration` | yes | `back/app/harnesses/router.py:59` |
+| GET | `/harnesses/pipeline-options` | `app.harnesses` | `read_pipeline_options` | yes | `back/app/harnesses/router.py:46` |
+| GET | `/harnesses/providers` | `app.harnesses` | `list_harness_providers` | yes | `back/app/harnesses/router.py:100` |
 | GET | `/incidents` | `app.incident` | `read_incidents` | yes | `back/app/incident/router.py:40` |
 | DELETE | `/incidents/cleanup` | `app.incident` | `cleanup_incidents` | yes | `back/app/incident/router.py:106` |
 | GET | `/incidents/patterns` | `app.incident` | `read_patterns` | yes | `back/app/incident/router.py:66` |
@@ -1940,7 +1853,6 @@ No cyclic component detected.
 | POST | `/mail/outbound/{delivery_id}/approve` | `bridge.mail` | `approve_outbound_mail` | yes | `back/bridge/mail/router.py:195` |
 | POST | `/mail/outbound/{delivery_id}/reject` | `bridge.mail` | `reject_outbound_mail` | yes | `back/bridge/mail/router.py:220` |
 | GET | `/mail/status` | `bridge.mail` | `read_mail_status` | yes | `back/bridge/mail/router.py:125` |
-| POST | `/mcp/{identifier}` | `app.harnesses` | `mcp` | no | `back/app/harnesses/runtime_web.py:101` |
 | POST | `/media` | `app.file_share` | `prepare_media` | yes | `back/app/file_share/media_router.py:39` |
 | DELETE | `/media/{identifier}` | `app.file_share` | `release_media` | yes | `back/app/file_share/media_router.py:117` |
 | GET | `/memory/agenda` | `app.memory` | `read_memory_agenda` | yes | `back/app/memory/router.py:57` |
@@ -1964,8 +1876,6 @@ No cyclic component detected.
 | POST | `/memory/link-reconciliation` | `app.memory` | `launch_link_reconciliation` | yes | `back/app/memory/router.py:201` |
 | POST | `/memory/links` | `app.memory` | `create_memory_link` | yes | `back/app/memory/router.py:656` |
 | GET | `/memory/metrics` | `app.memory` | `read_memory_metrics` | yes | `back/app/memory/router.py:171` |
-| POST | `/memory/provider/remember` | `bridge.hermes` | `hermes_provider_remember` | no | `back/bridge/hermes/router.py:151` |
-| POST | `/memory/provider/search` | `bridge.hermes` | `hermes_provider_search` | no | `back/bridge/hermes/router.py:127` |
 | POST | `/memory/recall` | `app.memory` | `recall_memory` | yes | `back/app/memory/router.py:367` |
 | GET | `/memory/recent` | `app.memory` | `read_recent_memories` | yes | `back/app/memory/router.py:109` |
 | GET | `/memory/retention/preview` | `app.memory` | `estimate_memory_retention` | yes | `back/app/memory/router.py:219` |
@@ -2028,7 +1938,6 @@ No cyclic component detected.
 | GET | `/runs/{run_id}/files/{file_id}` | `app.process` | `download_run_file` | no | `back/app/process/router.py:425` |
 | POST | `/runs/{run_id}/refresh` | `app.process` | `refresh_run` | yes | `back/app/process/router.py:353` |
 | POST | `/runs/{run_id}/retry` | `app.process` | `retry_run` | yes | `back/app/process/router.py:391` |
-| POST | `/runtime-agents/{id}/sync-skills` | `app.harness` | `sync_harness_skills` | yes | `back/app/harness/router.py:99` |
 | POST | `/runtime-authorizations` | `app.services` | `request_action` | no | `back/app/services/runtime_authorization_router.py:47` |
 | GET | `/runtime-authorizations/context` | `app.services` | `context_status` | no | `back/app/services/runtime_authorization_router.py:75` |
 | POST | `/runtime-authorizations/receipt` | `app.services` | `action_receipt` | no | `back/app/services/runtime_authorization_router.py:96` |
@@ -2083,11 +1992,11 @@ No cyclic component detected.
 | PUT | `/skills/{skill_id}/authorization/agents/{agent_id}` | `app.skill` | `update_agent_authorization` | yes | `back/app/skill/router.py:528` |
 | PUT | `/skills/{skill_id}/authorization/global` | `app.skill` | `update_global_authorization` | yes | `back/app/skill/router.py:503` |
 | PUT | `/skills/{skill_id}/category` | `app.skill` | `assign_skill_category` | yes | `back/app/skill/router.py:480` |
-| GET | `/skills/{skill_id}/content` | `app.skill` | `read_skill_file` | yes | `back/app/skill/router.py:582` |
-| GET | `/skills/{skill_id}/download` | `app.skill` | `download_skill` | yes | `back/app/skill/router.py:556` |
+| GET | `/skills/{skill_id}/content` | `app.skill` | `read_skill_file` | yes | `back/app/skill/router.py:578` |
+| GET | `/skills/{skill_id}/download` | `app.skill` | `download_skill` | yes | `back/app/skill/router.py:552` |
 | PUT | `/skills/{skill_id}/enabled` | `app.skill` | `enable_generic_skill` | yes | `back/app/skill/router.py:455` |
-| GET | `/skills/{skill_id}/file` | `app.skill` | `download_skill_file` | yes | `back/app/skill/router.py:594` |
-| GET | `/skills/{skill_id}/files` | `app.skill` | `list_skill_files` | yes | `back/app/skill/router.py:572` |
+| GET | `/skills/{skill_id}/file` | `app.skill` | `download_skill_file` | yes | `back/app/skill/router.py:590` |
+| GET | `/skills/{skill_id}/files` | `app.skill` | `list_skill_files` | yes | `back/app/skill/router.py:568` |
 | POST | `/skills/{skill_id}/release-ownership` | `app.skill` | `release_skill_ownership` | yes | `back/app/skill/router.py:95` |
 | GET | `/teams` | `core.team` | `list_teams` | yes | `back/core/team/router.py:14` |
 | POST | `/teams` | `core.team` | `create_team` | yes | `back/core/team/router.py:33` |
@@ -2115,14 +2024,6 @@ No cyclic component detected.
 | GET | `/topics/{topic_id}/memories` | `app.topic` | `read_topic_memories` | yes | `back/app/topic/router.py:185` |
 | POST | `/topics/{topic_id}/merge` | `app.topic` | `merge_topic` | yes | `back/app/topic/router.py:242` |
 | POST | `/topics/{topic_id}/split` | `app.topic` | `split_topic` | yes | `back/app/topic/router.py:260` |
-| POST | `/v1/chat/completions` | `bridge.codex` | `chat_completions` | no | `back/bridge/codex/default-agent/server.py:300` |
-| GET | `/v1/galaris/capabilities` | `app.harnesses` | `capabilities` | no | `back/app/harnesses/runtime_web.py:47` |
-| POST | `/v1/galaris/deep/{session}/steer` | `bridge.codex` | `steer` | no | `back/bridge/codex/default-agent/server.py:333` |
-| POST | `/v1/galaris/runs` | `app.harnesses` | `start` | no | `back/app/harnesses/runtime_web.py:62` |
-| GET | `/v1/galaris/runs/{identifier}` | `app.harnesses` | `status` | no | `back/app/harnesses/runtime_web.py:84` |
-| POST | `/v1/galaris/runs/{identifier}/cancel` | `app.harnesses` | `cancel` | no | `back/app/harnesses/runtime_web.py:92` |
-| POST | `/v1/galaris/runs/{identifier}/resume` | `app.harnesses` | `resume` | no | `back/app/harnesses/runtime_web.py:72` |
-| GET | `/v1/models` | `bridge.codex` | `models` | no | `back/bridge/codex/default-agent/server.py:205` |
 | GET | `/voice/conversations` | `app.voice` | `read_voice_conversations` | yes | `back/app/voice/router.py:31` |
 | DELETE | `/voice/conversations/turns/{turn_id}` | `app.voice` | `delete_voice_conversation_turn` | yes | `back/app/voice/router.py:157` |
 | GET | `/voice/conversations/turns/{turn_id}` | `app.voice` | `read_voice_conversation_turn` | yes | `back/app/voice/router.py:88` |
@@ -2267,8 +2168,6 @@ No cyclic component detected.
 | `goals` | `Goal` | `app.goal` | yes | `agents.id`, `connections.id`, `documents.id`, `goal_categories.id`, `goals.id`, `memory_items.id`, `process_definitions.id`, `users.id` | `back/app/goal/models.py:86` |
 | `harness_execution_configurations` | `HarnessExecutionConfiguration` | `app.harnesses` | yes | — | `back/app/harnesses/models.py:18` |
 | `harnesses` | `Harness` | `app.harnesses` | yes | — | `back/app/harnesses/models.py:29` |
-| `hermes_agent_configs` | `HermesAgentConfig` | `bridge.hermes` | no | `agents.id` | `back/bridge/hermes/models.py:14` |
-| `hermes_session_bindings` | `HermesSessionBinding` | `bridge.hermes` | no | `agents.id` | `back/bridge/hermes/models.py:72` |
 | `lab_agent_reviews` | `LabAgentReview` | `app.lab` | yes | `agents.id`, `lab_evaluation_run_cases.id`, `lab_judgment_campaigns.id`, `work.id` | `back/app/lab/models.py:428` |
 | `lab_commands` | `LabCommand` | `app.lab` | yes | `agents.id`, `work.id` | `back/app/lab/models.py:414` |
 | `lab_evaluation_cases` | `LabEvaluationCase` | `app.lab` | yes | `lab_evaluation_cases.id`, `lab_evaluation_datasets.id` | `back/app/lab/models.py:133` |
@@ -2420,13 +2319,10 @@ No cyclic component detected.
 | `agent_group_delete` | `agent` | `app.agent` | `agent_group_delete` | `back/app/agent/mcp.py:242` |
 | `agent_group_list` | `agent` | `app.agent` | `agent_group_list` | `back/app/agent/mcp.py:218` |
 | `agent_group_update` | `agent` | `app.agent` | `agent_group_update` | `back/app/agent/mcp.py:230` |
-| `agent_harness_action` | `agent` | `app.harnesses` | `agent_harness_action` | `back/app/harnesses/mcp.py:62` |
-| `agent_harness_blockers` | `agent` | `app.harnesses` | `agent_harness_blockers` | `back/app/harnesses/mcp.py:81` |
-| `agent_harness_get` | `agent` | `app.harnesses` | `agent_harness_get` | `back/app/harnesses/mcp.py:17` |
-| `agent_harness_logs` | `agent` | `app.harnesses` | `agent_harness_logs` | `back/app/harnesses/mcp.py:72` |
-| `agent_harness_reset` | `agent` | `app.harnesses` | `agent_harness_reset` | `back/app/harnesses/mcp.py:38` |
-| `agent_harness_set` | `agent` | `app.harnesses` | `agent_harness_set` | `back/app/harnesses/mcp.py:24` |
-| `agent_harness_status` | `agent` | `app.harnesses` | `agent_harness_status` | `back/app/harnesses/mcp.py:51` |
+| `agent_harness_blockers` | `agent` | `app.harnesses` | `agent_harness_blockers` | `back/app/harnesses/mcp.py:42` |
+| `agent_harness_get` | `agent` | `app.harnesses` | `agent_harness_get` | `back/app/harnesses/mcp.py:15` |
+| `agent_harness_reset` | `agent` | `app.harnesses` | `agent_harness_reset` | `back/app/harnesses/mcp.py:32` |
+| `agent_harness_set` | `agent` | `app.harnesses` | `agent_harness_set` | `back/app/harnesses/mcp.py:22` |
 | `agent_list` | `agent` | `app.agent` | `list_agents` | `back/app/agent/mcp.py:26` |
 | `agent_options` | `agent` | `app.agent` | `agent_options` | `back/app/agent/mcp.py:156` |
 | `agent_service_list` | `agent` | `app.connection` | `agent_service_list` | `back/app/connection/agent_admin_mcp.py:25` |
@@ -2877,7 +2773,6 @@ No cyclic component detected.
 | `/params` | `core/params` | `front/core/params/pages/index.vue` |
 | `/params/:section` | `core/params` | `front/core/params/pages/[section].vue` |
 | `/params/files` | `app/file_share` | `front/app/file_share/pages/settings.vue` |
-| `/params/harnesses/:provider` | `core/params` | `front/core/params/pages/harnesses/[provider].vue` |
 | `/permissions` | `app/connection` | `front/app/connection/pages/permissions.vue` |
 | `/plugin` | `app/plugin` | `front/app/plugin/pages/index.vue` |
 | `/process` | `app/process` | `front/app/process/pages/index.vue` |

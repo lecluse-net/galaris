@@ -5,7 +5,6 @@ services:
     build:
       context: ${RELEASE_BUILD_SOURCE:?required}/back
       additional_contexts:
-        harness_manager: ${RELEASE_BUILD_SOURCE}/harness_manager
         code_executor: ${RELEASE_BUILD_SOURCE}/code-executor
         galaris_exec_source: ${RELEASE_BUILD_SOURCE}/galaris-exec
         product_docs: ${RELEASE_BUILD_SOURCE}/docs

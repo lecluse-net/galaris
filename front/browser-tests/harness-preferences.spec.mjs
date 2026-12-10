@@ -7,9 +7,7 @@ function entry(id, name, containerized = true, enabled = false) {
 }
 
 async function fixtures(page) {
-  await jsonRoute(page, '**/api/harness-manager/release', { version: '1.1.0', update_url: 'https://galaris.test/api/harness-manager/updates', sha256: 'test', size: 100 })
-  const entries = [entry('hermes', 'Hermes'), entry('codex', 'Codex', true, true),
-    entry('deepseek_harness', 'DeepSeek'), entry('external', 'Independent API', false, true)]
+  const entries = [entry('external', 'Independent API', false, true)]
   const writes = []
   const state = { failLoad: false, failSave: false }
   await page.route('**/api/harnesses/catalog?*', route => route.fulfill(state.failLoad
@@ -24,25 +22,13 @@ async function fixtures(page) {
     if (!item.enabled) item.assigned_agents = 0
     return route.fulfill({ json: item })
   })
-  await jsonRoute(page, '**/api/params', { params: [
-    { name: 'hermes.default.config', value: 'max_turns: 42', configured: true, secret: false },
-    { name: 'hermes.default.data-env', value: 'EXAMPLE=value', configured: true, secret: false },
-    { name: 'harness.default.compose', value: 'services: {}', configured: true, secret: false },
-  ] })
+  await jsonRoute(page, '**/api/params', { params: [] })
   await jsonRoute(page, '**/api/harnesses/execution-configurations', [])
-  await jsonRoute(page, '**/api/harness-manager/configuration', {
-    manager_url: 'https://manager.example.test', galaris_api_url: '', secret_configured: true,
-  })
-  await jsonRoute(page, '**/api/harness-manager/diagnostics', {
-    state: 'ok', manager_url: 'https://manager.example.test', secret_configured: true,
-    galaris_api_url: 'https://galaris.example.test/api', public_api_url: 'https://galaris.example.test/api',
-    api_url_source: 'APP_HOST', api_issue: 'none', runtime_api_check: 'not_checked', legacy_environment_detected: false,
-  })
   return { entries, writes, state }
 }
 
 const open = (page, options = {}) => mount(page, 'core/params/components/PreferencesSectionPage.vue', {
-  props: { section: 'harnesses' }, route: '/params/harnesses?tab=managed', privileges: ['HARNESS_CONFIG_ACCESS', 'HARNESS_CONFIG_EDIT', 'AGENT_MANAGE_ALL'], ...options,
+  props: { section: 'harnesses' }, route: '/params/harnesses?tab=external', privileges: ['HARNESS_CONFIG_ACCESS', 'HARNESS_CONFIG_EDIT', 'AGENT_MANAGE_ALL'], ...options,
 })
 const openWorkItems = page => open(page, { props: { section: 'work_items' }, route: '/params/work', privileges: ['WORK_CONFIG_ACCESS', 'WORK_CONFIG_EDIT'] })
 
@@ -130,86 +116,12 @@ test('pipeline prompts recover loading and saving errors, preserve drafts and pe
   await page.screenshot({ path: testInfo.outputPath('pipeline-mobile.png'), fullPage: true })
 })
 
-test('managed toggles persist, reveal Hermes configuration and confirm agent reassignment', async ({ page }, testInfo) => {
-  const { entries, writes, state } = await fixtures(page)
-  entries[0].assigned_agents = 3
-  await open(page)
-  const hermes = page.getByRole('switch', { name: 'Enable Hermes', exact: true })
-  const config = page.getByRole('region', { name: 'Hermes configuration', exact: true })
-  await expect(hermes).not.toBeChecked()
-  await expect(config).toHaveCount(0)
-  await hermes.click()
-  await expect(hermes).toBeChecked()
-  await expect(config.locator('textarea').first()).toHaveValue('max_turns: 42')
-  await expect(config.getByText('To configure an agent, open its page and select the Hermes tab.')).toBeVisible()
-  await page.setViewportSize({ width: 390, height: 844 })
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  await page.screenshot({ path: testInfo.outputPath('hermes-defaults-mobile.png'), fullPage: true })
-  expect(writes[0]).toMatchObject({ enabled: true, settings: {}, model: null, base_url: null })
-  expect(writes[0]).not.toHaveProperty('token')
-  await hermes.click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog).toContainText('3')
-  await expect(dialog).toContainText('internal')
-  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(dialog).toHaveCount(0)
-  await expect(hermes).toBeChecked()
-  expect(writes).toHaveLength(1)
-  await hermes.click()
-  await dialog.getByRole('button', { name: 'Disable', exact: true }).click()
-  await expect(hermes).not.toBeChecked()
-  await expect(config).toHaveCount(0)
-  await hermes.click()
-  await expect(config.locator('textarea').first()).toHaveValue('max_turns: 42')
-  state.failSave = true
-  const deepseek = page.getByRole('switch', { name: /Enable DeepSeek/ })
-  await deepseek.click()
-  await expect(page.getByRole('alert').filter({ hasText: /Unable to change Harness activation/ })).toBeVisible()
-  await expect(deepseek).not.toBeChecked()
-  await setPrivileges(page, ['HARNESS_CONFIG_ACCESS'])
-  await expect(hermes).toBeDisabled()
-})
-
-test('tabs separate managed and external harnesses and preserve manager drafts', async ({ page }, testInfo) => {
+test('external endpoints are visible but read-only without the edit privilege', async ({ page }) => {
   await fixtures(page)
-  await jsonRoute(page, '**/api/browser/status', { enabled: false })
-  await open(page, { locale: 'fr' })
-  const navigation = await page.evaluate(async () => {
-    const { useNavigation } = await import('/core/navigation/index.ts')
-    const node = useNavigation().findByPath('admin.params.harnesses')
-    return { to: node?.to, children: Object.keys(node?.children ?? {}) }
-  })
-  expect(navigation).toEqual({ to: '/params/harnesses', children: [] })
-  const url = page.getByRole('textbox', { name: 'URL du manager', exact: true })
-  await expect(url).toBeVisible()
-  await url.fill('https://draft.example.test')
-  await page.getByRole('tab', { name: 'Harnais externes', exact: true }).click()
-  await expect.poll(() => page.evaluate(() => window.testApp.router.currentRoute.value.query.tab)).toBe('external')
-  await expect(page.getByText('Independent API', { exact: true })).toBeVisible()
-  await expect(page.getByRole('switch')).toHaveCount(0)
-  await expect(url).not.toBeVisible()
-  await expect(page.getByRole('button', { name: 'Modifier', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Ajouter une API OpenAI Messages', exact: true })).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('external-desktop.png'), fullPage: true })
-  await page.getByRole('tab', { name: 'Harnais managés', exact: true }).click()
-  await expect(url).toHaveValue('https://draft.example.test')
-  await expect(page.getByText('Independent API', { exact: true })).not.toBeVisible()
-  await page.mouse.move(0, 0)
-  await page.screenshot({ path: testInfo.outputPath('managed-desktop.png'), fullPage: true })
-  for (const width of [390, 320]) {
-    await page.setViewportSize({ width, height: 844 })
-    await page.evaluate(() => window.testApp.dark(true))
-    await expect(page.getByRole('tab', { name: 'Harnais managés', exact: true })).toBeVisible()
-    await expect(page.getByRole('tab', { name: 'Harnais externes', exact: true })).toBeVisible()
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-    await page.screenshot({ path: testInfo.outputPath(`managed-mobile-dark-${width}.png`), fullPage: true })
-  }
-  await open(page, { route: '/params/harnesses?tab=external', privileges: ['HARNESS_CONFIG_ACCESS'] })
+  await open(page, { privileges: ['HARNESS_CONFIG_ACCESS'] })
   await expect(page.getByText('Independent API', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'View', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add an OpenAI Messages API', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('tab', { name: 'Common settings', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('tab', { name: 'Internal harness', exact: true })).toBeVisible()
 })
 
 test('catalogue failures remain explicit and can be retried', async ({ page }) => {
@@ -219,7 +131,7 @@ test('catalogue failures remain explicit and can be retried', async ({ page }) =
   await expect(page.getByRole('alert')).toContainText('Unable to load')
   state.failLoad = false
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
-  await expect(page.getByRole('switch', { name: 'Enable Hermes', exact: true })).toBeVisible()
+  await expect(page.getByText('Independent API', { exact: true })).toBeVisible()
 })
 
 test('external harnesses are created, reopened, updated and deleted from a modal', async ({ page }, testInfo) => {
@@ -325,12 +237,11 @@ test('closing a modal ignores late loads and saves update the list without closi
   await expect(dialog.getByLabel('Harness name', { exact: true })).toHaveValue('OpenAI Messages API')
 })
 
-test('each harness configuration saves its own provider policy and preserves internal drafts', async ({ page }, testInfo) => {
-  const { state } = await fixtures(page)
-  state.failLoad = true
-  const configurations = ['openai_messages', 'codex', 'internal'].map(provider_code => ({
+test('embedded engines share one set of limits and external limits are saved separately', async ({ page }, testInfo) => {
+  await fixtures(page)
+  const configurations = ['openai_messages', 'claude_embedded', 'internal'].map(provider_code => ({
     provider_code, label: provider_code, revision: 1, descriptor: {
-      configurable: [], policy: { disabled_capabilities: [], max_parallel_work_items: provider_code === 'internal' ? 2 : 6,
+      configurable: [], policy: { disabled_capabilities: [], max_parallel_work_items: provider_code === 'openai_messages' ? 6 : 2,
         execution_timeout_seconds: null, idle_timeout_seconds: null, stream_close_timeout_seconds: 5,
         max_message_bytes: 1000000, max_result_bytes: 16000000, max_stream_bytes: 64000000 },
     },
@@ -349,43 +260,33 @@ test('each harness configuration saves its own provider policy and preserves int
     return route.fulfill({ json: current })
   })
   await open(page, { route: '/params/harnesses' })
-  const internalPanel = page.getByRole('tabpanel', { name: 'Internal harness', exact: true })
-  const concurrency = internalPanel.getByLabel('Maximum concurrent work_items', { exact: true })
+  const internalPanel = page.getByRole('region', { name: 'Harness limits', exact: true })
+  const concurrency = internalPanel.getByLabel('Maximum concurrent work items', { exact: true })
   await expect(concurrency).toHaveValue('2')
   await expect(page.getByLabel('Harness', { exact: true })).toHaveCount(0)
   await concurrency.fill('3')
-  await page.getByRole('tab', { name: 'Managed harnesses', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('Unable to load')
-  state.failLoad = false
-  await page.getByRole('button', { name: 'Retry', exact: true }).click()
-  const managedPolicy = page.getByRole('region', { name: 'Codex configuration', exact: true })
-  await expect(managedPolicy.getByLabel('Maximum concurrent work_items', { exact: true })).toHaveValue('6')
-  await managedPolicy.getByLabel('Maximum concurrent work_items', { exact: true }).fill('7')
+  await page.getByRole('tab', { name: 'External harnesses', exact: true }).click()
   await page.getByRole('tab', { name: 'Internal harness', exact: true }).click()
   await expect(concurrency).toHaveValue('3')
   await internalPanel.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(internalPanel.getByRole('status')).toHaveText('Settings saved.')
   expect(writes[0]).toMatchObject({ provider: 'internal', expected_revision: 1, policy: { max_parallel_work_items: 3 } })
+  await page.screenshot({ path: testInfo.outputPath('internal-desktop.png'), fullPage: true })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => window.testApp.dark(true))
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('internal-mobile-dark.png'), fullPage: true })
-  await page.getByRole('tab', { name: 'Managed harnesses', exact: true }).click()
-  await expect(managedPolicy.getByLabel('Maximum concurrent work_items', { exact: true })).toHaveValue('7')
-  await managedPolicy.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(managedPolicy.getByRole('status')).toHaveText('Settings saved.')
-  expect(writes[1]).toMatchObject({ provider: 'codex', expected_revision: 1, policy: { max_parallel_work_items: 7 } })
   await page.getByRole('tab', { name: 'External harnesses', exact: true }).click()
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  const externalPolicy = page.getByRole('dialog').getByRole('region', { name: 'Harness reliability and capabilities', exact: true })
+  const externalPolicy = page.getByRole('dialog').getByRole('region', { name: 'Harness limits', exact: true })
   await expect(externalPolicy).toContainText('This policy applies to all harnesses using the openai_messages provider.')
-  await externalPolicy.getByLabel('Maximum concurrent work_items', { exact: true }).fill('8')
+  await externalPolicy.getByLabel('Maximum concurrent work items', { exact: true }).fill('8')
   await externalPolicy.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(externalPolicy.getByRole('status')).toHaveText('Settings saved.')
-  expect(writes[2]).toMatchObject({ provider: 'openai_messages', expected_revision: 1, policy: { max_parallel_work_items: 8 } })
+  expect(writes[1]).toMatchObject({ provider: 'openai_messages', expected_revision: 1, policy: { max_parallel_work_items: 8 } })
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  await expect(externalPolicy.getByLabel('Maximum concurrent work_items', { exact: true })).toHaveValue('8')
+  await expect(externalPolicy.getByLabel('Maximum concurrent work items', { exact: true })).toHaveValue('8')
   // Reopening must preserve the saved policy, independently of framework load counts.
   await open(page, { route: '/params/harnesses?tab=internal' })
   await expect(concurrency).toHaveValue('3')

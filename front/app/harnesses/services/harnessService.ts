@@ -3,8 +3,7 @@ import type { AxiosResponse } from 'axios'
 
 import api from '@/core/api'
 
-export type HarnessAction = 'start' | 'stop' | 'restart' | 'update'
-export type HarnessCapability = HarnessAction | 'status' | 'logs' | 'refresh' | 'execute' | 'streaming' | 'skills' | 'runtime_files' | 'mcp' | 'memory'
+export type HarnessCapability = 'status' | 'logs' | 'refresh' | 'execute' | 'streaming' | 'skills' | 'runtime_files' | 'mcp' | 'memory'
     | 'cancellation' | 'local_interrupt' | 'remote_cancel_acknowledged' | 'checkpoints' | 'checkpoint_rebase'
     | 'resume' | 'effect_reconciliation' | 'semantic_events' | 'structured_tool_events' | 'normalized_usage'
     | 'taskless_runs' | 'approvals' | 'voice_calling' | 'file_tools' | 'console_execution'
@@ -40,17 +39,6 @@ export interface HarnessExecutionConfiguration {
     }
 }
 
-export interface HarnessRuntimeState {
-    skills_status?: 'not_applicable' | 'pending' | 'current' | 'error'
-    available_actions?: HarnessCapability[]
-    status: string
-    name?: string | null
-    capabilities: HarnessCapability[]
-    lifecycle_status: 'absent' | 'provisioning' | 'ready' | 'deprovisioning' | 'error' | 'internal'
-    managed: boolean
-    last_error: string | null
-}
-
 export interface HarnessSelection {
     id: string | null
     harness_id: string | null
@@ -65,7 +53,6 @@ export interface HarnessSelection {
     lifecycle_status: 'absent' | 'provisioning' | 'ready' | 'deprovisioning' | 'error'
     revision: number
     capabilities: HarnessCapability[]
-    containerized: boolean
     last_error: string | null
 }
 
@@ -83,7 +70,6 @@ export interface HarnessCatalogEntry {
     settings: Record<string, unknown>
     revision: number
     capabilities: HarnessCapability[]
-    containerized: boolean
     assigned_agents: number
     last_error: string | null
 }
@@ -175,17 +161,5 @@ export const harnessService = {
     },
     terminatePausedWorkItems(agentId: number): Promise<AxiosResponse<HarnessWorkBlockers>> {
         return api.post(`/harnesses/agents/${agentId}/work-blockers/terminate-paused`)
-    },
-    status(agentId: number): Promise<AxiosResponse<HarnessRuntimeState>> {
-        return api.get(`/harnesses/agents/${agentId}/status`)
-    },
-    action(
-        agentId: number,
-        action: HarnessAction,
-    ): Promise<AxiosResponse<{ status: string; output: string }>> {
-        return api.post(`/harnesses/agents/${agentId}/actions/${action}`)
-    },
-    logs(agentId: number, lines = 300): Promise<AxiosResponse<{ lines: string[] }>> {
-        return api.get(`/harnesses/agents/${agentId}/logs`, { params: { lines } })
     },
 }

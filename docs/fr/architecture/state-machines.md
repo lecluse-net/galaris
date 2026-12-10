@@ -67,22 +67,11 @@ Se désabonner de ce flux n’arrête pas l’inférence autonome.
 Autorité : `back/app/llm/contracts.py`, `inference_store.py` et `inference_execution.py`.
 Voir [0097](../../../project/decisions/0097-durable-inference-lifecycle.md).
 
-## Harness d'agent
+## Sélection du harnais d’un agent
 
-États persistés de `AgentHarness.lifecycle_status` : `absent`, `provisioning`, `ready`,
-`deprovisioning`, `error`. L'absence de ligne sélectionne le harnais interne.
-
-| Événement | Sources | Cible |
-|---|---|---|
-| `SELECT_CONTAINERIZED_HARNESS` sans ancien runtime | interne | `absent` |
-| `SELECT_CONTAINERIZED_HARNESS` avec ancien runtime | `absent`, `ready`, `error` | `deprovisioning`, puis `absent` après nettoyage |
-| `SELECT_REMOTE_CONFIGURATION` | interne, `absent`, `ready`, `error` | `ready` après l'éventuel nettoyage |
-| `SELECT_INTERNAL` | `absent`, `ready`, `error` | `deprovisioning`, puis suppression de l'affectation |
-| `RESTART` / `UPDATE` | `absent`, `ready`, `error` | `provisioning`, puis `ready` ou `error` |
-
-Une sélection ne provisionne jamais. Le nettoyage, le redémarrage et la mise à jour répondent en
-`202` puis s'exécutent en arrière-plan. `restart` et `update` recréent destructivement l'unique
-conteneur stable `<agent.code>-agent`; aucune travail non terminale ne peut chevaucher une transition.
+La sélection d’un endpoint externe crée une affectation `ready`. La sélection d’un moteur embarqué
+retire l’affectation externe. Les deux mutations sont atomiques et sont refusées lorsqu’un travail
+non terminal bloque le changement. Aucune opération de cycle de vie n’est envoyée à l’endpoint.
 
 ## Travaux
 

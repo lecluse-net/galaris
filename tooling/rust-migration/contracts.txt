@@ -147,7 +147,7 @@ contract|app.goal|creation-and-manual-intent|wired|-|back-rust/src/app/goal/rout
 contract|app.goal|recurring-agenda-admission|wired|-|back-rust/src/app/goal/calendar.rs|Projeter la cadence Goal et matérialiser son passage Agenda et son Work sans doublon sous droits actuels
 contract|app.goal|goal-runner-and-mcp|candidate|-|back-rust/src/app/work/scheduled_admission.rs|Relier l’admission durable à la planification, l’exécution, la reprise des cycles et les outils Goal
 contract|app.harnesses|execution-configuration|wired|-|back-rust/src/app/harnesses/router.rs|Lire les options et enregistrer les configurations d’exécution natives
-contract|app.harnesses|configuration-parity|candidate|-|back-rust/src/app/harnesses/configuration.rs|Retrouver tous les parcours de sélection, de réglage et de supervision des harnais
+contract|app.harnesses|configuration-parity|candidate|-|back-rust/src/app/harnesses/configuration.rs|Retrouver les parcours de sélection des harnais externes et de réglage d’exécution
 contract|app.lab|repeatability-read|wired|-|back-rust/src/app/lab/routes.rs|Lire les preuves historiques de répétabilité avec autorisation courante
 contract|app.lab|experiment-lifecycle|candidate|-|back-rust/src/app/lab/repeatability.rs|Retrouver configuration, exécution, comparaison et révision des expériences
 contract|app.share|process-definition-policy|wired|-|back-rust/src/app/share/policy.rs|Administrer le partage d’une définition Process sans repartage indu ni résurrection d’un droit révoqué

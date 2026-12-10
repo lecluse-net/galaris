@@ -118,7 +118,7 @@ async def test_memory_source_previews_keep_memory_rights_without_files_access(cl
         ("/api/llm-profiles", "LLM_PROFILE_ACCESS", "LLM_PROFILE_EDIT", "PARAMS_ACCESS"),
         ("/api/llm-providers/llms", "LLM_MODEL_ACCESS", "LLM_MODEL_EDIT", "LLM_PROVIDER_ACCESS"),
         (
-            "/api/harness-manager/configuration",
+            "/api/harnesses/execution-configurations",
             "HARNESS_CONFIG_ACCESS",
             "HARNESS_CONFIG_EDIT",
             "PARAMS_ACCESS",
@@ -154,8 +154,7 @@ async def test_domain_reader_and_operator_work_without_former_broad_privilege(
 @pytest.mark.parametrize(
     "edit,key,value,forbidden",
     [
-        ("DREAM_EDIT", "DREAM_ENABLED", "false", "harness.codex.enabled"),
-        ("HARNESS_CONFIG_EDIT", "harness.codex.enabled", "false", "DREAM_ENABLED"),
+        ("DREAM_EDIT", "DREAM_ENABLED", "false", "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES"),
         ("HARNESS_CONFIG_EDIT", "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES", "20000000", "DREAM_ENABLED"),
         ("LANGUAGE_CONFIG_EDIT", "LOCALIZATION", "Synthetic region", "DREAM_ENABLED"),
     ],

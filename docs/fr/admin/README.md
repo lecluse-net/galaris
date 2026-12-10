@@ -120,8 +120,8 @@ fonctionnels déplacés sont documentés et administrés dans **Préférences**.
 | `BACK_ALLOWED_HOSTS` | noms d’hôtes ou IP supplémentaires facultatifs, séparés par des virgules, sans schéma ni port |
 
 Le backend autorise automatiquement `localhost`, `127.0.0.1`, le nom de service Docker
-`backend`, `${APP_NAME}-back`, `${APP_NAME}-front` et les hôtes extraits de `APP_HOST` et
-de l’éventuelle `HARNESS_MANAGER_GALARIS_API_URL`. Ces accès fonctionnent avec leurs ports
+`backend`, `${APP_NAME}-back`, `${APP_NAME}-front` et les hôtes extraits de `APP_HOST`.
+Ces accès fonctionnent avec leurs ports
 respectifs, directement ou via Nginx. Laissez `BACK_ALLOWED_HOSTS` vide sauf pour déclarer
 d’autres alias ou IP, par exemple `api.interne.example,192.0.2.10`. Une valeur explicite `*`
 reste acceptée et désactive le filtrage des hôtes, y compris en production ; le développement
@@ -294,7 +294,7 @@ Les abonnements restent ensuite valides d’une mise à jour à l’autre. Le co
 d’envoi se règlent dans **Préférences → Messagerie → Chat**. Une nouvelle installation
 génère sa paire automatiquement ; renseigner un contact `mailto:` ou HTTPS adapté à l’instance.
 
-Les secrets de messagerie, n8n et Hermès sont saisis dans les Préférences, chiffrés avec
+Les secrets de messagerie et n8n sont saisis dans les Préférences, chiffrés avec
 `ENCRYPTION_MASTER_KEY` et ne sont jamais relus en clair par l’API. Le secret privé de
 SearXNG est généré directement dans `data/search/settings.yml`.
 
@@ -668,140 +668,9 @@ résultat candidat : les mécanismes sémantiques affichent alors un score absen
 
 ## 5. Drivers agentiques
 
-Le harnais interne est toujours disponible. Un driver externe n’est proposé sur la fiche
-d’un agent que lorsqu’il est activé et correctement configuré dans **Préférences → Harnais**.
+Le backend Python embarque Pydantic AI et Claude Agent. Le backend Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**.
 
-Cette page comporte trois onglets, avec la même présentation que la page Agents et sans sous-menu par harnais :
-
-- **Harnais managés** : informations et configuration du Harness Manager visibles directement,
-  interrupteurs d’activation et
-  configuration Hermès affichée dès son activation. La désactivation demande confirmation
-  et réaffecte les agents concernés au harnais interne. Le Compose commun est replié dans
-  les réglages avancés de cet onglet.
-- **Harnais externes** : liste des services indépendants, avec ajout et modification en modale.
-- **Paramètres avancés** : réglages de fiabilité et capacités des harnais, accessibles aux
-  administrateurs autorisés à modifier les préférences.
-
-### Harnais interne
-
-Le plafond `WORK_PLAN_MAX_LEAVES` borne les feuilles du squelette du plan
-et les vagues de matérialisation des collections, pas leur nombre total de documents.
-Chaque collection accepte au plus 1 000 éléments et un inventaire Dataset JSON de
-2 000 000 caractères. Le plafond `WORK_PLAN_MAX_DEPTH` inclut le niveau des éléments.
-Une collection trop grande ou un inventaire incomplet échoue explicitement ; le moteur
-ne regroupe pas silencieusement tout le travail dans une feuille.
-
-Code : `internal`.
-
-Dans **Préférences → Harnais → Réglages avancés**, la taille maximale des fichiers binaires
-envoyés au modèle vaut 20 Mio par défaut (20 971 520 octets). La modification s’applique
-aux prochains fichiers sans redémarrage ; les fichiers exclus restent accessibles par
-leur référence. Ce réglage concerne uniquement le harnais Pydantic AI interne.
-
-- exécution par Pydantic AI dans le backend ;
-- aucune façade de stockage local implicite ; les fichiers locaux passent exclusivement par une
-  console active ;
-- planner activé ;
-- modèles standard/high résolus dans la configuration Galaris.
-
-### Driver Hermès
-
-Code : `hermes`.
-
-Hermès reste un runtime autonome. Galaris lui transmet une requête normalisée et supervise
-le résultat, mais ne lui impose pas de planner afin d’éviter deux systèmes de
-raisonnement concurrents.
-
-Le niveau d’effort sélectionne le modèle, pas un second ordonnanceur :
-
-| Effort | Exécution |
-|---|---|
-| `standard` | run direct dans la session Hermès habituelle (`/v1/runs`) |
-| `high` | run direct `/v1/runs` avec le modèle High |
-
-Le Kanban est désactivé par une constante interne au code du driver Hermès. Ce choix n’est pas
-configurable dans `.env`, les paramètres ou l’administration. Le code et les routes Kanban restent
-disponibles uniquement pour reprendre une carte créée avant la désactivation et ouvrir la voie à
-une future réactivation.
-
-Le manager se configure dans **Préférences → Harnais → Harnais managés → Configurer le Harness Manager** : URL, secret
-partagé et URL API vue par les harnais. Ces réglages s’appliquent sans redémarrer Galaris.
-Le formulaire génère aussi le `.env` du service manager, à copier ou télécharger puis installer
-sur son hôte. Les guides local/distant et le diagnostic aident à vérifier les accès.
-
-Aucune variable du manager n’est nécessaire dans le `.env` de Galaris. Les anciennes valeurs
-sont importées une seule fois lors de la synchronisation DbAdmin. Sans URL API spécifique,
-`APP_HOST/api` reste utilisé : cette adresse doit être joignable depuis les conteneurs.
-Les réseaux se règlent dans le Compose commun. Le test `make test-harness-management`
-contrôle le service générique ; il ne prouve pas le fonctionnement des runtimes distants ou MCP.
-Voir le [guide d’installation](../components/harness-manager.md).
-
-Le harnais **OpenAI Codex** utilise la passerelle Responses de Galaris. Pour un modèle
-**OpenAI — ChatGPT**, cette passerelle sélectionne la connexion personnelle du demandeur,
-configurée dans **Mon profil**. Le harnais n’obtient pas les jetons OAuth de cette connexion.
-Une connexion d’un autre utilisateur ne sert jamais de secours. Le SDK et le binaire Codex
-sont épinglés ensemble et leur compatibilité est vérifiée à la construction.
-Le conteneur est non-root, limité en ressources, relié au réseau du Harness Manager et reçoit le
-MCP, les compétences et le répertoire de travail persistant propre au runtime de cet agent. Ce
-répertoire n’est pas un provider `file_share` et n’est jamais annoncé comme stockage de fichiers.
-
-La section **Configuration Hermès** de l’onglet **Harnais managés** regroupe les fichiers par
-défaut. Elle apparaît lorsque le harnais est activé, même si aucun agent ne l’utilise encore.
-Ses réglages sont conservés lors d’une désactivation. Pour configurer un agent, ouvrez sa
-fiche puis son onglet **Hermès** ; un bandeau rappelle ce chemin dans les préférences.
-
-L’état, les journaux et les actions de l’instance utilisent la gestion commune des harnais :
-`AGENT_ACCESS` ou `AGENT_EDIT` pour consulter, `AGENT_EDIT` pour agir, dans le périmètre des
-agents gérés par l’utilisateur. Le diagnostic du Harness Manager demande `HARNESS_CONFIG_ACCESS` ou
-`HARNESS_CONFIG_EDIT`. Les anciens privilèges `HERMES_ACCESS` et `HERMES_EDIT`, ainsi que les routes
-`/api/hermes/reachable` et `/api/hermes/agents`, sont supprimés. La synchronisation DbAdmin
-retire ces privilèges et leurs associations aux rôles par `ON DELETE CASCADE`, sans supprimer
-les rôles ni les listes de privilèges. Aucun report automatique vers d’autres droits n’est effectué.
-
-Chaque agent Hermès possède une instance, un volume et un conteneur `<agent.code>-agent` propres.
-Le harness manager générique est seulement le plan de contrôle de ces instances et n’exécute
-aucune CLI Hermès. Le transport Kanban historique est explicitement refusé et n’est plus utilisé
-pour une nouveau travail `high`.
-
-Les fichiers de conversation conservent leur URI provider et ne passent pas par l’API de fichiers
-Hermès limitée à 100 Mio. Les consommateurs compatibles les lisent via `file_share` et les
-matérialisations techniques restent temporaires. Les surcharges Compose restent bornées à
-l’instance de l’agent et sa mise à jour reste indépendante. Le contrat de déploiement est détaillé
-dans [`docs/fr/components/hermes.md`](../components/hermes.md). Le serveur hôte
-générique est documenté dans
-[`docs/fr/components/harness-manager.md`](../components/harness-manager.md).
-
-Une connexion **Console** active en mode externe devient aussi la cible du terminal SSH natif
-d'Hermès lors de la synchronisation de l'agent. Galaris projette la clé privée et le `known_hosts`
-dans le volume propre à l’instance avec des permissions `0600`, force la vérification stricte de la
-clé d'hôte et ne place jamais la clé dans `config.yaml`. Le mode Console embarqué conserve le
-terminal Hermès configuré par l'opérateur. Désactiver la connexion externe retire les fichiers
-projetés et restaure cette configuration antérieure.
-
-Utilisez `make test-hermes-management` pour contrôler ensuite l'adaptateur Hermès sélectionné. Les
-écrans d’administration Hermès peuvent appeler directement son bridge ; toutes les
-exécutions métier passent toutefois par `app.agent`.
-
-Les champs historiques Hermès de la table des agents sont conservés pendant la migration.
-La table de configuration propre au driver est la source d’exécution ; le backfill est
-idempotent et ne journalise jamais les secrets.
-
-Chaque agent Hermès possède un réglage **Utiliser un LLM fourni par Galaris** :
-
-| Mode | Configuration effective | Visibilité dans Galaris |
-|---|---|---|
-| activé, valeur par défaut | Galaris injecte son endpoint OpenAI, le modèle sélectionné et un jeton limité dans `config.yaml` et `data/.env` | appels LLM, outils observés par le proxy, coûts et erreurs sont tracés |
-| désactivé | les sections LLM de `config.yaml`, les clés de `data/.env` et les variables Docker Compose restent gérées par Hermès | les runs restent visibles, mais pas les appels LLM ni leur coût détaillé |
-
-En mode LLM Galaris, le contexte du run transporte les identifiants de travail, de run et de modèle :
-les appels restent donc rattachés à la bonne travail même si une autre exécution du même agent existe.
-Lorsque le LLM est configuré directement dans Hermès, cette trace détaillée demeure indisponible.
-
-Lors du passage au LLM configuré directement dans Hermès, la synchronisation retire uniquement
-une ancienne injection LLM qu’elle reconnaît comme générée par Galaris. Les valeurs du YAML global
-et du YAML propre à l’agent sont ensuite réappliquées. Renseignez donc le fournisseur, le modèle et
-ses secrets dans la configuration Hermès avant de redémarrer l’instance. Les outils MCP Galaris
-restent injectés avec les deux configurations LLM.
+Le test de connexion liste les modèles. Pour les travaux durables, l’endpoint doit aussi implémenter le contrat de contrôle et d’autorisation des exécutions. Une affectation externe autorise un travail à la fois par agent. Les agents des anciens harnais reviennent au moteur interne. Les sélections valides et les historiques sont conservés sans rejouer les anciennes exécutions. La mise à niveau ne touche pas aux anciens services ou volumes de l’hôte.
 
 ## 6. Ordonnanceur et fiabilité
 
@@ -827,9 +696,9 @@ boucle, inspectez les rounds de conversation plutôt que les résultats du Dispa
 Les leases et tentatives sont persistées. Après un crash, une lease expirée peut être
 récupérée et un parent de plan peut être réconcilié avec une étape fille déjà terminée.
 
-Les drivers interne et Hermès annoncent explicitement leur capacité d’annulation. Le driver
-interne annule le run, nettoie les sessions Console/MCP/Browser et reprend depuis des checkpoints
-d’outils persistés ; Hermès relaie l’annulation au run corrélé. **Forcer la fin** reste une
+Les pilotes annoncent leurs capacités d’annulation. Le pilote interne annule le run, nettoie
+les sessions Console/MCP/Browser et reprend depuis des checkpoints d’outils persistés.
+Un harnais externe compatible peut confirmer l’arrêt du run concerné. **Forcer la fin** reste une
 opération de récupération lorsque l’annulation normale ne peut plus joindre le runtime.
 
 ## 7. Messageries, outils et processus
@@ -957,8 +826,7 @@ La table `permission_decisions` converge avec DbAdmin. Une mise à jour nécessi
 Le résultat textuel normal est un snapshot accessible paginé. Les captures visuelles sont
 découpées en tuiles, écrites sous `console://browser/…` lorsqu’une console est active et
 explicitement tronquées si elles dépassent les limites. Sans console, aucune destination locale
-implicite n’est disponible. Lorsque ce Service est actif pour Hermès, son navigateur natif est désactivé afin de
-conserver une seule politique d’autorisation.
+implicite n’est disponible.
 
 ### Réserver les capacités d’administration aux agents spécialisés
 
@@ -1169,7 +1037,7 @@ Sauvegardez ensemble :
 - le volume Docker `browser_credentials`, avec ses propriétaires et permissions ;
 - le volume ou répertoire `data`, notamment les workspaces, les médias et les données de
   l’exécuteur SSH embarqué ;
-- la configuration du bridge Hermès et de n8n lorsqu’ils sont externes.
+- la configuration de n8n et des harnais externes, sur leurs propres hôtes.
 
 Exemple avec le service PostgreSQL fourni :
 
@@ -1252,11 +1120,6 @@ signalée explicitement avec un repli du diagnostic masqué dans le terminal. Ce
 restent disponibles sans Logfire ; les sorties de `docker compose exec` ne sont pas ajoutées
 automatiquement aux logs du processus principal du conteneur.
 
-Le harness manager possède un cycle de déploiement indépendant et peut résider sur une autre
-machine. `make update` ne le met jamais à jour et ne redémarre aucun service hôte externe. Sa mise
-à jour s'effectue sur son propre hôte avec le Makefile de `harness_manager`, en coordonnant
-explicitement la compatibilité avec les déploiements Galaris qui le consomment.
-
 ### Évolutions après 0.3.0
 
 Pour passer de 0.3.0 au code actuel, utiliser la procédure normale de sauvegarde puis
@@ -1333,7 +1196,6 @@ Diagnostic rapide :
 |---|---|
 | aucune travail ne démarre | driver disponible, executor configuré, scheduler actif, pool DB non saturé |
 | un travail reste en exécution | lease, délai d’action, appels LLM/MCP, connectivité fournisseur |
-| Hermès indisponible | état de l’instance de l’agent, conteneur `<code>-agent`, URL et authentification du harness manager, URL MCP vue depuis Hermès |
 | erreur pgvector | modèle d’embedding sélectionné et état de l’index sémantique Memory |
 | navigateur indisponible | santé du sidecar, token partagé, limites de sessions, destination publique et proxy de sortie |
 | action affirmée mais non faite | appels et résultats d’outils, ressources et reçus de livraison ; le texte final seul ne prouve pas un effet |
@@ -1346,7 +1208,7 @@ Diagnostic rapide :
 
 Pour signaler un incident, fournissez la version Git, l’identifiant de travail, l’heure avec
 fuseau et les journaux expurgés. Ne fournissez jamais `.env`, un header d’autorisation ou
-une configuration Hermès contenant une clé.
+une configuration contenant une clé.
 
 ## 12. Commandes à risque
 
@@ -1355,11 +1217,6 @@ une configuration Hermès contenant une clé.
 - réduire un schéma manuellement contourne DbAdmin et peut rendre les modèles incompatibles.
 - exécuter pytest directement dans le conteneur de développement est refusé : utilisez
   `make tests`, qui crée une base éphémère isolée.
-
-La procédure hôte, le modèle de sécurité et le service systemd du harness manager sont détaillés
-dans [`docs/fr/components/harness-manager.md`](../components/harness-manager.md). Les
-particularités Hermès restent dans
-[`docs/fr/components/hermes.md`](../components/hermes.md).
 
 ## Déléguer les domaines fonctionnels
 

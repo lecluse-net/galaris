@@ -755,76 +755,9 @@ Additional references: [Claude Code guide](../user/claude-code.md).
 <a id="harnais"></a>
 ## 6. Harnesses and execution environments
 
-Harnesses are replaceable while Galaris retains identity, admission, rights, work items, memory and results.
+The Python backend embeds Pydantic AI and Claude Agent. The Rust backend uses Rig and Claude Agent. Independently operated OpenAI Messages endpoints remain available under **Administer → Preferences → Harnesses → External harnesses**.
 
-| Harness | Capabilities |
-|---|---|
-| **Internal Pydantic AI** | Native loop, on-demand tools, Galaris model selection, streaming, cancellation, history and effect checkpoints; no harness container |
-| **Hermes** | Per-agent isolated runtime, managed Galaris models, dedicated config/files, projected skills, common memory and console |
-| **Claude Agent** | SDK embedded in the backend. Select it in the Agent record for work items and direct `@deep` exchanges. |
-| **Codex** | Bridge-managed runtime using common model/tool contracts and normalized execution/telemetry |
-| **DeepSeek Harness** | Per-agent DSH with protocol adaptation, streamed messages/tools and terminal result |
-| **Remote Chat Completions-compatible server** | Configurable URL/model/authentication/discovery; only server-exposed capabilities |
-
-### Catalogue and lifecycle
-
-- Browse providers; add/edit/test/enable/remove supported remote entries.
-- Assign reusable entries per agent with separate instances; return to internal execution.
-- Inspect availability, status, errors, actions and logs.
-- Create/recreate/start/stop/update/refresh according to provider and state; long operations run in background.
-- Inspect work items blocking changes; explicitly terminate paused work items where needed.
-- Project parameters, skills, MCP endpoint and system tokens, separating provider defaults from agent settings.
-- Manage configuration/runtime files where exposed.
-
-Selection alone does not install an environment. Recreation or replacement may delete existing
-containers and data. The interface explains this, and unfinished work items block concurrent
-transitions. **Harness Manager** applies Compose definitions and provides bounded actions,
-diagnostics and files. Rotating system tokens avoid distributing business credentials.
-
-Preferences separate internal/managed/external harnesses. Manager configuration uses service URL,
-Galaris callback address and encrypted shared key; diagnostics check connection/versions. Downloadable
-config or installation archives prepare host installation without remote command execution.
-Authenticated manager updates check version/integrity, preserve config/instances, back up code,
-attempt restoration on failure, never rebuild agent containers and reject downgrades. Runtimes
-are image-pinned; DSH explicitly uses **Chat Completions**. See [DSH](../components/deepseek-harness.md).
-
-<a id="harness-multitasking"></a>
-### Managed harness multitasking
-
-One agent can run several work items at once with a qualified **Codex** or
-**DeepSeek Harness** instance. The scheduler allocates available slots. In **Administer →
-Preferences → Harnesses**, set **Maximum concurrent work items** to cap the number per agent for
-that harness. Leave it blank to use available scheduler capacity. Hermes, generic remote
-servers and older instances without verified attribution admit one work item at a time.
-
-In **Monitor → Activity → LLM Activity**, each call from these instances links to its work item and attempt.
-Galaris validates the execution grant before admitting inference. It rejects missing,
-expired or conflicting contexts. Later retries preserve the original attempt for already
-admitted calls. Stopping a work item revokes that Work's context. work items working on a shared
-checkout still use the same files.
-
-To enable multitasking on an older instance, wait for the agent's work items to finish, preserve
-any local files you need, and select **Update** in its supervision view. This recreates the
-instance and clears its local data. Galaris verifies runtime support during provisioning.
-[Maintenance guide](../components/harness-manager.md#enable-multitasking)
-· [Architecture decision](../../../project/decisions/0304-runtime-llm-call-attribution.md)
-
-### Effective capabilities and execution choices
-
-Effective support intersects implemented, configured and target-verified capabilities.
-
-| Harness | EXEC standard | EXEC high | PLAN high |
-|---|---|---|---|
-| Internal | Yes | Yes | Yes |
-| Managed Hermes | Yes | Yes | No |
-| Managed Codex | Yes | Yes | No |
-| Embedded Claude Agent | Yes | Yes | Yes |
-| Managed DeepSeek Harness | Yes | Yes | No |
-| Generic compatible server, including runtimes with their own API | Yes | No | No |
-
-High requires Galaris model selection/call accounting. The managed runtimes require the
-gateway, without independent-subscription mode. SDK reasoning support alone does not establish
-high support. Each admitted Chat or voice round keeps its engine through completion. [Routing by harness](../components/claude-agent.md)
+The connection test lists models. Durable work also requires the run control and authorization protocol. External assignments run one work item at a time per agent. Agents assigned to a retired harness return to the internal engine. Valid selections and history are retained without replaying retired runs. Upgrading does not touch the old host services or volumes.
 
 ### Shared document reading and resumable analysis
 
@@ -930,17 +863,7 @@ Sources: [media flow](../architecture/flows/media-resources.md),
 Sources: [common contract](../../../project/decisions/0100-harness-capability-and-recovery-contract.md),
 [choices](../../../project/decisions/0102-harness-dispatch-choices.md),
 [contracts](../../../back/app/harnesses/contracts.py), [API](../../../back/app/harnesses/router.py),
-[manager](../components/harness-manager.md), [Hermes](../components/hermes.md),
-[Claude Agent](../components/claude-agent.md), [Codex](../../../back/bridge/codex/).
-
-
-Additional references: [DeepSeek Harness](../components/deepseek-harness.md).
-
-DeepSeek Harness can continue the same session after transient provider errors with bounded
-attempts and interruptible waiting. Completed tools do not replay; partial output cannot become
-false success and uncertain tools prevent replay. After internal MCP transport closure, engaged
-read/idempotent calls resume with their original identities; unacknowledged non-idempotent effects
-require reconciliation before a new model decision.
+[Claude Agent](../components/claude-agent.md).
 
 <a id="chat"></a>
 ## 7. Chat and the conversational loop
@@ -2780,14 +2703,6 @@ rights, with `administration=true` and `all` scope required to change generic ac
 
 ### Applying changes at the next execution
 
-Before each new work item, Galaris compares authorised skills/files with the selected managed harness's
-last successful projection. Edits, imports, categories, permissions, support files and learned skills
-are included without browser refresh; successive changes coalesce until the next execution.
-Refresh commands persist a request rather than restart a harness beneath active work or provision
-an absent runtime. Status distinguishes pending, current, error and not applicable. Interrupted or
-failed copying blocks driver startup with stale skills and remains retryable. Changes during copying
-trigger rechecking; continual changes can fail preparation.
-
 Active executions retain loaded context. Checkpoint recovery also retains the skills/credentials
 of the remote operation being reconciled, leaving updates for the next new execution. The internal
 harness reloads capabilities normally; a network harness without projection retains bounded
@@ -2807,10 +2722,6 @@ Source, signing and administration access follow their own authorizations.
 A **Galaris** category initially groups system `galaris` and `galaris-*` skills without a category,
 preserving custom classifications. Descriptions and classification/permission controls remain
 usable in narrow desktop panels.
-
-Sources: [API](../../../back/app/skill/router.py), [schemas](../../../back/app/skill/schemas.py),
-[library](../../../back/app/skill/), [synchronisation](../../../back/app/harnesses/skill_sync.py),
-[synchronisation tests](../../../back/app/harnesses/tests/test_skill_sync.py).
 
 <a id="outils"></a>
 ## 17. Services, connections and the MCP server
@@ -4282,57 +4193,6 @@ Delivery checks include typing, architecture, ephemeral-database business tests,
 selected E2E, concurrency/recovery, load, mutation, security and image qualification. Their existence
 is not certification of every provider combination.
 
-- `make validate` tests an isolated snapshot including uncommitted changes, with separate services,
-  source fingerprints, logs and `artifacts/validation/` summaries. Later source edits invalidate current
-  worktree qualification; it neither commits nor deploys.
-  The default global deadline is two hours; `make validate-stability` allows four hours and
-  three E2E repetitions per browser. Override it with `VALIDATION_TIMEOUT_SECONDS` when needed.
-  Read the complete summary and failures before qualifying a publication.
-- `make tests-coverage` includes never-imported backend modules and reports full/critical subsets.
-  The blocking 95% threshold applies to the aggregate critical subset, combining lines/branches;
-  domain floors and changed-critical-branch checks complement it.
-  Inventory controls also reject critical selections pointing to removed sources or selecting
-  no file in a declared domain.
-- Regression scenarios cover sessions/late responses, reopening selectors/tabs, document versions,
-  Process concurrency, Lab publication, media, storage/transfers and DbAdmin diagnostics. Mutation
-  checks reintroduce defects into disposable copies and verify previously green scenarios detect them.
-- `make tests-harness-contracts` checks terminal acceptance, capabilities, policies, checkpoints,
-  cancellation and boundaries; mutations target protocol/isolation/recovery regressions.
-- `make tests-harness-runtimes` builds four pinned images and exercises actual SDKs/binaries against
-  a deterministic local model without provider accounts/production secrets, retaining versions,
-  digests and fingerprints. Included in `make validate`, it does not qualify real subscriptions or
-  guarantee third-party services.
-- `make tests-recovery` covers lost SSH acknowledgements, PostgreSQL rereads, receipts and avoiding
-  repeated mutations with unknown outcomes.
-- Documentation preparation uses dedicated tooling containers without starting the application,
-  accessing PostgreSQL or requiring host Python/Node. After tooling-image builds, analysis runs
-  offline on a bounded read-only source snapshot; only designated generated files are published,
-  after checking sources remained unchanged. Maps are checkout-path-independent.
-  `make docs-prepare` regenerates project/menu maps
-  and checks freshness, FR/EN guides, active corpus, boundaries and links; `make docs-check` checks
-  without regeneration. These detect missing translations, not automatically validate their meaning.
-- **Real team qualification:** `make agent-team-pilot` prepares an isolated stack and synthetic
-  data, then can submit a Chat mission using real models. It retains contributions, deliverables,
-  costs and recovery evidence for missing-information, conflict, amendment, colleague-failure
-  and restart scenarios. Team/solo comparison uses the same mission. Calls incur costs and
-  evidence still needs review: a successful status proves neither business quality nor a team
-  advantage. See the [qualification protocol](../dev/agent-team-qualification.md).
-- **File Share navigation experiment:** `make file-share-navigation` compares MCP access with a
-  read-only directory copy of the same synthetic corpus through the real Hermes SDK. Pilot and
-  held-out campaigns retain tool evidence, token/cost accounting and paired measurements under
-  frozen sources. This installs no FUSE mount and creates no application business resource;
-  instrumentation tests do not replace a real model campaign. See the
-  [experiment and limits](../dev/file-share-navigation.md).
-- Development `make docs-update` prepares sources, checks agreement with the live backend, synchronises
-  shared text search and verifies FR/EN journey search/read. It changes no agent rights/skills;
-  stale mounts/images fail explicitly.
-- Maps are generated and checked in development with `make docs-prepare`, then committed
-  with their source changes. In every environment, source-based `make update` packages the
-  prepared docs without generation or static checks, then refreshes/verifies the common index.
-  `RELEASE_DIR` uses the qualified embedded corpus. Documentary failure prevents success reporting,
-  but does not automatically restore a replaced version. Vector indexing progresses separately
-  without blocking text search or update completion.
-
 Sources: [settings presentation](../../../front/core/params/presentation.ts),
 [field catalogue](../../../front/core/params/settingsCatalog.ts), [parameters](../../../back/core/params/),
 [administration](../admin/README.md), [installation](../admin/installation.md),
@@ -4341,7 +4201,6 @@ Sources: [settings presentation](../../../front/core/params/presentation.ts),
 [product knowledge](../admin/product-knowledge.md).
 
 
-Additional references: [Functional guarantees](../dev/functional-tests.md).
 
 <a id="parcours"></a>
 ## 28. Complete example journeys
@@ -4577,7 +4436,7 @@ selects the concrete Service.
 
 ### Administering agents
 
-These 34 functions require Agent, current function permissions and the manager's rights.
+These 31 functions require Agent, current function permissions and the manager's rights.
 
 | Function | Family | Action and result |
 |---|---|---|
@@ -4603,9 +4462,6 @@ These 34 functions require Agent, current function permissions and the manager's
 | `agent_harness_get` | `agent` | Read harness configuration and capabilities. |
 | `agent_harness_set` | `agent` | Select a compatible harness subject to blockers. |
 | `agent_harness_reset` | `agent` | Reset harness configuration under its contract. |
-| `agent_harness_status` | `agent` | Read the target harness's current state. |
-| `agent_harness_action` | `agent` | Execute a lifecycle action offered by the harness. |
-| `agent_harness_logs` | `agent` | Read bounded, redacted logs. |
 | `agent_harness_blockers` | `agent` | List work items blocking a harness operation. |
 | `agent_title_list` | `agent` | List titles with pagination. |
 | `agent_title_create` | `agent` | Create a title with global rights. |
@@ -5052,16 +4908,11 @@ All **80 declared modules** map to one or more sections; runtime activation/conf
 | `app.process` | [Catalogue, native BPMN, variables, human/AI/MCP/REST/code activities, runs, debugging and external engines](#processus) |
 | `app.multimedia` | [Audio/video analysis and domain-owned durable generation](#medias) |
 | `app.mcp` | [Unified server and per-agent tokens](#outils) |
-| `bridge.harness` | [Manager access, diagnostics and infrastructure](#harnais) |
-| `bridge.claude_agent` | [Legacy Claude instance transition](../components/claude-agent.md) |
-| `bridge.codex` | [Codex runtime/managed credentials](#harnais) |
-| `bridge.deepseek_harness` | [DSH runtime](#harnais) |
 | `bridge.n8n` | [External workflows](#processus) |
 | `bridge.code_server` | [VS Code OSS runtime, sessions, profiles and editor maintenance](#console) |
 | `bridge.mail` | [IMAP/SMTP, human approval/history](#mail) |
 | `app.calendar` | [Personal agendas, sources and reminder follow-up](#calendrier) |
 | `bridge.calendar` | [CalDAV, Google Calendar, Microsoft 365, Apple iCloud and HTTPS iCalendar subscriptions](#calendrier) |
-| `bridge.hermes` | [Hermes runtime/configuration](#harnais) |
 | `bridge.one_bot` | [OneBot v11 adapter](#messageries) |
 | `bridge.matrix` | [Matrix messages](#messageries), [calls](#voix) |
 | `bridge.nextcloud` | [Talk](#messageries), [files](#fichiers), [calls](#voix) |
@@ -5135,28 +4986,11 @@ rather than independent applications.
 | `bridge/n8n` | n8n setup/guide |
 | `app/calendar` | Personal agendas and connected calendars |
 | `bridge/claude_agent` | Harness catalogue/configuration |
-| `bridge/codex` | Harness catalogue/configuration |
-| `bridge/deepseek_harness` | Harness catalogue/configuration |
-| `bridge/hermes` | Hermes configuration, files/integration |
 | `bridge/ollama` | Ollama setup/resource management |
 
 ### Shared surfaces and support components
 
 Not all shared functions are activatable modules:
-
-- `front/core/util`: rich/mobile editing, interactive HTML preservation, static print/PDF capture,
-  links, files and viewers including Markdown, code and 3D.
-- `front/core/api.ts`, navigation, theme, i18n and WebSocket: session, transports and shared shell.
-- `front/app/onboarding`: initialisation blocks used by Home.
-- `back/core/preview`: previews, thumbnails, PDF and converter extension points.
-- `back/core/runtime.py`, API, database, observability and util: supervision, health, storage and shared
-  security/resource contracts.
-- `bridge.youtube`: Audio subtitle support without a separately activated module.
-- `browser-executor`, `ssh-executor`, SearXNG and TURN: browser/console/search/voice infrastructure.
-- `bridge/harness_manager`: harness-instance manager service, separate from the API bridge.
-- `desktop/`: Electron client, HTTPS server selection, isolated sessions, tabs, spellchecking,
-  Windows/Linux packages and client updates.
-- Makefile build, test, backup and qualification tooling.
 
 ### Maintaining completeness
 

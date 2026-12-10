@@ -153,9 +153,8 @@ Use `agent_team_list` and `agent_team_set` for membership. Titles use `agent_tit
 `agent_title_create`, `agent_title_update` and `agent_title_delete`; groups use `agent_group_list`,
 `agent_group_create`, `agent_group_update` and `agent_group_delete`.
 
-Inspect `agent_harness_get`, `agent_harness_status`, `agent_harness_logs` and
-`agent_harness_blockers` before `agent_harness_set`, `agent_harness_reset` or
-`agent_harness_action`. Re-read expected versions and blockers before changing a target.
+Inspect `agent_harness_get` and `agent_harness_blockers` before using `agent_harness_set` for
+an external endpoint or `agent_harness_reset` for an embedded engine.
 
 `agent_service_list`, `agent_connection_list` and `agent_connection_get` expose bounded,
 credential-free configuration. Use the managed `agent_id` and the listed `service_code`, plus

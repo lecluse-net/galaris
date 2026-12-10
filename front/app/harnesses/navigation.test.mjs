@@ -49,7 +49,7 @@ function setup(initial = 'first') {
 }
 
 function entry(id) {
-  return { id, name: id, provider_code: id, enabled: true, base_url: '', model: null, settings: {}, token_configured: false }
+  return { id, name: id, provider_code: 'openai_messages', enabled: true, base_url: '', model: null, settings: {}, token_configured: false }
 }
 async function resolve(request, data) {
   request.resolve({ data })
@@ -107,14 +107,6 @@ test('new harness clears previous fields, tokens and dialogs', async t => {
   assert.equal(page.state.form.name, 'harnesses.catalog.defaultApiName')
 })
 
-test('built-in harness aliases follow route changes too', async t => {
-  const page = setup('bridge-hermes')
-  t.after(page.stop)
-  await page.go('bridge-codex')
-  await resolve(page.requests[1], [entry('hermes'), entry('codex')])
-  await resolve(page.requests[0], [entry('hermes'), entry('codex')])
-  assert.equal(page.state.form.name, 'codex')
-})
 
 test('leaving the page invalidates outstanding requests', async () => {
   const page = setup()
@@ -125,38 +117,24 @@ test('leaving the page invalidates outstanding requests', async () => {
   assert.deepEqual(page.notifications, [])
 })
 
-test('built-in harnesses persist only through the activation command', async t => {
-  const page = setup('hermes')
-  t.after(page.stop)
-  await resolve(page.requests[0], { ...entry('hermes'), enabled: false })
-  await page.state.save()
-  assert.equal(page.requests.length, 1)
-  page.state.requestEnabledChange(true)
-  assert.equal(page.requests.length, 2)
-  assert.equal(page.requests[1].id.id, 'hermes')
-  assert.equal(page.requests[1].id.payload.enabled, true)
-  await resolve(page.requests[1], entry('hermes'))
-  assert.equal(page.state.form.enabled, true)
-})
-
 test('disabling still requires confirmation before its automatic save', async t => {
-  const page = setup('hermes')
+  const page = setup('external')
   t.after(page.stop)
-  await resolve(page.requests[0], entry('hermes'))
+  await resolve(page.requests[0], entry('external'))
   page.state.requestEnabledChange(false)
   assert.equal(page.state.disableDialog.value, true)
   assert.equal(page.requests.length, 1)
   const confirmed = page.state.confirmDisable()
   assert.equal(page.requests[1].id.payload.enabled, false)
-  await resolve(page.requests[1], { ...entry('hermes'), enabled: false })
+  await resolve(page.requests[1], { ...entry('external'), enabled: false })
   await confirmed
   assert.equal(page.state.form.enabled, false)
 })
 
 test('failed toggle persistence preserves the previous activation state', async t => {
-  const page = setup('hermes')
+  const page = setup('external')
   t.after(page.stop)
-  await resolve(page.requests[0], { ...entry('hermes'), enabled: false })
+  await resolve(page.requests[0], { ...entry('external'), enabled: false })
   const updating = page.state.persistEnabled(true)
   page.requests[1].reject(new Error('unavailable'))
   await updating

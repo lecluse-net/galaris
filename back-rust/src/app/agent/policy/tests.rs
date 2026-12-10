@@ -59,10 +59,6 @@ fn driver_declarations_set_the_route_and_effort_matrix() {
                 DispatchChoice::PLAN_HIGH,
             ],
         ),
-        (
-            "hermes",
-            vec![DispatchChoice::EXEC_STANDARD, DispatchChoice::EXEC_HIGH],
-        ),
         ("openai_messages", vec![DispatchChoice::EXEC_STANDARD]),
     ] {
         assert_eq!(
@@ -125,7 +121,7 @@ fn work_forcing_and_assigned_child_effort_are_resolved_without_a_model() {
             DispatchError::IncompatibleConstraints,
         ),
         (
-            "hermes",
+            "openai_messages",
             Some("PLAN"),
             None,
             None,
@@ -186,9 +182,9 @@ fn work_message_tags_are_bounded_by_human_authority_and_driver_capabilities() {
         );
         assert_eq!(choices.choices(), internal().choices());
     }
-    let scoped = inferred(
+    let scoped = deterministic(
         work_dispatch(
-            DriverPolicy::for_driver(Some("hermes")).unwrap(),
+            DriverPolicy::for_driver(Some("openai_messages")).unwrap(),
             WorkConstraints {
                 current_message: "@plan @approve",
                 ..Default::default()
@@ -196,10 +192,7 @@ fn work_message_tags_are_bounded_by_human_authority_and_driver_capabilities() {
         )
         .unwrap(),
     );
-    assert_eq!(
-        scoped.choices(),
-        [DispatchChoice::EXEC_STANDARD, DispatchChoice::EXEC_HIGH]
-    );
+    assert_eq!(scoped.0.choice, DispatchChoice::EXEC_STANDARD);
     let applied = deterministic(
         work_dispatch(
             internal(),

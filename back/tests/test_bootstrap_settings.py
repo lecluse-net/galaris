@@ -17,26 +17,24 @@ from core.settings import Settings
     ("backend:8000", 200),
     ("custom-back:8000", 200),
     ("custom-front:8484", 200),
-    ("internal.example.test:8000", 200),
+    ("internal.example.test:8000", 400),
     ("192.0.2.10:8000", 200),
     ("alias.example.test", 200),
     ("unknown.example.test", 400),
     ("public.example.test.attacker.test", 400),
     ("manager.example.test:8485", 400),
 ])
-def test_production_backend_accepts_known_addresses_only(host, expected_status, monkeypatch):
-    from core.params import middleware, runtime_settings
+def test_production_backend_accepts_known_addresses_only(host, expected_status):
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
 
     configured = Settings(
         APP_ENV="prod", APP_NAME="custom",
         APP_HOST="https://public.example.test:8443",
         BACK_ALLOWED_HOSTS=" 192.0.2.10, alias.example.test, ,alias.example.test ",
     )
-    monkeypatch.setattr(middleware, 'settings', configured)
-    monkeypatch.setattr(runtime_settings, 'HARNESS_MANAGER_GALARIS_API_URL', 'http://internal.example.test:8000/api/')
     app = Starlette(
         routes=[Route("/", lambda request: PlainTextResponse("ok"))],
-        middleware=[Middleware(middleware.RuntimeTrustedHostMiddleware)],
+        middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=configured.ALLOWED_HOSTS)],
     )
     with TestClient(app) as client:
         response = client.get("/", headers={
@@ -46,10 +44,10 @@ def test_production_backend_accepts_known_addresses_only(host, expected_status, 
     assert len(configured.ALLOWED_HOSTS) == len(set(configured.ALLOWED_HOSTS))
 
 
-def test_production_hosts_keep_explicit_wildcard_and_empty_internal_url():
+def test_production_hosts_keep_explicit_wildcard():
     configured = Settings(
         APP_ENV="prod", APP_HOST="https://public.example.test",
-        HARNESS_MANAGER_GALARIS_API_URL="", BACK_ALLOWED_HOSTS="",
+        BACK_ALLOWED_HOSTS="",
     )
     assert "public.example.test" in configured.ALLOWED_HOSTS
     assert "" not in configured.ALLOWED_HOSTS

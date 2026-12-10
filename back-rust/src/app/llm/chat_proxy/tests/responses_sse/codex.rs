@@ -7,7 +7,7 @@ use crate::{app::llm::rig::codex_test_endpoint::Fixture, core::params::crypto::E
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_responses_sse_codex_uses_only_the_pinned_owned_oauth_account() {
-    let _slot = crate::bridge::codex::FIXTURE_LOCK.lock().await;
+    let _slot = crate::bridge::openai::codex::FIXTURE_LOCK.lock().await;
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

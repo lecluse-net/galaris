@@ -1172,7 +1172,7 @@ class AgentDriverSpec:
     max_parallel_work_items: int | None = 1
     transport: str = ""
     checkpoint_policy_path: str | None = None
-    deep_model_source: Literal["galaris", "harness", "managed_gateway"] | None = None
+    deep_model_source: Literal["galaris", "harness"] | None = None
     scoped_inference: bool = False
     retains_authorization_run: bool = False
 

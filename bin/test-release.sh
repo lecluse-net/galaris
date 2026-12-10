@@ -42,6 +42,6 @@ tests_sha256=$(sha256sum bin/test-release.sh bin/test-e2e.sh bin/security-check.
 cp "$RELEASE_DIR/IMAGE_IDS" "$RELEASE_DIR/TESTED_IMAGE_IDS"
 (
   cd "$RELEASE_DIR"
-  sha256sum SOURCE_COMMIT IMAGE_IDS TESTED_IMAGE_IDS compose.release.yaml images.tar.gz MANAGED_HARNESSES UPGRADE_QUALIFICATION.json QUALIFICATION.json > SHA256SUMS
+  sha256sum SOURCE_COMMIT IMAGE_IDS TESTED_IMAGE_IDS compose.release.yaml images.tar.gz UPGRADE_QUALIFICATION.json QUALIFICATION.json > SHA256SUMS
 )
 echo "The exact image identities passed browser workflows and security scans."

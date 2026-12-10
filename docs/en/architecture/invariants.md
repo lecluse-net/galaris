@@ -38,7 +38,6 @@ These invariants reduce the ambiguities that are most costly during diagnosis or
 | INV-30 | The implicit context of a human Work is selected by canonical contact, never by Topic or a room alone. Its bounded manifest is frozen at the root before dispatch and shared by the entire plan; only the current Working Set remains dynamic. Without a proven contact, no collective history is injected. | `app.agent.context`, Messenger/Memory/Work providers, and ADR 0032 |
 | INV-31 | Every file resource exchanged between domains, tools, or steps has a canonical URI resolved by `app.file_share`. The external scheme is the connected Service code; native protocols and schemes are reserved, relative paths are rejected, and no URI bypasses ACLs or SSRF validation. | `app.file_share`, Working Set, and ADR 0046 |
 | INV-32 | An effective connection parameter follows a single cascade: imposed global value, otherwise non-empty local override, otherwise non-empty global value. Secrets remain encrypted, and synchronization of an integrated Service never replaces its administered global values. | `app.services.global_params`, `app.connection.connection_service`, and ADR 0035 |
-| INV-33 | The host harness manager knows no runtime: it manages Compose instances, bounded actions, and their files. Images, configuration, CLI, and specific APIs remain in `back/bridge/<runtime>`. | `harness_manager`, `back/bridge/hermes`, and ADR 0038 |
 | INV-34 | Inter-domain dependencies remain below the declared ceilings; no new private import or new or expanded cycle is admitted without an explicit reduction of the backend and frontend baselines. | `back/architecture.toml`, `back/architecture-baseline.json`, `front/architecture-baseline.json`, `architecture_check.py` |
 | INV-35 | Every agentic stream is interrupted and fails without automatic retry when the same reasoning or generated-text pattern repeats more than 30 consecutive times without tool activity. | `app.agent.reasoning_guard`, `app.agent` facade, and `app.work` scheduler |
 | INV-36 | A prompt-type Param follows its default while its durable value remains `NULL`. A customization retains the fingerprint of the localized default bundle on which it is based; DbAdmin advances only followers, and the administrator explicitly resolves any newer default without overwriting at startup. | `core.params`, `PromptSettingEditor` component, and ADR 0048 |
@@ -58,7 +57,7 @@ Liveness describes the HTTP process. Readiness adds PostgreSQL and critical comp
 
 ## Agentic boundaries
 
-`app.work.agent_adapter` registers the durable port consumed by `app.agent`. The scheduler may call the agentic facade, but agentic contracts and drivers do not know the SQLAlchemy `Work` model. The internal Pydantic AI harness remains in `app.harness`, and Hermes in `bridge.hermes`.
+`app.work.agent_adapter` registers the durable port consumed by `app.agent`. The scheduler may call the agentic facade, but agentic contracts and drivers do not know the SQLAlchemy `Work` model. The internal Pydantic AI harness remains in `app.harness`, and Claude Agent in the same module.
 
 A controlled exception exists for `RESUME_COLLABORATION`: it may reopen the phase of a completed work in order to aggregate coordination children without replaying effects that have already succeeded. This is not a general authorization to rewrite a terminal state.
 

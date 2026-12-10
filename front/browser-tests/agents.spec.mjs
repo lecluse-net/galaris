@@ -3,11 +3,11 @@ import { agent } from './data.mjs'
 
 async function agentFixtures(page) {
   await jsonRoute(page, '**/api/agents/avatar-generation', { available: false })
-  await jsonRoute(page, '**/api/agents?*', [{ ...agent, agent_driver: 'hermes', is_owner: true }])
+  await jsonRoute(page, '**/api/agents?*', [{ ...agent, agent_driver: 'internal', is_owner: true }])
   await jsonRoute(page, '**/api/agents/titles?*', [])
   await jsonRoute(page, '**/api/agents/groups?*', [])
-  await jsonRoute(page, '**/api/agents/drivers', [{ name: 'hermes', label: 'Hermes', manages_runtime: true }])
-  await jsonRoute(page, '**/api/harnesses/agents/7', { containerized: true })
+  await jsonRoute(page, '**/api/agents/drivers', embeddedDrivers(true))
+  await jsonRoute(page, '**/api/harnesses/agents/7', { internal: true, driver_code: 'internal', lifecycle_status: 'ready' })
 }
 
 const embeddedDrivers = available => [
@@ -19,7 +19,6 @@ for (const width of [1440, 390]) test(`an agent citation switches to an avatar c
   await page.setViewportSize({ width, height: 1000 })
   await agentFixtures(page)
   await jsonRoute(page, '**/api/agents/7', agent)
-  await jsonRoute(page, '**/api/harnesses/agents/7/status', { status: 'stopped', managed: false, containerized: false, capabilities: [], available_actions: [] })
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64')
   await page.route('**/api/agents/7/avatar?*', route => route.fulfill({ contentType: 'image/png', body: png }))
   await mount(page, 'core/util/components/RichTextEditor.vue', { privileges: ['AGENT_ACCESS'] })
@@ -84,13 +83,9 @@ for (const source of ['file', 'citation']) for (const width of [1440, 390]) test
   await page.route('**/api/agents/7', route => {
     if (route.request().method() === 'DELETE') { deleted = true; return route.fulfill({ status: 204 }) }
     reads++
-    return route.fulfill(denied ? { status: 403, json: { detail: 'Synthetic denied agent' } } : { json: { ...agent, agent_driver: 'hermes' } })
+    return route.fulfill(denied ? { status: 403, json: { detail: 'Synthetic denied agent' } } : { json: agent })
   })
   await page.route('**/api/file-share/browser/entries?*', route => route.fulfill({ json: { entries: deleted ? [] : [file], truncated: false, next_cursor: null } }))
-  await jsonRoute(page, '**/api/harnesses/agents/7/status', { name: 'Synthetic managed harness', status: 'running', managed: true, lifecycle_status: 'ready', capabilities: ['restart', 'stop', 'logs'], available_actions: ['restart', 'stop'], last_error: null })
-  await jsonRoute(page, '**/api/harnesses/agents/7/logs?*', { lines: ['Synthetic runtime log'] })
-  let restarts = 0
-  await page.route('**/api/harnesses/agents/7/actions/restart', route => { restarts++; return route.fulfill({ json: { status: 'queued', output: '' } }) })
   if (source === 'file') {
     await mount(page, 'app/file_share/components/AgentFileBrowser.vue', { props: { agentId: 7 }, privileges: ['AGENT_EDIT'] })
     if (width < 1024) await page.getByRole('button', { name: 'Show locations', exact: true }).click()
@@ -106,12 +101,6 @@ for (const source of ['file', 'citation']) for (const width of [1440, 390]) test
   await expect(card).toHaveCount(1)
   await expect(card.getByText('Alice Example', { exact: true })).toBeVisible()
   await expect(card.getByText('An agent for testing', { exact: true })).toBeVisible()
-  await card.getByText('Synthetic managed harness', { exact: true }).click()
-  await expect(page.getByRole('dialog').last().getByText('Synthetic runtime log', { exact: true })).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog')).toHaveCount(1)
-  await card.getByRole('button', { name: 'Restart', exact: true }).click()
-  await expect.poll(() => restarts).toBe(1)
   await card.getByRole('button', { name: 'Edit agent', exact: true }).click()
   const edit = page.getByRole('dialog').last()
   await expect(edit.getByLabel('First name *', { exact: true })).toHaveValue('Alice')
@@ -398,12 +387,8 @@ test('embedded harnesses save, reopen, and switch back to Python', async ({ page
   await jsonRoute(page, '**/api/agents/managers', [agent.user])
   await jsonRoute(page, '**/api/agents/titles?*', [{ id: agent.title_id, label: 'agent_titles.ms', gender: 'F' }])
   await jsonRoute(page, '**/api/harnesses/catalog?*', [
-    { id: '98b34442-5102-4392-b348-428c75c7b544', provider_code: 'codex', name: 'Codex', containerized: true, enabled: true },
-    { id: 'ae7472cd-7001-488b-b899-d2bcd06d2fa3', provider_code: 'deepseek_harness', name: 'DeepSeek Agent', containerized: true, enabled: true },
+    { id: '98b34442-5102-4392-b348-428c75c7b544', provider_code: 'openai_messages', name: 'External Test Endpoint', containerized: false, enabled: true },
   ])
-  await jsonRoute(page, '**/api/harnesses/agents/7/status', {
-    status: 'internal', managed: false, lifecycle_status: 'internal', capabilities: [], available_actions: [],
-  })
   await page.route('**/api/agents/7', route => route.fulfill({ json: saved }))
   await page.route('**/api/harnesses/agents/7', route => {
     if (route.request().method() === 'PUT') {
@@ -427,7 +412,7 @@ test('embedded harnesses save, reopen, and switch back to Python', async ({ page
 
   await open('Pydantic AI')
   await selection.click()
-  for (const name of ['Pydantic AI', 'Claude Agent', 'Rust Harness', 'DeepSeek Agent', 'Codex']) {
+  for (const name of ['Pydantic AI', 'Claude Agent', 'Rust Harness', 'External Test Endpoint']) {
     await expect(page.getByRole('option', { name, exact: true })).toBeVisible()
   }
   await page.getByRole('option', { name: 'Rust Harness', exact: true }).click()
@@ -478,9 +463,6 @@ async function requestEmbeddedHarnessSwitch(page, { active = [], paused = [], in
   const selection = () => ({
     harness_id: null, internal: true, driver_code: saved.agent_driver, containerized: false, lifecycle_status: 'ready',
   })
-  await jsonRoute(page, '**/api/harnesses/agents/7/status', {
-    status: 'internal', managed: false, lifecycle_status: 'internal', capabilities: [], available_actions: [],
-  })
   await page.route('**/api/agents/7', route => {
     if (route.request().method() === 'PUT') requests.push('save')
     return route.fulfill({ json: saved })
@@ -511,8 +493,8 @@ async function requestEmbeddedHarnessSwitch(page, { active = [], paused = [], in
   await harness.click()
   await page.getByRole('option', { name: 'Claude Agent', exact: true }).click()
   await editor.getByRole('button', { name: 'Edit', exact: true }).click()
-  const confirmation = page.getByRole('dialog').filter({ hasText: 'WorkItems are blocking the harness change' })
-  const terminate = confirmation.getByRole('button', { name: 'Terminate work_items and continue', exact: true })
+  const confirmation = page.getByRole('dialog').filter({ hasText: 'Work items are blocking the harness change' })
+  const terminate = confirmation.getByRole('button', { name: 'Terminate work items and continue', exact: true })
   return { editor, confirmation, terminate, requests }
 }
 
@@ -557,7 +539,7 @@ test('a harness switch with no blockers saves without termination', async ({ pag
 
 test('failed blocker inspection prevents a harness switch', async ({ page }) => {
   const { editor, requests } = await requestEmbeddedHarnessSwitch(page, { inspectionFails: true })
-  await expect(page.getByText('Unable to check which work_items are blocking the harness change.')).toBeVisible()
+  await expect(page.getByText('Unable to check which work items are blocking the harness change.')).toBeVisible()
   await expect(editor.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
   expect(requests).toEqual(['inspect'])
 })
@@ -638,7 +620,6 @@ test('agent creation defaults to Claude Agent and accepts an empty last name', a
 
 test('a refreshed portrait survives an older catalogue avatar response', async ({ page }) => {
   await agentFixtures(page)
-  await jsonRoute(page, '**/api/harnesses/agents/*/status', { status: 'stopped', managed: false, containerized: false, capabilities: [], available_actions: [] })
   const target = { ...agent, id: 8, code: 'synthetic-portrait', first_name: 'Lyra', last_name: 'Synthetic', agent_driver: 'internal', is_owner: true }
   let catalogue = [{ ...agent, agent_driver: 'internal', has_avatar: true, updated_at: '2026-01-01T12:00:00Z' }, { ...target, has_avatar: false, updated_at: null }]
   await page.route('**/api/agents?*', route => route.fulfill({ json: catalogue }))
@@ -675,7 +656,6 @@ test('a refreshed portrait survives an older catalogue avatar response', async (
 
 test('built-in titles follow the locale and remain keys until renamed', async ({ page }) => {
   await agentFixtures(page)
-  await jsonRoute(page, '**/api/harnesses/agents/7/status', { status: 'running', managed: true, lifecycle_status: 'ready', capabilities: [], available_actions: [], last_error: null })
   await jsonRoute(page, '**/api/agents/titles?*', [
     { id: 1, label: 'agent_titles.ms', gender: 'F' },
     { id: 2, label: 'agent_titles.mr', gender: 'M' },
@@ -734,72 +714,6 @@ test('internal agents remain editable without external runtime supervision', asy
   await expect(page.getByRole('dialog')).toBeVisible()
   expect(supervisionReads).toBe(0)
   await expect(page.locator('.q-banner').filter({ hasText: /manager/i })).toHaveCount(0)
-})
-
-for (const [driver, driverMetadata] of [['hermes', true], ['hermes', false], ['openai_messages', true]]) {
-  test(`agent page reports an unavailable manager and recovers for ${driver} with metadata ${driverMetadata}`, async ({ page }) => {
-    await page.clock.install()
-    await agentFixtures(page)
-    if (driver === 'openai_messages') {
-      await jsonRoute(page, '**/api/agents?*', [{ ...agent, agent_driver: driver, is_owner: true }])
-      await jsonRoute(page, '**/api/agents/drivers', [{ name: driver, manages_runtime: false }])
-    }
-    if (!driverMetadata) await jsonRoute(page, '**/api/agents/drivers', [])
-    await jsonRoute(page, '**/api/harnesses/agents/7/selection', { containerized: true })
-    let healthy = false
-    await page.route('**/api/harnesses/agents/7/status', route => route.fulfill(healthy
-      ? { json: { status: 'running', managed: true, lifecycle_status: 'ready', capabilities: ['restart', 'stop'], available_actions: ['restart', 'stop'], last_error: null } }
-      : { status: 503, json: { detail: 'Manager unavailable' } }))
-    await mount(page, 'app/index/pages/agent.vue', { privileges: ['AGENT_EDIT'] })
-    const warning = page.locator('.q-banner').filter({ hasText: /manager/i })
-    await expect(warning).toBeVisible()
-    healthy = true
-    await page.clock.fastForward(5100)
-    await expect(warning).toHaveCount(0)
-    await expect(page.getByText('Alice Example', { exact: true }).first()).toBeVisible()
-  })
-}
-
-test('agent runtime restart is sent once and ignores a status read started before the action', async ({ page }) => {
-  await page.clock.install()
-  await agentFixtures(page)
-  const statusUrl = '**/api/harnesses/agents/7/status'
-  const running = { status: 'running', managed: true, lifecycle_status: 'ready', capabilities: ['restart', 'stop'], available_actions: ['restart', 'stop'], last_error: null }
-  let statusReads = 0
-  let releaseStatus, releaseAction
-  const oldStatus = new Promise(resolve => { releaseStatus = resolve })
-  const pendingAction = new Promise(resolve => { releaseAction = resolve })
-  await page.route(statusUrl, async route => {
-    if (++statusReads === 2) await oldStatus
-    await route.fulfill({ json: running })
-  })
-  const actions = []
-  await page.route('**/api/harnesses/agents/7/actions/restart', async route => {
-    actions.push(route.request().method())
-    await pendingAction
-    await route.fulfill({ json: { status: 'queued', output: '' } })
-  })
-  await mount(page, 'app/index/pages/agent.vue', { privileges: ['AGENT_EDIT'] })
-  const restart = page.getByRole('button', { name: 'Restart', exact: true })
-  try {
-    await expect(restart).toBeVisible()
-    await page.clock.fastForward(5100)
-    await expect.poll(() => statusReads).toBe(2)
-    await restart.click()
-    await expect.poll(() => actions).toEqual(['POST'])
-    await restart.click({ force: true })
-    expect(actions).toEqual(['POST'])
-    releaseAction()
-    await expect(restart).toHaveCount(0)
-    const obsolete = page.waitForResponse(statusUrl)
-    releaseStatus()
-    await (await obsolete).finished()
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    await expect(restart).toHaveCount(0)
-  } finally {
-    releaseAction()
-    releaseStatus()
-  }
 })
 
 test('MCP tokens recover a read failure, reveal a new token once and clear it on agent replacement', async ({ page }) => {

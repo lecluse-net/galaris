@@ -231,7 +231,7 @@ persistence and API tests whenever resource creation, storage or listing changes
 - `app.harness` implements the embedded Pydantic AI harness and the Claude Agent driver under qualification.
 - `app.work` owns persistence, transitions, leases, attempts, and the scheduler. It provides
   a port to `app.agent`; `app.agent` never imports `app.work`.
-- `bridge.hermes` adapts Hermes to the `AgentDriver` contract; a bridge must not bypass the
+- `app.harnesses` selects independently operated OpenAI Messages endpoints; execution still goes through the
   agent facade.
 - A stream produces zero or more message events, followed by exactly one terminal result,
   with no events after that result.

@@ -635,21 +635,10 @@ async def test_shared_references_and_membership_preserve_legacy_consistency(db, 
     assert (await agent_mcp.agent_title_delete(ctx, title["id"]))["deleted"]
 
 
-def test_harness_logs_are_bounded_and_remove_credentials_and_host_paths():
-    from app.harnesses.sanitizer import redact_logs
-    result = redact_logs(['{"api_key": "synthetic-key", "authorization": "Bearer synthetic-token"}',
-                          'password=synthetic-password /srv/private/runtime https://host.example.test/log',
-                          'sk-syntheticrawcredential', *(['x' * 5000] * 200)])
-    assert not any(value in repr(result) for value in ("synthetic-key", "synthetic-token", "synthetic-password", "/srv/private", "https://", "sk-synthetic"))
-    assert sum(map(len, result)) <= 200_000 and max(map(len, result)) <= 2000
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cleanup_fails", [False, True])
-async def test_harness_mcp_selection_blockers_supervision_and_cleanup(db, admin_fixture, monkeypatch, cleanup_fails):
+async def test_harness_mcp_selection_respects_work_blockers(db, admin_fixture):
     from app.harnesses import mcp as harness_mcp, service as harness_service
     from app.harnesses.models import Harness
-    from app.harnesses.registry import get_provider
     from app.work.models import Work, WorkStatus
     from core.util import get_encryption_service
 
@@ -665,7 +654,6 @@ async def test_harness_mcp_selection_blockers_supervision_and_cleanup(db, admin_
     await db.commit()
     ctx = mcp_loader.McpToolContext(caller.id, "internal")
     assert (await harness_mcp.agent_harness_get(ctx, target.id))["internal"]
-    assert (await harness_mcp.agent_harness_status(ctx, target.id))["status"] == "internal"
     blockers = await harness_mcp.agent_harness_blockers(ctx, target.id)
     assert blockers["active_work_items"] == [{"uri": f"galaris://work/{work.id}", "label": work.label}]
     with pytest.raises(harness_service.HarnessConflictError):
@@ -679,21 +667,8 @@ async def test_harness_mcp_selection_blockers_supervision_and_cleanup(db, admin_
     assert selected["operation_status"] == "completed" and selected["lifecycle_status"] == "ready"
     assert selected["model"] == "synthetic-model"
     assert not {"base_url", "token", "api_token_encrypted", "settings", "last_error"} & selected.keys()
-    state = await harness_mcp.agent_harness_status(ctx, target.id)
-    assert state["status"] == "ready" and state["available_actions"] == []
-    with pytest.raises(harness_service.HarnessConflictError):
-        await harness_mcp.agent_harness_action(ctx, target.id, "stop")
-    with pytest.raises(harness_service.HarnessConflictError):
-        await harness_mcp.agent_harness_logs(ctx, target.id)
-    if cleanup_fails:
-        monkeypatch.setattr(get_provider("openai_messages"), "deprovision",
-                            AsyncMock(side_effect=OSError("Synthetic cleanup failure")))
     reset = await harness_mcp.agent_harness_reset(ctx, target.id)
-    assert reset["operation_status"] == ("error" if cleanup_fails else "completed")
-    assert reset["internal"]
-    if not cleanup_fails:
-        embedded = await harness_mcp.agent_harness_reset(ctx, target.id, driver_code="claude_embedded")
-        assert embedded["operation_status"] == "completed" and embedded["driver_code"] == "claude_embedded"
-        assert (await harness_mcp.agent_harness_get(ctx, target.id))["driver_code"] == "claude_embedded"
-        status = await harness_mcp.agent_harness_status(ctx, target.id)
-        assert status["status"] == "internal" and status["available_actions"] == []
+    assert reset["operation_status"] == "completed" and reset["internal"]
+    embedded = await harness_mcp.agent_harness_reset(ctx, target.id, driver_code="claude_embedded")
+    assert embedded["operation_status"] == "completed" and embedded["driver_code"] == "claude_embedded"
+    assert (await harness_mcp.agent_harness_get(ctx, target.id))["driver_code"] == "claude_embedded"

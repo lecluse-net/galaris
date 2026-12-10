@@ -721,18 +721,6 @@
       "target": "app.llm.provider_facade"
     },
     {
-      "source": "back/bridge/hermes/approvals.py",
-      "target": "app.messenger.interactions"
-    },
-    {
-      "source": "back/bridge/hermes/paths.py",
-      "target": "app.file_share.path_normalization"
-    },
-    {
-      "source": "back/bridge/hermes/prompt.py",
-      "target": "app.services.agent_registry"
-    },
-    {
       "source": "back/bridge/huggingface/__init__.py",
       "target": "app.llm.provider_catalog"
     },

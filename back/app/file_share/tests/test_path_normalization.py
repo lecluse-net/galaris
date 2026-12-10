@@ -14,7 +14,6 @@ from app.file_share.path_normalization import (
     normalize_transport_reference,
     normalize_file_reference,
 )
-from bridge.hermes import paths as hermes_paths
 
 
 def test_file_reference_normalizes_safe_root_aliases() -> None:
@@ -44,27 +43,6 @@ def test_file_reference_normalizes_safe_root_aliases() -> None:
 def test_file_reference_rejects_unsafe_or_non_provider_paths(value: str) -> None:
     with pytest.raises(FilePathError):
         normalize_file_reference(value, root="/provider-root")
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    (
-        ("mon_fichier.ext", "mon_fichier.ext"),
-        ("./mon_fichier.ext", "mon_fichier.ext"),
-        ("galaris/mon_fichier.ext", "mon_fichier.ext"),
-        ("data/galaris/mon_fichier.ext", "mon_fichier.ext"),
-        ("opt/data/galaris/mon_fichier.ext", "mon_fichier.ext"),
-        ("/opt/data/galaris/mon_fichier.ext", "mon_fichier.ext"),
-        ("~/mon_fichier.ext", "mon_fichier.ext"),
-    ),
-)
-def test_hermes_runtime_path_matrix(value: str, expected: str) -> None:
-    assert hermes_paths.to_runtime_path(value) == expected
-
-
-def test_hermes_runtime_path_rejects_absolute_paths_outside_exchange_root() -> None:
-    with pytest.raises(FilePathError):
-        hermes_paths.to_runtime_path("/tmp/mon_fichier.ext")
 
 
 @pytest.mark.asyncio

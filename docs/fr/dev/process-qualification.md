@@ -6,16 +6,6 @@ La qualification couvre la définition BPMN, le moteur, les points d’entrée u
 
 ## Exécuter la qualification
 
-| Étape | Commande | Preuve attendue |
-| --- | --- | --- |
-| Moteur, droits, Lab, Chat, travaux et objectifs, éditeur | `make tests-processes` | Résultats pytest et Playwright, dont les suites du bridge n8n et des références Process dans les documents. Les processus sont créés dans PostgreSQL éphémère. Les composants tournent dans Chromium avec des réponses HTTP contrôlées. |
-| Typage, logique du frontend et traductions | `make typecheck` sur la pile de développement | Pyright, TypeScript et les tests unitaires du frontend, dont l’édition du graphe, les variables, la concurrence et les actions sur les runs. |
-| Application assemblée | `make tests-processes-e2e` | Une pile isolée par navigateur, avec l’API, PostgreSQL et le frontend de production. Les journaux et rapports indiquent le résultat de chaque parcours dans Chromium, Firefox et WebKit. |
-| API REST réelle et réconciliation | `make qualify-process-n8n` | Une instance n8n jetable permet de vérifier la reprise à partir d’une écriture distante confirmée. |
-| Appel **BPMN → n8n → BPMN** | `test_n8n_qualification_maps_a_result_between_two_native_runs` sur une instance n8n jetable avec le workflow `qualification-cycle.json` importé et publié | Le workflow transforme la valeur, le processus suivant la reçoit et un agent sans droits est refusé. Les prérequis `QUALIFY_N8N_URL` et `QUALIFY_N8N_TOKEN_FILE` sont décrits dans le [catalogue fonctionnel](functional-tests.md). |
-| Harnais réel | `make qualify-process-harness` | Un processus utilise le SDK Claude épinglé avec un modèle déterministe local. |
-| Python et arrêt physique | `make qualify-process-python` | Un runner TLS **dédié aux tests** vérifie l’isolation, les appels MCP/REST, l’arrêt et l’endurance. Les URL et jetons sont fournis par l’environnement de qualification. |
-
 Les commandes suivantes isolent un échec à partir du fichier et de l’identifiant du cas signalés dans le rapport.
 
 ```bash

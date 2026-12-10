@@ -27,7 +27,7 @@ font foi ; les plans décrivent les extensions encore ouvertes.
 | Déléguer les domaines et les réglages | [Privilèges par fonction](../admin/privileges.md) |
 | Choisir une preuve et une commande de test | [Tester un comportement](testing.md) |
 | Construire le client Windows/Linux et ses mises à jour | [Client desktop](desktop.md) |
-| Comparer la navigation MCP et répertoire avec un vrai harnais | [Campagne File Share synthétique](file-share-navigation.md) |
+| Résultats de l’expérience de navigation MCP et répertoire | [Campagne File Share synthétique](file-share-navigation.md) |
 | Observer une mission avec de vrais agents collaborateurs | [Pilote de travail d'équipe](agent-team-qualification.md) |
 
 Le [corpus de référence du Lab](lab-reference-corpus.md) fournit des cas reproductibles sur
@@ -194,7 +194,7 @@ back/
 │   ├── file_share/       URI de ressources, providers et transferts streamés
 │   └── audio/            normalisation multimédia et tool MCP de transcription
 └── bridge/               intégrations avec des systèmes autonomes
-    ├── hermes, n8n, matrix, one_bot, nextcloud
+    ├── n8n, matrix, one_bot, nextcloud
     └── youtube/          validation d’URL et récupération des sous-titres publics
 
 front/
@@ -203,7 +203,6 @@ front/
 └── bridge/               contributions UI des intégrations externes
 
 bridge/
-└── harness_manager/      service hôte générique pour instances Compose et fichiers
 ```
 
 Les modules backend sont déclarés dans `back/modules.py`. Chaque package peut exposer un
@@ -269,79 +268,7 @@ ou un cycle nouveau/élargi fait échouer `make architecture-check`.
 - la façade publique `run`, `stream`, `cancel`, ainsi que les adaptateurs de travaux ;
 - le port vers la persistance durable.
 
-`app.harness` est le harnais interne Pydantic AI : adaptation au contrat `AgentDriver`,
-construction de l’agent, toolset, historique, médias, streaming, registre des runs annulables et
-checkpoints d’effets. `bridge.hermes` est son pair externe. Le dispatcher et le planner restent
-dans `app.agent`, car ils préparent un `AgentRunRequest` avant l’entrée dans l’un ou l’autre driver.
-
-`bridge.hermes` contient le client, le driver, la configuration et l'adaptation du runtime
-Hermès. Ses routes d’administration peuvent être utilisées par l’IHM Hermès ; une exécution
-fonctionnelle ne doit jamais contourner `app.agent`.
-
-Le serveur hôte `harness_manager` est distinct : il gère génériquement les répertoires,
-conteneurs Compose, actions bornées et fichiers de n'importe quel harnais. Il ne connaît aucune
-API ou CLI Hermès. `bridge.hermes` génère les artefacts Hermès puis consomme ce contrat générique
-sous `/instances`, avec une instance et un conteneur distincts pour chaque agent.
-
-Le client de ce contrat vit dans `back/bridge/harness`. Ses coordonnées et son secret partagé
-sont des Params communs à tous les harnais, administrables dans Préférences → Harnais.
-Le secret est chiffré en base. L’IHM prépare aussi le `.env` du service hôte local ou distant.
-
-Préférences → Harnais distingue **Harnais interne**, **Harnais managés** et **Harnais externes**.
-Chaque politique technique se règle dans la configuration du harnais concerné et s’applique
-à tous les harnais du même fournisseur. L’onglet interne expose la politique `internal`
-et la limite des fichiers binaires envoyés au modèle.
-**Travaux et exécution** regroupe l’ordonnancement, les reprises, les budgets globaux, la création
-des objectifs, la collaboration et les limites de requêtes modèle et d’appels d’outils par
-exécution. Le moteur interne applique ces limites ; les harnais réseau compatibles les
-reçoivent et sont responsables de leur application. Les anciens liens vers les onglets
-`common` et `advanced` des harnais redirigent vers cette page.
-Le bloc Planner liste les harnais qui le déclarent et disparaît si cette liste est vide.
-La politique du provider choisi prime sur celle de son transport. Le Planner conserve son prompt
-et ses limites de profondeur, nœuds et feuilles.
-La conservation automatique des traces d’incidents et
-LLM se règle dans Journaux, séparément des purges manuelles. Cette répartition conserve les
-clés et valeurs persistées ; elle n’introduit pas de surcharges des limites par harnais.
-
-Les tailles affichées et saisies dans l’interface utilisent des Mo décimaux (1 Mo = 1 000 000
-octets), y compris les petites pièces jointes. `core/util/fileSize.ts` centralise le formatage
-localisé et les conversions ; les contrats API conservent leurs unités. Un `SettingField`
-de taille déclare `sizeUnit` pour convertir aussi ses bornes et son pas. Les réglages historiques
-stockés en Mio acceptent les fractions pour saisir des Mo ronds. Les défauts sont décimaux :
-20 Mo pour le harnais interne, 4 Mo pour les pièces jointes inline, 1 Mo pour les webhooks,
-0,064 Mo pour les données brutes de processus. DbAdmin remplace uniquement les valeurs exactement
-égales aux anciens défauts ; les autres valeurs et les remises à zéro explicites sont préservées.
-Le manager conserve les unités historiques de son API et de son `.env`, avec des fractions
-correspondant à 1 Mo et 512 Mo par défaut. Les avatars sont limités à 5 Mo, les aperçus 3D
-à 32 Mo et les exports à 64 Mo dont 12 Mo de contenu HTML. Les icônes SVG des documents et
-dossiers suivent la limite des fichiers `MEMORY_RESOURCE_MAX_BYTES` (100 Mo par défaut).
-
-Le manager Hermès utilise exclusivement le harness manager et pilote un Compose par agent. Le
-répertoire `BASE_DIR/<agent.code>/data` est monté dans `/opt/data` du conteneur
-`<agent.code>-agent` ; workspaces, compétences, sessions, mémoire et secrets ne sont jamais partagés
-avec un autre agent. Les médias passent par le canal de fichiers en flux du manager et non par
-`/api/files`, dont la limite de 100 Mio ne fait pas partie du contrat Galaris.
-
-Pour l’exécution, `standard` et `high` utilisent les sessions `/v1/runs` ; `high` conserve son
-modèle plus puissant. Le Kanban est désactivé par une constante interne au driver Hermès, non
-configurable par le déploiement. Son adaptateur reste isolé sans backend de management en
-production ; une réactivation exigerait une nouvelle décision compatible avec l’isolation par
-conteneur.
-
-Le manager injecte toujours le proxy OpenAI Galaris et le modèle effectif de l’agent en dernier,
-puis retire les clés de fournisseur directes. Hermès ne possède plus de réglage permettant de
-contourner ce gateway : tous ses appels LLM restent ainsi corrélés et traçables dans Galaris.
-L'URL, le modèle et le port de son API d'exécution restent des données internes générées par le
-provisioner ; `/api/hermes/configurations` ne les expose pas aux opérateurs.
-
-Le run direct construit sa trace depuis le stream et la session persistante Hermès. Il ne
-reconstruit plus les appels de fonction depuis `LLMCall.tool_calls`. Ce repli reste dans le code
-Kanban mais retourne immédiatement tant que la constante interne est désactivée.
-
-Le harness manager, son authentification et son service systemd sont documentés dans
-[`docs/fr/components/harness-manager.md`](../components/harness-manager.md). Les particularités
-du consommateur Hermès sont documentées dans
-[`docs/fr/components/hermes.md`](../components/hermes.md).
+Le backend Python embarque Pydantic AI et Claude Agent. Le backend Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**. `app.harnesses` porte le catalogue des endpoints externes, leur affectation et les politiques d’exécution. Aucun conteneur n’est provisionné.
 
 `app.work` possède les modèles SQLAlchemy, la machine d’état durable, les leases, tentatives,
 reprises, commandes d’administration et le scheduler. Il ne choisit ni le driver, ni le
@@ -822,23 +749,6 @@ aux projections publiques de Topic leur clé propriétaire `topic_id`, puis réc
 Messenger et l'index. Les travaux de Goal sont exclues de la capture terminale générique,
 puisque leur résultat appartient à la projection `GoalCycle`.
 
-Le plugin MemoryProvider projeté dans Hermès récupère exactement ce brief déjà calculé pour le travail
-active. Il n'expose pas une seconde série de tools : les actions complètes passent par les MCP
-`memory_*`, et les écritures natives Hermès deviennent des acquisitions immédiates. Voir le
-[flux mémoire](../architecture/flows/memory.md) et
-[l'ADR 0010](../../../project/decisions/0010-governed-agent-memory.md).
-
-Le manager sélectionne `memory.provider: galaris`, maintient l'activation explicite
-`plugins.enabled: [galaris-memory]` et projette le même provider sous les layouts
-`plugins/memory/galaris` et `plugins/galaris`. Le premier est le layout spécialisé actuel ; le
-second conserve la compatibilité avec Hermès 0.18, qui découvrait les providers utilisateur à la
-racine de `plugins/`. Par défaut, il fixe aussi `memory_enabled=false` et
-`user_profile_enabled=false`, puis retire le toolset natif `memory` : `MEMORY.md` et `USER.md` ne
-sont donc ni injectés, ni modifiés. Cette couche précède `hermes.default.config` puis
-`Agent.hermes_config` ; une valeur explicite globale ou propre à l'agent réactive ainsi la mémoire
-fichier, la configuration de l'agent restant prioritaire. Une synchronisation du profil redémarre
-Hermès après cette projection.
-
 ### Flux d’exécution
 
 ```text
@@ -854,12 +764,9 @@ AgentWork + app.agent facade
     ▼
 AgentRunRequest immuable
     │
-    ├── InternalHarness ──► Pydantic AI
-    ├── HermesAgentDriver  ──► standard : /v1/runs
-    │                         high : /v1/runs + modèle high
-    └── Codex Harness ──────► App Server ──► gateway Responses Galaris
-                              standard : Agent Executor
-                              high : Agent Executor high
+    ├── Pydantic AI (Python) / Rig (Rust)
+    ├── Claude Agent SDK
+    └── OpenAI Messages
     ▼
 AgentEvent* + un unique ExecutionResult terminal
     │
@@ -961,7 +868,6 @@ Matrice actuelle :
 | Driver | Planner | `standard` | `high` | Workspace |
 |---|---:|---|---|---|
 | `internal` | oui | direct | direct | par agent |
-| `hermes` | non | `/v1/runs` direct | `/v1/runs` direct, modèle `high` | partagé par le runtime |
 
 Le dispatcher filtre les routes selon cette politique et annote sa décision avec le driver,
 les routes autorisées et les notes de politique. Les transitions de workflow honorent

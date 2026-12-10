@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, computed_field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
-from .contracts import HarnessAction, HarnessCapability, HarnessLifecycleStatus, lifecycle_actions
+from .contracts import HarnessCapability, HarnessLifecycleStatus
 
 
 class OpenAIMessagesSettings(BaseModel):
@@ -185,38 +185,6 @@ class HarnessProbeResult(BaseModel):
     models: list[str]
 
 
-class HarnessActionResult(BaseModel):
-    status: str
-    output: str = ""
-
-
-class HarnessLogs(BaseModel):
-    lines: list[str]
-
-
-class HarnessRuntimeState(BaseModel):
-    status: str
-    name: str | None = None
-    capabilities: list[HarnessCapability]
-    lifecycle_status: HarnessLifecycleStatus | Literal["internal"]
-    managed: bool = True
-    last_error: str | None = None
-    skills_status: Literal["not_applicable", "pending", "current", "error"] = "not_applicable"
-
-    @computed_field
-    @property
-    def available_actions(self) -> list[HarnessAction]:
-        """Project durable lifecycle and observed runtime into actionable commands."""
-        if not self.managed:
-            return []
-        return [
-            action for action in lifecycle_actions(self.lifecycle_status)
-            if action in self.capabilities
-            and (action != "start" or self.status == "stopped")
-            and (action != "stop" or self.status == "running")
-        ]
-
-
 class HarnessWorkBlocker(BaseModel):
     id: UUID
     label: str
@@ -231,16 +199,13 @@ class HarnessWorkBlockers(BaseModel):
 __all__ = [
     "EmbeddedDriverCode",
     "EmbeddedHarnessSelectionUpdate",
-    "HarnessActionResult",
     "HarnessCatalogCreate",
     "HarnessCatalogRead",
     "HarnessCatalogUpdate",
-    "HarnessLogs",
     "HarnessProviderRead",
     "HarnessProbe",
     "HarnessProbeResult",
     "HarnessRead",
-    "HarnessRuntimeState",
     "HarnessSelectionUpdate",
     "HarnessWorkBlocker",
     "HarnessWorkBlockers",

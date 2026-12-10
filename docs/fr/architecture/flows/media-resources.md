@@ -165,11 +165,6 @@ console, aucun système de fichiers local n'est annoncé : l'agent ne peut mani
 ressources du Messenger courant et les providers compatibles file-share retournés par
 `file_schemes`. Une création exige alors une destination provider explicite.
 
-Pour Hermès, le bridge diffuse les binaires sur le canal `raw` du harness manager générique vers
-le volume de l’instance de cet agent. Il n’utilise jamais `/api/files`, dont la limite Hermès de
-100 Mio ne fait pas partie du contrat Galaris. Les limites du canal de messagerie ou du domaine
-média restent applicables ; le transport interne du runtime n’ajoute pas de plafond fixe.
-
 ## Pièce jointe sortante
 
 `MessengerFileTransport` résout une room ou un destinataire direct, puis délègue au
@@ -316,14 +311,6 @@ message d'origine ; les médias d'une ancienne réponse IA sont présentés imm�
 celle-ci avec leur provenance. Les droits et métadonnées sont relus via `app.file_share` à chaque
 nouvelle exécution. Les temporaires disparaissent avant l'inférence, y compris après erreur ou
 annulation. Un checkpoint reprend son historique multimodal sans rajouter les mêmes fichiers.
-
-L'admission croise les drapeaux `input_*` du modèle et les formats du transport. Les images
-PNG/JPEG/WebP/GIF et PDF utilisent le SDK ; l'audio utilise Chat Completions. Les pièces jointes
-audio WAV/MP3 et, via OpenRouter, AIFF/AAC/OGG/FLAC/M4A sont converties en MP3 à 96 kbit/s
-avant l'envoi natif. OpenRouter accepte également les vidéos MP4/MPEG/MOV/WebM. La vidéo des autres
-transports utilise un repli textuel spécialisé. Les formats inconnus et les fichiers
-inaccessibles restent des références explicites.
-Hermès conserve son transport texte/image et ses replis propres.
 
 Quand le modèle ou le transport ne prend pas en charge le média, la préparation fournit
 automatiquement une description d'image par le modèle de vision configuré, une transcription

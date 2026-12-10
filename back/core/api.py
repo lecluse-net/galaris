@@ -11,7 +11,7 @@ from typing import cast, Callable, Awaitable, Any
 from fastapi import Depends, FastAPI, Request, APIRouter
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from core.params import RuntimeTrustedHostMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
 from starlette.responses import JSONResponse, Response, HTMLResponse
 from slowapi import _rate_limit_exceeded_handler  # type: ignore
@@ -164,7 +164,7 @@ def create_app(lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]])
     app.add_exception_handler(RequestValidationError, validation_error_handler)
 
     # Restrict trusted hosts.
-    app.add_middleware(RuntimeTrustedHostMiddleware)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.ALLOWED_HOSTS)
 
     # Add security headers.
     @app.middleware("http")

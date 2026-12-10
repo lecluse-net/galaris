@@ -254,15 +254,15 @@ async def test_operation_preferences_import_legacy_values_only_for_missing_rows(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('name', [Params.HARNESS_MANAGER_SECRET, Params.LOGFIRE_TOKEN])
-async def test_external_secret_is_imported_encrypted_once(db, monkeypatch, name):
+async def test_external_secret_is_imported_encrypted_once(db, monkeypatch):
     from cryptography.fernet import Fernet
     from sqlalchemy import delete, select
     from core.dbadmin import reconcile_dataset
     from core.params.models import Param
     from core.params import runtime_settings
 
-    monkeypatch.setattr(runtime_settings, name, runtime_settings.HARNESS_MANAGER_SECRET)
+    name = Params.LOGFIRE_TOKEN
+    monkeypatch.setattr(runtime_settings, name, getattr(runtime_settings, name))
     await db.execute(delete(Param).where(Param.name == name))
     secret = Fernet.generate_key().decode()
     monkeypatch.setenv(name, secret)
@@ -273,74 +273,6 @@ async def test_external_secret_is_imported_encrypted_once(db, monkeypatch, name)
     monkeypatch.setenv(name, 'invalid')
     await reconcile_dataset(db, datasets()[0])
     assert await db.scalar(select(Param.value).where(Param.name == name)) == stored
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("existing", ["absent", "custom", "reset"])
-async def test_compose_default_moves_once_without_overwriting_common_configuration(db, existing):
-    from sqlalchemy import delete, select
-    from core.dbadmin import reconcile_dataset
-    from core.params.models import Param
-
-    await db.execute(delete(Param).where(Param.name.in_(["hermes.default.compose", Params.HARNESS_DEFAULT_COMPOSE])))
-    legacy = "services:\n  agent:\n    networks: [agents-net]\n"
-    db.add(Param(name="hermes.default.compose", value=legacy))
-    expected = legacy if existing == "absent" else ("{}" if existing == "custom" else None)
-    if existing != "absent":
-        db.add(Param(name=Params.HARNESS_DEFAULT_COMPOSE, value=expected))
-    await db.flush()
-    await reconcile_dataset(db, datasets()[0])
-    assert await db.scalar(select(Param.value).where(Param.name == Params.HARNESS_DEFAULT_COMPOSE)) == expected
-    assert await db.scalar(select(Param).where(Param.name == "hermes.default.compose")) is None
-    second = await reconcile_dataset(db, datasets()[0])
-    assert second.inserted == second.updated == second.removed == 0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["legacy", "common"])
-async def test_shared_compose_upgrade_removes_only_inherited_hermes_mounts(db, source):
-    import yaml
-    from sqlalchemy import delete, select
-    from core.dbadmin import reconcile_dataset
-    from core.params.models import Param
-
-    await db.execute(delete(Param).where(Param.name.in_([
-        "hermes.default.compose", Params.HARNESS_DEFAULT_COMPOSE,
-    ])))
-    configured = {
-        "services": {"agent": {
-            "volumes": ["hermes-bin:/opt/hermes", "./data:/opt/data"],
-            "networks": ["synthetic-net"], "cpus": 2,
-        }},
-        "networks": {"synthetic-net": {"external": True}},
-    }
-    name = "hermes.default.compose" if source == "legacy" else Params.HARNESS_DEFAULT_COMPOSE
-    db.add(Param(name=name, value=yaml.safe_dump(configured)))
-    await db.flush()
-    await reconcile_dataset(db, datasets()[0])
-    stored = await db.scalar(select(Param.value).where(Param.name == Params.HARNESS_DEFAULT_COMPOSE))
-    del configured["services"]["agent"]["volumes"]
-    assert yaml.safe_load(stored) == configured
-    await reconcile_dataset(db, datasets()[0])
-    assert await db.scalar(select(Param.value).where(Param.name == Params.HARNESS_DEFAULT_COMPOSE)) == stored
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("value", [
-    None, "{}", "not: [valid",
-    "services:\n  agent:\n    volumes: ['./custom:/opt/data']\n",
-    "services:\n  agent:\n    volumes: ['hermes-bin:/opt/hermes', './data:/opt/data']\nvolumes:\n  hermes-bin: {}\n",
-])
-async def test_shared_compose_upgrade_preserves_resets_and_custom_mounts(db, value):
-    from sqlalchemy import select
-    from core.dbadmin import reconcile_dataset
-    from core.params.models import Param
-
-    row = await db.scalar(select(Param).where(Param.name == Params.HARNESS_DEFAULT_COMPOSE))
-    row.value = value
-    await db.flush()
-    await reconcile_dataset(db, datasets()[0])
-    assert await db.scalar(select(Param.value).where(Param.name == Params.HARNESS_DEFAULT_COMPOSE)) == value
 
 
 @pytest.mark.asyncio
@@ -372,8 +304,18 @@ async def test_decimal_size_defaults_converge_without_overwriting_custom_limits(
             assert getattr(runtime_settings, name) * scale == (float(custom) * scale if state == 'custom' else byte_limit)
 
 
-def test_shared_hermes_runtime_params_are_removed_by_authoritative_dataset() -> None:
+def test_managed_harness_params_are_removed_by_authoritative_dataset() -> None:
     obsolete = {
+        "HARNESS_MANAGER_URL",
+        "HARNESS_MANAGER_GALARIS_API_URL",
+        "HARNESS_MANAGER_SECRET",
+        "harness.default.compose",
+        "harness.claude-agent.enabled",
+        "harness.codex.enabled",
+        "harness.deepseek.enabled",
+        "harness.hermes.enabled",
+        "hermes.default.config",
+        "hermes.default.data-env",
         "BRIDGE_HERMES_MODE",
         "BRIDGE_HERMES_URL",
         "BRIDGE_HERMES_SECRET",

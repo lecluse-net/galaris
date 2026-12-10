@@ -2569,7 +2569,6 @@
       },
       {
         "files": [
-          "back/app/harness/__init__.py",
           "back/app/harness/checkpoint.py",
           "back/app/harness/checkpoint_policy.py",
           "back/app/harness/claude_checkpoint.py",
@@ -2579,16 +2578,13 @@
           "back/app/harness/claude_media.py",
           "back/app/harness/claude_runtime.py",
           "back/app/harness/claude_tool_discovery.py",
-          "back/app/harness/contracts.py",
           "back/app/harness/conversation.py",
           "back/app/harness/conversation_protocol.py",
           "back/app/harness/driver.py",
           "back/app/harness/executor.py",
-          "back/app/harness/facade.py",
           "back/app/harness/mcp_toolset.py",
           "back/app/harness/media.py",
           "back/app/harness/prompt.py",
-          "back/app/harness/router.py",
           "back/app/harness/run_control.py",
           "back/app/harness/runtime.py",
           "back/app/harness/work_tool_scope.py"
@@ -2673,19 +2669,11 @@
       },
       {
         "files": [
-          "back/app/harness/__init__.py",
           "back/app/harness/claude_skills.py",
           "back/app/harness/skills.py"
         ],
         "source": "app.harness",
         "target": "app.skill"
-      },
-      {
-        "files": [
-          "back/app/harness/router.py"
-        ],
-        "source": "app.harness",
-        "target": "core.authorize"
       },
       {
         "files": [
@@ -2757,17 +2745,13 @@
           "back/app/harnesses/checkpoint_policy.py",
           "back/app/harnesses/configuration.py",
           "back/app/harnesses/contracts.py",
-          "back/app/harnesses/dbadmin.py",
           "back/app/harnesses/driver.py",
           "back/app/harnesses/facade.py",
           "back/app/harnesses/mcp.py",
           "back/app/harnesses/models.py",
           "back/app/harnesses/openai_client.py",
-          "back/app/harnesses/openai_provider.py",
           "back/app/harnesses/router.py",
-          "back/app/harnesses/service.py",
-          "back/app/harnesses/skill_sync.py",
-          "back/app/harnesses/supervision.py"
+          "back/app/harnesses/service.py"
         ],
         "source": "app.harnesses",
         "target": "app.agent"
@@ -2792,8 +2776,7 @@
         "files": [
           "back/app/harnesses/configuration.py",
           "back/app/harnesses/models.py",
-          "back/app/harnesses/service.py",
-          "back/app/harnesses/skill_sync.py"
+          "back/app/harnesses/service.py"
         ],
         "source": "app.harnesses",
         "target": "core.database"
@@ -2807,8 +2790,7 @@
       },
       {
         "files": [
-          "back/app/harnesses/openai_client.py",
-          "back/app/harnesses/service.py"
+          "back/app/harnesses/openai_client.py"
         ],
         "source": "app.harnesses",
         "target": "core.params"
@@ -5462,41 +5444,6 @@
       },
       {
         "files": [
-          "back/bridge/claude_agent/harness_provider.py"
-        ],
-        "source": "bridge.claude_agent",
-        "target": "app.agent"
-      },
-      {
-        "files": [
-          "back/bridge/claude_agent/harness_provider.py"
-        ],
-        "source": "bridge.claude_agent",
-        "target": "app.harnesses"
-      },
-      {
-        "files": [
-          "back/bridge/claude_agent/harness_provider.py"
-        ],
-        "source": "bridge.claude_agent",
-        "target": "app.mcp"
-      },
-      {
-        "files": [
-          "back/bridge/claude_agent/harness_provider.py"
-        ],
-        "source": "bridge.claude_agent",
-        "target": "bridge.harness"
-      },
-      {
-        "files": [
-          "back/bridge/claude_agent/harness_provider.py"
-        ],
-        "source": "bridge.claude_agent",
-        "target": "core.params"
-      },
-      {
-        "files": [
           "back/bridge/code_server/adapter.py"
         ],
         "source": "bridge.code_server",
@@ -5554,65 +5501,6 @@
       },
       {
         "files": [
-          "back/bridge/codex/harness_provider.py",
-          "back/bridge/codex/runtime_credentials.py"
-        ],
-        "source": "bridge.codex",
-        "target": "app.agent"
-      },
-      {
-        "files": [
-          "back/bridge/codex/harness_provider.py",
-          "back/bridge/codex/runtime_credentials.py"
-        ],
-        "source": "bridge.codex",
-        "target": "app.harnesses"
-      },
-      {
-        "files": [
-          "back/bridge/codex/runtime_credentials.py"
-        ],
-        "source": "bridge.codex",
-        "target": "app.llm"
-      },
-      {
-        "files": [
-          "back/bridge/codex/harness_provider.py",
-          "back/bridge/codex/runtime_credentials.py"
-        ],
-        "source": "bridge.codex",
-        "target": "app.mcp"
-      },
-      {
-        "files": [
-          "back/bridge/codex/harness_provider.py"
-        ],
-        "source": "bridge.codex",
-        "target": "app.skill"
-      },
-      {
-        "files": [
-          "back/bridge/codex/harness_provider.py"
-        ],
-        "source": "bridge.codex",
-        "target": "bridge.harness"
-      },
-      {
-        "files": [
-          "back/bridge/codex/router.py"
-        ],
-        "source": "bridge.codex",
-        "target": "core.authorize"
-      },
-      {
-        "files": [
-          "back/bridge/codex/harness_provider.py"
-        ],
-        "source": "bridge.codex",
-        "target": "core.params"
-      },
-      {
-        "files": [
           "back/bridge/cohere/__init__.py"
         ],
         "source": "bridge.cohere",
@@ -5633,56 +5521,6 @@
         ],
         "source": "bridge.deepseek",
         "target": "core.util"
-      },
-      {
-        "files": [
-          "back/bridge/deepseek_harness/harness_provider.py"
-        ],
-        "source": "bridge.deepseek_harness",
-        "target": "app.agent"
-      },
-      {
-        "files": [
-          "back/bridge/deepseek_harness/harness_provider.py",
-          "back/bridge/deepseek_harness/runtime_adapter.py"
-        ],
-        "source": "bridge.deepseek_harness",
-        "target": "app.harnesses"
-      },
-      {
-        "files": [
-          "back/bridge/deepseek_harness/harness_provider.py"
-        ],
-        "source": "bridge.deepseek_harness",
-        "target": "app.llm"
-      },
-      {
-        "files": [
-          "back/bridge/deepseek_harness/harness_provider.py"
-        ],
-        "source": "bridge.deepseek_harness",
-        "target": "app.mcp"
-      },
-      {
-        "files": [
-          "back/bridge/deepseek_harness/harness_provider.py"
-        ],
-        "source": "bridge.deepseek_harness",
-        "target": "app.skill"
-      },
-      {
-        "files": [
-          "back/bridge/deepseek_harness/harness_provider.py"
-        ],
-        "source": "bridge.deepseek_harness",
-        "target": "bridge.harness"
-      },
-      {
-        "files": [
-          "back/bridge/deepseek_harness/harness_provider.py"
-        ],
-        "source": "bridge.deepseek_harness",
-        "target": "core.params"
       },
       {
         "files": [
@@ -5740,220 +5578,6 @@
         ],
         "source": "bridge.groq",
         "target": "app.llm"
-      },
-      {
-        "files": [
-          "back/bridge/harness/router.py"
-        ],
-        "source": "bridge.harness",
-        "target": "core.authorize"
-      },
-      {
-        "files": [
-          "back/bridge/harness/manager.py"
-        ],
-        "source": "bridge.harness",
-        "target": "core.i18n"
-      },
-      {
-        "files": [
-          "back/bridge/harness/compose.py",
-          "back/bridge/harness/configuration.py",
-          "back/bridge/harness/diagnostics.py",
-          "back/bridge/harness/manager.py",
-          "back/bridge/harness/router.py"
-        ],
-        "source": "bridge.harness",
-        "target": "core.params"
-      },
-      {
-        "files": [
-          "back/bridge/harness/diagnostics.py",
-          "back/bridge/harness/distribution.py"
-        ],
-        "source": "bridge.harness",
-        "target": "core.settings"
-      },
-      {
-        "files": [
-          "back/bridge/harness/compose.py",
-          "back/bridge/harness/diagnostics.py",
-          "back/bridge/harness/manager.py"
-        ],
-        "source": "bridge.harness",
-        "target": "core.util"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/agent_driver.py",
-          "back/bridge/hermes/checkpoint_policy.py",
-          "back/bridge/hermes/driver.py",
-          "back/bridge/hermes/executor.py",
-          "back/bridge/hermes/harness_provider.py",
-          "back/bridge/hermes/harness_supervisor.py",
-          "back/bridge/hermes/kanban.py",
-          "back/bridge/hermes/manager.py",
-          "back/bridge/hermes/media.py",
-          "back/bridge/hermes/prompt.py",
-          "back/bridge/hermes/router.py",
-          "back/bridge/hermes/session_binding.py",
-          "back/bridge/hermes/skill_sync.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.agent"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/manager.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.connection"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/paths.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.file_share"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/harness_provider.py",
-          "back/bridge/hermes/manager.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.harnesses"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/executor.py",
-          "back/bridge/hermes/kanban.py",
-          "back/bridge/hermes/manager.py",
-          "back/bridge/hermes/media.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.llm"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/manager.py",
-          "back/bridge/hermes/router.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.mcp"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/router.py",
-          "back/bridge/hermes/schemas.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.memory"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/approvals.py",
-          "back/bridge/hermes/executor.py",
-          "back/bridge/hermes/media.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.messenger"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/prompt.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.process"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/agent_driver.py",
-          "back/bridge/hermes/executor.py",
-          "back/bridge/hermes/manager.py",
-          "back/bridge/hermes/prompt.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.services"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/prompt.py",
-          "back/bridge/hermes/skill_sync.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "app.skill"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/manager.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "bridge.harness"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/router.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "core.authorize"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/agent_driver.py",
-          "back/bridge/hermes/config_service.py",
-          "back/bridge/hermes/manager.py",
-          "back/bridge/hermes/media.py",
-          "back/bridge/hermes/models.py",
-          "back/bridge/hermes/session_binding.py",
-          "back/bridge/hermes/skill_sync.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "core.database"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/dbadmin.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "core.dbadmin"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/client.py",
-          "back/bridge/hermes/config_service.py",
-          "back/bridge/hermes/executor.py",
-          "back/bridge/hermes/kanban.py",
-          "back/bridge/hermes/manager.py",
-          "back/bridge/hermes/router.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "core.i18n"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/executor.py",
-          "back/bridge/hermes/harness_provider.py",
-          "back/bridge/hermes/manager.py",
-          "back/bridge/hermes/session_binding.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "core.params"
-      },
-      {
-        "files": [
-          "back/bridge/hermes/client.py",
-          "back/bridge/hermes/config_service.py",
-          "back/bridge/hermes/dbadmin.py",
-          "back/bridge/hermes/driver.py",
-          "back/bridge/hermes/executor.py",
-          "back/bridge/hermes/harness_provider.py",
-          "back/bridge/hermes/kanban.py",
-          "back/bridge/hermes/manager.py",
-          "back/bridge/hermes/session_binding.py"
-        ],
-        "source": "bridge.hermes",
-        "target": "core.util"
       },
       {
         "files": [
@@ -6675,13 +6299,6 @@
           "back/core/api.py"
         ],
         "source": "core.api",
-        "target": "core.params"
-      },
-      {
-        "files": [
-          "back/core/api.py"
-        ],
-        "source": "core.api",
         "target": "core.rate_limit"
       },
       {
@@ -6879,7 +6496,6 @@
       },
       {
         "files": [
-          "back/core/params/middleware.py",
           "back/core/params/runtime_settings.py"
         ],
         "source": "core.params",
@@ -7224,10 +6840,10 @@
           "app.work"
         ]
       ],
-      "domain_edges": 311,
+      "domain_edges": 283,
       "fan_in": [
         {
-          "count": 45,
+          "count": 42,
           "module": "app.llm",
           "modules": [
             "app.agent",
@@ -7254,15 +6870,12 @@
             "bridge.azure_speech",
             "bridge.byteplus",
             "bridge.cerebras",
-            "bridge.codex",
             "bridge.cohere",
             "bridge.deepseek",
-            "bridge.deepseek_harness",
             "bridge.elevenlabs",
             "bridge.fireworks",
             "bridge.google",
             "bridge.groq",
-            "bridge.hermes",
             "bridge.huggingface",
             "bridge.mammouth",
             "bridge.mistral",
@@ -7278,48 +6891,7 @@
           ]
         },
         {
-          "count": 35,
-          "module": "app.agent",
-          "modules": [
-            "app.calendar",
-            "app.chat",
-            "app.connection",
-            "app.console",
-            "app.contact",
-            "app.conversation",
-            "app.dashboard",
-            "app.document",
-            "app.dream",
-            "app.file_share",
-            "app.goal",
-            "app.harness",
-            "app.harnesses",
-            "app.lab",
-            "app.llm",
-            "app.mcp",
-            "app.memory",
-            "app.messenger",
-            "app.multimedia",
-            "app.onboarding",
-            "app.process",
-            "app.services",
-            "app.skill",
-            "app.topic",
-            "app.voice",
-            "app.webhook",
-            "app.work",
-            "bridge.claude_agent",
-            "bridge.code_server",
-            "bridge.codex",
-            "bridge.deepseek_harness",
-            "bridge.hermes",
-            "bridge.mail",
-            "bridge.matrix",
-            "bridge.nextcloud"
-          ]
-        },
-        {
-          "count": 35,
+          "count": 34,
           "module": "app.services",
           "modules": [
             "app.agent",
@@ -7352,7 +6924,6 @@
             "app.voice",
             "app.webhook",
             "app.work",
-            "bridge.hermes",
             "bridge.mail",
             "bridge.matrix",
             "bridge.nextcloud",
@@ -7360,7 +6931,44 @@
           ]
         },
         {
-          "count": 24,
+          "count": 31,
+          "module": "app.agent",
+          "modules": [
+            "app.calendar",
+            "app.chat",
+            "app.connection",
+            "app.console",
+            "app.contact",
+            "app.conversation",
+            "app.dashboard",
+            "app.document",
+            "app.dream",
+            "app.file_share",
+            "app.goal",
+            "app.harness",
+            "app.harnesses",
+            "app.lab",
+            "app.llm",
+            "app.mcp",
+            "app.memory",
+            "app.messenger",
+            "app.multimedia",
+            "app.onboarding",
+            "app.process",
+            "app.services",
+            "app.skill",
+            "app.topic",
+            "app.voice",
+            "app.webhook",
+            "app.work",
+            "bridge.code_server",
+            "bridge.mail",
+            "bridge.matrix",
+            "bridge.nextcloud"
+          ]
+        },
+        {
+          "count": 23,
           "module": "app.messenger",
           "modules": [
             "app.agent",
@@ -7380,7 +6988,6 @@
             "app.topic",
             "app.voice",
             "app.work",
-            "bridge.hermes",
             "bridge.mail",
             "bridge.matrix",
             "bridge.nextcloud",
@@ -7390,7 +6997,7 @@
           ]
         },
         {
-          "count": 22,
+          "count": 21,
           "module": "app.connection",
           "modules": [
             "app.browser",
@@ -7409,7 +7016,6 @@
             "app.topic",
             "app.voice",
             "app.webhook",
-            "bridge.hermes",
             "bridge.mail",
             "bridge.matrix",
             "bridge.nextcloud",
@@ -7418,7 +7024,7 @@
           ]
         },
         {
-          "count": 21,
+          "count": 20,
           "module": "app.file_share",
           "modules": [
             "app.agent",
@@ -7438,7 +7044,6 @@
             "app.services",
             "bridge.calendar",
             "bridge.code_server",
-            "bridge.hermes",
             "bridge.mail",
             "bridge.nextcloud",
             "bridge.samba"
@@ -7468,7 +7073,7 @@
           ]
         },
         {
-          "count": 16,
+          "count": 15,
           "module": "app.process",
           "modules": [
             "app.agent",
@@ -7485,7 +7090,6 @@
             "app.onboarding",
             "app.topic",
             "app.voice",
-            "bridge.hermes",
             "bridge.n8n"
           ]
         },
@@ -7508,7 +7112,7 @@
           ]
         },
         {
-          "count": 11,
+          "count": 10,
           "module": "app.memory",
           "modules": [
             "app.calendar",
@@ -7520,22 +7124,7 @@
             "app.messenger",
             "app.process",
             "app.topic",
-            "app.voice",
-            "bridge.hermes"
-          ]
-        },
-        {
-          "count": 8,
-          "module": "app.skill",
-          "modules": [
-            "app.agent",
-            "app.file_share",
-            "app.harness",
-            "app.lab",
-            "app.onboarding",
-            "bridge.codex",
-            "bridge.deepseek_harness",
-            "bridge.hermes"
+            "app.voice"
           ]
         },
         {
@@ -7588,13 +7177,13 @@
         },
         {
           "count": 5,
-          "module": "app.mcp",
+          "module": "app.skill",
           "modules": [
-            "app.llm",
-            "bridge.claude_agent",
-            "bridge.codex",
-            "bridge.deepseek_harness",
-            "bridge.hermes"
+            "app.agent",
+            "app.file_share",
+            "app.harness",
+            "app.lab",
+            "app.onboarding"
           ]
         },
         {
@@ -7609,32 +7198,12 @@
         },
         {
           "count": 4,
-          "module": "app.harnesses",
-          "modules": [
-            "bridge.claude_agent",
-            "bridge.codex",
-            "bridge.deepseek_harness",
-            "bridge.hermes"
-          ]
-        },
-        {
-          "count": 4,
           "module": "app.topic",
           "modules": [
             "app.chat",
             "app.dream",
             "app.lab",
             "app.memory"
-          ]
-        },
-        {
-          "count": 4,
-          "module": "bridge.harness",
-          "modules": [
-            "bridge.claude_agent",
-            "bridge.codex",
-            "bridge.deepseek_harness",
-            "bridge.hermes"
           ]
         },
         {
@@ -7706,6 +7275,13 @@
           "module": "app.dream",
           "modules": [
             "app.lab"
+          ]
+        },
+        {
+          "count": 1,
+          "module": "app.mcp",
+          "modules": [
+            "app.llm"
           ]
         },
         {
@@ -7791,24 +7367,6 @@
             "app.topic",
             "app.voice",
             "app.work"
-          ]
-        },
-        {
-          "count": 12,
-          "module": "bridge.hermes",
-          "modules": [
-            "app.agent",
-            "app.connection",
-            "app.file_share",
-            "app.harnesses",
-            "app.llm",
-            "app.mcp",
-            "app.memory",
-            "app.messenger",
-            "app.process",
-            "app.services",
-            "app.skill",
-            "bridge.harness"
           ]
         },
         {
@@ -8061,30 +7619,6 @@
         },
         {
           "count": 6,
-          "module": "bridge.codex",
-          "modules": [
-            "app.agent",
-            "app.harnesses",
-            "app.llm",
-            "app.mcp",
-            "app.skill",
-            "bridge.harness"
-          ]
-        },
-        {
-          "count": 6,
-          "module": "bridge.deepseek_harness",
-          "modules": [
-            "app.agent",
-            "app.harnesses",
-            "app.llm",
-            "app.mcp",
-            "app.skill",
-            "bridge.harness"
-          ]
-        },
-        {
-          "count": 6,
           "module": "bridge.mail",
           "modules": [
             "app.agent",
@@ -8168,16 +7702,6 @@
             "app.connection",
             "app.services",
             "app.work"
-          ]
-        },
-        {
-          "count": 4,
-          "module": "bridge.claude_agent",
-          "modules": [
-            "app.agent",
-            "app.harnesses",
-            "app.mcp",
-            "bridge.harness"
           ]
         },
         {
@@ -8698,16 +8222,8 @@
       },
       {
         "file": "back/app/harnesses/mcp.py",
-        "handler": "agent_harness_action",
-        "line": 62,
-        "module": "app.harnesses",
-        "name": "agent_harness_action",
-        "namespace": "agent"
-      },
-      {
-        "file": "back/app/harnesses/mcp.py",
         "handler": "agent_harness_blockers",
-        "line": 81,
+        "line": 42,
         "module": "app.harnesses",
         "name": "agent_harness_blockers",
         "namespace": "agent"
@@ -8715,23 +8231,15 @@
       {
         "file": "back/app/harnesses/mcp.py",
         "handler": "agent_harness_get",
-        "line": 17,
+        "line": 15,
         "module": "app.harnesses",
         "name": "agent_harness_get",
         "namespace": "agent"
       },
       {
         "file": "back/app/harnesses/mcp.py",
-        "handler": "agent_harness_logs",
-        "line": 72,
-        "module": "app.harnesses",
-        "name": "agent_harness_logs",
-        "namespace": "agent"
-      },
-      {
-        "file": "back/app/harnesses/mcp.py",
         "handler": "agent_harness_reset",
-        "line": 38,
+        "line": 32,
         "module": "app.harnesses",
         "name": "agent_harness_reset",
         "namespace": "agent"
@@ -8739,17 +8247,9 @@
       {
         "file": "back/app/harnesses/mcp.py",
         "handler": "agent_harness_set",
-        "line": 24,
+        "line": 22,
         "module": "app.harnesses",
         "name": "agent_harness_set",
-        "namespace": "agent"
-      },
-      {
-        "file": "back/app/harnesses/mcp.py",
-        "handler": "agent_harness_status",
-        "line": 51,
-        "module": "app.harnesses",
-        "name": "agent_harness_status",
         "namespace": "agent"
       },
       {
@@ -12042,28 +11542,6 @@
         "table": "harnesses"
       },
       {
-        "class_name": "HermesAgentConfig",
-        "file": "back/bridge/hermes/models.py",
-        "foreign_keys": [
-          "agents.id"
-        ],
-        "history_mixin": false,
-        "line": 14,
-        "module": "bridge.hermes",
-        "table": "hermes_agent_configs"
-      },
-      {
-        "class_name": "HermesSessionBinding",
-        "file": "back/bridge/hermes/models.py",
-        "foreign_keys": [
-          "agents.id"
-        ],
-        "history_mixin": false,
-        "line": 72,
-        "module": "bridge.hermes",
-        "table": "hermes_session_bindings"
-      },
-      {
         "class_name": "LabAgentReview",
         "file": "back/app/lab/models.py",
         "foreign_keys": [
@@ -13655,10 +13133,6 @@
       },
       {
         "capabilities": [
-          "contracts.py",
-          "facade.py",
-          "router.py",
-          "schemas.py",
           "tests/"
         ],
         "conditional": false,
@@ -14156,49 +13630,6 @@
       },
       {
         "capabilities": [
-          "i18n/",
-          "router.py",
-          "tests/"
-        ],
-        "conditional": false,
-        "exists": true,
-        "layer": "bridge",
-        "name": "bridge.harness",
-        "path": "back/bridge/harness"
-      },
-      {
-        "capabilities": [
-          "tests/"
-        ],
-        "conditional": false,
-        "exists": true,
-        "layer": "bridge",
-        "name": "bridge.claude_agent",
-        "path": "back/bridge/claude_agent"
-      },
-      {
-        "capabilities": [
-          "router.py",
-          "tests/"
-        ],
-        "conditional": false,
-        "exists": true,
-        "layer": "bridge",
-        "name": "bridge.codex",
-        "path": "back/bridge/codex"
-      },
-      {
-        "capabilities": [
-          "tests/"
-        ],
-        "conditional": false,
-        "exists": true,
-        "layer": "bridge",
-        "name": "bridge.deepseek_harness",
-        "path": "back/bridge/deepseek_harness"
-      },
-      {
-        "capabilities": [
           "router.py",
           "schemas.py",
           "tests/"
@@ -14241,20 +13672,6 @@
         "layer": "bridge",
         "name": "bridge.calendar",
         "path": "back/bridge/calendar"
-      },
-      {
-        "capabilities": [
-          "i18n/",
-          "models.py",
-          "router.py",
-          "schemas.py",
-          "tests/"
-        ],
-        "conditional": false,
-        "exists": true,
-        "layer": "bridge",
-        "name": "bridge.hermes",
-        "path": "back/bridge/hermes"
       },
       {
         "capabilities": [
@@ -17426,15 +16843,6 @@
         "module": "app.code"
       },
       {
-        "authorized": false,
-        "declared_path": "/codex/runtime-credential",
-        "file": "back/bridge/codex/router.py",
-        "handler": "runtime_credential",
-        "line": 31,
-        "method": "GET",
-        "module": "bridge.codex"
-      },
-      {
         "authorized": true,
         "declared_path": "/connections",
         "file": "back/app/connection/router.py",
@@ -19947,100 +19355,10 @@
       },
       {
         "authorized": true,
-        "declared_path": "/harness-manager/configuration",
-        "file": "back/bridge/harness/router.py",
-        "handler": "read_configuration",
-        "line": 27,
-        "method": "GET",
-        "module": "bridge.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harness-manager/configuration",
-        "file": "back/bridge/harness/router.py",
-        "handler": "update_configuration",
-        "line": 33,
-        "method": "PUT",
-        "module": "bridge.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harness-manager/diagnostics",
-        "file": "back/bridge/harness/router.py",
-        "handler": "manager_diagnostics",
-        "line": 21,
-        "method": "GET",
-        "module": "bridge.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harness-manager/environment",
-        "file": "back/bridge/harness/router.py",
-        "handler": "manager_environment",
-        "line": 46,
-        "method": "POST",
-        "module": "bridge.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harness-manager/generate-secret",
-        "file": "back/bridge/harness/router.py",
-        "handler": "generate_secret",
-        "line": 39,
-        "method": "POST",
-        "module": "bridge.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harness-manager/installation.zip",
-        "file": "back/bridge/harness/router.py",
-        "handler": "installation_archive",
-        "line": 84,
-        "method": "POST",
-        "module": "bridge.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harness-manager/release",
-        "file": "back/bridge/harness/router.py",
-        "handler": "release_manifest",
-        "line": 72,
-        "method": "GET",
-        "module": "bridge.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harness-manager/release.zip",
-        "file": "back/bridge/harness/router.py",
-        "handler": "release_archive",
-        "line": 78,
-        "method": "GET",
-        "module": "bridge.harness"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/harness-manager/updates/archive/{digest}.zip",
-        "file": "back/bridge/harness/router.py",
-        "handler": "update_archive",
-        "line": 113,
-        "method": "GET",
-        "module": "bridge.harness"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/harness-manager/updates/manifest",
-        "file": "back/bridge/harness/router.py",
-        "handler": "update_manifest",
-        "line": 105,
-        "method": "GET",
-        "module": "bridge.harness"
-      },
-      {
-        "authorized": true,
         "declared_path": "/harnesses/agents/{id}",
         "file": "back/app/harnesses/router.py",
         "handler": "select_internal_harness",
-        "line": 246,
+        "line": 234,
         "method": "DELETE",
         "module": "app.harnesses"
       },
@@ -20049,7 +19367,7 @@
         "declared_path": "/harnesses/agents/{id}",
         "file": "back/app/harnesses/router.py",
         "handler": "read_agent_harness",
-        "line": 210,
+        "line": 203,
         "method": "GET",
         "module": "app.harnesses"
       },
@@ -20058,71 +19376,8 @@
         "declared_path": "/harnesses/agents/{id}",
         "file": "back/app/harnesses/router.py",
         "handler": "install_agent_harness",
-        "line": 223,
+        "line": 216,
         "method": "PUT",
-        "module": "app.harnesses"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harnesses/agents/{id}/actions/{action}",
-        "file": "back/app/harness/router.py",
-        "handler": "run_harness_action",
-        "line": 60,
-        "method": "POST",
-        "module": "app.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harnesses/agents/{id}/actions/{action}",
-        "file": "back/app/harnesses/router.py",
-        "handler": "run_harness_action",
-        "line": 309,
-        "method": "POST",
-        "module": "app.harnesses"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harnesses/agents/{id}/logs",
-        "file": "back/app/harness/router.py",
-        "handler": "harness_logs",
-        "line": 74,
-        "method": "GET",
-        "module": "app.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harnesses/agents/{id}/logs",
-        "file": "back/app/harnesses/router.py",
-        "handler": "harness_logs",
-        "line": 338,
-        "method": "GET",
-        "module": "app.harnesses"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harnesses/agents/{id}/refresh",
-        "file": "back/app/harness/router.py",
-        "handler": "refresh_harness",
-        "line": 84,
-        "method": "POST",
-        "module": "app.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harnesses/agents/{id}/status",
-        "file": "back/app/harness/router.py",
-        "handler": "harness_status",
-        "line": 46,
-        "method": "GET",
-        "module": "app.harness"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/harnesses/agents/{id}/status",
-        "file": "back/app/harnesses/router.py",
-        "handler": "harness_status",
-        "line": 295,
-        "method": "GET",
         "module": "app.harnesses"
       },
       {
@@ -20130,7 +19385,7 @@
         "declared_path": "/harnesses/agents/{id}/work-blockers",
         "file": "back/app/harnesses/router.py",
         "handler": "harness_work_blockers",
-        "line": 264,
+        "line": 248,
         "method": "GET",
         "module": "app.harnesses"
       },
@@ -20139,7 +19394,7 @@
         "declared_path": "/harnesses/agents/{id}/work-blockers/terminate-paused",
         "file": "back/app/harnesses/router.py",
         "handler": "terminate_harness_paused_work_items",
-        "line": 273,
+        "line": 257,
         "method": "POST",
         "module": "app.harnesses"
       },
@@ -20148,7 +19403,7 @@
         "declared_path": "/harnesses/catalog",
         "file": "back/app/harnesses/router.py",
         "handler": "list_harness_catalogue",
-        "line": 129,
+        "line": 122,
         "method": "GET",
         "module": "app.harnesses"
       },
@@ -20157,7 +19412,7 @@
         "declared_path": "/harnesses/catalog",
         "file": "back/app/harnesses/router.py",
         "handler": "create_harness",
-        "line": 141,
+        "line": 134,
         "method": "POST",
         "module": "app.harnesses"
       },
@@ -20166,7 +19421,7 @@
         "declared_path": "/harnesses/catalog/probe",
         "file": "back/app/harnesses/router.py",
         "handler": "probe_harness",
-        "line": 150,
+        "line": 143,
         "method": "POST",
         "module": "app.harnesses"
       },
@@ -20175,7 +19430,7 @@
         "declared_path": "/harnesses/catalog/{harness_id}",
         "file": "back/app/harnesses/router.py",
         "handler": "delete_harness",
-        "line": 191,
+        "line": 184,
         "method": "DELETE",
         "module": "app.harnesses"
       },
@@ -20184,7 +19439,7 @@
         "declared_path": "/harnesses/catalog/{harness_id}",
         "file": "back/app/harnesses/router.py",
         "handler": "read_harness",
-        "line": 159,
+        "line": 152,
         "method": "GET",
         "module": "app.harnesses"
       },
@@ -20193,7 +19448,7 @@
         "declared_path": "/harnesses/catalog/{harness_id}",
         "file": "back/app/harnesses/router.py",
         "handler": "update_harness",
-        "line": 172,
+        "line": 165,
         "method": "PUT",
         "module": "app.harnesses"
       },
@@ -20202,7 +19457,7 @@
         "declared_path": "/harnesses/execution-configurations",
         "file": "back/app/harnesses/router.py",
         "handler": "read_execution_configurations",
-        "line": 59,
+        "line": 53,
         "method": "GET",
         "module": "app.harnesses"
       },
@@ -20211,7 +19466,7 @@
         "declared_path": "/harnesses/execution-configurations/{provider_code}",
         "file": "back/app/harnesses/router.py",
         "handler": "save_execution_configuration",
-        "line": 65,
+        "line": 59,
         "method": "PUT",
         "module": "app.harnesses"
       },
@@ -20220,7 +19475,7 @@
         "declared_path": "/harnesses/pipeline-options",
         "file": "back/app/harnesses/router.py",
         "handler": "read_pipeline_options",
-        "line": 52,
+        "line": 46,
         "method": "GET",
         "module": "app.harnesses"
       },
@@ -20229,36 +19484,9 @@
         "declared_path": "/harnesses/providers",
         "file": "back/app/harnesses/router.py",
         "handler": "list_harness_providers",
-        "line": 106,
+        "line": 100,
         "method": "GET",
         "module": "app.harnesses"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/healthz",
-        "file": "back/bridge/codex/default-agent/server.py",
-        "handler": "health",
-        "line": 200,
-        "method": "GET",
-        "module": "bridge.codex"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/hermes/configurations",
-        "file": "back/bridge/hermes/router.py",
-        "handler": "list_hermes_configurations",
-        "line": 66,
-        "method": "GET",
-        "module": "bridge.hermes"
-      },
-      {
-        "authorized": true,
-        "declared_path": "/hermes/configurations/{id}",
-        "file": "back/bridge/hermes/router.py",
-        "handler": "update_hermes_configuration",
-        "line": 84,
-        "method": "PUT",
-        "module": "bridge.hermes"
       },
       {
         "authorized": true,
@@ -21467,15 +20695,6 @@
         "module": "bridge.mail"
       },
       {
-        "authorized": false,
-        "declared_path": "/mcp/{identifier}",
-        "file": "back/app/harnesses/runtime_web.py",
-        "handler": "mcp",
-        "line": 101,
-        "method": "POST",
-        "module": "app.harnesses"
-      },
-      {
         "authorized": true,
         "declared_path": "/media",
         "file": "back/app/file_share/media_router.py",
@@ -21681,24 +20900,6 @@
         "line": 171,
         "method": "GET",
         "module": "app.memory"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/memory/provider/remember",
-        "file": "back/bridge/hermes/router.py",
-        "handler": "hermes_provider_remember",
-        "line": 151,
-        "method": "POST",
-        "module": "bridge.hermes"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/memory/provider/search",
-        "file": "back/bridge/hermes/router.py",
-        "handler": "hermes_provider_search",
-        "line": 127,
-        "method": "POST",
-        "module": "bridge.hermes"
       },
       {
         "authorized": true,
@@ -22259,15 +21460,6 @@
         "module": "app.process"
       },
       {
-        "authorized": true,
-        "declared_path": "/runtime-agents/{id}/sync-skills",
-        "file": "back/app/harness/router.py",
-        "handler": "sync_harness_skills",
-        "line": 99,
-        "method": "POST",
-        "module": "app.harness"
-      },
-      {
         "authorized": false,
         "declared_path": "/runtime-authorizations",
         "file": "back/app/services/runtime_authorization_router.py",
@@ -22758,7 +21950,7 @@
         "declared_path": "/skills/{skill_id}/content",
         "file": "back/app/skill/router.py",
         "handler": "read_skill_file",
-        "line": 582,
+        "line": 578,
         "method": "GET",
         "module": "app.skill"
       },
@@ -22767,7 +21959,7 @@
         "declared_path": "/skills/{skill_id}/download",
         "file": "back/app/skill/router.py",
         "handler": "download_skill",
-        "line": 556,
+        "line": 552,
         "method": "GET",
         "module": "app.skill"
       },
@@ -22785,7 +21977,7 @@
         "declared_path": "/skills/{skill_id}/file",
         "file": "back/app/skill/router.py",
         "handler": "download_skill_file",
-        "line": 594,
+        "line": 590,
         "method": "GET",
         "module": "app.skill"
       },
@@ -22794,7 +21986,7 @@
         "declared_path": "/skills/{skill_id}/files",
         "file": "back/app/skill/router.py",
         "handler": "list_skill_files",
-        "line": 572,
+        "line": 568,
         "method": "GET",
         "module": "app.skill"
       },
@@ -23040,78 +22232,6 @@
         "line": 260,
         "method": "POST",
         "module": "app.topic"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/v1/chat/completions",
-        "file": "back/bridge/codex/default-agent/server.py",
-        "handler": "chat_completions",
-        "line": 300,
-        "method": "POST",
-        "module": "bridge.codex"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/v1/galaris/capabilities",
-        "file": "back/app/harnesses/runtime_web.py",
-        "handler": "capabilities",
-        "line": 47,
-        "method": "GET",
-        "module": "app.harnesses"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/v1/galaris/deep/{session}/steer",
-        "file": "back/bridge/codex/default-agent/server.py",
-        "handler": "steer",
-        "line": 333,
-        "method": "POST",
-        "module": "bridge.codex"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/v1/galaris/runs",
-        "file": "back/app/harnesses/runtime_web.py",
-        "handler": "start",
-        "line": 62,
-        "method": "POST",
-        "module": "app.harnesses"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/v1/galaris/runs/{identifier}",
-        "file": "back/app/harnesses/runtime_web.py",
-        "handler": "status",
-        "line": 84,
-        "method": "GET",
-        "module": "app.harnesses"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/v1/galaris/runs/{identifier}/cancel",
-        "file": "back/app/harnesses/runtime_web.py",
-        "handler": "cancel",
-        "line": 92,
-        "method": "POST",
-        "module": "app.harnesses"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/v1/galaris/runs/{identifier}/resume",
-        "file": "back/app/harnesses/runtime_web.py",
-        "handler": "resume",
-        "line": 72,
-        "method": "POST",
-        "module": "app.harnesses"
-      },
-      {
-        "authorized": false,
-        "declared_path": "/v1/models",
-        "file": "back/bridge/codex/default-agent/server.py",
-        "handler": "models",
-        "line": 205,
-        "method": "GET",
-        "module": "bridge.codex"
       },
       {
         "authorized": true,
@@ -23446,7 +22566,6 @@
           "front/app/agent/components/AgentAvatar.vue",
           "front/app/agent/components/AgentSelect.vue",
           "front/app/agent/composables/useAgentMcp.ts",
-          "front/app/agent/composables/useHarnessLogs.ts",
           "front/app/agent/services/agentDialogueService.ts",
           "front/app/agent/services/agentSelectionService.ts",
           "front/app/agent/services/agentService.ts",
@@ -23489,7 +22608,6 @@
           "front/app/agent/components/AgentTitlesPanel.vue",
           "front/app/agent/components/AvatarGenerationDialog.vue",
           "front/app/agent/composables/useAgentMcp.ts",
-          "front/app/agent/composables/useHarnessLogs.ts",
           "front/app/agent/index.ts",
           "front/app/agent/richContent.ts",
           "front/app/agent/services/agentDialogueService.ts",
@@ -24376,7 +23494,6 @@
       {
         "files": [
           "front/app/harnesses/services/harnessService.ts",
-          "front/app/harnesses/services/managerService.ts",
           "front/app/harnesses/stores/harnessCatalogueStore.ts"
         ],
         "source": "app/harnesses",
@@ -24386,21 +23503,16 @@
         "files": [
           "front/app/harnesses/components/HarnessCatalogGrid.vue",
           "front/app/harnesses/components/HarnessEditor.vue",
-          "front/app/harnesses/components/HarnessExecutionSettings.vue",
-          "front/app/harnesses/components/HarnessManagedProviders.vue",
-          "front/app/harnesses/components/HarnessManagerConfiguration.vue"
+          "front/app/harnesses/components/HarnessExecutionSettings.vue"
         ],
         "source": "app/harnesses",
         "target": "core/authorize"
       },
       {
         "files": [
-          "front/app/harnesses/components/HarnessEditor.vue",
-          "front/app/harnesses/components/HarnessManagedProviders.vue",
           "front/app/harnesses/components/HarnessPipelineSettings.vue",
           "front/app/harnesses/components/HarnessPreferences.vue",
           "front/app/harnesses/components/WorkExecutionSettings.vue",
-          "front/app/harnesses/managedSettings.ts",
           "front/app/harnesses/runtimeSettings.ts",
           "front/app/harnesses/settings.ts"
         ],
@@ -24412,10 +23524,6 @@
           "front/app/harnesses/components/HarnessCatalogGrid.vue",
           "front/app/harnesses/components/HarnessEditor.vue",
           "front/app/harnesses/components/HarnessExecutionSettings.vue",
-          "front/app/harnesses/components/HarnessManagedProviders.vue",
-          "front/app/harnesses/components/HarnessManagerConfiguration.vue",
-          "front/app/harnesses/components/HarnessManagerHelp.vue",
-          "front/app/harnesses/components/HarnessManagerRelease.vue",
           "front/app/harnesses/settings.ts",
           "front/app/harnesses/stores/harnessCatalogueStore.ts"
         ],
@@ -24461,7 +23569,6 @@
           "front/app/index/components/DashboardLiveActivity.vue",
           "front/app/index/components/HomeAgentProfile.vue",
           "front/app/index/components/HomeUser.vue",
-          "front/app/index/composables/useAgentHarnessRuntime.ts",
           "front/app/index/pages/agent.vue"
         ],
         "source": "app/index",
@@ -24483,8 +23590,7 @@
       },
       {
         "files": [
-          "front/app/index/components/AgentWorkspace.vue",
-          "front/app/index/composables/useAgentHarnessRuntime.ts"
+          "front/app/index/components/AgentWorkspace.vue"
         ],
         "source": "app/index",
         "target": "app/harnesses"
@@ -24541,7 +23647,6 @@
       {
         "files": [
           "front/app/index/components/AgentWorkspace.vue",
-          "front/app/index/composables/useAgentHarnessRuntime.ts",
           "front/app/index/pages/agent.vue",
           "front/app/index/pages/work.vue",
           "front/app/index/services/dashboardService.ts",
@@ -24640,7 +23745,6 @@
           "front/app/index/components/HomeAgentProfile.vue",
           "front/app/index/components/HomeConnected.vue",
           "front/app/index/components/HomeUser.vue",
-          "front/app/index/composables/useAgentHarnessRuntime.ts",
           "front/app/index/environmentPresentation.ts",
           "front/app/index/graphic-reference/GalleryDialogCard.vue",
           "front/app/index/graphic-reference/GalleryForms.vue",
@@ -25482,43 +24586,6 @@
       },
       {
         "files": [
-          "front/bridge/hermes/agentTab.ts"
-        ],
-        "source": "bridge/hermes",
-        "target": "app/agent"
-      },
-      {
-        "files": [
-          "front/bridge/hermes/services/hermesService.ts",
-          "front/bridge/hermes/stores/hermesCatalogueStore.ts"
-        ],
-        "source": "bridge/hermes",
-        "target": "core/api"
-      },
-      {
-        "files": [
-          "front/bridge/hermes/components/HermesAgentConfiguration.vue"
-        ],
-        "source": "bridge/hermes",
-        "target": "core/authorize"
-      },
-      {
-        "files": [
-          "front/bridge/hermes/settings.ts"
-        ],
-        "source": "bridge/hermes",
-        "target": "core/params"
-      },
-      {
-        "files": [
-          "front/bridge/hermes/components/HermesAgentConfiguration.vue",
-          "front/bridge/hermes/stores/hermesCatalogueStore.ts"
-        ],
-        "source": "bridge/hermes",
-        "target": "core/util"
-      },
-      {
-        "files": [
           "front/bridge/matrix/settings.ts"
         ],
         "source": "bridge/matrix",
@@ -25738,8 +24805,7 @@
           "front/core/params/components/PreferencesSectionPage.vue",
           "front/core/params/components/PromptSettingEditor.vue",
           "front/core/params/components/SettingFieldControl.vue",
-          "front/core/params/components/SettingsFields.vue",
-          "front/core/params/pages/harnesses/[provider].vue"
+          "front/core/params/components/SettingsFields.vue"
         ],
         "source": "core/params",
         "target": "core/authorize"
@@ -25761,7 +24827,6 @@
           "front/core/params/components/PreferencesSectionPage.vue",
           "front/core/params/components/PromptSettingEditor.vue",
           "front/core/params/components/SettingFieldControl.vue",
-          "front/core/params/pages/harnesses/[provider].vue",
           "front/core/params/pages/index.vue",
           "front/core/params/settingsTypes.ts",
           "front/core/params/stores/paramsStore.ts"
@@ -25899,10 +24964,10 @@
     ],
     "dependency_metrics": {
       "direct_cycles": [],
-      "domain_edges": 56,
+      "domain_edges": 55,
       "fan_in": [
         {
-          "count": 16,
+          "count": 15,
           "module": "app/agent",
           "modules": [
             "app/calendar",
@@ -25919,8 +24984,7 @@
             "app/services",
             "app/skill",
             "app/voice",
-            "app/work",
-            "bridge/hermes"
+            "app/work"
           ]
         },
         {
@@ -26243,13 +25307,6 @@
         },
         {
           "count": 1,
-          "module": "bridge/hermes",
-          "modules": [
-            "app/agent"
-          ]
-        },
-        {
-          "count": 1,
           "module": "bridge/ollama",
           "modules": [
             "app/llm"
@@ -26364,11 +25421,6 @@
             "file": "front/core/params/pages/[section].vue",
             "module": "core/params",
             "route_hint": "/params/:section"
-          },
-          {
-            "file": "front/core/params/pages/harnesses/[provider].vue",
-            "module": "core/params",
-            "route_hint": "/params/harnesses/:provider"
           },
           {
             "file": "front/core/params/pages/index.vue",
@@ -27088,43 +26140,6 @@
         "path": "front/bridge/n8n"
       },
       {
-        "capabilities": [],
-        "exists": true,
-        "layer": "bridge",
-        "name": "bridge/claude_agent",
-        "pages": [],
-        "path": "front/bridge/claude_agent"
-      },
-      {
-        "capabilities": [],
-        "exists": true,
-        "layer": "bridge",
-        "name": "bridge/codex",
-        "pages": [],
-        "path": "front/bridge/codex"
-      },
-      {
-        "capabilities": [],
-        "exists": true,
-        "layer": "bridge",
-        "name": "bridge/deepseek_harness",
-        "pages": [],
-        "path": "front/bridge/deepseek_harness"
-      },
-      {
-        "capabilities": [
-          "components",
-          "i18n.ts",
-          "services",
-          "stores"
-        ],
-        "exists": true,
-        "layer": "bridge",
-        "name": "bridge/hermes",
-        "pages": [],
-        "path": "front/bridge/hermes"
-      },
-      {
         "capabilities": [
           "i18n.ts"
         ],
@@ -27330,11 +26345,6 @@
         "file": "front/app/file_share/pages/settings.vue",
         "module": "app/file_share",
         "route_hint": "/params/files"
-      },
-      {
-        "file": "front/core/params/pages/harnesses/[provider].vue",
-        "module": "core/params",
-        "route_hint": "/params/harnesses/:provider"
       },
       {
         "file": "front/app/connection/pages/permissions.vue",

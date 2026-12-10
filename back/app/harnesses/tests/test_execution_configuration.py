@@ -34,58 +34,61 @@ def test_capability_negotiation_cannot_invent_or_disable_guarantees():
 @pytest.mark.asyncio
 async def test_every_declared_provider_including_default_can_be_configured(db):
     from app.agent import list_driver_specs
-    from app.harnesses.registry import all_providers
 
     configurations = await configuration.list_configurations()
     codes = {item.provider_code for item in configurations}
-    assert {spec.code for spec in list_driver_specs()} <= codes
-    assert {provider.code for provider in all_providers()} <= codes
+    assert {spec.code for spec in list_driver_specs()} == codes == {"internal", "claude_embedded", "openai_messages"}
     policies = {spec.code: spec.pipeline_policy for spec in list_driver_specs()}
-    policies.update({provider.code: provider.pipeline_policy for provider in all_providers()})
     for item in configurations:
         assert item.pipeline_policy == policies[item.provider_code]
         assert item.model_dump(mode="json")["pipeline_policy"]["use_planner"] == policies[item.provider_code].use_planner
         assert item.revision == 0
+        current = await configuration.describe_configuration(item.provider_code)
         saved = await configuration.update_configuration(item.provider_code,
-            configuration.HarnessConfigurationUpdate(expected_revision=0,
+            configuration.HarnessConfigurationUpdate(expected_revision=current.revision,
                 policy=HarnessExecutionPolicy(disabled_capabilities={"execute"}, max_parallel_work_items=1)))
-        assert saved.revision == 1
+        assert saved.revision == current.revision + 1
         assert "execute" not in saved.descriptor.effective
         assert (await configuration.describe_configuration(item.provider_code)) == saved
 
 
 @pytest.mark.asyncio
-async def test_pipeline_configuration_uses_the_provider_policy_over_its_transport(db, monkeypatch):
-    from app.agent import DriverPipelinePolicy
-
-    provider = SimpleNamespace(
-        code="future-harness", label="Future harness", driver_code="openai_messages",
-        pipeline_policy=DriverPipelinePolicy(use_planner=True),
-        capabilities=lambda: frozenset(),
-    )
-    monkeypatch.setattr(configuration, "all_providers", lambda: (provider,))
-    result = await configuration.describe_configuration(provider.code)
-    assert result.pipeline_policy.use_planner
-    assert result.pipeline_policy.use_planner
-    transport = await configuration.describe_configuration("openai_messages")
-    assert not transport.pipeline_policy.use_planner
-    assert not transport.pipeline_policy.use_planner
-
-
-@pytest.mark.asyncio
 async def test_concurrent_configuration_updates_have_one_winner(committed_database):
-    async def write(limit):
+    async def write(code, limit):
         async with get_db_session():
-            return await configuration.update_configuration("internal",
+            return await configuration.update_configuration(code,
                 configuration.HarnessConfigurationUpdate(expected_revision=0,
                     policy=HarnessExecutionPolicy(max_parallel_work_items=limit)))
 
-    outcomes = await asyncio.gather(write(2), write(3), return_exceptions=True)
+    outcomes = await asyncio.gather(write("internal", 2), write("claude_embedded", 3), return_exceptions=True)
     assert sum(isinstance(item, configuration.HarnessConfigurationConflict) for item in outcomes) == 1
     async with get_db_session():
         saved = await configuration.describe_configuration("internal")
         assert saved.revision == 1
         assert saved.descriptor.policy.max_parallel_work_items in {2, 3}
+        assert await configuration.read_policy("internal") == await configuration.read_policy("claude_embedded")
+        assert await configuration.read_policy("openai_messages") == (HarnessExecutionPolicy(), 0)
+
+
+@pytest.mark.asyncio
+async def test_common_limits_preserve_the_retained_embedded_policy_and_each_drivers_restrictions(db):
+    from app.harnesses.models import HarnessExecutionConfiguration
+
+    db.add(HarnessExecutionConfiguration(provider_code="claude_embedded", revision=4,
+        policy={"max_parallel_tasks": 3, "disabled_capabilities": ["execute"]}))
+    await db.flush()
+    common, revision = await configuration.read_policy("internal")
+    assert common.max_parallel_work_items == 3 and revision == 4
+    assert not common.disabled_capabilities
+
+    saved = await configuration.update_configuration("internal", configuration.HarnessConfigurationUpdate(
+        expected_revision=revision, policy=common.model_copy(update={"max_result_bytes": 2_000_000}),
+    ))
+    internal, internal_revision = await configuration.read_policy("internal")
+    claude, claude_revision = await configuration.read_policy("claude_embedded")
+    assert internal_revision == claude_revision == saved.revision == 5
+    assert claude == internal.model_copy(update={"disabled_capabilities": frozenset({"execute"})})
+    assert claude.max_result_bytes == 2_000_000
 
 
 @pytest.mark.asyncio

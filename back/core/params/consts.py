@@ -47,9 +47,6 @@ class Params:
     WEB_PUSH_VAPID_SUBJECT = "WEB_PUSH_VAPID_SUBJECT"
     WEB_PUSH_DELAY_SECONDS = "WEB_PUSH_DELAY_SECONDS"
 
-    HARNESS_MANAGER_URL = "HARNESS_MANAGER_URL"
-    HARNESS_MANAGER_GALARIS_API_URL = "HARNESS_MANAGER_GALARIS_API_URL"
-    HARNESS_MANAGER_SECRET = "HARNESS_MANAGER_SECRET"
 
     # Example param name definition
     # MY_PARAM = "ma.param"
@@ -117,11 +114,8 @@ class Params:
     )
 
     # Hermes defaults for new agents.
-    HERMES_DEFAULT_CONFIG  = "hermes.default.config"
-    HARNESS_DEFAULT_COMPOSE = "harness.default.compose"
     # Global data/.env keys injected into every Hermes agent. This JSON dictionary
     # is encrypted at rest because it may contain shared secrets.
-    HERMES_DEFAULT_DATA_ENV = "hermes.default.data-env"
 
     # Janus OpenAI-compatible routing agent.
     JANUS_ALIASES = "janus.aliases"
@@ -292,10 +286,6 @@ class Params:
 
     # Global availability of code-provided agent Harnesses. Reusable
     # OpenAI Messages configurations are persisted by app.harnesses instead.
-    HARNESS_CLAUDE_AGENT_ENABLED = "harness.claude-agent.enabled"
-    HARNESS_CODEX_ENABLED = "harness.codex.enabled"
-    HARNESS_DEEPSEEK_ENABLED = "harness.deepseek.enabled"
-    HARNESS_HERMES_ENABLED = "harness.hermes.enabled"
 
     # Search client configuration. The SearXNG instance secret is generated in
     # its private config file and is not an application setting.
@@ -325,9 +315,6 @@ DEFAULT_PARAMS: dict[str, ParamConfig] = {
     Params.MESSENGER_MAX_INLINE_MB: {"value": "3.814697265625", "runtime_field": "MESSENGER_MAX_INLINE_MB", "kind": "float"},
     Params.PYDANTIC_AI_BINARY_INPUT_MAX_BYTES: {"value": "20000000", "runtime_field": "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES", "kind": "integer"},
     Params.LOGFIRE_TOKEN: {"value": "", "runtime_field": "LOGFIRE_TOKEN", "kind": "secret"},
-    Params.HARNESS_MANAGER_URL: {"value": "http://host.docker.internal:8485", "runtime_field": "HARNESS_MANAGER_URL", "kind": "string"},
-    Params.HARNESS_MANAGER_GALARIS_API_URL: {"value": "", "runtime_field": "HARNESS_MANAGER_GALARIS_API_URL", "kind": "string"},
-    Params.HARNESS_MANAGER_SECRET: {"value": "", "runtime_field": "HARNESS_MANAGER_SECRET", "kind": "secret"},
     Params.AUTH_SECRET_KEY: {"value": None, "kind": "secret"},
     Params.WEB_PUSH_VAPID_KEYS: {"value": None, "kind": "secret"},
     Params.WEB_PUSH_VAPID_SUBJECT: {"value": "mailto:admin@localhost", "runtime_field": "WEB_PUSH_VAPID_SUBJECT", "kind": "string"},
@@ -476,9 +463,6 @@ DEFAULT_PARAMS: dict[str, ParamConfig] = {
     },
 
     # Hermes defaults for new agents.
-    Params.HERMES_DEFAULT_CONFIG: {"value": None},
-    Params.HARNESS_DEFAULT_COMPOSE: {"value": None},
-    Params.HERMES_DEFAULT_DATA_ENV: {"value": None},
 
     Params.JANUS_ALIASES: {"value": ""},
 
@@ -890,18 +874,6 @@ DEFAULT_PARAMS: dict[str, ParamConfig] = {
         "value": "X-Galaris-Callback-Token", "runtime_field": "PROCESS_N8N_CALLBACK_AUTH_HEADER", "kind": "string"
     },
 
-    Params.HARNESS_CLAUDE_AGENT_ENABLED: {
-        "value": "true", "runtime_field": "HARNESS_CLAUDE_AGENT_ENABLED", "kind": "boolean"
-    },
-    Params.HARNESS_CODEX_ENABLED: {
-        "value": "true", "runtime_field": "HARNESS_CODEX_ENABLED", "kind": "boolean"
-    },
-    Params.HARNESS_DEEPSEEK_ENABLED: {
-        "value": "true", "runtime_field": "HARNESS_DEEPSEEK_ENABLED", "kind": "boolean"
-    },
-    Params.HARNESS_HERMES_ENABLED: {
-        "value": "false", "runtime_field": "HARNESS_HERMES_ENABLED", "kind": "boolean"
-    },
     Params.SEARCH_DEFAULT_LANGUAGE: {
         "value": "en", "runtime_field": "SEARCH_DEFAULT_LANGUAGE", "kind": "string"
     },
@@ -916,10 +888,8 @@ DEFAULT_PARAMS: dict[str, ParamConfig] = {
 SECRET_PARAMS: set[str] = {
     Params.PLATFORM_SMTP_PASSWORD,
     Params.LOGFIRE_TOKEN,
-    Params.HARNESS_MANAGER_SECRET,
     Params.AUTH_SECRET_KEY,
     Params.WEB_PUSH_VAPID_KEYS,
-    Params.HERMES_DEFAULT_DATA_ENV,
     Params.MESSENGER_ONE_BOT_SECRET_KEY,
     Params.MESSENGER_WHATSAPP_APP_SECRET,
     Params.MESSENGER_WHATSAPP_VERIFY_TOKEN,

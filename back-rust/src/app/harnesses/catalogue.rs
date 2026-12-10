@@ -8,12 +8,11 @@ use sqlx::{FromRow, PgConnection};
 use url::Url;
 use uuid::Uuid;
 
-use crate::core::{http::AppState, params};
+use crate::core::http::AppState;
 
 use super::configuration::{PROVIDERS, Provider, driver_catalogue};
 
 const EXTERNAL: &str = "openai_messages";
-const RETIRED_CLAUDE: &str = "claude_agent";
 
 #[derive(Clone, Copy)]
 pub(super) struct Scope {
@@ -42,15 +41,6 @@ pub(super) struct Entry {
     last_error: Option<&'static str>,
 }
 
-#[derive(Serialize)]
-pub(crate) struct AdminHarnessOption {
-    id: Uuid,
-    name: String,
-    provider_code: &'static str,
-    driver_code: &'static str,
-    enabled: bool,
-}
-
 #[derive(FromRow)]
 struct External {
     id: Uuid,
@@ -62,10 +52,6 @@ struct External {
     streams_ai_messages: Option<bool>,
     revision: i32,
     has_error: bool,
-}
-
-fn bridge_id(provider_code: &str) -> Uuid {
-    Uuid::new_v5(&Uuid::NAMESPACE_URL, format!("galaris:harness-bridge:{provider_code}").as_bytes())
 }
 
 fn public_url(url: Option<String>) -> Option<String> {
@@ -147,53 +133,8 @@ pub(super) async fn list(
         last_error: assigned_error(row.has_error),
     })
     .collect::<Vec<_>>();
-    let names = PROVIDERS.iter().filter_map(|provider| provider.bridge_enabled_parameter).collect::<Vec<_>>();
-    let booleans = params::stored_values_in(&mut *db, &names).await?;
-    entries.extend(PROVIDERS.iter().filter_map(|provider| {
-        let name = provider.bridge_enabled_parameter?;
-        let enabled = booleans.get(name).and_then(Option::as_deref).is_some_and(|value| {
-            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-        });
-        (!enabled_only || enabled).then(|| Entry {
-            id: bridge_id(provider.code),
-            name: provider.label.to_owned(),
-            provider_code: provider.code,
-            provider_label: provider.label,
-            driver_code: provider.driver,
-            enabled,
-            selectable: false,
-            base_url: None,
-            model: None,
-            token_configured: false,
-            settings: json!({"bridge": true}),
-            revision: 1,
-            capabilities: provider.capabilities,
-            containerized: true,
-            max_parallel_tasks: provider.max_parallel_tasks,
-            assigned_agents: assigned(provider.code, None),
-            last_error: None,
-        })
-    }));
     entries.sort_by_cached_key(|entry| (entry.name.to_lowercase(), entry.id));
     Ok(entries)
-}
-
-/// Delegate authorization to AgentAdmin, which owns callable-tool admission.
-pub(crate) async fn list_admin_harness_options(
-    db: &mut PgConnection,
-) -> Result<Vec<AdminHarnessOption>, sqlx::Error> {
-    Ok(list(db, None, true)
-        .await?
-        .into_iter()
-        .filter(|entry| entry.selectable)
-        .map(|entry| AdminHarnessOption {
-            id: entry.id,
-            name: entry.name,
-            provider_code: entry.provider_code,
-            driver_code: entry.driver_code,
-            enabled: entry.enabled,
-        })
-        .collect())
 }
 
 #[derive(Serialize)]
@@ -225,8 +166,6 @@ struct Assigned {
     provider_code: Option<String>,
     lifecycle_status: Option<String>,
     revision: Option<i32>,
-    target_internal: bool,
-    run_scoped_llm: bool,
     external_name: Option<String>,
     external_driver_code: Option<String>,
     base_url: Option<String>,
@@ -251,8 +190,6 @@ pub(super) async fn selection(
     let row = sqlx::query_as::<_, Assigned>(
         "SELECT a.agent_driver, a.work_harness_id, ah.id AS assignment_id,
                 ah.harness_id AS selected_id, ah.provider_code, ah.lifecycle_status, ah.revision,
-                COALESCE(ah.provider_metadata->'target_internal'='true'::jsonb,false) AS target_internal,
-                COALESCE(ah.provider_metadata->'run_scoped_llm'='true'::jsonb,false) AS run_scoped_llm,
                 h.name AS external_name, h.driver_code AS external_driver_code,
                 COALESCE(NULLIF(ah.runtime_base_url,''),h.base_url) AS base_url,
                 COALESCE(NULLIF(ah.runtime_model,''),h.model) AS model,
@@ -270,16 +207,10 @@ pub(super) async fn selection(
     .map_err(SelectionError::Database)?
     .ok_or(SelectionError::NotVisible)?;
 
-    if row.assignment_id.is_none() || row.target_internal {
+    if row.assignment_id.is_none() {
         let registry = driver_catalogue(state);
         let driver = registry.iter().find(|driver| driver.transport == "embedded" && driver.name == row.agent_driver);
-        let driver = match driver {
-            Some(driver) => driver,
-            None if row.target_internal => return Err(SelectionError::Inconsistent),
-            // Legacy bridge without an assignment follows the internal fallback.
-            None => registry.iter().find(|driver| driver.name == "internal")
-                .expect("declared internal Harness driver"),
-        };
+        let driver = driver.ok_or(SelectionError::Inconsistent)?;
         let provider = provider(driver.name).expect("declared embedded Harness provider");
         return Ok(Selection {
             id: None,
@@ -304,44 +235,30 @@ pub(super) async fn selection(
     if row.selected_id != row.work_harness_id {
         return Err(SelectionError::Inconsistent);
     }
-    let (harness_id, code, name, driver, containerized, parallel) = match row.provider_code.as_deref() {
-        Some(EXTERNAL) => {
-            let external = provider(EXTERNAL).expect("external Harness provider declaration");
-            if row.external_driver_code.as_deref() != Some(external.driver) {
-                return Err(SelectionError::Inconsistent);
-            }
-            (
-                row.selected_id.ok_or(SelectionError::Inconsistent)?, external.code,
-                row.external_name.ok_or(SelectionError::Inconsistent)?, external.driver,
-                false, external.max_parallel_tasks,
-            )
-        }
-        Some(RETIRED_CLAUDE) if row.selected_id.is_none() => (
-            bridge_id(RETIRED_CLAUDE), RETIRED_CLAUDE, "Claude Agent".to_owned(), EXTERNAL, true, None,
-        ),
-        Some(code) if row.selected_id.is_none() => {
-            let provider = provider(code).filter(|provider| provider.bridge_enabled_parameter.is_some())
-                .ok_or(SelectionError::Inconsistent)?;
-            (bridge_id(provider.code), provider.code, provider.label.to_owned(), provider.driver, true, provider.max_parallel_tasks)
-        }
-        _ => return Err(SelectionError::Inconsistent),
-    };
+    let external = provider(EXTERNAL).expect("external Harness provider declaration");
+    if row.provider_code.as_deref() != Some(EXTERNAL)
+        || row.external_driver_code.as_deref() != Some(external.driver)
+        || row.agent_driver != external.driver
+    {
+        return Err(SelectionError::Inconsistent);
+    }
+    let harness_id = row.selected_id.ok_or(SelectionError::Inconsistent)?;
     Ok(Selection {
         id: row.assignment_id,
         harness_id: Some(harness_id),
         agent_id,
         internal: false,
-        name,
-        provider_code: code,
-        driver_code: driver,
+        name: row.external_name.ok_or(SelectionError::Inconsistent)?,
+        provider_code: external.code,
+        driver_code: external.driver,
         base_url: public_url(row.base_url),
         model: row.model,
         token_configured: row.token_configured,
         lifecycle_status: row.lifecycle_status.ok_or(SelectionError::Inconsistent)?,
         revision: row.revision.ok_or(SelectionError::Inconsistent)?,
         capabilities: &[],
-        containerized,
-        max_parallel_tasks: if row.run_scoped_llm { parallel } else { Some(1) },
+        containerized: false,
+        max_parallel_tasks: external.max_parallel_tasks,
         last_error: assigned_error(row.has_error),
     })
 }

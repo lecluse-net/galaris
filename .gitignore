@@ -35,3 +35,6 @@ htmlcov/
 # Data directory - ignore root /data but keep /back/data
 /data/
 !/back/data/
+
+# Local data and service files from the retired host manager.
+/harness_manager/

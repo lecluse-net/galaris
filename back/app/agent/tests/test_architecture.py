@@ -41,7 +41,7 @@ def test_concrete_drivers_never_import_work_domain() -> None:
     violations: list[str] = []
     for root in (
         BACK_ROOT / "app" / "harness",
-        BACK_ROOT / "bridge" / "hermes",
+        BACK_ROOT / "app" / "harnesses",
     ):
         for path in _production_python(root):
             for module in _imports(path):
@@ -57,11 +57,6 @@ def test_concrete_runtime_imports_are_restricted_to_the_registry() -> None:
             relative = path.relative_to(BACK_ROOT)
             for module in _imports(path):
                 if module == "app.harness" or module.startswith("app.harness."):
-                    violations.append(f"{relative} -> {module}")
-                if (
-                    module == "bridge.hermes"
-                    or module.startswith("bridge.hermes.")
-                ):
                     violations.append(f"{relative} -> {module}")
     assert violations == []
 

@@ -50,7 +50,6 @@ ALLOWED_DATABASE_SESSION_BOUNDARIES = {
     "app/dream/mechanisms/topic_classification.py",
     "app/dream/service.py",
     "app/harness/conversation.py",
-    "app/harnesses/service.py",
     "app/incident/service.py",  # Isolated runtime telemetry; primary transactions are preserved.
     "app/llm/proxy_service.py",
     "app/llm/text_inference.py",  # Journal writer work commits independently of the caller.
@@ -80,8 +79,6 @@ ALLOWED_DATABASE_SESSION_BOUNDARIES = {
     "app/voice/realtime_tools.py",
     "app/voice/session.py",
     "app/voice/runtime_control.py",  # Detached session fence watcher and cross-worker ownership probes.
-    "bridge/hermes/manager.py",
-    "bridge/hermes/skill_sync.py",
     "bridge/mail/messenger.py",  # Incoming mail listener and detached durable admission.
     "bridge/matrix/voice_listener.py",
     "bridge/nextcloud/call_listener.py",

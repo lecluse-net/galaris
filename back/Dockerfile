@@ -126,7 +126,6 @@ COPY . .
 RUN uv sync --frozen --no-cache
 
 # Keep manager-only changes outside the dependency installation layers.
-COPY --from=harness_manager main.py update.py Makefile pyproject.toml uv.lock README.md .env.example /opt/galaris-harness-manager/
 COPY --from=code_executor runtime.py profiles.py editor_native.py editor_support.py /opt/galaris-code-deployment/
 COPY --from=vscode-pack /vscode-archives/ /opt/galaris-editor-runtime/
 COPY --from=console-helper /bundle/ /opt/galaris-exec/
@@ -172,7 +171,6 @@ COPY --from=prod-builder --chown=app:app /opt/venv /opt/venv
 COPY --from=bpmn-schemas /opt/galaris-bpmn /opt/galaris-bpmn
 COPY --chown=app:app . /app/
 # Only distributable files, never host .env, instances or local environments.
-COPY --from=harness_manager main.py update.py Makefile pyproject.toml uv.lock README.md .env.example /opt/galaris-harness-manager/
 COPY --from=code_executor runtime.py profiles.py editor_native.py editor_support.py /opt/galaris-code-deployment/
 COPY --from=vscode-pack /vscode-archives/ /opt/galaris-editor-runtime/
 COPY --from=console-helper /bundle/ /opt/galaris-exec/

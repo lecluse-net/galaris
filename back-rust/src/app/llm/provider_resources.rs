@@ -531,7 +531,7 @@ pub(super) async fn discover_live(
         .then(|| bridge::perplexity::configured_base_url(base));
     let base = normalized.as_deref().unwrap_or(base);
     let mut models = match code {
-        Some(CODEX) => bridge::codex::catalog::models(state, provider.id, provider.user_id).await?,
+        Some(CODEX) => bridge::openai::codex::catalog::models(state, provider.id, provider.user_id).await?,
         Some("elevenlabs" | "google-cloud-tts" | "azure-speech" | "byteplus" | "sunoapi") => {
             super::provider_specialized::resources(provider, key.as_deref(), capability).await?
         }

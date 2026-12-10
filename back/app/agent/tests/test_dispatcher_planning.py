@@ -95,7 +95,7 @@ async def test_selected_provider_policy_overrides_shared_network_driver(monkeypa
     work = _work()
     work.agent = SimpleNamespace(id=7, agent_driver="openai_messages")
     selected = ConfiguredHarnessSelection(
-        id=uuid4(), name="Provider", provider_code="codex", driver_code="openai_messages",
+        id=uuid4(), name="Provider", provider_code="synthetic-network-provider", driver_code="openai_messages",
         revision=1, status="ready", pipeline_policy=DriverPipelinePolicy(
             use_planner=False, execution_efforts=frozenset({"standard", "high"}),
             uses_llm_calls=uses_llm_calls,
@@ -118,7 +118,7 @@ async def test_selected_provider_policy_overrides_shared_network_driver(monkeypa
 @pytest.mark.asyncio
 async def test_missing_model_does_not_hide_incompatible_work_route(monkeypatch):
     work = _work(forced_route="PLAN")
-    work.agent = SimpleNamespace(agent_driver="hermes")
+    work.agent = SimpleNamespace(agent_driver="openai_messages")
     monkeypatch.setattr(dispatcher_mod, "has_agent_profile_model", AsyncMock(return_value=False))
     monkeypatch.setattr(work_service, "save", AsyncMock(return_value=work))
 
@@ -781,23 +781,6 @@ async def test_dispatcher_plan_gate_reserves_planning_for_independent_work_units
 
 
 @pytest.mark.asyncio
-async def test_hermes_route_gate_exposes_execution_only(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    work = _work()
-    monkeypatch.setattr(
-        work,
-        "agent",
-        SimpleNamespace(agent_driver="hermes"),
-        raising=False,
-    )
-
-    prompt = await Dispatcher()._routing_gate({"EXEC"}, work)
-
-    assert "or high for one coherent" in prompt
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("user_language,expected", [(None, "fr"), ("zh", "zh")])
 async def test_dispatcher_service_persists_detected_language(monkeypatch: pytest.MonkeyPatch, user_language, expected):
     monkeypatch.setattr(
@@ -929,55 +912,13 @@ def test_plan_route_forces_high_executor_tier():
 
 
 @pytest.mark.asyncio
-async def test_hermes_agent_disables_plan_route(monkeypatch: pytest.MonkeyPatch):
-    # Hermes has its own reasoning, memory, and skills, so the dispatcher does not offer the
-    # Galaris planner for this driver.
-    from types import SimpleNamespace
-
-    calls: list[tuple[str, ...] | None] = []
-
-    async def fake_infer(
-        self,
-        work,
-        start_time,
-        system_prompt,
-        human_prompt,
-        *,
-        clamp_to=None,
-        force_route=None,
-        force_effort=None,
-    ):
-        calls.append(clamp_to)
-        return DispatchResult(
-            decision=DispatchDecision(
-                reasoning="Hermes direct execution",
-                route="EXEC",
-                effort="standard",
-            ),
-            prompt=human_prompt,
-            system_prompt=system_prompt,
-            success=True,
-        )
-
-    monkeypatch.setattr(Dispatcher, "_infer_dispatch", fake_infer)
-
-    work = _work(objective="Background objective")
-    monkeypatch.setattr(work, "agent", SimpleNamespace(agent_driver="hermes"), raising=False)
-
-    result = await Dispatcher().run(work)
-    assert result.success is True
-    assert result.decision.route == "EXEC"
-    assert calls == [("EXEC",)]
-
-
-@pytest.mark.asyncio
-async def test_hermes_forced_plan_fails_explicitly(
+async def test_external_forced_plan_fails_explicitly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
 
     work = _work(objective="Background objective", forced_route="PLAN")
-    monkeypatch.setattr(work, "agent", SimpleNamespace(agent_driver="hermes"), raising=False)
+    monkeypatch.setattr(work, "agent", SimpleNamespace(agent_driver="openai_messages"), raising=False)
 
     result = await Dispatcher().run(work)
 
@@ -994,20 +935,10 @@ async def test_soft_plan_directive_respects_driver_route_capabilities(
 
     from types import SimpleNamespace
 
-    infer = AsyncMock(
-        return_value=DispatchResult(
-            decision=DispatchDecision(
-                reasoning="Direct execution through the selected driver.",
-                route="EXEC",
-                effort="standard",
-            ),
-            prompt="@plan Build the artifact",
-            success=True,
-        )
-    )
+    infer = AsyncMock()
     monkeypatch.setattr(Dispatcher, "_infer_dispatch", infer)
     work = _work(objective="@plan Build the artifact")
-    monkeypatch.setattr(work, "agent", SimpleNamespace(agent_driver="hermes"), raising=False)
+    monkeypatch.setattr(work, "agent", SimpleNamespace(agent_driver="openai_messages"), raising=False)
 
     result = await Dispatcher().run(work)
 
@@ -1016,7 +947,7 @@ async def test_soft_plan_directive_respects_driver_route_capabilities(
     assert work.forced_route is None
     assert result.allowed_routes == ["EXEC"]
     assert any("unsupported" in note for note in result.policy_notes)
-    assert infer.await_args.kwargs["clamp_to"] == ("EXEC",)
+    infer.assert_not_awaited()
 
 
 # Forced route and effort.
