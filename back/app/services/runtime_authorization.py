@@ -18,6 +18,7 @@ from core.util import get_encryption_service
 
 from .authorization import fingerprint, authorization_context_snapshot
 from .authorization_models import ActionAuthorization, RuntimeRunGrant
+from .contracts import ToolCallRejectedError
 from .runtime_principals import RuntimePrincipal, runtime_principal_port
 
 _runtime_configurations: dict[str, Callable[[int], Awaitable[dict[str, Any]]]] = {}
@@ -122,9 +123,13 @@ async def issue_runtime_run_grant(request: AgentRunRequest) -> str:
     )
 
 
-async def issue_deep_runtime_grant(agent_id: int, target: ResolvedExecutionTarget, session_id: UUID) -> str:
-    """Authorize the assigned runtime for this conversation session."""
-    return await _issue_runtime_grant(agent_id, target, f"deep:{session_id}", session_id, None, timedelta(days=7))
+async def issue_deep_runtime_grant(
+    agent_id: int, target: ResolvedExecutionTarget, session_id: UUID, submission_id: UUID,
+) -> str:
+    """Keep control and consent tied to one input, not a resumable native session."""
+    return await _issue_runtime_grant(
+        agent_id, target, f"deep:{session_id}:submission:{submission_id}", submission_id, None, timedelta(days=7),
+    )
 
 
 async def _issue_runtime_grant(
@@ -173,7 +178,11 @@ async def resolve_runtime_run_grant(credential: str, *, principal: RuntimePrinci
         target = await configured_harness_selection(agent) if agent is not None else None
         if target is None or target.status != "ready" or target.metadata.get("authorization_enabled") is not True or row.target_ref != f"harness:{target.id}" or row.target_revision != str(target.revision):
             raise PermissionError("The runtime assignment changed")
-        if row.context_fingerprint != fingerprint(await runtime_grant_snapshot(row.agent_id, row.runtime, row.context_key)):
+        try:
+            snapshot = await runtime_grant_snapshot(row.agent_id, row.runtime, row.context_key)
+        except ToolCallRejectedError as exc:
+            raise PermissionError("The runtime objective or context changed") from exc
+        if row.context_fingerprint != fingerprint(snapshot):
             raise PermissionError("The runtime objective or context changed")
         return row
 

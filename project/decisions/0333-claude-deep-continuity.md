@@ -11,8 +11,9 @@ and native memory tool limits still apply.
 the same Deep session. The worker asks the SDK to interrupt after releasing
 the active effect lock, subject to pending or unresolved authorizations. The
 SDK transcript returned after interruption can resume in the next submission
-under its own lease, inference limits, and tool authorization context. The
-ordinary input path retains its queue order.
+under its own lease, inference limits, and tool authorization context. Ordinary
+input instead stops an unanswered turn and replaces older queued input. An
+already committed reply remains attached to its turn.
 
 A completed Claude reply can seed a new Deep conversation for its requester.
 The source room's checkout can be linked to the branch after rechecking the

@@ -18,7 +18,7 @@ from sqlalchemy.sql import Select
 
 from app.agent import AIMessage, ExecutionResult, ResolvedExecutionTarget, ResolvedModel, assess_checkpoint, classify_execution_error
 from app.agent.contracts import AgentRunCheckpoint, ReasoningEffort, ScopedInferenceAdmission, ToolAuthorizationPending
-from app.agent.facade import deep_execution_target, deep_harness_target, steer_deep_input, stream_deep_submission
+from app.agent.facade import deep_execution_target, deep_harness_target, stream_deep_submission
 from app.messenger import (
     Message, NativeMessengerRoom, Room, copy_internal_history, create_internal_room,
     get_messenger, has_chat_room_access, human_external_id, observe_contact,
@@ -200,6 +200,7 @@ async def admit_deep_input(message: Message, *, agent_id: int, connection_id: in
     argument = _deep_command_argument(message.text)
     has_attachments = bool(message.attachments or message.resource_uris)
     toggle = _is_deep_toggle(argument, has_attachments=has_attachments)
+    invalidated: list[tuple[int, str]] = []
     async with get_db_session() as db:
         room = await db.scalar(select(Room).where(Room.id == room_id).with_for_update())
         if room is None or room.connection_id != connection_id:
@@ -236,8 +237,18 @@ async def admit_deep_input(message: Message, *, agent_id: int, connection_id: in
                 db.add(DeepRoomMode(room_id=room_id, enabled=target_enabled))
             else:
                 mode.enabled = target_enabled
+        # A late retry must not reopen an old checkout or change the current target.
+        newer_session = None if toggle else await db.scalar(select(DeepSubmission.session_id)
+            .select_from(DeepSubmission)
+            .join(Message, DeepSubmission.message_id == Message.id)
+            .join(DeepSession, DeepSubmission.session_id == DeepSession.id)
+            .where(DeepSession.room_id == room_id, DeepSession.requester_user_id == message.requester_user_id,
+                   Message.journal_position > message.journal_position)
+            .order_by(Message.journal_position).limit(1))
         if toggle:
             db.add(DeepSubmission(message_id=message.id, state="toggle"))
+        elif newer_session is not None:
+            db.add(DeepSubmission(message_id=message.id, session_id=newer_session, state="cancelled"))
         else:
             driver_code, target = await deep_harness_target(agent_id)
             workspace_id = _workspace_id(message)
@@ -269,17 +280,57 @@ async def admit_deep_input(message: Message, *, agent_id: int, connection_id: in
                     session.inference_credential = get_encryption_service().encrypt(f"galaris:deep:v1:{session.id}")
             redirect = _deep_command_argument(message.text, "@steer")
             redirected_id = None
+            # Dispatch can be retried out of order after the journal commits.
             if driver_code == "claude_embedded" and redirect and redirect.strip() and not has_attachments:
                 redirected_id = await db.scalar(select(DeepSubmission.id).where(
                     DeepSubmission.session_id == session.id, DeepSubmission.state == "running",
                     DeepSubmission.stop_requested.is_(False),
                 ))
+            if redirected_id is None:
+                invalidated = await _replace_unanswered(session)
             db.add(DeepSubmission(message_id=message.id, session_id=session.id, state="queued",
                                   redirects_submission_id=redirected_id))
         await db.commit()
-    await _notify(room_id)
     _wake()
+    for agent, context in invalidated:
+        try:
+            await invalidate_authorization_context(agent, context)
+        except Exception as exc:
+            # The stop/terminal state already revoked dispatch authority.
+            logger.warning("Could not clear approval for superseded Deep input in {} ({})", room_id, type(exc).__name__)
+    await _notify(room_id)
     return True
+
+
+async def _replace_unanswered(session: DeepSession) -> list[tuple[int, str]]:
+    """Keep delivered replies and reuse Stop for the previous unanswered turn."""
+    db = get_db()
+    pending = (await db.scalars(select(DeepSubmission).where(
+        DeepSubmission.session_id == session.id,
+        DeepSubmission.state.in_(("queued", "running", "steering", "waiting_approval")),
+    ).order_by(DeepSubmission.id).with_for_update())).all()
+    invalidated: list[tuple[int, str]] = []
+    if session.control_credential is not None:
+        # A legacy session-wide grant must not follow the successor.
+        session.control_credential = None
+        session.control_expires_at = None
+        invalidated.append((session.agent_id, f"deep:{session.id}"))
+    for item in pending:
+        if item.response_message_id is not None or (
+            item.state == "running" and await _delivered_reply(item, session, reset_native=False) is not None
+        ):
+            continue
+        if item.state == "running":
+            # Fences publication immediately while allowing a tool already in
+            # flight to return its receipt using the existing Stop grace period.
+            item.stop_requested = True
+        else:
+            item.state = "cancelled"
+            item.lease_token = None
+            item.lease_until = None
+        if session.driver_code != "internal":
+            invalidated.append((session.agent_id, _embedded_context(session.id, item.id)))
+    return invalidated
 
 
 async def deep_session_agent(session_id: UUID) -> int | None:
@@ -393,28 +444,30 @@ def _context_ids(context: str) -> tuple[UUID, UUID | None]:
 async def _authorization_scope(agent_id: int, context: str) -> dict[str, object] | None:
     try:
         session_id, submission_id = _context_ids(context)
-        if submission_id is None:
-            requester = await authorize_deep_runtime(session_id, agent_id)
-        else:
+        db = get_db()
+        session = await db.get(DeepSession, session_id)
+        if session is None:
+            return None
+        if submission_id is not None and session.driver_code == "claude_embedded":
             _, requester = await _embedded_submission(session_id, submission_id, agent_id, include_waiting=True)
+        else:
+            requester = await authorize_deep_runtime(session_id, agent_id)
     except (ValueError, PermissionError):
-        return None
-    db = get_db()
-    session = await db.get(DeepSession, session_id)
-    if session is None:
         return None
     snapshot: dict[str, object] = {
         "room": str(session.room_id), "workspace": str(session.workspace_id or ""), "requester": requester,
     }
-    if submission_id is not None:
+    if session.driver_code == "claude_embedded" and submission_id is not None:
         return {**snapshot, "submission": str(submission_id)}
-    if session.driver_code == "claude_embedded":
+    if session.driver_code == "claude_embedded" or (submission_id is None and session.control_credential is None):
         return None
     if session.workspace_bound and session.workspace_id is None:
         return None
-    if not await db.scalar(select(DeepSubmission.id).where(
+    active = await db.scalar(select(DeepSubmission.id).where(
         DeepSubmission.session_id == session_id, DeepSubmission.state == "running", DeepSubmission.stop_requested.is_(False),
-    ).limit(1)):
+        DeepSubmission.lease_until > datetime.now(timezone.utc),
+    ))
+    if active is None or (submission_id is not None and active != submission_id):
         return None
     if session.workspace_id is not None:
         if _workspace_access is None:
@@ -423,7 +476,7 @@ async def _authorization_scope(agent_id: int, context: str) -> dict[str, object]
             await _workspace_access(session.workspace_id, requester, session.room_id, agent_id)
         except (PermissionError, FileNotFoundError):
             return None
-    return snapshot
+    return {**snapshot, "submission": str(submission_id)} if submission_id is not None else snapshot
 
 
 async def _wake_authorization_context(agent_id: int, context: str) -> bool:
@@ -459,15 +512,20 @@ async def deep_room_info(room_id: UUID, viewer_id: int) -> DeepRoomInfo:
     activity_exists = select(DeepEvent.id).where(
         DeepEvent.submission_id == DeepSubmission.id, DeepEvent.kind == "activity",
     ).exists()
-    rows = (await db.execute(select(DeepSubmission, activity_exists, DeepSession.driver_code, DeepSession.requester_user_id)
+    rows = (await db.execute(select(
+        DeepSubmission, activity_exists, DeepSession.driver_code, DeepSession.requester_user_id,
+        DeepSession.control_credential.is_not(None),
+    )
         .join(DeepSession, DeepSession.id == DeepSubmission.session_id)
         .where(DeepSession.room_id == room_id)
         .order_by(DeepSubmission.created_at.desc(), DeepSubmission.id.desc()).limit(50))).all()
-    submissions = [item for item, _, _, _ in rows]
+    submissions = [item for item, _, _, _, _ in rows]
     from app.services.facade import pending_context_approvals
 
-    contexts = {item.id: (_embedded_context(item.session_id, item.id) if driver == "claude_embedded" else f"deep:{item.session_id}")
-                for item, _, driver, _ in rows if item.session_id is not None and item.state in ("running", "waiting_approval")}
+    contexts = {item.id: (f"deep:{item.session_id}" if legacy and driver != "claude_embedded"
+                          else _embedded_context(item.session_id, item.id))
+                for item, _, driver, _, legacy in rows
+                if item.session_id is not None and not item.stop_requested and item.state in ("running", "waiting_approval")}
     approvals = await pending_context_approvals(set(contexts.values()), approver_user_id=viewer_id)
     failures = await read_deep_failures(submissions)
     infos = [DeepSubmissionInfo(
@@ -481,7 +539,7 @@ async def deep_room_info(room_id: UUID, viewer_id: int) -> DeepRoomInfo:
             and item.response_message_id is not None,
         can_steer=driver == "claude_embedded" and owner == viewer_id and item.state == "running"
             and not item.stop_requested and not approvals.get(contexts.get(item.id, "")),
-    ) for item, has_activity, driver, owner in reversed(rows) if item.session_id is not None]
+    ) for item, has_activity, driver, owner, _ in reversed(rows) if item.session_id is not None]
     return DeepRoomInfo(enabled=bool(enabled), submissions=infos)
 
 
@@ -703,8 +761,10 @@ async def _persist(
         item = await db.scalar(select(DeepSubmission).where(DeepSubmission.id == submission_id).with_for_update())
         if item is None or item.state in _TERMINAL_STATES or (lease_token is not None and item.lease_token != lease_token):
             return
-        if state == "waiting_approval" and item.stop_requested:
-            state = "interrupted"
+        if item.stop_requested and (
+            state == "waiting_approval" or (state == "failed" and failure is not None and failure.code != "effect_unknown")
+        ):
+            state, failure = "interrupted", None
         if recover_interrupted and item.session_id is not None:
             origin = await db.get(DeepSession, item.session_id)
             if origin is not None:
@@ -832,6 +892,11 @@ async def _send(
         if row is None:
             return
         item, session, message = row
+        if item.stop_requested:
+            await db.commit()
+            await _persist(submission_id, room_id, [], state="interrupted", lease_token=lease_token,
+                           recover_interrupted=True)
+            return
         actor = message.requester_user_id
         if actor is None or not await has_chat_room_access(actor, room_id):
             raise PermissionError("Access to the Deep conversation was revoked.")
@@ -849,12 +914,17 @@ async def _send(
             # First observations in concurrent rooms may roll back and retry.
             # Keep that transaction separate from the submission and its lease.
             await db.commit()
-            async with get_db_session():
-                contact_id = await observe_contact(
-                    owner_agent_id=session.agent_id, messaging_id="internal",
-                    user_id=human_external_id(actor), galaris_user_id=actor,
-                )
-            message.contact_memory_item_id = contact_id
+            try:
+                async with get_db_session():
+                    contact_id = await observe_contact(
+                        owner_agent_id=session.agent_id, messaging_id="internal",
+                        user_id=human_external_id(actor), galaris_user_id=actor,
+                    )
+                message.contact_memory_item_id = contact_id
+            except Exception as exc:
+                # Optional contact recall cannot prevent a direct harness turn.
+                contact_id = None
+                logger.warning("Deep contact observation unavailable for {} ({})", submission_id, type(exc).__name__)
         history = (await _history(session.id, session.agent_id, message, include_media=embedded)
                    if embedded or not (session.native_session or session.native_history) else ())
         native_history = None
@@ -899,16 +969,17 @@ async def _send(
             raise ValueError("A direct harness input requires text or a supported attachment.")
         await db.commit()
         target = _session_target(session)
-        control = session.control_credential
+        control = None
         if target.metadata.get("authorization_enabled") is True and target.metadata.get("galaris_extensions") is True:
-            now = datetime.now(timezone.utc)
-            if control is None or session.control_expires_at is None or session.control_expires_at <= now:
-                from app.services.facade import issue_deep_runtime_grant
+            from app.services.facade import issue_deep_runtime_grant
 
-                control = await issue_deep_runtime_grant(session.agent_id, target, session.id)
-                session.control_credential = control
-                session.control_expires_at = now + timedelta(days=6)
-                await db.commit()
+            control = await issue_deep_runtime_grant(session.agent_id, target, session.id, submission_id)
+        authority = await _heartbeat(submission_id, lease_token)
+        if authority != "running":
+            if authority == "stop":
+                await _persist(submission_id, room_id, [], state="interrupted", lease_token=lease_token,
+                               recover_interrupted=True)
+            return
         events = stream_deep_submission(
             session_id=session.id, submission_id=submission_id, agent_id=session.agent_id,
             driver_code=session.driver_code, target=target,
@@ -1011,48 +1082,6 @@ def _public_event(message: AIMessage) -> dict[str, object]:
     return public_ai_message(message).model_dump(mode="json")
 
 
-async def _steer_next(submission_id: UUID, room_id: UUID) -> None:
-    """Forward a queued plain-text input only to a known native Codex turn."""
-    async with get_db_session() as db:
-        session = await db.scalar(select(DeepSession).join(DeepSubmission).where(
-            DeepSubmission.id == submission_id, DeepSubmission.state == "running", DeepSubmission.stop_requested.is_(False),
-        ))
-        if (session is None or session.target.get("provider_code") != "codex"
-                or not session.control_credential or not session.native_session):
-            return
-        row = (await db.execute(select(DeepSubmission, Message).join(Message, Message.id == DeepSubmission.message_id)
-            .where(DeepSubmission.session_id == session.id, DeepSubmission.state == "queued")
-            .order_by(Message.journal_position).limit(1).with_for_update(of=DeepSubmission))).one_or_none()
-        if row is None:
-            return
-        queued, message = row
-        objective = _deep_input_text(message.text)
-        if not objective.strip() or message.resource_uris or message.attachments:
-            return
-        from app.services.facade import authorization_context_pending
-
-        if (await authorization_context_pending(session.agent_id, f"deep:{session.id}")
-                or await _authorization_scope(session.agent_id, f"deep:{session.id}") is None):
-            return
-        queued.state = "steering"
-        queued.lease_until = datetime.now(timezone.utc) + _LEASE
-        await db.commit()
-        try:
-            accepted = await steer_deep_input(session.driver_code, _session_target(session),
-                                              session.id, session.control_credential, objective)
-        except Exception:
-            await _persist(queued.id, room_id, [], state="interrupted")
-        else:
-            if accepted:
-                await _persist(queued.id, room_id, [], state="steered")
-            else:
-                # A definite 'no active turn' occurs before the native RPC.
-                queued.state = "queued"
-                queued.lease_until = None
-                await db.commit()
-                _wake()
-
-
 def _closed(work: asyncio.Task[None]) -> None:
     _closing.discard(work)
     if not work.cancelled() and (error := work.exception()) is not None:
@@ -1139,7 +1168,6 @@ async def _run(submission_id: UUID, room_id: UUID) -> None:
                             DeepSubmission.redirects_submission_id == submission_id, DeepSubmission.state == "queued",
                         ).limit(1)):
                             redirect.set()
-                await _steer_next(submission_id, room_id)
             except Exception as exc:
                 logger.warning("Could not check queued Deep input for {} ({})", submission_id, type(exc).__name__)
         await work

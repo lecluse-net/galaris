@@ -4,8 +4,9 @@ Statut `partial` · 20 novembre 2026.
 
 Le socle couvre l’admission directe, la reprise du flux, les permissions managées,
 la provenance des appels et l’affichage du Chat. Le checkout Code peut être utilisé
-via les outils Console. Codex reçoit les nouvelles consignes texte pendant un tour
-actif. L’édition dans le terminal natif sur le même checkout et l’attachement à un
+via les outils Console. Un nouvel envoi régulier remplace la demande sans réponse.
+Claude conserve `@steer` comme redirection explicite. L’édition dans le terminal
+natif sur le même checkout et l’attachement à un
 terminal déjà ouvert restent à qualifier. Les versions distantes doivent annoncer
 la capacité de session utilisée par leur adaptateur.
 
@@ -90,9 +91,9 @@ et lui permet de revenir au direct.
 La reconnexion reprend au dernier événement appliqué, sans doubler le texte ni
 relancer le travail. Après interruption du runtime, le Chat affiche l’état natif
 disponible et les reçus conservés. Un effet d’issue inconnue demande une
-réconciliation avant tout rejeu. Pendant un tour, une consigne rejoint le tour
-actif si le harnais le permet. Sinon, le Chat indique qu’elle attend le prochain
-tour. Le Chat distingue arrêt demandé, arrêt confirmé et échec. Les entrées et
+réconciliation avant tout rejeu. Pendant un tour sans réponse, une nouvelle
+demande ordinaire sollicite l’arrêt de la précédente. Le Chat distingue arrêt
+demandé, arrêt confirmé et échec. Les entrées et
 commandes sont idempotentes.
 
 ### Parcourir l’activité d’exécution

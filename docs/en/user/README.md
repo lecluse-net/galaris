@@ -552,8 +552,9 @@ the optional activation prefix removed. If you use dictation, Chat transcribes t
 audio before sending. The command is available in the composer menu. The header
 shows **Deep** while the mode is enabled. If another tab changes the mode before you send,
 Chat updates the badge and keeps your draft, including a standalone `@deep` command.
-Check the displayed mode before sending again. To address the harness directly,
-send `@deep` followed by your request.
+Check the displayed mode before sending again. A new Deep message replaces the previous
+request if no final reply has been recorded. An action already underway may take a short
+time to stop.
 Received fragments appear in the agent’s
 bubble even while the harness pauses.
 Deep replies keep their **Deep** badge right after **Details** when the mode is

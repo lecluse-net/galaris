@@ -37,7 +37,8 @@ async def room_info(context, room):
 
 
 @pytest.mark.parametrize("stop_first", [True, False], ids=["stop-commits-first", "reply-commits-first"])
-async def test_deep_stop_and_reply_have_one_durable_winner(attachment_context, monkeypatch, stop_first):
+@pytest.mark.parametrize("replace", [False, True], ids=["stop", "new-message"])
+async def test_deep_stop_and_reply_have_one_durable_winner(attachment_context, monkeypatch, stop_first, replace):
     from app.messenger.facade import MessengerFacade
 
     context = attachment_context
@@ -67,21 +68,75 @@ async def test_deep_stop_and_reply_have_one_durable_winner(attachment_context, m
     worker = asyncio.create_task(deep._run(*claim))
     try:
         await asyncio.wait_for(entered.wait(), timeout=5)
-        stop = await context["client"].post(f"/api/chat/rooms/{room}/deep/{claim[0]}/stop", headers=context["headers"])
-        assert stop.status_code == 204
-        [snapshot] = (await room_info(context, room))["submissions"]
+        if replace:
+            await send(context, room, "Synthetic replacement")
+        else:
+            stop = await context["client"].post(f"/api/chat/rooms/{room}/deep/{claim[0]}/stop", headers=context["headers"])
+            assert stop.status_code == 204
+        snapshot = (await room_info(context, room))["submissions"][0]
         assert snapshot["stop_requested"] is stop_first
     finally:
         release.set()
         await asyncio.wait_for(worker, timeout=10)
 
-    [terminal] = (await room_info(context, room))["submissions"]
+    terminal = (await room_info(context, room))["submissions"][0]
     assert terminal["state"] == ("interrupted" if stop_first else "completed")
     async with get_db_session() as db:
         replies = list(await db.scalars(select(Message.id).where(
             Message.metadata_["deep_submission"].astext == str(claim[0]),
         )))
     assert [str(reply) for reply in replies] == ([] if stop_first else [terminal["response_message_id"]])
+
+
+@pytest.mark.parametrize("original_state", ["queued", "claimed", "delayed"])
+async def test_deep_only_sends_latest_queued_message_and_ignores_retries(attachment_context, monkeypatch, original_state):
+    from app import conversation
+
+    context = attachment_context
+    room = context["room_id"]
+    calls = []
+
+    async def generate(**request):
+        calls.append(request["objective"])
+        yield AgentEvent.from_result(ExecutionResult(prompt=request["objective"], result="Synthetic reply", success=True))
+
+    monkeypatch.setattr(deep, "stream_deep_submission", generate)
+    original_request_id = uuid4()
+    latest_text = "  Synthetic replacement\n    @work is literal  "
+    if original_state == "delayed":
+        journaled, release = asyncio.Event(), asyncio.Event()
+        admit = conversation.admit_deep_input
+
+        async def delay_first(message, **scope):
+            if message.remote_message_id == str(original_request_id):
+                journaled.set()
+                await release.wait()
+            return await admit(message, **scope)
+
+        monkeypatch.setattr(conversation, "admit_deep_input", delay_first)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as requests:
+            delayed = requests.create_task(send(context, room, "@deep Synthetic original", original_request_id))
+            await journaled.wait()
+            latest = await send(context, room, f"@deep {latest_text}")
+            release.set()
+        original = delayed.result()
+    else:
+        original = await send(context, room, "@deep Synthetic original", original_request_id)
+        original_claim = await deep._claim() if original_state == "claimed" else None
+        latest = await send(context, room, latest_text)
+        if original_claim is not None:
+            await deep._run(*original_claim)
+    assert await send(context, room, "@deep Synthetic original", original_request_id) == original
+    await deep._run(*(await deep._claim()))
+    assert await deep._claim() is None
+
+    submissions = {item["message_id"]: item for item in (await room_info(context, room))["submissions"]}
+    previous, current = submissions[original], submissions[latest]
+    assert previous["state"] == ("interrupted" if original_state == "claimed" else "cancelled")
+    assert previous["response_message_id"] is None
+    assert current["state"] == "completed"
+    assert current["response_message_id"]
+    assert calls == [latest_text]
 
 
 async def test_deep_call_recovery_waits_for_live_provider_permit(attachment_context):
@@ -160,7 +215,6 @@ async def test_stalled_deep_releases_room_and_keeps_partial_activity(attachment_
     monkeypatch.setattr(deep, "_STOP_TOOL_GRACE_SECONDS", 0.15, raising=False)
     monkeypatch.setattr(deep, "_CANCEL_WAIT_SECONDS", 0.08, raising=False)
     await send(context, room, "@deep Synthetic stalled turn")
-    await send(context, room, "@deep Synthetic follow-up")
     claim = await deep._claim()
     assert claim is not None
     if stop_during_tool:
@@ -178,6 +232,7 @@ async def test_stalled_deep_releases_room_and_keeps_partial_activity(attachment_
                 )
                 assert response.status_code == 204
             await asyncio.shield(worker)
+        await send(context, room, "Synthetic follow-up")
         first, second = (await room_info(context, room))["submissions"]
         assert first["state"] == "failed" and first["response_message_id"] is None
         assert first["failure"]["code"] == ("effect_unknown" if stop_during_tool else "timeout")
@@ -652,6 +707,8 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
     from app.harnesses.registry import get_provider
     from app.mcp import mcp_token_service
     from app.services import authorization
+    from app.services.runtime_authorization import resolve_runtime_run_grant
+    from app.services.runtime_principals import runtime_principal_port
 
     context = attachment_context
     agent_id = context["agent_id"]
@@ -666,6 +723,7 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
         await mcp_token_service.ensure_system_token(agent_id)
 
     operations = []
+    controls = []
     native_ref = str(uuid4())
     first_text = "  Start the sample @work\n    indented  "
     next_text = "  Continue the sample @topic  "
@@ -690,6 +748,17 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
         session_id = UUID(request.headers["X-Galaris-Deep-Session"])
         async with get_db_session():
             assert await deep.authorize_deep_runtime(session_id, agent_id) == context["user_id"]
+            principal = await runtime_principal_port().for_agent(agent_id)
+            assert principal is not None
+            credential = request.headers["X-Galaris-Deep-Control"]
+            grant = await resolve_runtime_run_grant(credential, principal=principal)
+            assert grant.context_key == f"deep:{session_id}:submission:{grant.run_key}"
+            if controls:
+                # The native harness session continues, but the prior input's
+                # control no longer authorizes even a late tool callback.
+                with pytest.raises(PermissionError):
+                    await resolve_runtime_run_grant(controls[-1], principal=principal)
+            controls.append(credential)
         operations.append(request.headers.get("X-Galaris-Deep-Native-Session"))
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=(
             f'event: galaris.deep-session/v1\ndata: {json.dumps({"session": native_ref})}\n\n'
@@ -724,6 +793,7 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
     _, second = (await room_info(context, room))["submissions"]
     assert second["state"] == "completed" and second["session_id"] == first["session_id"]
     assert operations == ["refresh", None, native_ref]
+    assert len(set(controls)) == 2
 
 
 async def test_deep_call_filters_exact_origin_without_round_or_work(attachment_context):

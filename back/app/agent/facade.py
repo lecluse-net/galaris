@@ -42,7 +42,6 @@ from .contracts import (
     DriverStatus,
     DriverConfigurationProvider,
     DeepMemoryScope,
-    DeepSteeringControl,
     AgentEvent,
     ExecutionResult,
     ReasoningEffort,
@@ -1401,14 +1400,6 @@ async def stream_deep_submission(
         async with aclosing(cast(AsyncGenerator[AgentEvent, None], stream(request))) as events:
             async for event in events:
                 yield event
-
-
-async def steer_deep_input(driver_code: str, target: ResolvedExecutionTarget, session_id: UUID,
-                          control: str, text: str) -> bool:
-    driver = create_driver(resolve_driver(driver_code))
-    if isinstance(driver, DeepSteeringControl):
-        return await driver.steer_deep(target, session_id, control, text)
-    return False
 
 
 async def _stream_driver(

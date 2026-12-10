@@ -646,8 +646,9 @@ après retrait du préfixe d’activation éventuel. Si vous utilisez la dictée
 transcrit l’audio avant l’envoi. La commande figure dans le menu de la saisie.
 L’en-tête affiche **Deep** quand le mode est actif. Si un autre onglet change le mode
 avant l’envoi, Chat actualise le badge et garde le brouillon, y compris si vous avez
-envoyé `@deep` seul. Vérifiez le mode affiché avant de renvoyer. Pour choisir directement
-le harnais, envoyez `@deep` suivi de votre demande. Les fragments reçus
+envoyé `@deep` seul. Vérifiez le mode affiché avant de renvoyer. Un nouveau message
+Deep remplace la demande précédente si aucune réponse finale n’a été enregistrée.
+Une action déjà engagée peut prendre un court délai pour s’arrêter. Les fragments reçus
 s’affichent dans la bulle de l’agent, y compris pendant une pause du harnais. Le badge **Deep** reste affiché juste après **Détails**
 sur les réponses Deep, même après la désactivation du mode. La barre affiche les
 actions récentes.
