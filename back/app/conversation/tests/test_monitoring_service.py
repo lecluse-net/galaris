@@ -29,7 +29,8 @@ from core.authorize import Privileges
 
 
 @pytest.mark.asyncio
-async def test_work_run_admits_without_inference_and_keeps_one_durable_receipt(db, monkeypatch):
+@pytest.mark.parametrize("label,closing", [("Image", "</p>"), (None, "")], ids=["valid", "unclosed"])
+async def test_work_run_admits_without_inference_and_keeps_one_durable_receipt(db, monkeypatch, label, closing):
     from app.agent import parse_scope
     from app.conversation import mcp
     from app.services import McpToolContext
@@ -51,13 +52,18 @@ async def test_work_run_admits_without_inference_and_keeps_one_durable_receipt(d
     ctx = McpToolContext(agent_id=agent.id, runtime="internal", conversation_only=True,
                          resources={"conversation_turn": turn})
     target = f"document://{uuid4()}"
-    arguments = dict(label="Image", objective=f"<p>Génère une image en consultant {target}.</p>")
+    opening = f'<p>Génère une image en consultant <a href="{target}">la référence</a>.'
+    arguments = {"objective": opening + closing}
+    if label is not None:
+        arguments["label"] = label
     first = await mcp.work_run(ctx, **arguments)
     assert isinstance(first, dict) and first["created"] is True
+    assert first["queued"] is True
     work_id = UUID(first["id"])
     work = await db.get(Work, work_id)
     assert work is not None and work.objective is not None
-    assert work.objective == arguments["objective"]
+    assert work.objective == opening + "</p>"
+    assert work.label == (label or "Génère une image en consultant la référence.")
     assert turn.objective in work.data["_original_demand"]
     scope = parse_scope(work.data)
     assert scope is not None and all(grant.target != target for grant in scope.grants)
@@ -68,6 +74,8 @@ async def test_work_run_admits_without_inference_and_keeps_one_durable_receipt(d
     assert isinstance(second, dict)
     assert second["id"] == first["id"]
     assert second["created"] is False
+    links = list(await db.scalars(select(ConversationWorkLink).where(ConversationWorkLink.round_id == round_.id)))
+    assert [link.work_id for link in links] == [work_id]
     generate.assert_not_awaited()
     fixed = {"lifecycle_seconds", "phase_seconds"}
     assert (await work_startup_timings([work_id]))[0].model_dump(exclude=fixed) == timing.model_dump(exclude=fixed)

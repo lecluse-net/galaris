@@ -223,13 +223,14 @@ async def test_work_run_returns_canonical_work_uri(
     await set_work_delegation_scope(connection.id, None, authorized=True)
     execution = ToolExecutionContext(uuid4(), "work_run")
     with tool_execution(execution):
-        result = await work_run(ctx, agent_id=8, label="Subtask", objective="Execute")
+        result = await work_run(ctx, agent_id=8, label="Subtask", objective="<p>Execute")
 
     from uuid import UUID
     assert isinstance(result, str) and result.startswith("galaris://work/")
     await db.flush()
     child = await db.get(Work, UUID(result.removeprefix("galaris://work/")))
     assert (child.parent_id, child.requester_agent_id, child.agent_id) == (source.id, 7, 8)
+    assert child.objective == "<p>Execute</p>"
     assert execution.wait_for_children is False
 
     team.deleted_at = datetime.now(timezone.utc)

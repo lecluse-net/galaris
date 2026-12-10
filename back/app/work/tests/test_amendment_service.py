@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -45,18 +45,24 @@ async def test_delegated_amendment_survives_a_new_session_and_is_applied_before_
         await db.commit()
         revision = parent.revision
         parent_id, child_ids = parent.id, [child.id for child in children]
+        budget_instruction = "Le budget passe à 6800 EUR ; les engagements restent de 6300 EUR."
         command = dict(work_id=parent.id, expected_revision=revision,
-            instruction="Le budget passe à 6800 EUR ; les engagements restent de 6300 EUR.",
+            instruction=f"<p>{budget_instruction}",
             disposition="AMEND_CURRENT", reason="Same summary, revised budget", source_kind="conversation_round",
             source_id="synthetic-budget-round", idempotency_key="synthetic-budget-amendment")
         first = await amendment_service.amend_work(**command)
         repeated = await amendment_service.amend_work(**command)
         assert first.deferred and not first.interrupted and not repeated.created
         assert first.amendment.applied_at is None
+        assert first.amendment.instruction == f"<p>{budget_instruction}</p>"
         assert parent.revision == revision and "6800" not in parent.objective
         assert all(child.status == WorkStatus.EXEC for child in children)
         second = {**command, "instruction": "Conserver les inscriptions ouvertes.", "idempotency_key": "second-budget-instruction"}
-        assert (await amendment_service.amend_work(**second)).deferred
+        second_result = await amendment_service.amend_work(**second)
+        assert second_result.deferred
+        # Simulate the raw, incomplete instruction written by an older worker.
+        second_result.amendment.instruction = f'<p>{second["instruction"]}'
+        await db.commit()
         with pytest.raises(work_service.WorkEditConflict, match="too many pending"):
             await amendment_service.amend_work(**{**second, "idempotency_key": "third-budget-instruction"})
         assert not (await amendment_service.amend_work(**command)).created
@@ -72,12 +78,12 @@ async def test_delegated_amendment_survives_a_new_session_and_is_applied_before_
             ExecutionResult(prompt="Initial work", result="Original budget", success=True), base_cost=0)
         assert parent.status == WorkStatus.DISPATCH and not parent.paused
         assert "6800" in parent.objective
-        assert parent.objective.index(command["instruction"]) < parent.objective.index(second["instruction"])
+        assert parent.objective.index(budget_instruction) < parent.objective.index(f'<p>{second["instruction"]}</p>')
         amendment = await db.scalar(select(WorkAmendment).where(WorkAmendment.work_id == parent_id))
         assert amendment.applied_at is not None
         assert "900 EUR" in collab.collab_context(parent)
         await collab.maybe_fan_in(parent_id)
-        assert parent.objective.count(command["instruction"]) == 1
+        assert parent.objective.count(budget_instruction) == 1
         # The revised synthesis, rather than the superseded result, may now become final.
         parent.status = WorkStatus.EXEC
         await work_service.save(parent)
@@ -87,6 +93,36 @@ async def test_delegated_amendment_survives_a_new_session_and_is_applied_before_
         for child_id in child_ids:
             child = await db.get(Work, child_id)
             assert child.status == WorkStatus.SUCCESS and child.feedback == "Original reserve: 900 EUR."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_instruction", ["<unsupported>Keep the instructions</unsupported>", "<p>"])
+async def test_amendment_receipt_replays_before_validation_of_legacy_html(db, legacy_instruction):
+    work = _work(status=WorkStatus.CREATE)
+    db.add(work)
+    await db.flush()
+    command = dict(work_id=work.id, instruction=legacy_instruction,
+                   disposition="AMEND_QUEUED", reason=None, source_kind="agent_work",
+                   source_id="synthetic", idempotency_key="legacy-receipt")
+    legacy = WorkAmendment(**command)
+    db.add(legacy)
+    await db.flush()
+
+    resource_check = AsyncMock(side_effect=PermissionError("No resource grant"))
+    receipt = await amendment_service.amend_work(
+        **command, expected_revision=work.revision, check_new_instruction=resource_check,
+    )
+    assert not receipt.created and receipt.deferred and receipt.amendment.id == legacy.id
+    resource_check.assert_not_awaited()
+    with pytest.raises(work_service.WorkEditConflict, match="Pending amendment instruction"):
+        await amendment_service.apply_pending_amendments(work)
+    assert legacy.applied_at is None
+    new = {**command, "idempotency_key": "new-amendment", "instruction": "<p>New instruction"}
+    with pytest.raises(PermissionError, match="No resource grant"):
+        await amendment_service.amend_work(**new, expected_revision=work.revision, check_new_instruction=resource_check)
+    oversized = {**command, "idempotency_key": "oversized", "instruction": "<ul>" + " " * 8_000 + "<li>Keep this"}
+    with pytest.raises(ValueError, match="cannot exceed"):
+        await amendment_service.amend_work(**oversized, expected_revision=work.revision)
 
 
 @pytest.mark.asyncio

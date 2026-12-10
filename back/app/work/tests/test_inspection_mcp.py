@@ -171,12 +171,12 @@ async def test_requester_manages_only_its_delegated_subtree_and_respects_holds(d
     assert (await work_run(ctx, disposition="AMEND_QUEUED", target_work_id=uri,
         expected_revision=visible["revision"] - 1, objective="Stale instruction."))["action"] == "CONFLICT"
     arguments = dict(disposition="AMEND_QUEUED", target_work_id=uri,
-                     expected_revision=visible["revision"], objective="Also check the citations.")
+                     expected_revision=visible["revision"], objective="<p>Also check the citations.")
     amended = await work_run(ctx, **arguments)
     repeated = await work_run(ctx, **arguments)
     assert amended["amended"] and amended["id"] == str(requested.id)
     assert not repeated["amended"] and repeated["amendment_id"] == amended["amendment_id"]
-    assert repeated["objectives"].count("Also check the citations.") == 1
+    assert repeated["objectives"].count("<p>Also check the citations.</p>") == 1
     assert (await work_cancel(ctx, work_id=uri))["stopped"] is True
     assert requested.status == leaf.status == WorkStatus.ERROR
     assert source.status == WorkStatus.EXEC and private.status == WorkStatus.CREATE

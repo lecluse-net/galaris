@@ -376,12 +376,15 @@ def _valid_reference_attribute(
 
 
 class _Parser(HTMLParser):
-    def __init__(self, *, validate: bool = True, profile: ContentProfile = "rich-text") -> None:
+    def __init__(self, *, validate: bool = True, profile: ContentProfile = "rich-text",
+                 repair_structure: bool = False) -> None:
         super().__init__(convert_charrefs=True)
         self.root = HtmlNode()
         self.stack = [self.root]
         self.validate = validate
         self.profile = profile
+        self.repair_structure = repair_structure
+        self.repaired_structure = False
         self.count = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -474,7 +477,19 @@ class _Parser(HTMLParser):
         if tag in VOID:
             return
         if len(self.stack) < 2 or self.stack[-1].tag != tag:
-            raise RichTextError("HTML must contain complete, correctly nested blocks.")
+            if not self.repair_structure:
+                raise RichTextError("HTML must contain complete, correctly nested blocks.")
+            self.repaired_structure = True
+            for index in range(len(self.stack) - 1, 0, -1):
+                if self.stack[index].tag == tag:
+                    while len(self.stack) > index + 1:
+                        self._close_node()
+                    break
+            else:
+                return
+        self._close_node()
+
+    def _close_node(self) -> None:
         node = self.stack[-1]
         if self.validate and "data-math" in node.attributes:
             if any(isinstance(child, HtmlNode) for child in node.children):
@@ -494,17 +509,33 @@ class _Parser(HTMLParser):
             raise RichTextError("Comments are not editorial content.")
 
 
-def parse_html(
-    content: str, *, profile: ContentProfile = "rich-text", limit_length: bool = True
-) -> HtmlNode:
+def _parse_fragment(
+    content: str, *, profile: ContentProfile, limit_length: bool, repair_structure: bool = False,
+) -> _Parser:
     if limit_length and profile != "document" and len(content.encode("utf-8")) > MAX_HTML_BYTES:
         raise RichTextError("Serialized HTML exceeds its byte limit.")
-    parser = _Parser(profile=profile)
+    parser = _Parser(profile=profile, repair_structure=repair_structure)
     parser.feed(content)
     parser.close()
     if len(parser.stack) != 1:
-        raise RichTextError("HTML contains an unclosed element.")
-    return parser.root
+        if not repair_structure:
+            raise RichTextError("HTML contains an unclosed element.")
+        parser.repaired_structure = True
+        while len(parser.stack) > 1:
+            parser.handle_endtag(parser.stack[-1].tag)
+    return parser
+
+
+def parse_html(
+    content: str, *, profile: ContentProfile = "rich-text", limit_length: bool = True
+) -> HtmlNode:
+    return _parse_fragment(content, profile=profile, limit_length=limit_length).root
+
+
+def repair_html_structure(content: str) -> str:
+    """Repair closing tags in rich text without relaxing element or attribute validation."""
+    parser = _parse_fragment(content, profile="rich-text", limit_length=True, repair_structure=True)
+    return normalize_html(parser.root.html()) if parser.repaired_structure else content
 
 
 def visible_text(content: str, *, include_link_targets: bool = False) -> str:

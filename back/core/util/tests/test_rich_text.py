@@ -8,6 +8,7 @@ from core.util.rich_text import (
     html_blocks,
     image_references,
     normalize_html,
+    repair_html_structure,
     replace_visible_text,
     semantic_hash,
     valid_link,
@@ -131,12 +132,23 @@ def test_reject_unsupported_input(source):
         normalize_html(source, profile="document")
 
 
+@pytest.mark.parametrize("source,expected", [
+    ("<p>First &amp; second", "<p>First &amp; second</p>"),
+    ("<p><strong>First</p>Second</strong>", "<p><strong>First</strong></p><p>Second</p>"),
+    ("<P>Already complete</P>", "<P>Already complete</P>"),
+])
+def test_repair_editorial_closing_tags_preserves_content_and_complete_input(source, expected):
+    assert repair_html_structure(source) == expected
+
+
 @pytest.mark.parametrize('source', ['<p onclick="alert(1)">a</p>', '<svg><script>x</script></svg>', '<p style="position:fixed">x</p>'])
 @pytest.mark.parametrize("limit_length", [False, True])
 def test_executable_html_is_reserved_for_documents(source, limit_length):
     assert normalize_html(source, profile='document') == source
     with pytest.raises(RichTextError):
         normalize_html(source, profile='rich-text', limit_length=limit_length)
+    with pytest.raises(RichTextError):
+        repair_html_structure(source.removesuffix("</p>"))
 
 
 def test_archived_html_page_is_literal_text_but_cannot_be_written():

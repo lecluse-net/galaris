@@ -9,6 +9,8 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
+from core.util import repair_html_structure, visible_text
+
 from .contracts import (
     AgentContextRequest,
     AgentSnapshot,
@@ -205,12 +207,18 @@ async def submit_realtime_work(
     normalized_objective = objective.strip()
     if not normalized_objective:
         raise ValueError("work objective must not be empty")
-    normalized_label = label.strip() or normalized_objective[:120]
+    admitted_objective = normalized_objective
+    normalized_label = label.strip()
+    if disposition in {"CREATE_NEW", "REPLACE"}:
+        admitted_objective = repair_html_structure(normalized_objective)
+        if not admitted_objective:
+            raise ValueError("work objective must not be empty")
+        normalized_label = normalized_label or " ".join(visible_text(admitted_objective).split())[:120] or normalized_objective[:120]
     requested_disposition = disposition
     if disposition == "REPLACE":
         if target_work_id is None or expected_revision is None:
             return {"created": False, "action": "CONFLICT", "conflict": "incomplete_replacement_target"}
-        draft = AgentWorkDraft(label=normalized_label[:255], objective=normalized_objective,
+        draft = AgentWorkDraft(label=normalized_label[:255], objective=admitted_objective,
             status=WorkPhase.CREATE, ai=True, effort="standard", agent_id=agent_id,
             requester_agent_id=agent_id, message_platform=f"voice:{transport_kind}"[:100],
             message_group_id=conversation_id, data={"origin": "realtime_voice",
@@ -310,7 +318,7 @@ async def submit_realtime_work(
     work = await work_port.create(
         AgentWorkDraft(
             label=normalized_label[:255],
-            objective=normalized_objective,
+            objective=admitted_objective,
             status=WorkPhase.CREATE,
             ai=True,
             effort="standard",

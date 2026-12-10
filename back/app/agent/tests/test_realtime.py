@@ -62,8 +62,8 @@ async def test_realtime_work_submission_uses_durable_work_port(
 
     result = await realtime_service.submit_realtime_work(
         agent_id=7,
-        objective="Prépare le compte rendu de la réunion.",
-        label="Compte rendu",
+        objective="<p>Prépare le compte rendu de la réunion.",
+        label="",
         conversation_id="room-voice",
         transport_kind="nextcloud_talk",
         language="fr",
@@ -78,6 +78,8 @@ async def test_realtime_work_submission_uses_durable_work_port(
     assert getattr(draft, "requester_agent_id") == 7
     assert getattr(draft, "ai") is True
     assert getattr(draft, "data")["origin"] == "realtime_voice"
+    assert getattr(draft, "objective") == "<p>Prépare le compte rendu de la réunion.</p>"
+    assert getattr(draft, "label") == "Prépare le compte rendu de la réunion."
 
 
 @pytest.mark.asyncio
