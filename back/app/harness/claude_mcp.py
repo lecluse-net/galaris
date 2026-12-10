@@ -173,8 +173,11 @@ class ClaudeMcp:
         started = monotonic()
         execution = ToolExecutionContext(uuid4(), name)
         async with self._effect_lock if self._journal is not None else nullcontext():
-            wire = await self._dispatch(call_id, execution, arguments)
-        self._record_result(execution, call_id, arguments, wire, started)
+            wire, deferred = await self._dispatch(call_id, execution, arguments)
+        # Claude needs an MCP error to invoke its pause hook. A durable approval
+        # wait has no tool result yet and must not emit a failed tool event.
+        if not deferred:
+            self._record_result(execution, call_id, arguments, wire, started)
         return wire
 
     async def _effect_key(self, name: str, arguments: dict[str, Any]) -> tuple[str, str]:
@@ -264,13 +267,16 @@ class ClaudeMcp:
         self._record_result(execution, tool_id, arguments, wire, started)
         return {"tool_call_id": tool_id, "tool_name": execution.tool_name, "status": status, "receipt": receipt}
 
-    async def _dispatch(self, call_id: str, execution: ToolExecutionContext, arguments: dict[str, Any]) -> CallToolResult:
+    async def _dispatch(
+        self, call_id: str, execution: ToolExecutionContext, arguments: dict[str, Any],
+    ) -> tuple[CallToolResult, bool]:
+        """Return the SDK reply and whether a durable approval deferred execution."""
         if self._redirected:
-            return _tool_error("The user redirected this Claude turn.")
+            return _tool_error("The user redirected this Claude turn."), False
         try:
             await self.authorize()
         except PermissionError:
-            return _tool_error("This Galaris attempt is no longer active.")
+            return _tool_error("This Galaris attempt is no longer active."), False
         journal = self._journal
         policy = self._policies.get(execution.tool_name, "read")
         if journal is not None and journal.unresolved:
@@ -278,21 +284,21 @@ class ClaudeMcp:
             if not (target is not None and execution.tool_name == "file_info" and self._policies.get("file_info") == "read"
                     and arguments.get("include_checksum", False) is False and _same_resource(target, arguments.get("uri"))):
                 hint = " Use file_info on the exact file_create path without a checksum to inspect it." if target else ""
-                return _tool_error("Earlier effects or authorization must be reconciled before another tool can run." + hint)
+                return _tool_error("Earlier effects or authorization must be reconciled before another tool can run." + hint), journal.waiting
             execution.reconciliation_read = True
         effect = policy != "read"
         # A completed legacy read is not a write receipt. Read again using current permissions.
         if effect and await self._recorded_before(execution.tool_name, arguments):
-            return _tool_error("This effective tool call is already recorded in an earlier Galaris attempt.")
+            return _tool_error("This effective tool call is already recorded in an earlier Galaris attempt."), False
         if effect and journal is None:
-            return _tool_error("This tool requires a durable Galaris effect journal.")
+            return _tool_error("This tool requires a durable Galaris effect journal."), False
         if self._reserve_tool is not None:
             try:
                 reserved = await self._reserve_tool(journal.tool_calls_used if journal is not None else 0)
             except PermissionError:
-                return _tool_error("This Galaris attempt is no longer active.")
+                return _tool_error("This Galaris attempt is no longer active."), False
             if not reserved:
-                return _tool_error(_TOOL_LIMIT_REACHED)
+                return _tool_error(_TOOL_LIMIT_REACHED), False
         if journal is not None and (effect or self._durable_tool_budget):
             if effect:
                 execution.durable_mcp_receipt = (self._durable_tool_budget
@@ -311,7 +317,7 @@ class ClaudeMcp:
             except PermissionError:
                 if effect:
                     await journal.finish("rejected", receipt={"reason": "attempt_no_longer_active"})
-                return _tool_error("This Galaris attempt is no longer active.")
+                return _tool_error("This Galaris attempt is no longer active."), False
         wire, status, receipt = await self._invoke(execution, arguments)
         if journal is not None and not execution.reconciliation_read and (
                 policy != "read" or status == "waiting_for_authorization" or execution.wait_for_children):
@@ -319,7 +325,7 @@ class ClaudeMcp:
                 await journal.start(operation_id=execution.operation_id, tool_id=call_id,
                                     name=execution.tool_name, arguments=arguments, effect_policy=policy)
             await journal.finish(status, receipt=receipt, wait_for_children=execution.wait_for_children)
-        return wire
+        return wire, journal is not None and status == "waiting_for_authorization"
 
     async def _invoke(
         self, execution: ToolExecutionContext, arguments: dict[str, Any],

@@ -520,6 +520,8 @@ async def test_requested_tool_authorization_is_retained_as_pending_and_not_as_an
         outcome = await bridge._call_tool(None, CallToolRequestParams(name=name, meta={"claudecode/toolUseId": call_id}))
         assert outcome.is_error and "synthetic-encrypted-continuation" not in outcome.content[0].text
     native_call.assert_awaited_once()
+    # Claude's MCP error is a pause signal, not a failed operation to publish.
+    assert bridge.drain() == []
     assert checkpoints[-1].status == "waiting_for_authorization"
     assert checkpoints[-1].data["effects"][0]["status"] == "waiting_for_authorization"
     result = ExecutionResult(prompt="Synthetic request", result="Premature success claim", success=True)
@@ -545,6 +547,19 @@ async def test_requested_tool_authorization_is_retained_as_pending_and_not_as_an
     assert restored.pending.continuation(journal.run_id) == "synthetic-encrypted-continuation"
     with pytest.raises(ValueError, match="does not belong"):
         restored.pending.continuation(uuid4())
+    approved_call = AsyncMock(return_value=SimpleNamespace(
+        content=[], structured_content={"uri": "data://synthetic"}, is_error=False))
+    resumed = ClaudeMcp(SimpleNamespace(call_tool=approved_call, tracks_dispatch=lambda _: False),
+                        {name: tool}, authorize=AsyncMock(), tool_limit=3,
+                        policies={name: "non_idempotent"}, journal=restored)
+    approval = await resumed.resolve_pending("approved")
+    assert approval["status"] == "completed"
+    approved_call.assert_awaited_once_with(name, {})
+    [effect] = resumed.drain()
+    assert effect.success and effect.tool_call_external_id == "requested-effect"
+    final = ExecutionResult(prompt="Synthetic request", result="Finished after approval", success=True)
+    await restored.finalize(final)
+    assert final.success and final.result == "Finished after approval"
     another_run = uuid4()
     swapped = ClaudeEffectJournal(driver_code=journal.driver_code, run_id=another_run, save=save,
                                   previous=replace(checkpoint, runtime_run_id=str(another_run)))
