@@ -294,18 +294,23 @@ const COUNTDOWN: model::Object = model::Object::sequence(
         .cache(2)
         .cycle(),
 );
+const TICKET_VIEW: model::Object = model::Object::materialized_view(
+    "dbadmin_fixture_ticket_view",
+    r#"SELECT '"dbadmin fixture ticket.seq"'::regclass AS sequence"#,
+    model::MaterializedPopulation::Populated,
+);
 const UNMANAGED_SEQUENCE: model::Object = model::Object::sequence(
     "dbadmin_external_sequence",
     model::Sequence::new(model::SequenceType::Integer),
 );
 static SEQUENCES: Module = Module {
     models: &[&COUNTER_TABLE],
-    objects: &[&TICKET, &COUNTDOWN],
+    objects: &[&TICKET, &COUNTDOWN, &TICKET_VIEW],
     ..Module::new("test.model_sequences")
 };
 static UPDATED_SEQUENCES: Module = Module {
     models: &[&UPDATED_COUNTER_TABLE],
-    objects: &[&UPDATED_TICKET, &COUNTDOWN],
+    objects: &[&UPDATED_TICKET, &COUNTDOWN, &TICKET_VIEW],
     ..SEQUENCES
 };
 static SEQUENCE_COLLISION: Module = Module {
@@ -763,6 +768,16 @@ async fn check_declared_sequences(
             .await
             .unwrap();
 
+    let view_oid: i64 = sqlx::query_scalar(
+        "SELECT 'public.dbadmin_fixture_ticket_view'::regclass::oid::bigint",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    sqlx::query(r#"ALTER SEQUENCE public."dbadmin fixture ticket.seq" RENAME TO "fixture legacy ticket""#)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
     let updated = catalogue(ACTIVE.iter().chain([&UPDATED_SEQUENCES])).unwrap();
     let installed = synchronize_catalogue(pool, settings, "test", false, &updated)
         .await
@@ -777,6 +792,14 @@ async fn check_declared_sequences(
     .await
     .unwrap();
     assert_eq!(current, (sequence_oid, 71, 3));
+    let view_identity: (i64, i64) = sqlx::query_as(
+        "SELECT 'public.dbadmin_fixture_ticket_view'::regclass::oid::bigint, sequence::oid::bigint
+         FROM public.dbadmin_fixture_ticket_view",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert_eq!(view_identity, (view_oid, sequence_oid));
     let stored_weight: i32 =
         sqlx::query_scalar("SELECT weight FROM public.dbadmin_fixture_counters WHERE id = 41")
             .fetch_one(&mut *connection)

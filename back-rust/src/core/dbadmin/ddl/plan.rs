@@ -8,7 +8,9 @@ use super::{
     Column, Ddl, Kind, Object, ReplicaIdentity, Schema, Table, enums, foreign, ident, inheritance,
     inspect, literal, migrate, qualified, search_path, valid_schema,
 };
-use super::super::driver::postgresql::triggers::{ReplacementOptions, Transition, TriggerMode};
+use super::super::driver::postgresql::{
+    catalog, triggers::{ReplacementOptions, Transition, TriggerMode},
+};
 use crate::core::dbadmin::dataset::{
     Dataset,
     sources::{Selection, TableReport},
@@ -535,6 +537,51 @@ impl Plan {
         plan.trigger_transition_events(std::iter::once(("public", after)));
         plan.sort();
         Ok(plan)
+    }
+
+    pub(in crate::core::dbadmin) async fn serial_sequence_renames(
+        connection: &mut PgConnection,
+        before: &Schema,
+        after: &Schema,
+        contractions: &crate::core::dbadmin::contraction::Contractions,
+    ) -> Result<Self, DbAdminError> {
+        let mut plan = Self::default();
+        for (key, desired) in &after.objects {
+            let Some((table, column)) = desired.sequence_owner.as_ref() else { continue };
+            if before.objects.contains_key(key) {
+                continue;
+            }
+            let mut candidates = before.objects.iter().filter(|(_, object)| {
+                object.kind == Kind::Sequence && object.sequence_owner == desired.sequence_owner
+            });
+            let Some((old_key, old)) = candidates.next() else { continue };
+            if candidates.next().is_some() || after.objects.contains_key(old_key)
+                || contractions.object(old)
+            {
+                continue;
+            }
+            let default_in = |schema: &Schema| {
+                schema.tables.get(table)?.columns.iter().find(|entry| &entry.name == column)?.default.clone()
+            };
+            let (Some(old_default), Some(new_default)) = (default_in(before), default_in(after)) else {
+                continue;
+            };
+            // Both catalogs must show the direct regclass default for the
+            // owned sequence, not merely a coincidentally similar name.
+            if catalog::serial_rename_defaults(connection, &old.name, &desired.name, table, column).await?
+                == Some((old_default, new_default))
+            {
+                plan.push(8, Subject::object("public", old), Action::Rename, format!(
+                    "ALTER SEQUENCE {} RENAME TO {}", qualified("public", &old.name), ident(&desired.name),
+                ));
+            }
+        }
+        Ok(plan)
+    }
+
+    pub(in crate::core::dbadmin) fn include_serial_sequence_renames(&mut self, mut renames: Self) {
+        self.steps.append(&mut renames.steps);
+        self.sort();
     }
 
     fn trigger_transition_events<'a>(

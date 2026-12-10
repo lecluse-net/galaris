@@ -3921,6 +3921,7 @@ test "$(database -c "
 [[ "$(dbadmin ddl diff - <<<"$model_ddl")" == *'"steps": []'* ]]
 test "$(database -c 'SELECT id FROM unported_resource')" = 17
 test "$(database -c "SELECT value FROM params WHERE name = 'PLATFORM_SMTP_USERNAME'")" = synthetic-existing-user
+source back-rust/tests/dbadmin/serial-sequence-aliases.sh
 source back-rust/tests/dbadmin/final-convergence.sh
 source back-rust/tests/dbadmin/privilege-lists.sh
 source back-rust/tests/dbadmin/module-actions.sh

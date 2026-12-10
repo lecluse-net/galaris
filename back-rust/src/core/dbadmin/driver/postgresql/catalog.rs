@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::PgConnection;
 
+use super::qualified;
 use crate::core::dbadmin::DbAdminError;
 
 #[derive(sqlx::FromRow)]
@@ -292,6 +293,46 @@ pub(in crate::core::dbadmin) fn type_removal_blockers(
         type_kind = super::literal(type_kind),
         callback_oids = callback_oids,
     )
+}
+
+pub(in crate::core::dbadmin) async fn serial_rename_defaults(
+    connection: &mut PgConnection,
+    old: &str,
+    new: &str,
+    table: &str,
+    column: &str,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    let names: Option<(String, String, bool)> = sqlx::query_as(
+        "SELECT quote_ident($1), quote_ident($2), current_setting('standard_conforming_strings') = 'on'
+         WHERE to_regclass($3) IS NULL AND ARRAY(
+             SELECT d.objid
+             FROM pg_depend d
+             JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+             JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+             WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass
+               AND d.deptype IN ('a', 'i') AND a.attrelid = to_regclass($4) AND a.attname = $5
+         ) = ARRAY[to_regclass($6)::oid]",
+    )
+    .bind(old)
+    .bind(new)
+    .bind(qualified("public", new))
+    .bind(qualified("public", table))
+    .bind(column)
+    .bind(qualified("public", old))
+    .fetch_optional(connection)
+    .await?;
+    Ok(names.map(|(old, new, standard_strings)| {
+        let nextval = |name: String| {
+            // Match pg_get_expr's simple quoting for a regclass constant.
+            // quote_literal would emit E'...' for backslashes even in standard mode.
+            let mut name = name.replace('\'', "''");
+            if !standard_strings {
+                name = name.replace('\\', "\\\\");
+            }
+            format!("nextval('{name}'::regclass)")
+        };
+        (nextval(old), nextval(new))
+    }))
 }
 
 pub(in crate::core::dbadmin) async fn unpopulated_materialized_views(

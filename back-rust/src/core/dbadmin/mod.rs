@@ -573,6 +573,7 @@ async fn converge(
     let contractions = schedule.contractions();
     owned.extend(contractions.retired_tables());
     let Some(encryption) = encryption else {
+        let live = reconcile_serial_sequence_names(connection, live, &target, contractions, result).await?;
         let plan = ddl::Plan::module(connection, live, &target, &owned, &catalogue.enums, Some(contractions)).await?;
         finish_preview(plan, &staged, result)?;
         transaction.rollback().await?;
@@ -602,7 +603,8 @@ async fn converge(
                 )
                 .await?;
             let journal_tables = models::JOURNAL.iter().map(|entry| entry.table).collect();
-            let prepare = module_plan(connection, &journal, &journal_tables, &[], None).await?;
+            let (_, prepare) =
+                plan_expansion(connection, live.clone(), &journal, &journal_tables, &[], &Contractions::default()).await?;
             result.schema_changed |= !prepare.is_empty();
             prepare.apply(connection).await?;
         }
@@ -627,9 +629,8 @@ async fn converge(
     if schedule.has_phase(Phase::BeforeExpand) {
         result.schema_changed |= prepared != live;
     }
-    let expansion = contractions.expansion(&prepared, &target)?;
-    let plan = ddl::Plan::module(connection, prepared, &expansion, &owned, &catalogue.enums, None)
-        .await?;
+    let (expansion, plan) =
+        plan_expansion(connection, prepared, &target, &owned, &catalogue.enums, contractions).await?;
     result.schema_changed |= !plan.is_empty();
     plan.apply(connection).await?;
     module_plan(connection, &expansion, &owned, &catalogue.enums, None)
@@ -815,6 +816,7 @@ async fn preview(
     let projected = Schedule::prepare(&mut simulated, &catalogue.actions, &delta, result, diagnostics, false).await?;
     let contractions = projected.contractions();
     owned.extend(contractions.retired_tables());
+    let live = reconcile_serial_sequence_names(&mut simulated, live, &target, contractions, result).await?;
     let plan = ddl::Plan::module(
         &mut simulated,
         live,
@@ -833,7 +835,7 @@ fn finish_preview(
     staged: &StagedColumns,
     result: &mut ResultSummary,
 ) -> Result<(), DbAdminError> {
-    result.schema_changed = !result.schema_projections.is_empty() || !plan.is_empty();
+    result.schema_changed |= !result.schema_projections.is_empty() || !plan.is_empty();
     if !plan.blockers.is_empty() {
         return Err(DbAdminError::Plan(plan.blockers.join("\n")));
     }
@@ -880,6 +882,53 @@ async fn public_schema(connection: &mut PgConnection) -> Result<ddl::Schema, DbA
         .schemas
         .remove("public")
         .unwrap_or_default())
+}
+
+async fn reconcile_serial_sequence_names(
+    connection: &mut PgConnection,
+    live: ddl::Schema,
+    target: &ddl::Schema,
+    contractions: &Contractions,
+    result: &mut ResultSummary,
+) -> Result<ddl::Schema, DbAdminError> {
+    let renames = ddl::Plan::serial_sequence_renames(connection, &live, target, contractions).await?;
+    if renames.is_empty() {
+        return Ok(live);
+    }
+    // Both callers are rollback-only previews with event triggers protected.
+    renames.apply(connection).await?;
+    result.schema_changed = true;
+    public_schema(connection).await
+}
+
+async fn plan_expansion(
+    connection: &mut PgConnection,
+    mut live: ddl::Schema,
+    target: &ddl::Schema,
+    owned: &BTreeSet<&str>,
+    enums: &[&Enum],
+    contractions: &Contractions,
+) -> Result<(ddl::Schema, ddl::Plan), DbAdminError> {
+    let renames = ddl::Plan::serial_sequence_renames(connection, &live, target, contractions).await?;
+    let mut rehearsal = None;
+    let planning_connection = if renames.is_empty() {
+        &mut *connection
+    } else {
+        // Re-deparse every dependency before copying any retiring definitions.
+        // Execute the real rename only after the combined plan checks blockers.
+        let simulated = rehearsal.insert(connection.begin().await?);
+        driver::postgresql::triggers::protect_simulated_ddl(simulated).await?;
+        renames.apply(simulated).await?;
+        live = public_schema(simulated).await?;
+        &mut **simulated
+    };
+    let expansion = contractions.expansion(&live, target)?;
+    let mut plan = ddl::Plan::module(planning_connection, live, &expansion, owned, enums, None).await?;
+    if let Some(simulated) = rehearsal {
+        simulated.rollback().await?;
+        plan.include_serial_sequence_renames(renames);
+    }
+    Ok((expansion, plan))
 }
 
 async fn module_plan(
