@@ -384,19 +384,18 @@ journal, but invalidates the old model history; the objective fingerprint preven
 checkpoint or terminal result from overwriting the new run. The scheduler closes this
 old attempt as canceled, without retry or error on the amended Work.
 
-Any new root originating from a conversation then goes through a dedicated structured call using
-the agent's `standard` model. It produces the label and standalone execution context from the
-admitted turn, canonical history, Memory, continuity, related work, and their references. The
-instructions for this construction come from the administrable Markdown Param
-`ai.work-objective-system-prompt` and follow the shipped default when no customization is
-registered. The server then composes the objective from two sections: the source request quoted
-without rewriting and the generated context supplement. Admitted source messages and attachment
+In conversation, `work_run` persists and queues the Work using the caller's label and execution
+context without asking the model to generate them again. A direct `@work` Chat command, which
+does not provide an agent-written execution brief, retains its separate structured preparation
+and the `ai.work-objective-system-prompt` Param. Only the direct command composes a two-section
+objective. In both paths the server retains the unchanged source request separately.
+Admitted source messages and attachment
 references are preserved before conversation budgeting and display annotations; any HTML in the
 message is escaped as text. Voice uses the admitted request as its source.
 `Work.data._original_demand` retains that source alone. The context resolves earlier references,
 retains applicable constraints, and identifies this Work's scope when the message requests several
-independent outcomes. The values sent to `work_run` remain hints and cannot erase a
-source constraint. The backend alone retains the connection, room, interlocutor, Topic,
+independent outcomes. Context supplied to `work_run` cannot erase a source constraint or grant
+access to a resource. The backend alone retains the connection, room, interlocutor, Topic,
 contact, and the choices `@exec`, `@plan`, `@standard`, `@high`, or `@effort`. `@approve` grants
 no agreement; permissions are configured per function or action type. In
 native Chat, `work_run` exposes no effort choice: the work item dispatcher decides
@@ -405,11 +404,10 @@ persisted as creation constraints, notably `@high`. `@plan` implies creation of 
 and `@effort` implies creation of a work item with additional reasoning overhead; `@work` alone
 retains the profile setting. The tags
 `@work` and `@effort` are removed from visible text and their intent
-is carried through server metadata. The parser rejects
-invented URIs, checks idempotency before this call, and rechecks round freshness before directly
-persisting the `Work`; no intermediate objective object exists.
+is carried through server metadata. Direct-command preparation rejects invented URIs. Both paths
+check idempotency and recheck round freshness before persisting the Work.
 This work item is then marked as carrying a standalone objective. The dispatcher reads this `label` and
-`objective`, while the Messenger session, Memory, and continuity used by the admission call are
+`objective`, while Messenger session history, Memory, and continuity are
 purged from downstream prompts. Server fields for the room and interlocutor remain in
 `Work.data` and messaging context; future contributions from the planner, Working Set,
 and harness remain independent.

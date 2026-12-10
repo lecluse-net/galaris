@@ -27,13 +27,14 @@ from app.services import (
 )
 from app.services.contracts import ToolArgumentsRejectedError, ToolPermissionRejectedError
 from core.database import get_db
+from core.util import visible_text
 
 from .contracts import ConversationTurn
 from .document_display import can_display_conversation_document, display_conversation_document
 from .repository_display import can_show_repository, show_repository
 from .inspection_service import inspect_round
 from .models import ConversationProcessLink, ConversationRound, ConversationWorkLink
-from .work_objective import compose_work_objective, generate_work_fields, source_request_html
+from .work_objective import PreparedWorkFields, compose_work_objective, generate_work_fields, source_request_html
 from .preparation import ConversationSuperseded, run_preparation
 from .process_admission import ProcessLaunchRejected, admit_process_launch
 from .process_inputs import conversation_participant_user, prepare_process_inputs, mark_preparation_launched, preparation_key, process_requester_user
@@ -412,6 +413,8 @@ async def _create_conversation_work(
     forced_effort: Literal["standard", "high"] | None = None,
     auto_approve: bool = False,
     replace_target: tuple[UUID, int] | None = None,
+    prepared_fields: PreparedWorkFields | None = None,
+    admission_timing: WorkAdmissionTiming | None = None,
 ) -> dict[str, Any]:
     """Create an idempotent root work item that the scheduler may safely keep queued."""
 
@@ -424,17 +427,12 @@ async def _create_conversation_work(
             fallback_reason=fallback_reason,
         )
 
-    preparation_started_at = datetime.now(timezone.utc)
-    fields = await run_preparation(
-        turn, lambda: generate_work_fields(
-            turn, label_hint=clean_label, objective_hint=clean_objective,
-        ),
-    )
-    preparation_finished_at = datetime.now(timezone.utc)
+    timing = admission_timing or WorkAdmissionTiming()
+    fields = prepared_fields or PreparedWorkFields(clean_label, clean_objective, 0.0)
     guard = turn.assert_fresh_before_effect
     if guard is not None and not await guard():
         raise ConversationSuperseded(
-            "A newer user message arrived while the work item objective was being built. "
+            "A newer user message arrived before Work admission. "
             "Do not create this work item; let the next round decide."
         )
 
@@ -451,7 +449,7 @@ async def _create_conversation_work(
     work = work_service.build(
         WorkCreate(
             label=fields.label,
-            objective=compose_work_objective(turn, fields.objective),
+            objective=(clean_objective if prepared_fields is None else compose_work_objective(turn, fields.objective)),
             status=WorkStatus.CREATE,
             cost=fields.cost,
             effort=normalized_effort,
@@ -491,15 +489,12 @@ async def _create_conversation_work(
     work.requester_user_id = round_.requester_user_id if round_ is not None else None
     # Observe enqueue immediately before persistence; do not use transaction-time
     # created_at or add a post-commit write that could race the scheduler.
+    timing.enqueued_at = datetime.now(timezone.utc)
     work.data = {
         **(work.data or {}),
         "_original_demand": source_request_html(turn),
         "_resolved_write_targets": [binding.model_dump(mode="json") for binding in fields.write_targets],
-        STARTUP_TIMING_DATA_KEY: WorkAdmissionTiming(
-            preparation_started_at=preparation_started_at,
-            preparation_finished_at=preparation_finished_at,
-            enqueued_at=datetime.now(timezone.utc),
-        ).model_dump(mode="json"),
+        STARTUP_TIMING_DATA_KEY: timing.model_dump(mode="json", exclude_none=True),
     }
     created = True
     from app.work import initialize_scope
@@ -597,7 +592,8 @@ def _validate_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any])
         "and success criteria, target_work_id and expected_revision. If children are active, an amendment "
         "may be recorded for the next synthesis. An amendment conflict creates no Work. Use REPLACE "
         "only when explicitly requested, with target_work_id and expected_revision. The successor waits "
-        "for confirmed stop. Ask if the relationship is ambiguous. Label and objective are framing hints. "
+        "for confirmed stop. Ask if the relationship is ambiguous. Supply a self-contained objective with "
+        "the relevant context and known resource references. The original conversation request is preserved. "
         "The dispatcher selects effort. Use mode=plan only on explicit request. Return immediately and "
         "share the work item URI only when asked. "
         "During Work execution, specify another agent_id and a label to delegate a child work item. Write "
@@ -662,7 +658,11 @@ async def work_submit(
     clean_objective = objective.strip()
     if not clean_objective:
         raise ValueError("objective is required")
-    clean_label = " ".join(label.split())[:400] or clean_objective[:120]
+    # Keep the existing action key, including for previously admitted calls
+    # without a label. Only the displayed fallback title is converted to text.
+    supplied_label = " ".join(label.split())[:400]
+    identity_label = supplied_label or clean_objective[:120]
+    clean_label = supplied_label or " ".join(visible_text(clean_objective).split())[:120] or identity_label
     forced_route, forced_effort = _dispatch_forces(mode)
     normalized_effort: Literal["standard", "high"] = forced_effort or "standard"
     await _validate_dispatch_mode(turn, mode)
@@ -816,9 +816,9 @@ async def work_submit(
     # Preserve the historical creation identity so an in-flight retry remains idempotent
     # across deployments that introduced admission dispositions.
     action_key = (
-        _action_key("submit", clean_label, clean_objective, normalized_effort)
+        _action_key("submit", identity_label, clean_objective, normalized_effort)
         if mode == "auto"
-        else _action_key("submit", clean_label, clean_objective, mode, "auto")
+        else _action_key("submit", identity_label, clean_objective, mode, "auto")
     )
     return await _create_conversation_work(
         turn,
@@ -869,6 +869,19 @@ async def admit_background_work(
         fresh_turn.reasoning_effort_override or "",
         str(auto_approve),
     )
+    existing = await _existing_admitted_work(fresh_turn, action_key)
+    if existing is not None:
+        return await _creation_result(existing, created=False, requested_disposition="CREATE_NEW", fallback_reason=None)
+
+    # This human Chat command is separate from work_run. Unlike an agent tool
+    # call it does not supply an execution brief of its own.
+    timing = WorkAdmissionTiming(preparation_started_at=datetime.now(timezone.utc))
+    fields = await run_preparation(
+        fresh_turn, lambda: generate_work_fields(
+            fresh_turn, label_hint=clean_label, objective_hint=clean_objective,
+        ),
+    )
+    timing.preparation_finished_at = datetime.now(timezone.utc)
     return await _create_conversation_work(
         fresh_turn,
         clean_label=clean_label,
@@ -879,6 +892,8 @@ async def admit_background_work(
         forced_route=forced_route,
         forced_effort=forced_effort,
         auto_approve=auto_approve,
+        prepared_fields=fields,
+        admission_timing=timing,
     )
 
 

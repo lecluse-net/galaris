@@ -193,6 +193,10 @@ async def test_direct_admission_forwards_work_dispatch_controls(
     validate_mode = AsyncMock()
     monkeypatch.setattr(conversation_mcp, "_validate_dispatch_mode", validate_mode)
     monkeypatch.setattr(conversation_mcp, "_create_conversation_work", create)
+    monkeypatch.setattr(conversation_mcp, "_existing_admitted_work", AsyncMock(return_value=None))
+    monkeypatch.setattr(conversation_mcp, "generate_work_fields", AsyncMock(
+        return_value=PreparedWorkFields("Rapport", "Fais ça", 0.0),
+    ))
 
     result = await conversation_mcp.admit_background_work(
         turn,
@@ -223,18 +227,8 @@ async def test_work_creation_is_cancelled_when_turn_becomes_stale_during_generat
     monkeypatch.setattr(conversation_mcp, "get_db", lambda: db)
     monkeypatch.setattr(conversation_mcp, "generate_work_fields", generate)
     monkeypatch.setattr(conversation_mcp, "_turn_lineage", lineage)
-    ctx = McpToolContext(
-        agent_id=7,
-        runtime="internal",
-        resources={"conversation_turn": turn},
-    )
-
-    with pytest.raises(asyncio.CancelledError, match="while the work item objective was being built"):
-        await conversation_mcp.work_submit(
-            ctx,
-            label="Rapport",
-            objective="Vas-y.",
-        )
+    with pytest.raises(asyncio.CancelledError, match="before Work admission"):
+        await conversation_mcp.admit_background_work(turn, "Vas-y.")
 
     assert freshness.await_count == 1
     generate.assert_awaited_once()
@@ -259,9 +253,7 @@ async def test_new_post_cancels_blocked_objective_before_any_work_is_created(mon
     monkeypatch.setattr(conversation_mcp, "generate_work_fields", generate)
     lineage = AsyncMock()
     monkeypatch.setattr(conversation_mcp, "_turn_lineage", lineage)
-    run = asyncio.create_task(conversation_mcp._create_conversation_work(turn,
-        clean_label="Report", clean_objective="Prepare report", normalized_effort="standard",
-        action_key="one-action", requested_disposition="CREATE_NEW"))
+    run = asyncio.create_task(conversation_mcp.admit_background_work(turn, "Prepare report"))
     try:
         await asyncio.wait_for(entered.wait(), 2)
         pending.set()
@@ -379,6 +371,10 @@ async def test_attachment_words_do_not_override_work_admission(monkeypatch, dire
     monkeypatch.setattr(conversation_mcp, "_create_conversation_work", create)
     monkeypatch.setattr(conversation_mcp, "_validate_dispatch_mode", AsyncMock())
     if direct:
+        monkeypatch.setattr(conversation_mcp, "_existing_admitted_work", AsyncMock(return_value=None))
+        monkeypatch.setattr(conversation_mcp, "generate_work_fields", AsyncMock(
+            return_value=PreparedWorkFields("Correction", turn.objective, 0.0),
+        ))
         result = await conversation_mcp.admit_background_work(
             turn, "Corrige le document et joins le fichier existant.",
         )
@@ -489,13 +485,7 @@ async def test_created_work_inherits_latest_round_topic(
         "app.work.operational_state.inspect_operational_state",
         AsyncMock(return_value={}),
     )
-    generate = AsyncMock(
-        return_value=PreparedWorkFields(
-            "Scène 3D complète",
-            "<p>Construire la scène 3D complète avec toutes les ressources citées.</p>",
-            0.125,
-        )
-    )
+    generate = AsyncMock(side_effect=RuntimeError("Objective generation is unavailable"))
     monkeypatch.setattr(conversation_mcp, "generate_work_fields", generate)
     ctx = McpToolContext(
         agent_id=7,
@@ -513,12 +503,11 @@ async def test_created_work_inherits_latest_round_topic(
     assert created_work.topic_id == topic_id
     assert created_work.contact_memory_item_id == contact_id
     work_create = built[0]
-    assert work_create.label == "Scène 3D complète"
+    assert work_create.label == "Rapport"
     from core.util import visible_text
 
-    assert turn.objective in visible_text(work_create.objective)
-    assert "Construire la scène 3D complète avec toutes les ressources citées." in visible_text(work_create.objective)
-    assert work_create.cost == 0.125
+    assert visible_text(work_create.objective) == "Préparer le rapport."
+    assert work_create.cost == 0
     assert work_create.reasoning_effort_override == "xhigh"
     assert work_create.data["message_id"] == "current-remote-id"
     assert work_create.data["text"] == "Construis une scène 3D."
@@ -530,18 +519,12 @@ async def test_created_work_inherits_latest_round_topic(
     assert work_create.data["sender.display_name"] == "Nicolas"
     assert work_create.data["objective_is_standalone"] is True
     assert work_create.messages is None
-    generate.assert_awaited_once_with(
-        turn,
-        label_hint="Rapport",
-        objective_hint="Préparer le rapport.",
-    )
+    generate.assert_not_awaited()
     assert created_work in added
     assert visible_text(created_work.data["_original_demand"]) == turn.objective
     timing = created_work.data["_startup_timing"]
-    started = datetime.fromisoformat(timing["preparation_started_at"])
-    finished = datetime.fromisoformat(timing["preparation_finished_at"])
     enqueued = datetime.fromisoformat(timing["enqueued_at"])
-    assert started <= finished <= enqueued <= datetime.now(timezone.utc)
+    assert enqueued <= datetime.now(timezone.utc)
     link = next(item for item in added if isinstance(item, ConversationWorkLink))
     assert link.round_id == turn.round_id
     assert link.work_id == created_work.id

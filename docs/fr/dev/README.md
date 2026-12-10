@@ -396,20 +396,19 @@ anti-rejeu des effets, mais invalide l'ancien historique modèle ; l'empreinte d
 un checkpoint ou un résultat terminal obsolète d'écraser le nouveau run. Le scheduler clôt cet
 ancien attempt comme annulé, sans retry ni erreur sur le travail amendée.
 
-Toute nouvelle racine issue d'une conversation passe ensuite par un appel structuré dédié avec le
-modèle `standard` de l'agent. Il produit le libellé et un contexte d'exécution autonome depuis le
-tour admis, l'historique canonique, Memory, la continuité, les travaux liés et leurs références. Les
-instructions de cette construction viennent du Param Markdown administrable
-`ai.work-objective-system-prompt` et suivent le défaut livré lorsqu'aucune personnalisation n'est
-enregistrée. Le serveur compose ensuite l'objectif avec deux sections : la demande source citée
-sans réécriture et le contexte complémentaire généré. Les messages sources du tour admis et leurs
-pièces jointes sont conservés avant le budget conversationnel et les annotations d'affichage ;
+En conversation, `work_run` enregistre et met en file le travail avec le libellé et le contexte
+d’exécution fournis par l’appelant, sans demander une seconde génération au modèle. Une commande
+Chat directe `@work`, qui ne fournit pas de contexte d’exécution rédigé par un appelant, conserve
+sa préparation structurée dédiée et le Param `ai.work-objective-system-prompt`. Seule la commande
+directe compose les deux sections d’un objectif. Dans les deux cas le serveur conserve séparément
+la demande source. Les messages sources du tour admis et leurs pièces jointes sont conservés
+avant le budget conversationnel et les annotations d'affichage ;
 le HTML éventuel du message est échappé comme texte. Pour la voix, la demande admise sert de source.
 `Work.data._original_demand` conserve cette source seule. Le contexte résout les références aux
-échanges antérieurs, conserve les contraintes encore applicables et précise le périmètre de la
-Travail si le message demande plusieurs résultats indépendants. Les
-valeurs envoyées à `work_run` restent des indices et ne peuvent effacer une
-contrainte source. Le backend conserve seul la connexion, le salon, l'interlocuteur, le Topic, le
+échanges antérieurs, conserve les contraintes encore applicables et précise le périmètre du
+travail si le message demande plusieurs résultats indépendants. Le contexte fourni à `work_run`
+ne peut ni effacer une contrainte source ni accorder des droits sur une ressource. Le backend
+conserve seul la connexion, le salon, l'interlocuteur, le Topic, le
 contact et les choix `@exec`, `@plan`, `@standard`, `@high` ou `@effort`. `@approve` ne donne
 aucun accord ; les autorisations se configurent par fonction ou type d’action. Dans le Chat
 natif, `work_run` n'expose aucun choix d'effort : le dispatcher de travail décide
@@ -418,12 +417,11 @@ restent persistées comme contraintes de création, notamment `@high`. `@plan` i
 d'un travail planifié et `@effort` implique la création d'un travail avec une surcharge de
 raisonnement ; `@work` seul conserve le réglage du profil. Les tags
 `@work` et `@effort` sont retirés du texte visible et leur intention
-est transportée par les métadonnées serveur. Le parseur refuse les
-URI inventées, contrôle l'idempotence avant cet appel et revérifie la fraîcheur du round avant de
-persister directement la `Work`; aucun objet d'objectif intermédiaire n'existe.
-Ce travail est ensuite marquée comme portant un objectif autonome. Le dispatcher lit ce `label` et
-cet `objective`, tandis que la session Messenger, Memory et la continuité utilisées par l'appel
-d'admission sont purgées des prompts aval. Les champs serveur de salon et d'interlocuteur restent
+est transportée par les métadonnées serveur. La préparation des commandes directes refuse les
+URI inventées. Les deux parcours contrôlent l’idempotence et revérifient la fraîcheur du round
+avant de persister le travail.
+Ce travail porte un objectif autonome. Le dispatcher lit ce `label` et cet `objective`, sans
+réinjecter l’historique Messenger, Memory ni la continuité dans les prompts aval. Les champs serveur de salon et d'interlocuteur restent
 dans `Work.data` et le contexte de messagerie ; les futurs apports du planner, du
 Working Set et du harnais restent indépendants.
 

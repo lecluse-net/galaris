@@ -359,10 +359,10 @@ signale la limite de 500 appels chargés et n’additionne pas les deux sources.
 
 La fiche montre la demande initiale conservée à l’admission des nouveaux travaux, la provenance
 et les ressources/reçus enregistrés. Les travaux historiques ne sont pas rétroactivement réécrites.
-La fiche travail et le détail du round affichent aussi le démarrage initial des travaux créées par
-la conversation : préparation de l’objectif, admission après préparation et borne maximale
-d’attente avant la première prise en charge. `Work.data._startup_timing` conserve les trois
-horodatages UTC observés ; `WorkAttempt.data.claimed_at` conserve l’heure réelle de prise en
+La fiche travail et le détail du round affichent aussi la mise en file et la borne maximale
+d’attente avant la première prise en charge. Une préparation d’objectif n’est affichée que
+lorsqu’elle a eu lieu, par exemple pour une commande Chat directe. `Work.data._startup_timing`
+conserve les horodatages UTC observés ; `WorkAttempt.data.claimed_at` conserve l’heure réelle de prise en
 charge, indépendamment du début de transaction PostgreSQL. Le dernier horodatage d’admission
 précède l’INSERT/commit : l’intervalle suivant inclut donc cette persistance et les éventuelles
 pauses, et ne prouve pas une saturation du scheduler. Seule la tentative numéro 1 compte ;
