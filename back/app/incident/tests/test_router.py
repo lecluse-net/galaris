@@ -11,6 +11,7 @@ from core.authorize import Privileges
 
 from app.incident.router import (
     cleanup_incidents,
+    cleanup_pattern,
     patch_pattern,
     read_incident,
     read_incidents,
@@ -46,9 +47,10 @@ def test_router_declares_distinct_read_and_edit_privileges() -> None:
     assert patch_pattern._authorize_meta["privileges"] == [  # pyright: ignore[reportFunctionMemberAccess]
         Privileges.INCIDENT_EDIT
     ]
-    assert cleanup_incidents._authorize_meta["privileges"] == [  # pyright: ignore[reportFunctionMemberAccess]
-        Privileges.INCIDENT_PURGE
-    ]
+    for endpoint in (cleanup_incidents, cleanup_pattern):
+        assert endpoint._authorize_meta["privileges"] == [  # pyright: ignore[reportFunctionMemberAccess]
+            Privileges.INCIDENT_PURGE
+        ]
 
 
 @pytest.mark.asyncio
@@ -57,6 +59,7 @@ async def test_journal_rejects_unauthenticated_requests(client: AsyncClient) -> 
     assert (await client.get("/api/incidents/recent")).status_code == 401
     assert (await client.get("/api/incidents/patterns")).status_code == 401
     assert (await client.delete("/api/incidents/cleanup")).status_code == 401
+    assert (await client.delete(f"/api/incidents/patterns/{uuid4()}")).status_code == 401
 
 
 def test_recent_incident_contract_exposes_no_error_detail() -> None:
@@ -80,6 +83,7 @@ async def test_admin_can_read_and_reaches_edit_endpoint(client: AsyncClient) -> 
         json={"status": "triaged"},
     )
     cleanup = await client.delete("/api/incidents/cleanup", headers=headers)
+    cleanup_missing_pattern = await client.delete(f"/api/incidents/patterns/{uuid4()}", headers=headers)
 
     assert listing.status_code == 200
     assert listing.json()["page_size"] == 50
@@ -87,3 +91,4 @@ async def test_admin_can_read_and_reaches_edit_endpoint(client: AsyncClient) -> 
     assert recent.json()["page_size"] == 5
     assert edit.status_code == 404
     assert cleanup.status_code == 204
+    assert cleanup_missing_pattern.status_code == 204

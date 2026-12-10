@@ -17,7 +17,7 @@ tests restent l’autorité sur le comportement.
 - 30 paires de domaines directement bidirectionnelles ;
 - 1 composantes fortement connexes ;
 - 0 paires frontend directement bidirectionnelles ;
-- 879 handlers HTTP/WebSocket détectés ;
+- 880 handlers HTTP/WebSocket détectés ;
 - 225 tables SQLAlchemy détectées ;
 - 290 outils MCP natifs détectés ;
 - 61 pages Vue détectées.
@@ -1809,9 +1809,10 @@ Aucune composante cyclique détectée.
 | GET | `/incidents` | `app.incident` | `read_incidents` | oui | `back/app/incident/router.py:40` |
 | DELETE | `/incidents/cleanup` | `app.incident` | `cleanup_incidents` | oui | `back/app/incident/router.py:106` |
 | GET | `/incidents/patterns` | `app.incident` | `read_patterns` | oui | `back/app/incident/router.py:66` |
-| PATCH | `/incidents/patterns/{pattern_id}` | `app.incident` | `patch_pattern` | oui | `back/app/incident/router.py:124` |
+| DELETE | `/incidents/patterns/{pattern_id}` | `app.incident` | `cleanup_pattern` | oui | `back/app/incident/router.py:115` |
+| PATCH | `/incidents/patterns/{pattern_id}` | `app.incident` | `patch_pattern` | oui | `back/app/incident/router.py:132` |
 | GET | `/incidents/recent` | `app.incident` | `read_recent_incidents` | oui | `back/app/incident/router.py:90` |
-| GET | `/incidents/{incident_id}` | `app.incident` | `read_incident` | oui | `back/app/incident/router.py:115` |
+| GET | `/incidents/{incident_id}` | `app.incident` | `read_incident` | oui | `back/app/incident/router.py:123` |
 | GET | `/internal/agents` | `app.process` | `native_execution_agents` | oui | `back/app/process/native_router.py:270` |
 | POST | `/internal/call-targets` | `app.process` | `native_call_targets` | oui | `back/app/process/native_router.py:263` |
 | GET | `/internal/decision-models` | `app.process` | `native_decision_models` | oui | `back/app/process/native_router.py:165` |

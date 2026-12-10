@@ -33,7 +33,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/incidents/recent", get(recent))
         .route("/api/incidents/{incident_id}", get(detail))
         .route("/api/incidents/patterns", get(patterns))
-        .route("/api/incidents/patterns/{pattern_id}", patch(review))
+        .route(
+            "/api/incidents/patterns/{pattern_id}",
+            patch(review).delete(purge_pattern),
+        )
         .route("/api/incidents/cleanup", delete(purge))
 }
 
@@ -231,6 +234,19 @@ async fn purge(
 ) -> Result<StatusCode, ApiError> {
     let mut tx = write_transaction(&state.pool, &actor, &headers, PURGE).await?;
     read::purge(&mut tx).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn purge_pattern(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    path: Result<Path<Uuid>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = write_transaction(&state.pool, &actor, &headers, PURGE).await?;
+    let Path(id) = path.map_err(|_| invalid(&headers))?;
+    read::purge_pattern(&mut tx, id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -456,7 +456,18 @@ async def seed(mode: str = "normal", mfa: bool = False, llm_configured: bool = T
                 error_message=message,
                 agent_id=agent.id,
             ))
-            fixture.update(incident_id=str(incident.id), pattern_id=str(incident.pattern_id), incident_message=message)
+            other_message = f"Synthetic model failure for journal purge {suffix}"
+            other = await record_failure(db, FailureEvent(
+                idempotency_key=f"e2e:incident-purge:other:{suffix}",
+                kind="llm",
+                error_type="SyntheticModelError",
+                error_message=other_message,
+                agent_id=agent.id,
+            ))
+            fixture.update(
+                incident_id=str(incident.id), pattern_id=str(incident.pattern_id), incident_message=message,
+                other_incident_id=str(other.id), other_pattern_id=str(other.pattern_id), other_message=other_message,
+            )
             await db.commit()
         if mode in EMBEDDED_CONVERSATION_MODES:
             from app.llm import LLM, LlmProfile

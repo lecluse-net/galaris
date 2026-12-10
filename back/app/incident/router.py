@@ -110,6 +110,14 @@ async def cleanup_incidents() -> None:
     return None
 
 
+@router.delete("/patterns/{pattern_id}", status_code=status.HTTP_204_NO_CONTENT)
+@authorize(privileges=Privileges.INCIDENT_PURGE)
+async def cleanup_pattern(pattern_id: UUID) -> None:
+    """Permanently remove one pattern and its occurrences and traces."""
+
+    await service.cleanup_pattern(pattern_id)
+
+
 @router.get("/{incident_id}", response_model=FailureIncidentDetail)
 @authorize(privileges=[Privileges.INCIDENT_ACCESS, Privileges.INCIDENT_EDIT])
 async def read_incident(incident_id: UUID) -> FailureIncidentDetail:

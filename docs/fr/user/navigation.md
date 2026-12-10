@@ -987,6 +987,8 @@ Quelques distinctions utiles :
   **Préférences → Fichiers** (`/params/files`) permet de choisir un agent, consulter ses
   parcours, lancer une indexation, l'annuler ou relancer les réparations.
 - **Superviser → Journal des échecs** (`/incident`) sert au diagnostic. Avec le droit de purge,
+  la corbeille dans **Motifs regroupés** supprime, après confirmation, le motif sélectionné,
+  toutes ses occurrences et leurs traces. Les autres motifs restent dans le journal.
   **Vider le journal des erreurs** supprime définitivement les occurrences, leurs traces et leurs
   motifs après confirmation. **Préférences → Journaux** (`/params/logs`) configure la conservation
   et propose aussi cette purge.

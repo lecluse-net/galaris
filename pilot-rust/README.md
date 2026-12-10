@@ -47,7 +47,7 @@ exposé sur la boucle locale.
 | --- | --- |
 | `GET /api/dashboard` (avec ou sans query string) | Rust, unique route d’`app.dashboard`, activée dans `routes/dashboard.conf` |
 | `GET /api/onboarding/overview` (avec ou sans query string) | Rust, unique route de `app.onboarding`, activée dans `routes/onboarding.conf` |
-| Les six routes HTTP sous `/api/incidents` | Rust, filtre activé dans `routes/incidents.conf` |
+| Les routes HTTP de lecture, de traitement et de purge sous `/api/incidents` | Rust, filtre activé dans `routes/incidents.conf` |
 | `GET /api/n8n/settings` et `POST /api/n8n/test` | Rust, filtre activé dans `routes/n8n.conf` |
 | `GET /api/health`, `GET /api/health/live`, `GET /api/health/ready` | Rust, filtre activé dans `routes/health.conf` |
 | Autres méthodes, chemins voisins, authentification, WebSockets, téléversements, autres modules | Python |

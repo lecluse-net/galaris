@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 
-test('the failure journal loads independently of the Lab and can be emptied after confirmation', async ({ page, request }) => {
+test('the failure journal can remove one group and then empty the remaining journal', async ({ page, request }) => {
   const fixture = await (await request.post('/api/__test/seed?mode=incident-purge')).json()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
@@ -18,7 +18,14 @@ test('the failure journal loads independently of the Lab and can be emptied afte
   await expect(content.getByRole('heading', { name: 'Journal des échecs', exact: true })).toBeVisible()
   await expect(content.getByRole('tab', { name: 'Occurrences' })).toBeVisible()
   await expect(content.getByRole('tab', { name: 'Motifs regroupés' })).toBeVisible()
-  const occurrence = content.getByText(fixture.incident_message, { exact: true })
+  const occurrenceTable = content.getByRole('table').filter({
+    has: page.getByRole('columnheader', { name: 'Survenu le', exact: true }),
+  })
+  const patternTable = content.getByRole('table').filter({
+    has: page.getByRole('columnheader', { name: 'Dernière occurrence', exact: true }),
+  })
+  const occurrence = occurrenceTable.getByText(fixture.incident_message, { exact: true })
+  const otherOccurrence = occurrenceTable.getByText(fixture.other_message, { exact: true })
   await expect(occurrence).toBeVisible()
 
   const emptyLog = content.getByRole('button', { name: 'Vider le journal des erreurs' })
@@ -34,17 +41,50 @@ test('the failure journal loads independently of the Lab and can be emptied afte
   expect(initialPatterns.status()).toBe(200)
   expect((await initialPatterns.json()).items.map(item => item.id)).toContain(fixture.pattern_id)
 
+  const patternTab = content.getByRole('tab', { name: 'Motifs regroupés' })
+  const occurrencesTab = content.getByRole('tab', { name: 'Occurrences' })
+  const patternRow = patternTable.getByRole('row').filter({ hasText: fixture.incident_message })
+  const removePattern = patternRow.getByRole('button', { name: 'Supprimer ce motif et ses erreurs' })
+  const patternConfirmation = page.getByRole('dialog', { name: 'Supprimer ce motif d’échec ?' })
+  const confirmDeletion = patternConfirmation.getByRole('button', { name: 'Supprimer', exact: true })
+  await removePattern.click()
+  await expect(patternConfirmation).toContainText(fixture.incident_message)
+  await expect(confirmDeletion).toBeFocused()
+  await confirmDeletion.press('Escape')
+  await expect(patternConfirmation).toBeHidden()
+  await expect(patternRow).toBeVisible()
+
+  const remove = page.waitForResponse(response => response.request().method() === 'DELETE' && response.url().endsWith(`/api/incidents/patterns/${fixture.pattern_id}`))
+  const afterRemove = page.waitForResponse(response => response.request().method() === 'GET' && response.url().includes('/api/incidents/patterns?'))
+  await removePattern.click()
+  await expect(confirmDeletion).toBeFocused()
+  await confirmDeletion.press('Enter')
+  expect((await remove).status()).toBe(204)
+  const remaining = (await (await afterRemove).json()).items.map(item => item.id)
+  expect(remaining).not.toContain(fixture.pattern_id)
+  expect(remaining).toContain(fixture.other_pattern_id)
+  await expect(patternRow).toBeHidden()
+  const afterRemoveOccurrences = page.waitForResponse(response => response.url().includes('/api/incidents?'))
+  await occurrencesTab.click()
+  const remainingOccurrences = (await (await afterRemoveOccurrences).json()).items.map(item => item.id)
+  expect(remainingOccurrences).not.toContain(fixture.incident_id)
+  expect(remainingOccurrences).toContain(fixture.other_incident_id)
+  await expect(otherOccurrence).toBeVisible()
+  await expect(occurrence).toBeHidden()
+  await patternTab.click()
+  await expect(patternTable.getByRole('row').filter({ hasText: fixture.other_message })).toBeVisible()
+
   await emptyLog.click()
   const purge = page.waitForResponse(response => response.request().method() === 'DELETE' && response.url().endsWith('/api/incidents/cleanup'))
   const refreshedPatterns = page.waitForResponse(response => response.url().includes('/api/incidents/patterns'))
   await confirmation.getByRole('button', { name: 'Purger' }).click()
   expect((await purge).status()).toBe(204)
-  expect((await (await refreshedPatterns).json()).items.map(item => item.id)).not.toContain(fixture.pattern_id)
+  expect((await (await refreshedPatterns).json()).items.map(item => item.id)).not.toContain(fixture.other_pattern_id)
 
   const refreshedOccurrences = page.waitForResponse(response => response.url().includes('/api/incidents?'))
-  await content.getByRole('tab', { name: 'Occurrences' }).click()
-  expect((await (await refreshedOccurrences).json()).items.map(item => item.id)).not.toContain(fixture.incident_id)
-  await expect(occurrence).toBeHidden()
+  await occurrencesTab.click()
+  expect((await (await refreshedOccurrences).json()).items.map(item => item.id)).not.toContain(fixture.other_incident_id)
+  await expect(otherOccurrence).toBeHidden()
   await expect(content).not.toContainText(/Laboratoire|Ajouter un cas au Lab/)
   await page.goto('/lab')
   await expect(page.locator('.lab-home').locator('a[href="/incident"]')).toHaveCount(0)

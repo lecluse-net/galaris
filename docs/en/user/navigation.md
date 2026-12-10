@@ -906,6 +906,8 @@ Useful distinctions:
   **Preferences → Files** (`/params/files`) lets you select an agent, inspect traversals,
   start or cancel indexing, and retry repairs.
 - **Monitor → Failure journal** (`/incident`) supports diagnosis. With purge permission,
+  the trash icon in **Grouped patterns** deletes the selected pattern, all its occurrences,
+  and their traces after confirmation. Other patterns remain in the journal.
   **Empty the error log** permanently deletes occurrences, their traces, and their patterns
   after confirmation. **Preferences → Logs** (`/params/logs`) configures retention and also
   offers this purge.

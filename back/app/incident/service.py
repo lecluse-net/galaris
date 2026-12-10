@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 import logfire
 from loguru import logger
-from sqlalchemy import Select, case, delete as sa_delete, func, or_, select, update
+from sqlalchemy import Select, case, delete as sa_delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -79,6 +79,8 @@ def _enrich_existing_incident(
 async def record_failure(db: AsyncSession, event: FailureEvent) -> FailureIncident:
     """Append an occurrence and trace exactly once inside the caller transaction."""
 
+    # Keep the same lock order as native capture and journal deletion.
+    await db.execute(text("LOCK TABLE public.failure_patterns IN ROW EXCLUSIVE MODE"))
     legacy_terminal_key = (
         f"agent-run:{event.run_uuid}:terminal"
         if event.phase == "agent_run" and event.run_uuid is not None
@@ -464,15 +466,32 @@ async def update_pattern(
 async def cleanup_all() -> None:
     """Permanently empty the failure journal and its review patterns."""
 
+    await _cleanup()
+
+
+async def cleanup_pattern(pattern_id: UUID) -> None:
+    """Permanently remove one group and all its recorded evidence."""
+
+    await _cleanup(pattern_id)
+
+
+async def _cleanup(pattern_id: UUID | None = None) -> None:
     db = get_db()
-    await db.execute(sa_delete(FailureIncidentTrace))
-    await db.execute(sa_delete(FailureIncident))
-    await db.execute(sa_delete(FailurePattern))
+    await db.execute(text("LOCK TABLE public.failure_patterns IN SHARE ROW EXCLUSIVE MODE"))
+    incidents = sa_delete(FailureIncident)
+    patterns = sa_delete(FailurePattern)
+    if pattern_id is not None:
+        incidents = incidents.where(FailureIncident.pattern_id == pattern_id)
+        patterns = patterns.where(FailurePattern.id == pattern_id)
+    # The incident FK cascades deletion to its trace.
+    await db.execute(incidents)
+    await db.execute(patterns)
     await db.commit()
 
 
 __all__ = [
     "cleanup_all",
+    "cleanup_pattern",
     "get_incident",
     "list_incidents",
     "list_recent_incidents",

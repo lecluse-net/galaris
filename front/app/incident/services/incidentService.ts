@@ -108,6 +108,9 @@ export const incidentService = {
   purge(): Promise<AxiosResponse<void>> {
     return api.delete('/incidents/cleanup')
   },
+  purgePattern(id: string): Promise<AxiosResponse<void>> {
+    return api.delete(`/incidents/patterns/${id}`)
+  },
   listIncidents(params: IncidentFilters): Promise<AxiosResponse<Page<FailureIncident>>> {
     return api.get('/incidents', { params })
   },

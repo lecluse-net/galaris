@@ -19,6 +19,7 @@
           icon="delete_sweep"
           :label="t('params.logs.incidents.button')"
           :loading="purging"
+          :disable="deletingPatternId !== null"
           @click="confirmPurge"
         />
       </template>
@@ -217,7 +218,7 @@
             </q-td>
           </template>
           <template #body-cell-actions="props">
-            <q-td :props="props" auto-width>
+            <q-td :props="props" auto-width class="text-no-wrap">
               <q-btn
                 v-if="canEdit"
                 flat
@@ -227,6 +228,20 @@
                 :aria-label="t('incidents.editPattern')"
                 @click.stop="editPattern(props.row)"
               />
+              <q-btn
+                v-if="canPurge"
+                flat
+                round
+                dense
+                color="negative"
+                icon="delete"
+                :aria-label="t('incidents.deletePattern')"
+                :loading="deletingPatternId === props.row.id"
+                :disable="purgePending"
+                @click.stop="confirmPatternPurge(props.row)"
+              >
+                <q-tooltip>{{ t('incidents.deletePattern') }}</q-tooltip>
+              </q-btn>
             </q-td>
           </template>
           <template #item="props">
@@ -240,6 +255,29 @@
                   <div class="text-weight-medium">{{ props.row.title }}</div>
                   <div class="text-caption text-grey-7 q-mt-xs">{{ formatDate(props.row.last_seen_at) }}</div>
                 </q-card-section>
+                <q-card-actions v-if="canEdit || canPurge" align="right">
+                  <q-btn
+                    v-if="canEdit"
+                    flat
+                    round
+                    dense
+                    icon="edit"
+                    :aria-label="t('incidents.editPattern')"
+                    @click.stop="editPattern(props.row)"
+                  />
+                  <q-btn
+                    v-if="canPurge"
+                    flat
+                    round
+                    dense
+                    color="negative"
+                    icon="delete"
+                    :aria-label="t('incidents.deletePattern')"
+                    :loading="deletingPatternId === props.row.id"
+                    :disable="purgePending"
+                    @click.stop="confirmPatternPurge(props.row)"
+                  />
+                </q-card-actions>
               </q-card>
             </div>
           </template>
@@ -376,6 +414,8 @@ const patternOpen = ref(false)
 const patternForm = ref<FailurePattern | null>(null)
 const saving = ref(false)
 const purging = ref(false)
+const deletingPatternId = ref<string | null>(null)
+const purgePending = computed(() => purging.value || deletingPatternId.value !== null)
 let listVersion = 0
 let detailVersion = 0
 
@@ -427,7 +467,7 @@ function refresh(): void {
 }
 
 function confirmPurge(): void {
-  if (!canPurge.value || purging.value) return
+  if (!canPurge.value || purgePending.value) return
   const session = sessionGeneration()
   const route = router.currentRoute.value
   showConfirmationDialog({
@@ -436,7 +476,7 @@ function confirmPurge(): void {
     cancel: true,
     ok: { label: t('params.logs.confirm'), color: 'negative', noCaps: true },
   }).onOk(async () => {
-    if (!canPurge.value || purging.value || session !== sessionGeneration() || route !== router.currentRoute.value) return
+    if (!canPurge.value || purgePending.value || session !== sessionGeneration() || route !== router.currentRoute.value) return
     purging.value = true
     try {
       await incidentService.purge()
@@ -460,6 +500,34 @@ function confirmPurge(): void {
       }
     } finally {
       purging.value = false
+    }
+  })
+}
+
+function confirmPatternPurge(pattern: FailurePattern): void {
+  if (!canPurge.value || purgePending.value) return
+  const session = sessionGeneration()
+  const route = router.currentRoute.value
+  const current = () => session === sessionGeneration() && route === router.currentRoute.value && canAccess.value
+  showConfirmationDialog({
+    title: t('incidents.deletePatternTitle'),
+    message: t('incidents.deletePatternMessage', { title: pattern.title }),
+    cancel: true,
+    ok: { label: t('incidents.deletePatternAction'), color: 'negative', noCaps: true },
+  }).onOk(async () => {
+    if (!current() || !canPurge.value || purgePending.value) return
+    deletingPatternId.value = pattern.id
+    try {
+      await incidentService.purgePattern(pattern.id)
+      if (!current()) return
+      patterns.value = patterns.value.filter(row => row.id !== pattern.id)
+      incidents.value = incidents.value.filter(row => row.pattern_id !== pattern.id)
+      $q.notify({ type: 'positive', message: t('incidents.deletePatternSuccess') })
+      refresh()
+    } catch {
+      if (current()) $q.notify({ type: 'negative', message: t('incidents.deletePatternError') })
+    } finally {
+      deletingPatternId.value = null
     }
   })
 }
@@ -500,6 +568,12 @@ async function loadIncidents(): Promise<void> {
       search: (incidentSearch.value || '').trim() || undefined,
     })
     if (!current()) return
+    const lastPage = Math.max(1, Math.ceil(response.data.total / incidentPagination.value.rowsPerPage))
+    if (incidentPagination.value.page > lastPage) {
+      incidentPagination.value.page = lastPage
+      await loadIncidents()
+      return
+    }
     incidents.value = response.data.items
     incidentPagination.value.rowsNumber = response.data.total
   } catch {
@@ -525,6 +599,12 @@ async function loadPatterns(): Promise<void> {
       search: (patternSearch.value || '').trim() || undefined,
     })
     if (!current()) return
+    const lastPage = Math.max(1, Math.ceil(response.data.total / patternPagination.value.rowsPerPage))
+    if (patternPagination.value.page > lastPage) {
+      patternPagination.value.page = lastPage
+      await loadPatterns()
+      return
+    }
     patterns.value = response.data.items
     patternPagination.value.rowsNumber = response.data.total
   } catch {
@@ -563,7 +643,7 @@ function editPatternFromRow(_event: Event, row: FailurePattern): void {
 }
 
 function editPattern(row: FailurePattern): void {
-  if (purging.value) return
+  if (purging.value || deletingPatternId.value === row.id) return
   patternForm.value = { ...row }
   patternOpen.value = true
 }

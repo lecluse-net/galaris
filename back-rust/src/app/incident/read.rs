@@ -349,16 +349,35 @@ pub(super) async fn review(
         .await
 }
 
-pub(super) async fn purge(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+async fn lock_for_purge(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     // Serialize against a writer inserting the pattern before inserting its incident.
     sqlx::query("LOCK TABLE public.failure_patterns IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *db)
+        .execute(db)
         .await?;
+    Ok(())
+}
+
+pub(super) async fn purge(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    lock_for_purge(db).await?;
     // Trace rows follow the incident FK's ON DELETE CASCADE.
     sqlx::query("DELETE FROM public.failure_incidents")
         .execute(&mut *db)
         .await?;
     sqlx::query("DELETE FROM public.failure_patterns")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn purge_pattern(db: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
+    lock_for_purge(db).await?;
+    // Trace rows follow the incident FK's ON DELETE CASCADE.
+    sqlx::query("DELETE FROM public.failure_incidents WHERE pattern_id = $1")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("DELETE FROM public.failure_patterns WHERE id = $1")
+        .bind(id)
         .execute(db)
         .await?;
     Ok(())

@@ -20289,8 +20289,17 @@
         "authorized": true,
         "declared_path": "/incidents/patterns/{pattern_id}",
         "file": "back/app/incident/router.py",
+        "handler": "cleanup_pattern",
+        "line": 115,
+        "method": "DELETE",
+        "module": "app.incident"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/incidents/patterns/{pattern_id}",
+        "file": "back/app/incident/router.py",
         "handler": "patch_pattern",
-        "line": 124,
+        "line": 132,
         "method": "PATCH",
         "module": "app.incident"
       },
@@ -20308,7 +20317,7 @@
         "declared_path": "/incidents/{incident_id}",
         "file": "back/app/incident/router.py",
         "handler": "read_incident",
-        "line": 115,
+        "line": 123,
         "method": "GET",
         "module": "app.incident"
       },

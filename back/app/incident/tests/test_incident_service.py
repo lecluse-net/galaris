@@ -181,28 +181,43 @@ async def test_successful_run_marks_prior_failures_recovered(
 
 
 @pytest.mark.asyncio
-async def test_cleanup_all_empties_incidents_traces_and_patterns(
+async def test_cleanup_pattern_preserves_other_groups_until_global_cleanup(
     db: AsyncSession,
 ) -> None:
-    await service.record_failure(
-        db,
-        FailureEvent(
-            idempotency_key="cleanup:tool",
-            kind="tool",
-            error_type="ToolError",
-            error_message="Tool failed",
-        ),
+    event = FailureEvent(
+        idempotency_key="cleanup:tool",
+        kind="tool",
+        error_type="ToolError",
+        error_message="Tool failed",
     )
-    await service.record_failure(
+    first = await service.record_failure(db, event)
+    second = await service.record_failure(
+        db,
+        event.model_copy(update={"idempotency_key": "cleanup:tool:second"}),
+    )
+    preserved = await service.record_failure(
         db,
         FailureEvent(
             idempotency_key="cleanup:llm",
             kind="llm",
             error_type="ModelError",
             error_message="Model failed",
+            causal_incident_id=first.id,
         ),
     )
     await db.commit()
+    pattern_id, preserved_pattern_id, preserved_id = first.pattern_id, preserved.pattern_id, preserved.id
+    assert second.pattern_id == pattern_id
+    assert pattern_id != preserved_pattern_id
+
+    await service.cleanup_pattern(pattern_id)
+    await service.cleanup_pattern(pattern_id)
+
+    assert (await db.scalars(select(FailureIncidentTrace.incident_id))).all() == [preserved_id]
+    assert (await db.scalars(select(FailurePattern.id))).all() == [preserved_pattern_id]
+    assert (await db.execute(select(FailureIncident.id, FailureIncident.causal_incident_id))).all() == [
+        (preserved_id, None),
+    ]
 
     await service.cleanup_all()
     await service.cleanup_all()

@@ -106,6 +106,11 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
             .json(&body)
     };
     let purge = |bearer: &str| client.delete(format!("{base}/cleanup")).bearer_auth(bearer);
+    let purge_pattern = |id: Uuid, bearer: &str| {
+        client
+            .delete(format!("{base}/patterns/{id}"))
+            .bearer_auth(bearer)
+    };
     assert_eq!(
         client.get(&list).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
@@ -233,6 +238,12 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
     assert_eq!(reopened["diagnosis"], "Synthetic diagnosis");
     assert_eq!(reopened["fixed_by_commit"], "abc123");
     assert_eq!(reopened["regression_test"], "synthetic_check");
+    for token in [&reader, &editor, &outsider] {
+        assert_eq!(
+            purge_pattern(pattern, token).send().await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
     sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1")
         .bind(editor_role)
         .execute(&pool)
@@ -255,6 +266,40 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
         read(&url, &reader).send().await.unwrap().status(),
         StatusCode::OK
     );
+    let unrelated = Uuid::new_v4();
+    sqlx::query("INSERT INTO public.failure_patterns
+        (id, fingerprint, kind, category, title, first_seen_at, last_seen_at)
+        VALUES ($1,$2,'tool','tool_runtime','Unrelated synthetic failure',now(),now())")
+        .bind(unrelated)
+        .bind(unrelated.simple().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let response = purge_pattern(pattern, &purger).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(response.bytes().await.unwrap().is_empty());
+    }
+    for removed in [older, newer] {
+        assert_eq!(
+            read(&format!("{base}/{removed}"), &reader).send().await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let remaining = value(read(&format!("{base}/patterns"), &reader).send().await.unwrap()).await;
+    let items = remaining["items"].as_array().unwrap();
+    assert!(items.iter().all(|item| item["id"] != pattern.to_string()));
+    assert!(items.iter().any(|item| item["id"] == unrelated.to_string()));
+    let trace_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.failure_incident_traces WHERE incident_id IN ($1, $2)",
+    )
+    .bind(older)
+    .bind(newer)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(trace_count, 0);
+
     let response = purge(&purger).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert!(response.bytes().await.unwrap().is_empty());
