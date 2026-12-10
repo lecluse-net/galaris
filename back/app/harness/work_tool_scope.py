@@ -15,6 +15,7 @@ from app.services.facade import (
     recover_work_mcp_receipt, verify_work_mcp_effect,
 )
 from core.database import get_db_session, release_db_transaction
+from .tool_results import TOOL_ERROR_SCHEMA
 
 
 _DELIVERY_TOOLS = frozenset({
@@ -112,6 +113,18 @@ async def recover_console_receipt(console: ConsoleRunResource | None, name: str,
             or (receipt.status == "running" and not allow_running)):
         return None
     return receipt
+
+
+def recovered_console_rejection(result: object, operation_id: object) -> dict[str, str] | None:
+    if not isinstance(result, Mapping):
+        return None
+    receipt = cast(Mapping[str, object], result)
+    if (receipt.get("run_id") == str(operation_id) and receipt.get("status") == "failed"
+            and receipt.get("failure_code") == "cwd_not_found" and "exit_code" in receipt and receipt["exit_code"] is None):
+        return {"schema": TOOL_ERROR_SCHEMA, "status": "error", "outcome": "rejected",
+                "code": "cwd_not_found", "error": "No command ran: the SSH working directory does not exist.",
+                "instruction": "Use an existing directory on the SSH console."}
+    return None
 
 
 async def work_receipts_are_current(

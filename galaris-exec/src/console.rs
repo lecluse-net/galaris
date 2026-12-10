@@ -9,7 +9,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -36,6 +36,12 @@ enum State {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum FailureCode {
+    CwdNotFound,
+}
+
+#[derive(Deserialize, Serialize)]
 struct Record {
     request: Request,
     state: State,
@@ -43,6 +49,8 @@ struct Record {
     finished_ms: Option<u64>,
     exit_code: Option<i32>,
     supervisor_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure_code: Option<FailureCode>,
 }
 
 fn now_ms() -> u64 {
@@ -189,7 +197,14 @@ fn supervise(home: &Path, directory: &Path) -> io::Result<()> {
         .create_new(true)
         .write(true)
         .open(&stderr_path)?;
-    let cwd = checkout(home, &receipt.request.cwd)?;
+    let cwd = match checkout(home, &receipt.request.cwd) {
+        Ok(cwd) => cwd,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            receipt.failure_code = Some(FailureCode::CwdNotFound);
+            return finish(directory, receipt, State::Failed, None);
+        }
+        Err(error) => return Err(error),
+    };
     if cwd != receipt.request.cwd {
         return Err(io::Error::other(
             "The operation directory changed before execution",
@@ -441,13 +456,17 @@ fn report(home: &Path, directory: &Path, run_id: Uuid, cursor: u64) -> io::Resul
         .cwd
         .strip_prefix(home)
         .map_err(|_| io::Error::other("Invalid operation receipt directory"))?;
-    Ok(json!({
+    let mut result = json!({
         "run_id": run_id.to_string(), "status": status, "exit_code": receipt.exit_code,
         "stdout": out, "stderr": err, "stdout_truncated": out_more, "stderr_truncated": err_more,
         "duration_ms": receipt.finished_ms.unwrap_or_else(now_ms).saturating_sub(receipt.started_ms),
         "cwd": if cwd.as_os_str().is_empty() { Path::new(".") } else { cwd },
         "cursor": (out_end << 32) | err_end, "files": [],
-    }))
+    });
+    if let Some(code) = receipt.failure_code {
+        result["failure_code"] = json!(code);
+    }
+    Ok(result)
 }
 
 pub fn execute(
@@ -474,7 +493,33 @@ pub fn execute(
                 "Invalid Console command",
             ));
         }
-        request.cwd = checkout(&home, &request.cwd)?;
+        if directory.exists() {
+            crate::editor_runtime::validate_private_dir(&directory)?;
+            // An acknowledged rejection is immutable even if the path now resolves elsewhere.
+            if let Ok(previous) = record(&directory)
+                && previous.request == request
+                && previous.failure_code.is_some()
+            {
+                return report(&home, &directory, run_id, 0);
+            }
+        }
+        let missing_cwd = match checkout(&home, &request.cwd) {
+            Ok(cwd) => {
+                request.cwd = cwd;
+                false
+            }
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && request.cwd.strip_prefix(&home).is_ok_and(|relative| {
+                        relative
+                            .components()
+                            .all(|part| matches!(part, Component::Normal(_)))
+                    }) =>
+            {
+                true
+            }
+            Err(error) => return Err(error),
+        };
         if !directory.exists()
             && let Some(receipt) = legacy_receipt(&home, run_id, 0, Some(&request))?
         {
@@ -491,17 +536,26 @@ pub fn execute(
                         "The operation id already belongs to a different command, directory or work",
                     ));
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => write_record(
-                    &directory,
-                    &Record {
-                        request,
-                        state: State::Prepared,
-                        started_ms: now_ms(),
-                        finished_ms: None,
-                        exit_code: None,
-                        supervisor_pid: None,
-                    },
-                )?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let now = now_ms();
+                    // Store the rejection under the same intent lock as a launch.
+                    write_record(
+                        &directory,
+                        &Record {
+                            request,
+                            state: if missing_cwd {
+                                State::Failed
+                            } else {
+                                State::Prepared
+                            },
+                            started_ms: now,
+                            finished_ms: missing_cwd.then_some(now),
+                            exit_code: None,
+                            supervisor_pid: None,
+                            failure_code: missing_cwd.then_some(FailureCode::CwdNotFound),
+                        },
+                    )?;
+                }
                 Err(error) => return Err(error),
             }
         }

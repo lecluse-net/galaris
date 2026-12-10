@@ -16,7 +16,7 @@ from core.util import ResourceUri, get_encryption_service, parse_resource_uri
 
 from .checkpoint_policy import InternalCheckpointPolicy
 from .claude_session import ClaudeSession
-from .work_tool_scope import CONSOLE_RECOVERY_TOOLS
+from .work_tool_scope import CONSOLE_RECOVERY_TOOLS, recovered_console_rejection
 from .tool_results import (
     compact_tool_return, document_creation_receipt, mcp_dispatch_attempt, mcp_operation_id, mcp_receipt_operation,
     native_document_creation_operation, native_document_creation_path,
@@ -355,7 +355,9 @@ class ClaudeEffectJournal:
             receipt = await recover(name, operation_id)
             if receipt is None:
                 return None
-            records[index] = {**effect, "status": "completed", "result": compact_tool_return(receipt)}
+            rejection = recovered_console_rejection(receipt, operation_id)
+            records[index] = {**effect, "status": "rejected" if rejection is not None else "completed",
+                              "result": rejection if rejection is not None else compact_tool_return(receipt)}
         if not await verify(tools, documents):
             return None
         if record_document is not None:

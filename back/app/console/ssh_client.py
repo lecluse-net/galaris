@@ -25,6 +25,7 @@ from .contracts import ConsoleResult, ConsoleStatus, SshConnectionConfig
 from .exec_credentials import ExecAuthorization
 
 _OUTPUT_LIMIT = 512 * 1024
+_MISSING_COMMAND_CWD = "The SSH working directory (cwd) does not exist. Use an existing directory on the SSH console."
 _READ_CHUNK = 64 * 1024
 _IDLE_CLOSE_SECONDS = 60.0
 _DETECTED_COMMANDS = ("git", "python3", "bash", "rsync", "curl", "jq")
@@ -249,6 +250,13 @@ class SshExecutionTransport:
         relative = PurePosixPath(real).relative_to(PurePosixPath(real_home)).as_posix()
         return real, relative or "."
 
+    async def _resolve_command_cwd(self, cwd: str) -> tuple[str, str]:
+        try:
+            return await self.resolve_path(cwd)
+        except asyncssh.SFTPNoSuchFile as exc:
+            # Only this pre-launch lookup proves that the requested command never ran.
+            raise ToolCallRejectedError(_MISSING_COMMAND_CWD) from exc
+
     @staticmethod
     def _inside_home(home: str, path: str) -> bool:
         root = home.rstrip("/") or "/"
@@ -455,17 +463,20 @@ class SshExecutionTransport:
         timeout_s: float | None = None,
         *,
         stdin: bytes | None = None,
+        reject_missing_cwd: bool = False,
     ) -> ConsoleResult:
         if not command.strip():
             raise ToolCallRejectedError("Command must not be empty")
         async with self.active_connection():
-            return await self._exec(command, cwd, timeout_s, stdin=stdin)
+            return await self._exec(command, cwd, timeout_s, stdin=stdin, reject_missing_cwd=reject_missing_cwd)
 
     async def _exec(
         self, command: str, cwd: str, timeout_s: float | None, *, stdin: bytes | None,
         respond_to_challenge: Callable[[str], bytes] | None = None,
+        reject_missing_cwd: bool = False,
     ) -> ConsoleResult:
-        absolute_cwd, relative_cwd = await self.resolve_path(cwd)
+        resolve_cwd = self._resolve_command_cwd if reject_missing_cwd else self.resolve_path
+        absolute_cwd, relative_cwd = await resolve_cwd(cwd)
         shell_command = (
             f"cd -- {shlex.quote(absolute_cwd)} && "
             f"exec /bin/bash -c {shlex.quote(command)}"
@@ -951,17 +962,27 @@ class SshExecutionTransport:
         return helper
 
     @staticmethod
-    def _session_result(result: ConsoleResult, expected_run_id: UUID | None = None) -> ConsoleResult:
+    def _session_result(
+        result: ConsoleResult, expected_run_id: UUID | None = None, *, signed: bool = False,
+    ) -> ConsoleResult:
         if result.exit_code != 0:
             raise RuntimeError("The console helper returned no acknowledged operation receipt")
         try:
             payload = cast(dict[str, Any], json.loads(result.stdout))
+            if not signed:
+                payload.pop("failure_code", None)
             receipt = ConsoleResult.model_validate(payload)
             if receipt.run_id is None or (expected_run_id is not None and receipt.run_id != expected_run_id):
                 raise ValueError("The console receipt does not match the requested operation")
             return receipt
-        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        except (AttributeError, json.JSONDecodeError, TypeError, ValueError) as exc:
             raise RuntimeError("Invalid response from galaris-exec") from exc
+
+    @staticmethod
+    def _require_command_cwd(result: ConsoleResult) -> ConsoleResult:
+        if result.status == "failed" and result.failure_code == "cwd_not_found" and result.exit_code is None:
+            raise ToolCallRejectedError(_MISSING_COMMAND_CWD)
+        return result
 
     async def start(
         self,
@@ -974,17 +995,17 @@ class SshExecutionTransport:
         helper_path = await self._require_helper()
         if (authorization := self.native_authorization) is not None:
             run = operation_id or uuid4()
-            absolute_cwd, _ = await self.resolve_path(cwd)
+            absolute_cwd, _ = await self._resolve_command_cwd(cwd)
             payload = json.dumps({
                 "cwd": absolute_cwd, "command": command, "work": str(work_id) if work_id is not None else None,
             }).encode()
-            result = self._session_result(await self.native_command(authorization, ["console", "start", str(run)], payload), run)
+            result = self._session_result(await self.native_command(authorization, ["console", "start", str(run)], payload), run, signed=True)
             if result.status == "running":
                 self._active_runs.add(run)
-            return result
+            return self._require_command_cwd(result)
         if operation_id is not None and not await self.supports_recovery():
             raise ToolCallRejectedError("Install galaris-exec version 2 to use recoverable console operations")
-        absolute_cwd, _relative = await self.resolve_path(cwd)
+        absolute_cwd, _relative = await self._resolve_command_cwd(cwd)
         helper = (
             f"{shlex.quote(helper_path)} start --cwd "
             f"{shlex.quote(absolute_cwd)} "
@@ -1003,17 +1024,17 @@ class SshExecutionTransport:
     ) -> ConsoleResult:
         if not await self.supports_recovery():
             # Standard SSH remains available, with conservative unknown-outcome handling.
-            return await self.exec(command, cwd, timeout_s)
+            return await self.exec(command, cwd, timeout_s, reject_missing_cwd=True)
         result = await self.start(command, cwd, work_id=work_id, operation_id=operation_id)
         deadline = time.monotonic() + max(1.0, min(timeout_s if timeout_s is not None else self.config.command_timeout_s, 86400.0))
         while result.status == "running" and time.monotonic() < deadline:
             await asyncio.sleep(0.1)
             result = await self.poll(operation_id)
         if result.status == "running":
-            result = await self.stop(operation_id)
+            result = self._require_command_cwd(await self.stop(operation_id))
             if result.status != "outcome_unknown":
                 result = result.model_copy(update={"status": "timed_out"})
-        return result
+        return self._require_command_cwd(result)
 
     async def recover_operation(
         self,
@@ -1034,7 +1055,7 @@ class SshExecutionTransport:
         if (authorization := self.native_authorization) is not None:
             receipt = self._session_result(await self.native_command(
                 authorization, ["console", "poll", str(run_id)], str(min(max(0, cursor), (1 << 64) - 1)).encode(),
-            ), run_id)
+            ), run_id, signed=True)
             if receipt.status != "running":
                 self._active_runs.discard(run_id)
             return receipt
@@ -1062,7 +1083,9 @@ class SshExecutionTransport:
     async def stop(self, run_id: UUID) -> ConsoleResult:
         if (authorization := self.native_authorization) is not None:
             try:
-                return self._session_result(await self.native_command(authorization, ["console", "stop", str(run_id)]), run_id)
+                return self._session_result(
+                    await self.native_command(authorization, ["console", "stop", str(run_id)]), run_id, signed=True,
+                )
             finally:
                 self._active_runs.discard(run_id)
         helper_path = await self._require_helper()
