@@ -328,9 +328,6 @@ async fn submit(
             Err(Rejection::IdConflict)
         };
     }
-    if journal::pending_interaction(&mut db, &target).await? {
-        return Err(Rejection::Unsupported);
-    }
     let mode = deep::mode(
         &mut db,
         room_id,
@@ -339,6 +336,9 @@ async fn submit(
         !raw.resource_uris.is_empty(),
     )
     .await?;
+    if matches!(mode, Mode::Standard) && journal::pending_interaction(&mut db, &target).await? {
+        return Err(Rejection::Unsupported);
+    }
     if raw.displayed_repository.is_some() && !matches!(mode, Mode::Deep { .. }) {
         return Err(Rejection::Unsupported);
     }

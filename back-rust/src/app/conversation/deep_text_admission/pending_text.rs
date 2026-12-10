@@ -1,4 +1,4 @@
-//! Durable Deep text submissions that wait for an earlier submission to settle.
+//! Durable Deep input awaiting release of the preceding inference or tool effect.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -281,12 +281,6 @@ async fn promote_room(
 ) -> Result<(), InferenceError> {
     let mut db = pool.begin().await.map_err(storage)?;
     if !lock_text_room(&mut db, room.room_id).await? {
-        return Ok(());
-    }
-    if text_admission::ordinary_round_pending(&mut db, room.room_id)
-        .await
-        .map_err(storage)?
-    {
         return Ok(());
     }
     let Some(head) = sqlx::query_as::<_, Head>(&format!(

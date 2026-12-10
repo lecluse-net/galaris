@@ -374,7 +374,7 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
     await db.commit()
 
     first_text = "Synthetic Deep approval for a dataset"
-    next_text = "Synthetic Deep submission queued behind the approval"
+    next_text = "Synthetic next Deep submission"
     title = f"Synthetic Deep dataset {uuid4().hex}"
     arguments = {"path": "data://", "name": title, "content": json.dumps({"record": "fictional"})}
     followup_requested = False
@@ -393,8 +393,7 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
     mode["tool_calls_for"] = choose_tools
     datasets = select(Dataset).where(Dataset.title == title)
     await send(context, room, f"@deep {first_text}")
-    await send(context, room, f"@deep {next_text}")
-    first, successor = (await room_info(context, room))["submissions"]
+    [first] = (await room_info(context, room))["submissions"]
     submission_id, session_id = UUID(first["id"]), UUID(first["session_id"])
     authorization_context = f"deep:{session_id}:submission:{submission_id}"
 
@@ -410,9 +409,8 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
             previous = UUID(row.inference_admission["claim"])
             stored = row.encrypted_checkpoint
             assert stored and title not in stored and row.lease_token is None
-            public_first, public_next = (await room_info(context, room))["submissions"]
+            [public_first] = (await room_info(context, room))["submissions"]
             assert public_first["response_message_id"] is None
-            assert public_next["state"] == "queued" and not public_next["approvals"]
             [approval_id] = public_first["approvals"]
             approval_id = UUID(approval_id)
             approval = await db.get(ActionAuthorization, approval_id)
@@ -447,8 +445,7 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
                 monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_TOOL_CALLS", 4)
 
             if decision == "cancelled":
-                stopped = await context["client"].post(f"/api/chat/rooms/{room}/deep/{submission_id}/stop", headers=context["headers"])
-                assert stopped.status_code == 204
+                await send(context, room, next_text)
                 async with get_db_session():
                     assert not await answer_action(approval_id, user_id=actor, approved=True)
             else:
@@ -457,6 +454,17 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
                 assert await wake_authorization_context(agent.id, authorization_context)
 
             await deep.start_deep()
+            if decision != "cancelled":
+                while True:
+                    [public_first] = (await room_info(context, room))["submissions"]
+                    assert public_first["state"] != "failed", public_first
+                    if public_first["state"] == "completed":
+                        break
+                    await asyncio.sleep(0.025)
+                if reassigned:
+                    agent.agent_driver = "claude_embedded"
+                    await db.commit()
+                await send(context, room, next_text)
             while True:
                 public_first, public_next = (await room_info(context, room))["submissions"]
                 assert public_next["state"] != "failed" and public_first["state"] != "failed", (public_first, public_next)
@@ -475,7 +483,7 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
             settled = await db.get(DeepSubmission, submission_id, populate_existing=True)
             assert (UUID(settled.inference_admission["claim"]) != previous) == (decision != "cancelled")
             assert settled.inference_admission["request_limit"] == (current_limit if legacy else initial_limit)
-            next_row = await db.get(DeepSubmission, UUID(successor["id"]), populate_existing=True)
+            next_row = await db.get(DeepSubmission, UUID(public_next["id"]), populate_existing=True)
             assert next_row.inference_admission["request_limit"] == current_limit
             origin = EmbeddedDeepInference(session_id=session_id, run_id=submission_id, attempt_id=previous,
                 agent_id=agent.id, model_id=model.id, model_code=model.code,
@@ -513,6 +521,8 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
             assert list(workspace.iterdir()) == []
             if reassigned:
                 await deep.stop_deep()
+                agent.agent_driver = "internal"
+                await db.commit()
                 await send(context, room, "Synthetic request after switching to Pydantic AI")
                 new_item = (await room_info(context, room))["submissions"][-1]
                 assert new_item["session_id"] != str(session_id)
@@ -607,12 +617,12 @@ async def test_embedded_claude_deep_continues_history_and_fences_each_submission
         return [("synthetic-deep-read", "mcp__galaris__file_schemes", {})]
 
     mode["tool_calls_for"] = choose_tools
-    for room, text in ((first_room, first_text), (first_room, next_text), (other_room, other_text)):
+    for room, text in ((first_room, first_text), (other_room, other_text)):
         await send(context, room, f"@deep {text}")
     # Fetch exact submission IDs from Chat, where events are also replayed.
-    first, next_ = (await room_info(context, first_room))["submissions"]
+    [first] = (await room_info(context, first_room))["submissions"]
     [other] = (await room_info(context, other_room))["submissions"]
-    assert first["session_id"] == next_["session_id"] != other["session_id"]
+    assert first["session_id"] != other["session_id"]
 
     async def admitted(value):
         item = await db.get(DeepSubmission, UUID(value["id"]), populate_existing=True)
@@ -634,7 +644,7 @@ async def test_embedded_claude_deep_continues_history_and_fences_each_submission
             body = {"model": model.code, "max_tokens": 16,
                     "messages": [{"role": "user", "content": "Unauthenticated data must never reach the model"}]}
             for forged in (
-                origin.model_copy(update={"run_id": UUID(next_["id"])}),
+                origin.model_copy(update={"run_id": other_origin.run_id}),
                 origin.model_copy(update={"session_id": other_origin.session_id}),
                 origin.model_copy(update={"attempt_id": other_origin.attempt_id}),
                 origin.model_copy(update={"model_id": model.id + 1}),
@@ -659,6 +669,14 @@ async def test_embedded_claude_deep_continues_history_and_fences_each_submission
                 await asyncio.sleep(0.025)
             stale = await gateway.post(url, json=body, headers={"x-api-key": origin.credential()})
             assert stale.status_code == 403
+            await send(context, first_room, next_text)
+            while True:
+                next_ = (await room_info(context, first_room))["submissions"][-1]
+                assert next_["state"] != "failed", next_
+                if next_["state"] == "completed":
+                    break
+                await asyncio.sleep(0.025)
+            assert next_["session_id"] == first["session_id"] and next_["response_message_id"]
 
             calls = list(await db.scalars(select(LLMCall).where(LLMCall.agent_id == agent.id)))
             assert len(calls) == len(requests) == 6
@@ -802,7 +820,7 @@ async def test_claude_deep_redirects_an_active_turn(attachment_context, runtime,
     mode.update(concurrent=True, partial_gate=gate)
     first_text = "Synthetic instruction that Claude is already processing"
     redirected_text = "Synthetic replacement instruction"
-    queued_text = "Synthetic queued input sent before the redirect"
+    next_text = "Synthetic input sent after the redirect reply"
 
     async with _gateway(monkeypatch), asyncio.timeout(35):
         await deep.start_deep()
@@ -812,25 +830,30 @@ async def test_claude_deep_redirects_an_active_turn(attachment_context, runtime,
                 await asyncio.sleep(0.015)
             [active] = (await room_info(context, room))["submissions"]
             assert active["can_steer"]
-            await send(context, room, queued_text)
             mode.pop("partial_gate")
             await send(context, room, f"@steer {redirected_text}")
             while True:
-                original, queued, redirect = (await room_info(context, room))["submissions"]
-                if redirect["state"] == queued["state"] == "completed":
+                original, redirect = (await room_info(context, room))["submissions"]
+                if redirect["state"] == "completed":
                     break
                 assert original["state"] in {"running", "interrupted"}, original
-                assert redirect["state"] in {"queued", "running", "completed"}, redirect
-                assert queued["state"] in {"queued", "running", "completed"}, queued
+                assert redirect["state"] in {"queued", "running"}, redirect
                 await asyncio.sleep(0.025)
             assert original["state"] == "interrupted" and not original["response_message_id"]
             assert original["session_id"] == redirect["session_id"]
             assert redirect["response_message_id"] and not redirect["can_steer"]
-            assert len(requests) == 3
+            assert len(requests) == 2
             wire = json.dumps(requests[1])
             assert redirected_text in wire and "@steer" not in wire
-            assert first_text in wire and queued_text not in wire
-            assert queued_text in json.dumps(requests[-1])
+            assert first_text in wire
+            await send(context, room, next_text)
+            while True:
+                following = (await room_info(context, room))["submissions"][-1]
+                if following["state"] == "completed":
+                    break
+                assert following["state"] in {"queued", "running"}, following
+                await asyncio.sleep(0.025)
+            assert len(requests) == 3 and next_text in json.dumps(requests[-1])
             fork = await context["client"].post(
                 f"/api/chat/rooms/{room}/deep/{redirect['id']}/fork", headers=context["headers"],
             )
@@ -840,7 +863,7 @@ async def test_claude_deep_redirects_an_active_turn(attachment_context, runtime,
             )
             assert history.status_code == 200
             texts = [message["text"] for message in history.json()["items"]]
-            assert first_text in " ".join(texts) and redirected_text in " ".join(texts) and queued_text not in texts
+            assert first_text in " ".join(texts) and redirected_text in " ".join(texts) and next_text not in texts
         finally:
             gate.set()
             await deep.stop_deep()

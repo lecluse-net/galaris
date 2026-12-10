@@ -194,9 +194,6 @@ pub(crate) async fn admit_for_requester_role(
         language,
         image_uri,
     } = turn;
-    if text_admission::ordinary_round_pending(db, target.room_id).await? {
-        return Err(TextRejection::Busy);
-    }
     let pending = text_admission::deep_pending(db, target.room_id).await?;
     let driver = configured_driver(db, target.agent_id, encryption).await?;
     let active = sqlx::query_as::<_, (bool, Option<Uuid>)>(
@@ -236,7 +233,7 @@ pub(crate) async fn admit_for_requester_role(
         None
     };
     if pending {
-        return pending_text::stage(
+        let submission = pending_text::stage(
             db,
             target,
             message_id,
@@ -250,7 +247,20 @@ pub(crate) async fn admit_for_requester_role(
                 checkout,
             },
         )
-        .await;
+        .await?;
+        if !super::deep_control::supersede_unanswered(
+            db,
+            target.room_id,
+            target.requester,
+            message_id,
+            encryption,
+        )
+        .await
+        .map_err(TextRejection::Inference)?
+        {
+            return Err(TextRejection::Busy);
+        }
+        return Ok(submission);
     }
     let session = open_session(db, target, driver, &model, encryption, checkout.as_ref()).await?;
     let session_id = session.id;

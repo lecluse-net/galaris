@@ -11,13 +11,14 @@ struct Submission {
     id: Uuid,
     session_id: Uuid,
     state: String,
+    stop_requested: bool,
     lease_token: Option<Uuid>,
     response_message_id: Option<Uuid>,
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
-async fn postgres_chat_deep_fifo_waits_for_durable_predecessors_and_skips_stopped_input() {
+async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_published_reply() {
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(8)
@@ -42,7 +43,7 @@ async fn postgres_chat_deep_fifo_waits_for_durable_predecessors_and_skips_stoppe
 
     let room = Uuid::new_v4();
     let unique = room.simple();
-    let (owner, email) = new_user(&pool, &format!("deep-fifo-{unique}")).await;
+    let (owner, email) = new_user(&pool, &format!("deep-replacement-{unique}")).await;
     let (agent, _, _, _) = create_room(&pool, room, owner, &upstream_url).await;
     sqlx::query(
         "UPDATE public.llm_profiles p SET text_standard_llm_id=text_low_llm_id
@@ -53,7 +54,7 @@ async fn postgres_chat_deep_fifo_waits_for_durable_predecessors_and_skips_stoppe
     .await
     .unwrap();
     let role: i32 = sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
-        .bind(format!("deep-fifo-{unique}"))
+        .bind(format!("deep-replacement-{unique}"))
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -95,14 +96,14 @@ async fn postgres_chat_deep_fifo_waits_for_durable_predecessors_and_skips_stoppe
     let client = transport.inner().unwrap();
     let store = InferenceStore::new(pool.clone());
 
-    let first = accepted(
+    let (_, first_id) = accepted(
         client,
         &messages,
         &bearer,
-        "@deep Première question de la file.",
+        "@deep Première demande à remplacer.",
     )
     .await;
-    let first = submission(&pool, &first.1).await;
+    let first = submission(&pool, &first_id).await;
     assert_eq!(first.state, "running");
     let first_worker = tokio::spawn({
         let pool = pool.clone();
@@ -130,16 +131,11 @@ async fn postgres_chat_deep_fifo_waits_for_durable_predecessors_and_skips_stoppe
     .unwrap();
 
     let (second_body, second_id) =
-        accepted(client, &messages, &bearer, "Deuxième question de la file.").await;
-    let (_, aborted_id) = accepted(
-        client,
-        &messages,
-        &bearer,
-        "Question annulée à ne pas envoyer.",
-    )
-    .await;
-    let (_, third_id) =
-        accepted(client, &messages, &bearer, "Troisième question de la file.").await;
+        accepted(client, &messages, &bearer, "Deuxième demande à remplacer.").await;
+    let (_, aborted_id) =
+        accepted(client, &messages, &bearer, "Troisième demande à remplacer.").await;
+    let latest = "  Dernière demande.\n\n  Conserver cette indentation.  ";
+    let (_, latest_id) = accepted(client, &messages, &bearer, latest).await;
     let replay = send(client, &messages, Some(&bearer), &second_body).await;
     assert_eq!(
         (replay.0, replay.1["id"].as_str()),
@@ -147,21 +143,16 @@ async fn postgres_chat_deep_fifo_waits_for_durable_predecessors_and_skips_stoppe
     );
     let second = submission(&pool, &second_id).await;
     let aborted = submission(&pool, &aborted_id).await;
-    let third = submission(&pool, &third_id).await;
-    for row in [&second, &aborted, &third] {
+    let queued = submission(&pool, &latest_id).await;
+    for row in [&second, &aborted] {
         assert_eq!(row.session_id, first.session_id);
-        assert_eq!(row.state, "queued");
+        assert_eq!(row.state, "cancelled");
         assert!(row.lease_token.is_none());
     }
-    for _ in 0..2 {
-        let stop = client
-            .post(format!("{deep}/{}/stop", aborted.id))
-            .bearer_auth(&bearer)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(stop.status(), StatusCode::NO_CONTENT);
-    }
+    assert_eq!(queued.session_id, first.session_id);
+    assert_eq!(queued.state, "queued");
+    assert!(queued.lease_token.is_none());
+    assert!(submission(&pool, &first_id).await.stop_requested);
     let page = client
         .get(&deep)
         .bearer_auth(&bearer)
@@ -177,7 +168,7 @@ async fn postgres_chat_deep_fifo_waits_for_durable_predecessors_and_skips_stoppe
         .iter()
         .map(|row| row["state"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(states, ["running", "queued", "cancelled", "queued"]);
+    assert_eq!(states, ["running", "cancelled", "cancelled", "queued"]);
     execution::recover_terminal(&pool, &store, Some(&encryption))
         .await
         .unwrap();
@@ -200,60 +191,40 @@ async fn postgres_chat_deep_fifo_waits_for_durable_predecessors_and_skips_stoppe
         .await
         .unwrap()
         .unwrap();
-    let completed = sqlx::query_scalar::<_, Option<Uuid>>(
-        "SELECT response_message_id FROM public.deep_submissions WHERE id=$1 AND state='completed'",
+    let interrupted = submission(&pool, &first_id).await;
+    assert_eq!(interrupted.state, "interrupted");
+    assert!(interrupted.response_message_id.is_none());
+    let (left, right) = tokio::join!(
+        execution::recover_terminal(&pool, &store, Some(&encryption)),
+        execution::recover_terminal(&pool, &store, Some(&encryption)),
+    );
+    left.unwrap();
+    right.unwrap();
+    let next = submission(&pool, &latest_id).await;
+    assert_eq!(next.state, "running");
+    worker::execute(
+        next.lease_token.unwrap(),
+        &store,
+        &pool,
+        Some(&encryption),
+        &shutdown,
     )
-    .bind(first.id)
-    .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(completed.is_some());
-    for (index, id, question) in [
-        (1, &second_id, "Deuxième question de la file."),
-        (2, &third_id, "Troisième question de la file."),
-    ] {
-        let (left, right) = tokio::join!(
-            execution::recover_terminal(&pool, &store, Some(&encryption)),
-            execution::recover_terminal(&pool, &store, Some(&encryption)),
-        );
-        left.unwrap();
-        right.unwrap();
-        let next = submission(&pool, id).await;
-        assert_eq!(next.state, "running");
-        assert_eq!(submission(&pool, &aborted_id).await.state, "cancelled");
-        if index == 1 {
-            assert_eq!(submission(&pool, &third_id).await.state, "queued");
-        }
-        worker::execute(
-            next.lease_token.unwrap(),
-            &store,
-            &pool,
-            Some(&encryption),
-            &shutdown,
-        )
-        .await
-        .unwrap();
-        assert!(submission(&pool, id).await.response_message_id.is_some());
+    let published = submission(&pool, &latest_id).await.response_message_id;
+    assert!(published.is_some());
+    {
         let output = prompts.lock().unwrap();
-        let sent = output[index]["messages"].as_array().unwrap();
-        assert_eq!(sent.last().unwrap()["content"], question);
+        assert_eq!(output.len(), 2);
         assert_eq!(
-            sent.iter()
-                .filter(|message| message["role"] == "assistant"
-                    && message["content"] == "Réponse synthétique")
-                .count(),
-            index
+            output[1]["messages"].as_array().unwrap().last().unwrap()["content"],
+            latest
         );
-        assert!(
-            !output[index]
-                .to_string()
-                .contains("Question annulée à ne pas envoyer.")
-        );
+        assert!(!output[1].to_string().contains("demande à remplacer"));
     }
-    assert_eq!(prompts.lock().unwrap().len(), 3);
 
-    // A Stop can retire the business lease of an expired submission before
-    // its logical inference has acknowledged cancellation.
+    // An expired business lease does not let the next inference bypass the
+    // previous execution's terminal acknowledgement.
     let (_, expired_id) =
         accepted(client, &messages, &bearer, "Ancienne soumission expirée.").await;
     let expired = submission(&pool, &expired_id).await;
@@ -262,17 +233,10 @@ async fn postgres_chat_deep_fifo_waits_for_durable_predecessors_and_skips_stoppe
         .await
         .unwrap()
         .unwrap();
-    let (_, successor) =
-        accepted(client, &messages, &bearer, "Question après l’arrêt expiré.").await;
     sqlx::query("UPDATE public.deep_submissions SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(expired.id).execute(&pool).await.unwrap();
-    let stop = client
-        .post(format!("{deep}/{}/stop", expired.id))
-        .bearer_auth(&bearer)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(stop.status(), StatusCode::NO_CONTENT);
+    let (_, successor) =
+        accepted(client, &messages, &bearer, "Question après l’arrêt expiré.").await;
     assert_eq!(submission(&pool, &expired_id).await.state, "interrupted");
     execution::recover_terminal(&pool, &store, Some(&encryption))
         .await
@@ -302,7 +266,20 @@ async fn postgres_chat_deep_fifo_waits_for_durable_predecessors_and_skips_stoppe
             .response_message_id
             .is_some()
     );
-    assert_eq!(prompts.lock().unwrap().len(), 4);
+    assert_eq!(
+        submission(&pool, &latest_id).await.response_message_id,
+        published
+    );
+    let output = prompts.lock().unwrap();
+    assert_eq!(output.len(), 3);
+    assert!(
+        output[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["role"] == "assistant"
+                && message["content"] == "Réponse synthétique")
+    );
 
     server.abort();
     provider.abort();
@@ -322,7 +299,7 @@ async fn accepted(
 
 async fn submission(pool: &PgPool, input_id: &str) -> Submission {
     sqlx::query_as(
-        "SELECT id,session_id,state,lease_token,response_message_id
+        "SELECT id,session_id,state,stop_requested,lease_token,response_message_id
          FROM public.deep_submissions WHERE message_id=$1",
     )
     .bind(Uuid::parse_str(input_id).unwrap())

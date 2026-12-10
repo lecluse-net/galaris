@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import claude_agent_sdk
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ResultMessage
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ClaudeSDKError, ResultMessage
 from claude_agent_sdk.types import HookEvent, HookMatcher, StreamEvent
 from cryptography.fernet import InvalidToken
 from loguru import logger
@@ -198,7 +198,7 @@ async def stream_turn(
         )
         media_blocks = await prepare_media() if prepare_media is not None else []
         media_bytes = len(await complete_io(json.dumps, media_blocks, ensure_ascii=True)) if media_blocks else 0
-        async with _sdk_client(options, diagnostics) as client:
+        async with _sdk_client(options, diagnostics, has_result=lambda: terminal is not None) as client:
             diagnostics.phase = "query"
             if media_blocks:
                 await client.query(_media_message(query, media_blocks))
@@ -233,7 +233,7 @@ async def stream_turn(
                         break
                     if isinstance(message, ResultMessage):
                         terminal = message
-                        continue
+                        break
                     if not isinstance(message, StreamEvent):
                         continue
                     event = message.event
@@ -335,7 +335,9 @@ async def _redirect_monitor(callback: Callable[[], Awaitable[None]] | None) -> A
 
 
 @asynccontextmanager
-async def _sdk_client(options: ClaudeAgentOptions, diagnostics: ClaudeDiagnostics) -> AsyncGenerator[ClaudeSDKClient, None]:
+async def _sdk_client(
+    options: ClaudeAgentOptions, diagnostics: ClaudeDiagnostics, *, has_result: Callable[[], bool],
+) -> AsyncGenerator[ClaudeSDKClient, None]:
     client = ClaudeSDKClient(options=options)
     with diagnostics.protect():
         await client.connect()
@@ -349,7 +351,14 @@ async def _sdk_client(options: ClaudeAgentOptions, diagnostics: ClaudeDiagnostic
             raise
         else:
             diagnostics.phase = "close"
-            await client.disconnect()
+            try:
+                await client.disconnect()
+            except ClaudeSDKError as cleanup:
+                if not has_result():
+                    raise
+                # The SDK's terminal receipt is authoritative even if its process
+                # reports a transport error while disconnecting.
+                diagnostics.warn_exception(cleanup)
 
 
 async def _media_message(prompt: str, blocks: list[dict[str, Any]]) -> AsyncGenerator[dict[str, Any], None]:

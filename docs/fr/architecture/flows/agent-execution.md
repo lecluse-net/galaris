@@ -1328,7 +1328,8 @@ Le journal fige le choix lors de l’acceptation. Une nouvelle tentative avec le
 identifiant reprend cet envoi même après une bascule. Sous le verrou du salon, une
 commande de mode plus récente déjà appliquée garde la priorité sur une commande reprise.
 Une demande directe reprise reste adressée au harnais sélectionné.
-La normalisation du texte du Chat standard intervient après ce choix.
+La normalisation du texte du Chat standard intervient après ce choix. Un tour ou
+une interaction du Chat standard ne bloque pas la soumission Deep.
 En Deep, une courte échéance de publication vide les fragments en attente même si le
 harnais fait une pause. Après un changement de harnais,
 les soumissions Claude déjà admises conservent leur cible jusqu’à la fin du traitement,
@@ -1343,7 +1344,11 @@ pour rendre son résultat. Au-delà, Deep clôt la soumission avec un résultat 
 incertain et révoque le bail. Il conserve l’activité partielle, honore une réponse
 déjà enregistrée et permet au message suivant de démarrer. Deep ne rejoue pas l’effet.
 
-La publication finale et la commande Arrêter s’arbitrent sous le verrou de la
+Un nouveau message Deep remplace les soumissions antérieures sans réponse finale.
+Une entrée encore en file est annulée sans appeler le harnais. Une exécution en
+cours suit les mêmes règles que la commande Arrêter avant de laisser place au
+nouveau tour. `@steer` reste une redirection explicite propre à Claude.
+La publication finale et l’arrêt s’arbitrent sous le verrou de la
 soumission, dans la transaction du journal Messenger. Un arrêt validé en premier
 annule la publication. Une réponse déjà inscrite reste attachée au tour.
 Après un crash, le rapprochement libère la réservation fournisseur à l’expiration
@@ -1355,8 +1360,9 @@ Deep rattache ce message à sa soumission et clôt le tour. Les harnais à sessi
 reprennent leur contexte depuis leur propre historique. Si cet historique est indisponible,
 ils ouvrent une nouvelle session avec le texte courant. Les échanges antérieurs restent lisibles dans Chat.
 
-Une autorisation d’outil concerne une soumission précise. Deep libère son bail pendant l’attente
-et garde les soumissions suivantes dans l’ordre. Après la décision, Deep restaure le checkpoint
+Une autorisation d’outil concerne une soumission précise. Deep libère son bail pendant l’attente.
+Une nouvelle soumission ordinaire annule l’autorisation en attente. Après une décision sur une
+soumission toujours active, Deep restaure le checkpoint
 chiffré sous un nouveau bail. Si le worker est interrompu après avoir enregistré l’attente,
 Deep récupère celle-ci depuis le checkpoint. Un arrêt pendant l’attente annule l’autorisation
 et débloque la file.

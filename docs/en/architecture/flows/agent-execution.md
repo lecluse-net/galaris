@@ -1267,7 +1267,10 @@ Deep records an uncertain effect and revokes the lease. It retains partial activ
 honors an already recorded reply, and allows the next message to start. Deep does not
 replay the effect.
 
-Final publication and Stop contend for the submission lock in the Messenger journal
+A new Deep message replaces earlier submissions without a final reply. A queued
+input is cancelled without calling the harness. A running submission follows the
+same rules as Stop before the new turn begins. `@steer` remains an explicit Claude redirect.
+Final publication and stopping contend for the submission lock in the Messenger journal
 transaction. A committed stop rolls back the tentative reply. A committed reply
 remains attached to the turn. After a crash, reconciliation releases provider
 reservations when their leases expire. If a terminal Deep submission still has
@@ -1283,8 +1286,9 @@ message. A request prefixed with `@deep` explicitly selects the harness. A stand
 the choice at acceptance. A retry with the same identifier resumes that submission even
 after a mode change. Under the room lock, a newer mode command that has already been
 applied takes precedence over a recovered command. A recovered direct request still
-goes to the selected harness. Standard Chat text
-normalization follows the mode decision. In Deep, a short publication deadline flushes pending fragments even if the
+goes to the selected harness. Standard Chat text normalization follows the mode decision.
+A pending standard Chat round or interaction does not block admission to Deep.
+In Deep, a short publication deadline flushes pending fragments even if the
 harness pauses. After an assignment change, Claude submissions
 already admitted keep their target until completion, including while waiting for approval.
 The next message admitted after they settle opens a session on the new harness.
@@ -1294,8 +1298,9 @@ to its submission and completes the turn. Harnesses with native sessions resume 
 their own history. If that history is unavailable, they start a new native session with
 the current input. Earlier exchanges remain visible in Chat.
 
-A tool authorization belongs to one submission. Deep releases its lease while it waits and
-keeps later submissions in order. After the decision, Deep restores the encrypted checkpoint
+A tool authorization belongs to one submission. Deep releases its lease while it waits.
+A new ordinary Deep message cancels the pending authorization. After a decision for a
+submission that is still active, Deep restores the encrypted checkpoint
 under a new lease. If the worker is interrupted after recording the wait, Deep recovers that
 wait from the checkpoint. Stopping a waiting submission cancels its authorization and releases the queue.
 

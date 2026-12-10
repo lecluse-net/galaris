@@ -10,7 +10,7 @@ from threading import Thread
 from uuid import uuid4
 
 import pytest
-from claude_agent_sdk import ProcessError
+from claude_agent_sdk import ProcessError, ResultMessage
 from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
 from loguru import logger
@@ -325,4 +325,39 @@ async def test_claude_transport_error_is_correlated_and_excludes_private_output(
         "claude_stderr_lines": 1000, "claude_stderr_categories": ["session_missing"],
     }
     assert secret not in str(failures) and secret not in str(error.value)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["receive", "close"])
+async def test_claude_preserves_a_terminal_reply_after_transport_failure(monkeypatch, tmp_path, phase):
+    class Client:
+        def __init__(self, options):
+            pass
+
+        async def connect(self):
+            pass
+
+        async def query(self, _):
+            pass
+
+        async def receive_response(self):
+            yield ResultMessage(
+                subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
+                session_id=str(uuid4()), result="Synthetic final reply.",
+            )
+            if phase == "receive":
+                raise ProcessError("Synthetic failure after receipt", exit_code=17)
+
+        async def disconnect(self):
+            if phase == "close":
+                raise ProcessError("Synthetic disconnect failure", exit_code=17)
+
+    monkeypatch.setattr(claude_runtime, "ClaudeSDKClient", Client)
+    events = [event async for event in claude_runtime.stream_turn(
+        gateway="http://127.0.0.1:1", credential="synthetic", model="claude-sonnet-4-6",
+        prompt="Synthetic request", system_prompt="", workspace_root=tmp_path, conversation=True,
+    )]
+    [result] = [event.result for event in events if event.result is not None]
+    assert result.success and result.result == "Synthetic final reply."
     assert not list(tmp_path.iterdir())

@@ -261,6 +261,40 @@ struct StopTarget {
     has_reply: bool,
 }
 
+/// The caller holds the room lock from journal admission to inference reservation.
+/// A completion that committed first keeps its reply. Otherwise use the same
+/// stop boundary as Chat, without overlapping a predecessor's in-flight effects.
+pub(super) async fn supersede_unanswered(
+    db: &mut Transaction<'_, Postgres>,
+    room_id: Uuid,
+    requester: i32,
+    replacement: Uuid,
+    encryption: Option<&Encryption>,
+) -> Result<bool, InferenceError> {
+    let older: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT d.id FROM public.deep_submissions d
+         JOIN public.deep_sessions s ON s.id=d.session_id AND s.closed_at IS NULL
+         JOIN public.messenger_messages input ON input.id=d.message_id
+         JOIN public.messenger_messages replacement ON replacement.id=$3
+         WHERE s.room_id=$1 AND s.requester_user_id=$2
+           AND input.journal_position<replacement.journal_position
+           AND d.state IN ('queued','running','waiting_approval')
+         ORDER BY input.journal_position",
+    )
+    .bind(room_id)
+    .bind(requester)
+    .bind(replacement)
+    .fetch_all(&mut **db)
+    .await
+    .map_err(storage)?;
+    for submission in older {
+        if stop(db, room_id, submission, encryption).await? != Stop::Accepted {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Honor the ordering used by terminal projection: acquire room authority
 /// first, then lock the submission to see either its accepted reply or stop.
 pub(crate) async fn stop(

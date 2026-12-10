@@ -23,7 +23,8 @@ use crate::{
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
-async fn postgres_chat_deep_waiting_approval_is_private_and_stop_invalidates_exact_request() {
+async fn postgres_chat_deep_waiting_approval_is_private_and_replacement_invalidates_exact_request()
+{
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(4)
@@ -204,48 +205,6 @@ async fn postgres_chat_deep_waiting_approval_is_private_and_stop_invalidates_exa
     .execute(&pool)
     .await
     .unwrap();
-    let queued = client.post(format!("{base}/{room_id}/messages")).bearer_auth(&owner_token)
-        .header("content-type","application/json")
-        .body(json!({"client_message_id":Uuid::new_v4(),"text":"@deep Attends la décision en cours."}).to_string())
-        .send().await.unwrap();
-    let status = queued.status();
-    let queued: Value = queued.json().await.unwrap();
-    assert_eq!(status, StatusCode::CREATED, "{queued:?}");
-    let queued_id: Uuid = serde_json::from_value(queued["id"].clone()).unwrap();
-    let store = InferenceStore::new(pool.clone());
-    execution::recover_terminal(&pool, &store, Some(&encryption))
-        .await
-        .unwrap();
-    let queued_state: (Uuid, String, bool) = sqlx::query_as(
-        "SELECT id,state,lease_token IS NULL AND lease_until IS NULL FROM public.deep_submissions WHERE message_id=$1",
-    ).bind(queued_id).fetch_one(&pool).await.unwrap();
-    assert_eq!((queued_state.1.as_str(), queued_state.2), ("queued", true));
-    let inference_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.llm_inferences WHERE request->>'run_id'=$1",
-    )
-    .bind(queued_state.0.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(inference_count, 0);
-    assert_eq!(
-        client
-            .post(format!("{own}/{}/stop", queued_state.0))
-            .bearer_auth(&owner_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
-    sqlx::query(
-        "UPDATE public.llm_providers p SET catalog_code=NULL,api_key=NULL
-         FROM public.llms m WHERE m.id=$1 AND m.llm_provider_id=p.id",
-    )
-    .bind(planning_model)
-    .execute(&pool)
-    .await
-    .unwrap();
     let peer_view = client
         .get(&other)
         .bearer_auth(&peer_token)
@@ -304,6 +263,43 @@ async fn postgres_chat_deep_waiting_approval_is_private_and_stop_invalidates_exa
         .execute(&pool)
         .await
         .unwrap();
+    let successor = client.post(format!("{base}/{room_id}/messages")).bearer_auth(&owner_token)
+        .header("content-type","application/json")
+        .body(json!({"client_message_id":Uuid::new_v4(),"text":"@deep Nouvelle demande sans attendre la décision."}).to_string())
+        .send().await.unwrap();
+    let status = successor.status();
+    let successor: Value = successor.json().await.unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{successor:?}");
+    let successor_id: Uuid = serde_json::from_value(successor["id"].clone()).unwrap();
+    let store = InferenceStore::new(pool.clone());
+    execution::recover_terminal(&pool, &store, Some(&encryption))
+        .await
+        .unwrap();
+    let successor_state: (Uuid, String, bool) = sqlx::query_as(
+        "SELECT id,state,lease_token IS NOT NULL AND lease_until IS NOT NULL FROM public.deep_submissions WHERE message_id=$1",
+    ).bind(successor_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        (successor_state.1.as_str(), successor_state.2),
+        ("running", true)
+    );
+    assert_eq!(
+        client
+            .post(format!("{own}/{}/stop", successor_state.0))
+            .bearer_auth(&owner_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    sqlx::query(
+        "UPDATE public.llm_providers p SET catalog_code=NULL,api_key=NULL
+         FROM public.llms m WHERE m.id=$1 AND m.llm_provider_id=p.id",
+    )
+    .bind(planning_model)
+    .execute(&pool)
+    .await
+    .unwrap();
     for _ in 0..2 {
         assert_eq!(
             client

@@ -19,7 +19,7 @@ struct Submission {
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
-async fn postgres_chat_deep_steer_promotes_acknowledged_replacement_before_fifo() {
+async fn postgres_chat_deep_steer_promotes_acknowledged_replacement() {
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(8)
@@ -94,7 +94,7 @@ async fn postgres_chat_deep_steer_promotes_acknowledged_replacement_before_fifo(
     let store = InferenceStore::new(pool.clone());
 
     let original_text = "Synthetic original question";
-    let ordinary_text = "Synthetic ordinary input queued before redirection";
+    let ordinary_text = "Synthetic ordinary input after redirection";
     let replacement_text = "Synthetic replacement direction";
     let original_input = start(
         client,
@@ -106,7 +106,6 @@ async fn postgres_chat_deep_steer_promotes_acknowledged_replacement_before_fifo(
     let first = first_running(&pool, room).await;
     let first_lease = first.lease.unwrap();
     let active = store.claim(first_lease).await.unwrap().unwrap();
-    let ordinary_input = start(client, &messages, &bearer, ordinary_text).await;
     let stale = json!({"client_message_id":Uuid::new_v4(),"text":"@steer Stale badge","expected_deep":false});
     let (status, stale_reply) = send(client, &messages, Some(&bearer), &stale).await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -162,7 +161,6 @@ async fn postgres_chat_deep_steer_promotes_acknowledged_replacement_before_fifo(
         .await
         .unwrap();
     assert!(submission(&pool, replacement_input).await.lease.is_none());
-    assert!(submission(&pool, ordinary_input).await.lease.is_none());
 
     // The real SDK handshake has its own integration test. Commit the
     // acknowledged terminal receipt here to exercise crash-safe projection.
@@ -198,8 +196,7 @@ async fn postgres_chat_deep_steer_promotes_acknowledged_replacement_before_fifo(
         .request;
     let prompt = request["prompt"].as_str().unwrap();
     assert!(prompt.contains(original_text) && prompt.contains(replacement_text));
-    assert!(!prompt.contains("@steer") && !request.to_string().contains(ordinary_text));
-    assert!(submission(&pool, ordinary_input).await.lease.is_none());
+    assert!(!prompt.contains("@steer"));
     assert_eq!(submission(&pool, stopped_input).await.state, "cancelled");
     let mut origin: Value = sqlx::query_scalar(
         "SELECT authority->'origin_claim' FROM public.llm_inferences WHERE id=$1",
@@ -270,7 +267,6 @@ async fn postgres_chat_deep_steer_promotes_acknowledged_replacement_before_fifo(
     assert_eq!(another.state, "running");
     let request = store.read(another.lease.unwrap()).await.unwrap().request;
     assert_eq!(request["prompt"], "Another stored direction");
-    assert!(submission(&pool, ordinary_input).await.lease.is_none());
     finish_reply(
         &pool,
         &store,
@@ -279,9 +275,13 @@ async fn postgres_chat_deep_steer_promotes_acknowledged_replacement_before_fifo(
         "Synthetic next direction reply",
     )
     .await;
-    execution::recover_terminal(&pool, &store, Some(&encryption))
-        .await
-        .unwrap();
+    let ordinary_input = start(
+        client,
+        &messages,
+        &bearer,
+        &format!("@deep {ordinary_text}"),
+    )
+    .await;
     let ordinary = submission(&pool, ordinary_input).await;
     let request = store.read(ordinary.lease.unwrap()).await.unwrap().request;
     assert_eq!(request["prompt"], ordinary_text);
