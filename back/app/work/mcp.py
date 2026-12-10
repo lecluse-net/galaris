@@ -7,6 +7,8 @@ import json
 import re
 import time
 from datetime import datetime
+from functools import partial
+from html import unescape
 from typing import Annotated, Any, Literal, Optional, cast as type_cast
 from uuid import UUID, uuid4
 
@@ -980,16 +982,24 @@ async def amend_agent_work(ctx: McpToolContext, work_id: str, *, expected_revisi
     from .work_service import WorkEditConflict, WorkRevisionConflict
 
     target = await _manageable_execution_target(ctx, work_id)
+    check_new_instruction = None
     if target.agent_id is not None and target.agent_id != ctx.agent_id:
         await _require_delegated_document_access(ctx.agent_id, target.agent_id, objective, "read")
+        decoded = unescape(objective)
+        if decoded != objective:
+            check_new_instruction = partial(
+                _require_delegated_document_access, ctx.agent_id, target.agent_id, decoded, "read",
+            )
     source = _work_resource_uri(ctx.work_id) if ctx.work_id is not None else f"agent:{ctx.agent_id}"
+    # Keep the submitted objective in the replay key.
     key = hashlib.sha256(json.dumps(
         [ctx.agent_id, source, str(target.id), expected_revision, objective, disposition, reason],
     ).encode()).hexdigest()
     try:
         result = await amend_work(work_id=target.id, expected_revision=expected_revision,
             instruction=objective, disposition=disposition, reason=reason,
-            source_kind="agent_work", source_id=source, idempotency_key=key)
+            source_kind="agent_work", source_id=source, idempotency_key=key,
+            check_new_instruction=check_new_instruction)
     except (WorkRevisionConflict, WorkEditConflict) as exc:
         return {"created": False, "amended": False, "action": "CONFLICT", "conflict": str(exc),
                 **await get_work(target.id, language=_work_language(target))}

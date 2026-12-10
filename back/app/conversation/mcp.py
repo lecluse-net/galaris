@@ -27,7 +27,7 @@ from app.services import (
 )
 from app.services.contracts import ToolArgumentsRejectedError, ToolPermissionRejectedError
 from core.database import get_db
-from core.util import visible_text
+from core.util import repair_html_structure, visible_text
 
 from .contracts import ConversationTurn
 from .document_display import can_display_conversation_document, display_conversation_document
@@ -636,7 +636,9 @@ async def work_run(
             target_work_id=target_work_id, expected_revision=expected_revision, reason=reason,
         )
     try:
-        return await delegate_agent_work(ctx, agent_id, label, objective, effort, mode, document_access)
+        return await delegate_agent_work(
+            ctx, agent_id, label, repair_html_structure(objective), effort, mode, document_access,
+        )
     except PermissionError as exc:
         raise ToolPermissionRejectedError(str(exc)) from exc
 
@@ -655,14 +657,19 @@ async def work_submit(
     turn = await _fresh(ctx, before_effect=False)
     if turn.agent_id != ctx.agent_id:
         raise PermissionError("Work admission requires the current conversation agent.")
-    clean_objective = objective.strip()
-    if not clean_objective:
+    submitted_objective = objective.strip()
+    if not submitted_objective:
         raise ValueError("objective is required")
-    # Keep the existing action key, including for previously admitted calls
-    # without a label. Only the displayed fallback title is converted to text.
+    # Keep the submitted values for replay identity. Display and persistence
+    # use the repaired fragment instead.
     supplied_label = " ".join(label.split())[:400]
-    identity_label = supplied_label or clean_objective[:120]
-    clean_label = supplied_label or " ".join(visible_text(clean_objective).split())[:120] or identity_label
+    identity_label = supplied_label or submitted_objective[:120]
+    clean_objective, clean_label = submitted_objective, supplied_label
+    if disposition in {"CREATE_NEW", "REPLACE"}:
+        clean_objective = repair_html_structure(submitted_objective)
+        if not clean_objective:
+            raise ValueError("objective is required")
+        clean_label = supplied_label or " ".join(visible_text(clean_objective).split())[:120] or identity_label
     forced_route, forced_effort = _dispatch_forces(mode)
     normalized_effort: Literal["standard", "high"] = forced_effort or "standard"
     await _validate_dispatch_mode(turn, mode)
@@ -685,7 +692,7 @@ async def work_submit(
             return await _create_conversation_work(
                 turn, clean_label=clean_label, clean_objective=clean_objective,
                 normalized_effort=normalized_effort,
-                action_key=_action_key("replace", str(target.id), clean_objective),
+                action_key=_action_key("replace", str(target.id), submitted_objective),
                 requested_disposition=disposition, forced_route=forced_route,
                 forced_effort=forced_effort, replace_target=(target.id, expected_revision),
             )
@@ -695,7 +702,7 @@ async def work_submit(
     if disposition != "CREATE_NEW":
         requested_revision = expected_revision
         action_key = _action_key(
-            "amend", disposition, clean_target, clean_objective, str(reason or "")
+            "amend", disposition, clean_target, submitted_objective, str(reason or "")
         )
         conflict_reason: str | None = None
         work: Work | None = None
@@ -750,7 +757,7 @@ async def work_submit(
                         amended = await amend_work(
                             work_id=work.id,
                             expected_revision=requested_revision,
-                            instruction=clean_objective,
+                            instruction=submitted_objective,
                             disposition=effective_disposition,
                             reason=reason,
                             source_kind=(
@@ -816,9 +823,9 @@ async def work_submit(
     # Preserve the historical creation identity so an in-flight retry remains idempotent
     # across deployments that introduced admission dispositions.
     action_key = (
-        _action_key("submit", identity_label, clean_objective, normalized_effort)
+        _action_key("submit", identity_label, submitted_objective, normalized_effort)
         if mode == "auto"
-        else _action_key("submit", identity_label, clean_objective, mode, "auto")
+        else _action_key("submit", identity_label, submitted_objective, mode, "auto")
     )
     return await _create_conversation_work(
         turn,

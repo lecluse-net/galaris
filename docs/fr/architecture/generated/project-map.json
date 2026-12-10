@@ -234,6 +234,7 @@
           "back/app/agent/models.py",
           "back/app/agent/openai_service.py",
           "back/app/agent/planner_service.py",
+          "back/app/agent/realtime.py",
           "back/app/agent/router.py",
           "back/app/agent/schemas.py"
         ],
@@ -5367,6 +5368,7 @@
       {
         "files": [
           "back/app/work/activity_snapshot.py",
+          "back/app/work/amendment_service.py",
           "back/app/work/facade.py",
           "back/app/work/html_migration.py",
           "back/app/work/mcp.py",
@@ -9017,7 +9019,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "chat_choice_resolve",
-        "line": 979,
+        "line": 986,
         "module": "app.conversation",
         "name": "chat_choice_resolve",
         "namespace": "chat"
@@ -10369,7 +10371,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_pending",
-        "line": 1038,
+        "line": 1045,
         "module": "app.conversation",
         "name": "process_pending",
         "namespace": "process"
@@ -10377,7 +10379,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_prepare",
-        "line": 1130,
+        "line": 1137,
         "module": "app.conversation",
         "name": "process_prepare",
         "namespace": "process"
@@ -10385,7 +10387,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_respond",
-        "line": 1029,
+        "line": 1036,
         "module": "app.conversation",
         "name": "process_respond",
         "namespace": "process"
@@ -10473,7 +10475,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_start_conversation",
-        "line": 1163,
+        "line": 1170,
         "module": "app.conversation",
         "name": "process_start_conversation",
         "namespace": "process"
@@ -10753,7 +10755,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_cancel",
-        "line": 1113,
+        "line": 1120,
         "module": "app.conversation",
         "name": "work_cancel",
         "namespace": "work"
@@ -10761,7 +10763,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_get",
-        "line": 957,
+        "line": 964,
         "module": "app.conversation",
         "name": "work_get",
         "namespace": "work"
@@ -10769,7 +10771,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_list",
-        "line": 912,
+        "line": 919,
         "module": "app.conversation",
         "name": "work_list",
         "namespace": "work"
@@ -10777,7 +10779,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_pause",
-        "line": 1067,
+        "line": 1074,
         "module": "app.conversation",
         "name": "work_pause",
         "namespace": "work"
@@ -10785,7 +10787,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_resume",
-        "line": 1086,
+        "line": 1093,
         "module": "app.conversation",
         "name": "work_resume",
         "namespace": "work"
@@ -10801,7 +10803,7 @@
       {
         "file": "back/app/work/mcp.py",
         "handler": "mcp_work_update",
-        "line": 112,
+        "line": 114,
         "module": "app.work",
         "name": "work_update",
         "namespace": "work"

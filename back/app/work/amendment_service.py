@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import hashlib
 import json
@@ -13,6 +14,7 @@ from sqlalchemy import func, select
 
 from core.database import get_db
 from core.i18n import tr
+from core.util import RichTextError, repair_html_structure
 
 from .models import NATIVE_TEXT_LEASE_OWNER, Work, WorkAmendment, WorkStatus
 from .operational_state import has_active_delegations, operational_snapshot
@@ -123,8 +125,18 @@ async def apply_pending_amendments(work: Work) -> bool:
     blocker = objective_amendment_blocker(work.data or {}, execution_active=False)
     if blocker:
         raise WorkEditConflict(blocker)
+    prepared: list[tuple[WorkAmendment, str]] = []
     for amendment in pending:
-        _apply_instruction(work, amendment.instruction, amendment.idempotency_key)
+        # Older deferred receipts may still hold the raw instruction.
+        try:
+            instruction = repair_html_structure(amendment.instruction)
+        except RichTextError as exc:
+            raise WorkEditConflict(f"Pending amendment instruction has invalid HTML: {exc}") from exc
+        if not instruction:
+            raise WorkEditConflict("Pending amendment instruction cannot be empty.")
+        prepared.append((amendment, instruction))
+    for amendment, instruction in prepared:
+        _apply_instruction(work, instruction, amendment.idempotency_key)
         amendment.applied_at = datetime.now(timezone.utc)
     return True
 
@@ -141,6 +153,7 @@ async def amend_work(
     idempotency_key: str,
     expected_basis: str | None = None,
     normalize_disposition: bool = False,
+    check_new_instruction: Callable[[], Awaitable[None]] | None = None,
 ) -> WorkAmendmentResult:
     """Merge an instruction and safely route the same Work through a fresh decision."""
 
@@ -207,6 +220,13 @@ async def amend_work(
         raise WorkEditConflict("AMEND_QUEUED requires a queued Work.")
     if disposition == "AMEND_CURRENT" and snapshot["operational_state"] == "QUEUED":
         raise WorkEditConflict("Use AMEND_QUEUED for a queued Work.")
+
+    # Check the submitted length and replay receipts before preparing new content.
+    clean_instruction = repair_html_structure(clean_instruction)
+    if not clean_instruction:
+        raise ValueError("The amendment instruction cannot be empty.")
+    if check_new_instruction is not None:
+        await check_new_instruction()
 
     pending_count = await db.scalar(select(func.count()).select_from(WorkAmendment).where(
         WorkAmendment.work_id == work.id, WorkAmendment.applied_at.is_(None))) or 0
