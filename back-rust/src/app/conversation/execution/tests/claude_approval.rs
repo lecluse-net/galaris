@@ -617,10 +617,9 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
     .await
     .expect("the paused attempt did not close");
     assert_eq!(parked.status, InferenceState::Interrupted);
-    assert_eq!(
-        parked.attempts[0].result.as_ref().unwrap()["metadata"]["waiting_for_authorization"],
-        true
-    );
+    let parked_result = parked.attempts[0].result.as_ref().unwrap();
+    assert_eq!(parked_result["metadata"]["waiting_for_authorization"], true);
+    assert!(parked_result["metadata"].get("error").is_none());
     let pending = decision(pool, &deep).await;
     assert_eq!(pending.capability_name, probe.read.name());
     assert_eq!(pending.status, "pending");

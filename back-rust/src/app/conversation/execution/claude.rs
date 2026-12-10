@@ -62,9 +62,10 @@ pub(super) async fn run_claimed(
     // turn the intentional pause into a Deep failure or assistant reply.
     let parked = approval.request_id().is_some();
     if parked {
-        result.fail(InferenceError::Unavailable(
-            "Claude Deep is waiting for tool approval.",
-        ));
+        result.success = false;
+        result.result.clear();
+        result.structured_output = None;
+        result.metadata.remove("error");
         result
             .metadata
             .insert("waiting_for_authorization".into(), true.into());
