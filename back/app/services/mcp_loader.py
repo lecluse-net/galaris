@@ -243,6 +243,11 @@ class McpToolDefinition:
         return "disabled" if self.default_blocked else self.approval
 
 
+# Process scope is live for agent discovery, while its functions remain in the
+# static definition inventory used to configure them.
+_SCOPE_FILTERED_PROCESS_TOOLS = frozenset({"process_admin_engines"})
+
+
 # Execution classification is independent of Service eligibility.
 _CONVERSATION_TOOL_POLICIES: dict[str, Literal["short", "deferred"]] = {
     # Read-only colleague discovery does not require a background Work.
@@ -929,8 +934,9 @@ def add_galaris_tools(
             continue
         if not profile.supports(definition.required_capabilities):
             continue
-        # Contextual tools are mounted by the asynchronous, authorized run projection.
-        if definition.available_when is not None:
+        # Run-specific tools require the asynchronous projection. Process scope
+        # restrictions also guard calls, but must not remove admin inventory entries.
+        if definition.available_when is not None and definition.name not in _SCOPE_FILTERED_PROCESS_TOOLS:
             continue
         if isinstance(mcp, _MediaFilteredFastMCP):
             mcp.add_tool(_native_tool_template(definition).bind(ctx))
@@ -1227,6 +1233,7 @@ async def build_agent_galaris_fastmcp(
         conversation_only=conversation_only,
     )
     mcp = _MediaFilteredFastMCP(f"Galaris tools — Agent {agent_id}", agent_id=agent_id, runtime=runtime, conversation_only=conversation_only)
+    mcp.live_process_scope = True
     for definition in definitions:
         tool = _native_tool_template(definition).bind(ctx)
         if definition.name == "rest_request":
@@ -1240,7 +1247,8 @@ async def build_agent_galaris_fastmcp(
     present = {definition.name for definition in definitions}
     profile = resolve_tool_profile(runtime)
     for definition in load_mcp_tools():
-        if (definition.service_code in {"multimedia", "agent", "service"} and definition.name not in present
+        if ((definition.service_code in {"multimedia", "agent", "service"} or definition.name in _SCOPE_FILTERED_PROCESS_TOOLS)
+                and definition.name not in present
                 and profile.supports(definition.required_capabilities)
                 and (allowed_tool_names is None or definition.name in allowed_tool_names)
                 and not conversation_only):
@@ -1274,6 +1282,7 @@ class _MediaFilteredFastMCP(FastMCP):
         self.media_agent_id = agent_id
         self.runtime = runtime
         self.conversation_only = conversation_only
+        self.live_process_scope = False
         self.native_execution_names: set[str] = set()
         self.deferred_tools: dict[str, tuple[McpToolDefinition, McpToolContext]] = {}
         self.add_middleware(ToolArgumentsMiddleware(self.native_execution_names))
@@ -1304,7 +1313,8 @@ class _MediaFilteredFastMCP(FastMCP):
         registered = self.native_execution_names | mounted
         dynamic = {
             d.name for d in load_mcp_tools() if d.name in registered and (
-                d.service_code in {"multimedia", "agent", "service"} or d.name in {"team_list", "team_members"})
+                d.service_code in {"multimedia", "agent", "service"} or d.name in {"team_list", "team_members"}
+                or (self.live_process_scope and d.name in _SCOPE_FILTERED_PROCESS_TOOLS))
         }
         if not dynamic:
             return tools
@@ -1646,6 +1656,8 @@ async def list_agent_mcp_tools(agent_id: int) -> list[dict[str, Any]]:
     media_functions: frozenset[str] = await available_media_functions(agent_id) if "multimedia" in native_by_tool else frozenset()
     admin_names = {definition.name for code, discovery in (("agent", AGENT_DISCOVERY_TOOLS), ("service", SERVICE_DISCOVERY_TOOLS))
                    for definition in native_by_tool.get(code, []) if definition.name not in discovery}
+    admin_names.update(definition.name for definition in native_by_tool.get("process", [])
+                       if definition.name in _SCOPE_FILTERED_PROCESS_TOOLS)
     permitted_admin: set[str] = {definition.name for definition in await list_enabled_native_mcp_definitions(
         agent_id, runtime=runtime, allowed_tool_names=admin_names)} if admin_names else set()
     admin_context = McpToolContext(agent_id=agent_id, runtime=runtime)

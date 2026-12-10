@@ -8,8 +8,9 @@ from uuid import UUID
 
 from pydantic import StrictInt
 
+from app.services.contracts import ToolPermissionRejectedError
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
-from app.services.facade import AdministrationScope, administration_scope
+from app.services.facade import AdministrationScope, administration_level, administration_scope
 from core.i18n import render_prompt, t
 
 from . import process_service
@@ -290,16 +291,18 @@ async def process_analyze_run(ctx: McpToolContext, run_id: str) -> dict[str, Any
     return (await process_service.analyze_run(run.id)).model_dump(mode="json")
 
 
-@mcp_tool("process", approval='enabled', approval_reason='Governed bounded read or polling',
+async def _can_list_process_engines(ctx: McpToolContext) -> bool:
+    return await administration_level(ctx.agent_id, "process") == "all"
 
+
+@mcp_tool("process", approval="enabled", approval_reason="Governed bounded read or polling",
+    effect_policy="read", available_when=_can_list_process_engines,
     name="process_admin_engines",
-    description="List process engines that can back an administrative process definition.",
+    description="List configured process engines. Requires global scope on the Process connection.",
 )
-async def process_admin_engines(
-    ctx: McpToolContext,  # noqa: ARG001
-) -> list[dict[str, Any]]:
-
-    (await _process_administration(ctx)).require_global()
+async def process_admin_engines(ctx: McpToolContext) -> list[dict[str, Any]]:
+    if not await _can_list_process_engines(ctx):
+        raise ToolPermissionRejectedError("Global administration management scope is required")
     tools = await process_service.list_process_tools()
     return [
         dict(ProcessToolRead.model_validate(tool).model_dump(mode="json"))

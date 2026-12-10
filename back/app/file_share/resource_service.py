@@ -18,8 +18,8 @@ from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID
 
 from fastapi.encoders import jsonable_encoder
-from app.services.contracts import ToolArgumentsRejectedError
-from core.util import complete_io
+from app.services.contracts import ToolArgumentsRejectedError, ToolCallRejectedError
+from core.util import RichTextError, complete_io
 
 if TYPE_CHECKING:
     from app.memory import SourceChronology
@@ -2337,9 +2337,18 @@ async def resource_copy(
         if dataset and destination_ref.is_collection and native_provider("data") is not None:
             mutation = await _create_complete_resource(ctx, "data://", await _materialize_complete_bytes(ctx, source_ref), name=source_descriptor.name)
             return ResourceTransfer(source_uri=str(source_ref), uri=mutation.uri, size=mutation.size or 0)
-        text = await _read_complete_text(ctx, source_ref)
-        if not dataset:
-            text = convert_to_html(text, source_descriptor.media_type, profile="document")
+        try:
+            text = await _read_complete_text(ctx, source_ref)
+            if not dataset:
+                text = convert_to_html(text, source_descriptor.media_type, profile="document")
+        except ResourceValidationError as exc:
+            raise ToolCallRejectedError(str(exc)) from exc
+        except RichTextError as exc:
+            # The destination has not been written. The same source URI may be corrected later.
+            raise ToolCallRejectedError(
+                f"{exc} Use a supported HTML fragment for the document body, "
+                "or copy the original file to a document's attachments to preserve its bytes."
+            ) from exc
         if destination_ref.is_collection:
             from app.document import create_document_file_resource
 

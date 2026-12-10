@@ -641,9 +641,9 @@ def _validate_file_copy_arguments(_ctx: McpToolContext, arguments: dict[str, Any
         "to identify a collection that does not exist yet. Use console://... to copy "
         "files into or out of the local console filesystem. Copy JSON to data:// to create "
         "an independent Dataset and keep the returned data:// URI. The legacy JSON copy into "
-        "document:// also returns data://. For HTML at document://, use the empty "
-        "collection to create a Document, an existing UUID with overwrite=true, or "
-        "document://<uuid>/attachments/ to add the source as an attachment."
+        "document:// also returns data://. To copy an HTML fragment into a Document body, use the empty "
+        "collection or an existing UUID with overwrite=true. To preserve an original file (including a full HTML page), "
+        "use document://<uuid>/attachments/."
     ),
 )
 async def copy_file(
