@@ -23,7 +23,7 @@ from pydantic_core import to_jsonable_python
 from app.services.contracts import ToolExecutionContext, tool_execution
 from .checkpoint_policy import AMENDMENT_RESUME_KEY, RECORDED_TOOL_STATUSES
 from .recovery_metrics import observe_recovery
-from .work_tool_scope import CONSOLE_RECOVERY_TOOLS, console_replay_key, work_tool_scope
+from .work_tool_scope import CONSOLE_RECOVERY_TOOLS, console_replay_key, recovered_console_rejection, work_tool_scope
 from .tool_results import (
     TOOL_ERROR_SCHEMA, compact_tool_return, decode_tool_result, document_creation_receipt, mcp_dispatch_attempt,
     mcp_receipt_operation, native_document_creation_operation, native_document_creation_path, reported_tool_failure,
@@ -513,10 +513,12 @@ class HarnessRunCheckpoint:
                         continue
                     if recovered:
                         already_queued = effect.get("status") == "error_reported"
-                        effect["status"] = "completed"
-                        effect["outcome"] = "returned"
-                        effect["result"] = _jsonable(result)
-                        if mcp_receipt_operation(effect) is not None:
+                        rejection = (recovered_console_rejection(result, effect["operation_id"])
+                                     if effect.get("tool_name") in CONSOLE_RECOVERY_TOOLS else None)
+                        effect["status"] = "error_reported" if rejection is not None else "completed"
+                        effect["outcome"] = "rejected" if rejection is not None else "returned"
+                        effect["result"] = rejection if rejection is not None else _jsonable(result)
+                        if rejection is None and mcp_receipt_operation(effect) is not None:
                             effect["recovered_mcp"] = True
                         self._retain_console_receipt(effect)
                         if not already_queued:

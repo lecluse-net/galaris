@@ -75,6 +75,7 @@ class ConsoleFile(BaseModel):
 class ConsoleResult(BaseModel):
     run_id: UUID | None = None
     status: ConsoleRunStatus
+    failure_code: Literal["cwd_not_found"] | None = Field(default=None, exclude_if=lambda value: value is None)
     exit_code: int | None = None
     stdout: str = ""
     stderr: str = ""

@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import pytest
 from fastmcp import Context, FastMCP
@@ -226,6 +227,133 @@ async def test_file_copy_source_failure_can_retry_but_lost_upload_cannot(
         fail = False
         await toolset.call_tool("file_copy", args, ctx, tool)
         assert marker.read_bytes() == b"report"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("receipt", ["completed", "lost_at_launch", "lost_at_poll", "rejected_at_start", "rejected_at_poll"])
+async def test_claude_console_rejects_missing_working_directory_before_launch(monkeypatch, receipt):
+    import asyncssh
+    from mcp.types import CallToolRequestParams
+    from pydantic import SecretStr
+
+    from app import agent
+    from app.console import mcp
+    from app.console.console_service import ConsoleRunResource
+    from app.console.contracts import ConsoleResult, SshConnectionConfig
+    from app.harness.claude_checkpoint import ClaudeEffectJournal
+    from app.harness.claude_mcp import ClaudeMcp
+    from app.services import mcp_loader
+
+    console = ConsoleRunResource(SshConnectionConfig(
+        connection_id=1, host="console.example.test", username="synthetic",
+        private_key=SecretStr("synthetic"), known_host_key="synthetic", exec_installation=uuid4(),
+        exec_signing_key=SecretStr("synthetic"),
+    ))
+    transport = console.execution
+
+    def realpath(path):
+        if path == "/home/synthetic/missing":
+            raise asyncssh.SFTPNoSuchFile("No such file")
+        return path
+
+    sftp = SimpleNamespace(realpath=AsyncMock(side_effect=realpath), exit=lambda: None)
+    monkeypatch.setattr(transport, "connection", AsyncMock(return_value=SimpleNamespace(
+        start_sftp_client=AsyncMock(return_value=sftp),
+    )))
+    monkeypatch.setattr(transport, "home", AsyncMock(return_value="/home/synthetic"))
+    monkeypatch.setattr(transport, "_working_helper", AsyncMock(return_value="synthetic-helper"))
+    monkeypatch.setattr(transport, "supports_recovery", AsyncMock(return_value=True))
+
+    async def launch(_authorization, arguments, _payload):
+        action, run_id = arguments[1], UUID(arguments[2])
+        if receipt == "lost_at_poll" and action == "poll":
+            raise asyncssh.SFTPNoSuchFile("Synthetic helper path disappeared after launch")
+        if receipt == "lost_at_launch" and action == "start":
+            raise TimeoutError("Synthetic missing launch receipt")
+        if receipt == f"rejected_at_{action}":
+            result = ConsoleResult(run_id=run_id, status="failed", failure_code="cwd_not_found")
+        elif receipt.endswith("_at_poll") and action == "start":
+            result = ConsoleResult(run_id=run_id, status="running")
+        else:
+            result = ConsoleResult(run_id=run_id, status="completed", exit_code=0, stdout="once")
+        return ConsoleResult(status="completed", exit_code=0, stdout=result.model_dump_json())
+
+    dispatch = AsyncMock(side_effect=launch)
+    monkeypatch.setattr(transport, "native_command", dispatch)
+    monkeypatch.setattr(agent, "effective_capabilities", AsyncMock(return_value=frozenset({"execute", "console_execution"})))
+    monkeypatch.setattr(mcp_loader, "context_language", AsyncMock(return_value="en"))
+    monkeypatch.setattr("app.services.mcp_authorization.authorize_native_call", AsyncMock(return_value=None))
+    monkeypatch.setattr("core.failure_journal.record_failure_event", AsyncMock())
+    definition = mcp.console_exec.__galaris_mcp_tool__
+    monkeypatch.setattr(mcp_loader, "list_enabled_native_mcp_definitions", AsyncMock(return_value=(definition,)))
+    server = FastMCP("console-evidence")
+    server.add_middleware(ExecutionEvidenceMiddleware({definition.name}))
+    server.add_tool(mcp_loader._native_tool_template(definition).bind(mcp_loader.McpToolContext(
+        agent_id=7, runtime="internal", resources={"console": console},
+    )))
+    journal = ClaudeEffectJournal(driver_code="claude_embedded", run_id=uuid4(), save=AsyncMock())
+
+    async with ExecutionEvidenceClient(server) as client:
+        bridge = ClaudeMcp(client, {tool.name: tool for tool in await client.list_tools()}, authorize=AsyncMock(),
+                           tool_limit=4, journal=journal, policies={definition.name: definition.effect_policy})
+
+        async def invoke(call_id, cwd):
+            arguments = {"command": "printf once", "cwd": cwd}
+            assert await bridge.hook().hooks[0]({"hook_event_name": "PreToolUse", "tool_name": "mcp__galaris__console_exec",
+                "tool_use_id": call_id, "tool_input": arguments}, call_id, {}) == {}
+            return await bridge._call_tool(None, CallToolRequestParams(name="console_exec", arguments=arguments,
+                meta={"claudecode/toolUseId": call_id}))
+
+        failed = await invoke("missing-cwd", "~/missing")
+        assert failed.is_error
+        dispatch.assert_not_awaited()
+        assert not journal.unresolved
+        assert "working directory" in failed.content[0].text
+
+        corrected = await invoke("corrected-cwd", ".")
+        assert corrected.is_error == (receipt != "completed")
+        assert journal.unresolved == receipt.startswith("lost_")
+        if receipt == "completed":
+            assert corrected.structured_content["stdout"] == "once"
+        if receipt.startswith("rejected_"):
+            assert "working directory" in corrected.content[0].text
+        assert [call.args[1][1] for call in dispatch.await_args_list] == (
+            ["start", "poll"] if receipt.endswith("_at_poll") else ["start"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_recovering_a_signed_missing_cwd_receipt_does_not_confirm_a_console_effect():
+    from app.harness.claude_checkpoint import ClaudeEffectJournal
+
+    name = "console_exec"
+    arguments = {"command": "printf once", "cwd": "missing"}
+    scope = "synthetic-console"
+    claude = ClaudeEffectJournal(driver_code="claude_embedded", run_id=uuid4(), save=AsyncMock(), console_scope=scope)
+    claude_operation = uuid4()
+    await claude.start(operation_id=claude_operation, tool_id="claude-call", name=name,
+                       arguments=arguments, effect_policy="non_idempotent")
+    await claude.finish("outcome_unknown", receipt=None)
+
+    def rejected(operation_id):
+        return {"run_id": str(operation_id), "status": "failed", "failure_code": "cwd_not_found", "exit_code": None}
+
+    [event] = await claude.reconcile_effects({name}, AsyncMock(return_value=rejected(claude_operation)),
+                                             AsyncMock(return_value=True))
+    assert event.success is False and event.tool_result["outcome"] == "rejected"
+    assert not claude.unresolved and not claude.applied
+
+    save = AsyncMock()
+    journal = HarnessRunCheckpoint(_request(save_checkpoint=save), recovery_scope=scope)
+    operation = await journal.started(name=name, arguments=arguments, tool_call_id="internal-call",
+                                      messages=[ModelResponse(parts=[ToolCallPart(name, arguments, "internal-call")])])
+    resumed = HarnessRunCheckpoint(_request(resume_checkpoint=save.await_args.args[0]), recovery_scope=scope,
+                                   recover_effect=AsyncMock(return_value=(True, rejected(operation))))
+    await resumed.prepare_resume()
+    assert resumed.effects[0]["outcome"] == "rejected"
+    assert not resumed.recorded_console_effects()
+    replayed, result = resumed.take_replay(name, arguments)
+    assert replayed and result["outcome"] == "rejected"
 
 
 @pytest.mark.asyncio

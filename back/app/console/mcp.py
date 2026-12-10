@@ -66,7 +66,7 @@ async def console_exec(
             cwd=cwd, timeout_s=timeout_s,
         ))
     return _result(
-        await _resource(ctx).execution.exec(command, cwd=cwd, timeout_s=timeout_s)
+        await _resource(ctx).execution.exec(command, cwd=cwd, timeout_s=timeout_s, reject_missing_cwd=True)
     )
 
 

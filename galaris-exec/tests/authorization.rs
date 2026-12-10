@@ -363,6 +363,35 @@ fn terminal_receipt(fixture: &WorkspaceFixture, run: &str) -> serde_json::Value 
 }
 
 #[test]
+fn signed_console_rejects_missing_cwd_without_dispatching_the_operation() {
+    let _guard = INSTALLATION_FIXTURES.lock().unwrap();
+    let fixture = WorkspaceFixture::new();
+    let run = "33333333-3333-4333-8333-333333333333";
+    let cwd = fixture.checkout.join("missing");
+    let input = serde_json::to_vec(&json!({
+        "command": "printf x >> effect", "cwd": cwd, "work": null,
+    }))
+    .unwrap();
+    let rejected = console_receipt(&fixture, "start", run, &input);
+    assert_eq!(rejected["run_id"], run);
+    assert_eq!(rejected["status"], "failed");
+    assert_eq!(rejected["failure_code"], "cwd_not_found");
+    assert_eq!(rejected["exit_code"], serde_json::Value::Null);
+
+    symlink(&fixture.checkout, &cwd).unwrap();
+    assert_eq!(console_receipt(&fixture, "start", run, &input), rejected);
+    assert_eq!(console_receipt(&fixture, "poll", run, b"0"), rejected);
+    assert!(!cwd.join("effect").exists());
+
+    std::fs::remove_file(&cwd).unwrap();
+    std::fs::create_dir(&cwd).unwrap();
+    let corrected = "44444444-4444-4444-8444-444444444444";
+    console_receipt(&fixture, "start", corrected, &input);
+    assert_eq!(terminal_receipt(&fixture, corrected)["status"], "completed");
+    assert_eq!(std::fs::read_to_string(cwd.join("effect")).unwrap(), "x");
+}
+
+#[test]
 fn signed_console_dispatch_recovers_receipts_and_never_replays_an_uncertain_operation() {
     let _guard = INSTALLATION_FIXTURES.lock().unwrap();
     let fixture = WorkspaceFixture::new();
@@ -426,6 +455,13 @@ fn signed_console_dispatch_recovers_receipts_and_never_replays_an_uncertain_oper
         "outcome_unknown"
     );
     assert_eq!(std::fs::read_to_string(effect).unwrap(), "x");
+    let moved = fixture.home.join("moved");
+    std::fs::rename(&fixture.checkout, &moved).unwrap();
+    assert_eq!(
+        console_receipt(&fixture, "start", uncertain, &input)["status"],
+        "outcome_unknown"
+    );
+    assert_eq!(std::fs::read_to_string(moved.join("uncertain")).unwrap(), "x");
 }
 
 #[test]
