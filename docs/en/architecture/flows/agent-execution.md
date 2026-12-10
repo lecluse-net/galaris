@@ -341,9 +341,9 @@ and never combines the two sources.
 
 The detail shows the original demand preserved when new work items are admitted, their provenance,
 and recorded resources/receipts. Historical work items are not retroactively rewritten.
-Work and round details also show the initial startup of conversation-created work items: objective
-preparation, admission after preparation, and an upper bound on waiting before the first claim.
-`Work.data._startup_timing` stores the three observed UTC timestamps; `WorkAttempt.data.claimed_at`
+Work and round details also show enqueue and an upper bound on waiting before the first claim.
+Objective preparation is shown only when it took place, for example for a direct Chat command.
+`Work.data._startup_timing` stores the observed UTC timestamps; `WorkAttempt.data.claimed_at`
 stores the actual claim time independently of PostgreSQL transaction start time. Enqueue is
 observed before INSERT/commit, so the following interval includes persistence and any pauses;
 it does not prove scheduler saturation. Only attempt 1 counts. Retries and updates never reset

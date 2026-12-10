@@ -18,7 +18,6 @@ from app.conversation import (
     monitoring_service,
     scheduler,
 )
-from app.conversation.work_objective import PreparedWorkFields
 from app.conversation.contracts import ConversationOutcome, ConversationTurn
 from app.conversation.models import ConversationRound, ConversationRoundAttempt, ConversationWorkLink
 from app.conversation.service import admit_message, claim_next_round, complete_round, fail_round
@@ -30,9 +29,11 @@ from core.authorize import Privileges
 
 
 @pytest.mark.asyncio
-async def test_admission_timings_are_durable_shared_with_round_and_not_rewritten_on_redelivery(db, monkeypatch):
+async def test_work_run_admits_without_inference_and_keeps_one_durable_receipt(db, monkeypatch):
+    from app.agent import parse_scope
     from app.conversation import mcp
-    from app.work import work_startup_timings
+    from app.services import McpToolContext
+    from app.work import Work, work_startup_timings
 
     agent, connection, room, _sender = await _scope(db)
     round_ = ConversationRound(room_id=room.id, status="RUNNING", language="fr")
@@ -43,21 +44,31 @@ async def test_admission_timings_are_durable_shared_with_round_and_not_rewritten
         objective="Génère une image.", messages=(),
         messaging_context={"connection_id": connection.id, "room_id": str(room.id), "platform": "telegram"},
     )
-    generate = AsyncMock(return_value=PreparedWorkFields("Image", "<p>Générer une image.</p>", 0.0))
+    generate = AsyncMock(side_effect=RuntimeError("Objective generation is unavailable"))
     monkeypatch.setattr(mcp, "generate_work_fields", generate)
     monkeypatch.setattr("app.work.work_service.publish_created", AsyncMock())
     monkeypatch.setattr("app.work.runner.go_next", lambda _id: None)
-    arguments = dict(clean_label="Image", clean_objective=turn.objective,
-                     normalized_effort="standard", action_key="one-image", requested_disposition="CREATE_NEW")
-    first = await mcp._create_conversation_work(turn, **arguments)
+    ctx = McpToolContext(agent_id=agent.id, runtime="internal", conversation_only=True,
+                         resources={"conversation_turn": turn})
+    target = f"document://{uuid4()}"
+    arguments = dict(label="Image", objective=f"<p>Génère une image en consultant {target}.</p>")
+    first = await mcp.work_run(ctx, **arguments)
+    assert isinstance(first, dict) and first["created"] is True
     work_id = UUID(first["id"])
+    work = await db.get(Work, work_id)
+    assert work is not None and work.objective is not None
+    assert work.objective == arguments["objective"]
+    assert turn.objective in work.data["_original_demand"]
+    scope = parse_scope(work.data)
+    assert scope is not None and all(grant.target != target for grant in scope.grants)
     timing = (await work_startup_timings([work_id]))[0]
-    assert timing.preparation_started_at <= timing.preparation_finished_at <= timing.enqueued_at
+    assert timing.preparation_started_at is None and timing.enqueued_at is not None
     assert timing.queue_wait_upper_bound_seconds is None
-    second = await mcp._create_conversation_work(turn, **arguments)
+    second = await mcp.work_run(ctx, **arguments)
+    assert isinstance(second, dict)
     assert second["id"] == first["id"]
     assert second["created"] is False
-    generate.assert_awaited_once()
+    generate.assert_not_awaited()
     fixed = {"lifecycle_seconds", "phase_seconds"}
     assert (await work_startup_timings([work_id]))[0].model_dump(exclude=fixed) == timing.model_dump(exclude=fixed)
     detail = await monitoring_service.get_round(round_.id)
@@ -67,8 +78,6 @@ async def test_admission_timings_are_durable_shared_with_round_and_not_rewritten
             for item in inspected["work_startup_timings"]] == [timing.model_dump(mode="json", exclude=fixed)]
     # Reassignment does not make the old round's link an authorization to read
     # the Work's new label or timing in another agent's scope.
-    from app.work import Work
-
     other_agent, _connection, _room, _other_sender = await _scope(db)
     work = await db.get(Work, work_id)
     work.agent_id = other_agent.id

@@ -252,7 +252,7 @@ async def test_failed_amendment_preserves_target_and_explicit_new_work_is_idempo
     )
     assert created["created"] is True and repeated["created"] is False
     assert created["resource_uri"] == repeated["resource_uri"]
-    generate.assert_awaited_once()
+    generate.assert_not_awaited()
     assert len(list(await db.scalars(select(Work).where(Work.agent_id == agent.id)))) == 2
     await db.refresh(original)
     assert (original.revision, original.status, original.objective, original.plan, original.lease_token, original.data) == original_state
@@ -405,10 +405,8 @@ async def test_continuation_admission_preserves_resolved_writes_in_child_scope(c
         turn = ConversationTurn(room_id=room.id, round_id=round_.id, agent_id=agent.id, language="en",
             objective=request, source_request=request, messages=(), origin=origin,
             messaging_context={"connection_id": connection.id, "room_id": str(room.id), "platform": "internal"})
-        result = await mcp._create_conversation_work(turn, clean_label="Batch", clean_objective=request,
-            normalized_effort="high", action_key="synthetic-continuation", requested_disposition="CREATE_NEW")
-        repeated = await mcp._create_conversation_work(turn, clean_label="Batch", clean_objective=request,
-            normalized_effort="high", action_key="synthetic-continuation", requested_disposition="CREATE_NEW")
+        result = await mcp.admit_background_work(turn, request, forced_route="EXEC", forced_effort="high")
+        repeated = await mcp.admit_background_work(turn, request, forced_route="EXEC", forced_effort="high")
         assert repeated["id"] == result["id"] and repeated["created"] is False
         root = await db.get(Work, UUID(result["id"]))
         scope = parse_scope(root.data)

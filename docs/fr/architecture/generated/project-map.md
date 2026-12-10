@@ -275,7 +275,7 @@ tests restent l’autorité sur le comportement.
 | `app.conversation` | `core.params` | `back/app/conversation/deep.py`, `back/app/conversation/service.py`, `back/app/conversation/work_objective.py` |
 | `app.conversation` | `core.settings` | `back/app/conversation/mcp.py` |
 | `app.conversation` | `core.user` | `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py` |
-| `app.conversation` | `core.util` | `back/app/conversation/checkpoint_journal.py`, `back/app/conversation/deep.py`, `back/app/conversation/service.py`, `back/app/conversation/work_objective.py` |
+| `app.conversation` | `core.util` | `back/app/conversation/checkpoint_journal.py`, `back/app/conversation/deep.py`, `back/app/conversation/mcp.py`, `back/app/conversation/service.py`, `back/app/conversation/work_objective.py` |
 | `app.dashboard` | `app.agent` | `back/app/dashboard/dashboard_service.py`, `back/app/dashboard/router.py` |
 | `app.dashboard` | `app.llm` | `back/app/dashboard/dashboard_service.py` |
 | `app.dashboard` | `app.work` | `back/app/dashboard/dashboard_service.py` |
@@ -2459,9 +2459,9 @@ Aucune composante cyclique détectée.
 | `calendar_is_available` | `calendar` | `app.calendar` | `calendar_is_available` | `back/app/calendar/mcp.py:111` |
 | `calendar_list` | `calendar` | `app.calendar` | `calendar_list` | `back/app/calendar/mcp.py:53` |
 | `calendar_update_event` | `calendar` | `app.calendar` | `calendar_update_event` | `back/app/calendar/mcp.py:229` |
-| `chat_choice_resolve` | `chat` | `app.conversation` | `chat_choice_resolve` | `back/app/conversation/mcp.py:964` |
-| `chat_repository_show` | `chat` | `app.conversation` | `chat_repository_show` | `back/app/conversation/mcp.py:129` |
-| `chat_round_get` | `chat` | `app.conversation` | `chat_round_get` | `back/app/conversation/mcp.py:254` |
+| `chat_choice_resolve` | `chat` | `app.conversation` | `chat_choice_resolve` | `back/app/conversation/mcp.py:979` |
+| `chat_repository_show` | `chat` | `app.conversation` | `chat_repository_show` | `back/app/conversation/mcp.py:130` |
+| `chat_round_get` | `chat` | `app.conversation` | `chat_round_get` | `back/app/conversation/mcp.py:255` |
 | `chat_screenshot` | `chat` | `app.chat` | `chat_screenshot` | `back/app/chat/mcp.py:40` |
 | `voice_call_list` | `chat` | `app.voice` | `mcp_list_voice_calls` | `back/app/voice/mcp.py:373` |
 | `voice_call_start` | `chat` | `app.voice` | `mcp_start_voice_call` | `back/app/voice/mcp.py:315` |
@@ -2485,7 +2485,7 @@ Aucune composante cyclique détectée.
 | `document_revision_list` | `document` | `app.document` | `document_revision_list` | `back/app/document/mcp.py:61` |
 | `document_share` | `document` | `app.document` | `document_share` | `back/app/document/mcp.py:157` |
 | `document_sharing` | `document` | `app.document` | `document_sharing` | `back/app/document/mcp.py:90` |
-| `document_show` | `document` | `app.conversation` | `document_show` | `back/app/conversation/mcp.py:114` |
+| `document_show` | `document` | `app.conversation` | `document_show` | `back/app/conversation/mcp.py:115` |
 | `dataset_query` | `file_sharing` | `app.document` | `dataset_query` | `back/app/document/data/mcp.py:23` |
 | `file_append` | `file_sharing` | `app.file_share` | `append_file` | `back/app/file_share/mcp.py:545` |
 | `file_copy` | `file_sharing` | `app.file_share` | `copy_file` | `back/app/file_share/mcp.py:649` |
@@ -2628,9 +2628,9 @@ Aucune composante cyclique détectée.
 | `process_archive` | `process` | `app.process` | `process_archive` | `back/app/process/mcp.py:157` |
 | `process_create` | `process` | `app.process` | `process_create` | `back/app/process/mcp.py:115` |
 | `process_history` | `process` | `app.process` | `process_history` | `back/app/process/mcp.py:143` |
-| `process_pending` | `process` | `app.conversation` | `process_pending` | `back/app/conversation/mcp.py:1023` |
-| `process_prepare` | `process` | `app.conversation` | `process_prepare` | `back/app/conversation/mcp.py:1115` |
-| `process_respond` | `process` | `app.conversation` | `process_respond` | `back/app/conversation/mcp.py:1014` |
+| `process_pending` | `process` | `app.conversation` | `process_pending` | `back/app/conversation/mcp.py:1038` |
+| `process_prepare` | `process` | `app.conversation` | `process_prepare` | `back/app/conversation/mcp.py:1130` |
+| `process_respond` | `process` | `app.conversation` | `process_respond` | `back/app/conversation/mcp.py:1029` |
 | `process_restore` | `process` | `app.process` | `process_restore` | `back/app/process/mcp.py:151` |
 | `process_run_cancel` | `process` | `app.process` | `process_run_cancel` | `back/app/process/mcp.py:201` |
 | `process_run_children` | `process` | `app.process` | `process_run_children` | `back/app/process/mcp.py:172` |
@@ -2641,7 +2641,7 @@ Aucune composante cyclique détectée.
 | `process_run_signal` | `process` | `app.process` | `process_run_signal` | `back/app/process/mcp.py:209` |
 | `process_share` | `process` | `app.process` | `process_share` | `back/app/process/mcp.py:163` |
 | `process_start` | `process` | `app.process` | `process_start` | `back/app/process/mcp.py:242` |
-| `process_start_conversation` | `process` | `app.conversation` | `process_start_conversation` | `back/app/conversation/mcp.py:1148` |
+| `process_start_conversation` | `process` | `app.conversation` | `process_start_conversation` | `back/app/conversation/mcp.py:1163` |
 | `process_update` | `process` | `app.process` | `process_update` | `back/app/process/mcp.py:124` |
 | `process_validate` | `process` | `app.process` | `process_validate` | `back/app/process/mcp.py:134` |
 | `rest_request` | `rest` | `app.services` | `rest_request` | `back/app/services/mcp.py:43` |
@@ -2676,12 +2676,12 @@ Aucune composante cyclique détectée.
 | `skill_set_enabled` | `skills` | `app.skill` | `mcp_skill_set_enabled` | `back/app/skill/mcp.py:56` |
 | `skill_update` | `skills` | `app.skill` | `mcp_skill_update` | `back/app/skill/mcp.py:48` |
 | `skills_list` | `skills` | `app.skill` | `mcp_skills_list` | `back/app/skill/mcp.py:14` |
-| `work_cancel` | `work` | `app.conversation` | `work_cancel` | `back/app/conversation/mcp.py:1098` |
-| `work_get` | `work` | `app.conversation` | `work_get` | `back/app/conversation/mcp.py:942` |
-| `work_list` | `work` | `app.conversation` | `work_list` | `back/app/conversation/mcp.py:897` |
-| `work_pause` | `work` | `app.conversation` | `work_pause` | `back/app/conversation/mcp.py:1052` |
-| `work_resume` | `work` | `app.conversation` | `work_resume` | `back/app/conversation/mcp.py:1071` |
-| `work_run` | `work` | `app.conversation` | `work_run` | `back/app/conversation/mcp.py:610` |
+| `work_cancel` | `work` | `app.conversation` | `work_cancel` | `back/app/conversation/mcp.py:1113` |
+| `work_get` | `work` | `app.conversation` | `work_get` | `back/app/conversation/mcp.py:957` |
+| `work_list` | `work` | `app.conversation` | `work_list` | `back/app/conversation/mcp.py:912` |
+| `work_pause` | `work` | `app.conversation` | `work_pause` | `back/app/conversation/mcp.py:1067` |
+| `work_resume` | `work` | `app.conversation` | `work_resume` | `back/app/conversation/mcp.py:1086` |
+| `work_run` | `work` | `app.conversation` | `work_run` | `back/app/conversation/mcp.py:606` |
 | `work_update` | `work` | `app.work` | `mcp_work_update` | `back/app/work/mcp.py:112` |
 
 ## Privilèges déclarés
