@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from fastmcp import Client
 from sqlalchemy import delete, select
 
 from app.agent.models import Agent, AgentTeam, Title
@@ -22,11 +23,14 @@ from app.work.access import agent_work_filter, require_agent_work_access
 from app.work.models import Work, WorkStatus
 from app.services import admin_service
 from app.services.admin_contracts import AdministrationContext, AdministrationError
-from app.services.contracts import MANAGEMENT_SCOPE_OPTIONS, default_management_scope
+from app.services.contracts import EXECUTION_META_KEY, MANAGEMENT_SCOPE_OPTIONS, default_management_scope
 from app.services.facade import administration_scope
 from app.services.mandatory_services import sync_integrated_service_connections
 from app.services.tests.dbadmin_fixtures import sync_mandatory_services
-from app.services.mcp_loader import McpToolContext, list_enabled_native_mcp_definitions
+from app.services.mcp_loader import (
+    McpToolContext, build_agent_galaris_fastmcp, build_galaris_fastmcp, list_agent_mcp_tools,
+    list_enabled_native_mcp_definitions,
+)
 from app.services.models import Service
 from core.team import TeamModel
 
@@ -298,7 +302,18 @@ async def test_process_scope_filters_before_limit_and_checks_new_assignment(db, 
     await db.commit()
     ctx = McpToolContext(caller.id, "internal")
     await sync_integrated_service_connections(caller.id)
+
+    async def engine_tools():
+        definitions = await list_enabled_native_mcp_definitions(
+            caller.id, runtime="internal", allowed_tool_names={"process_admin_engines"},
+        )
+        groups = await list_agent_mcp_tools(caller.id)
+        assert any(tool["name"] == "process_admin_engines" and tool["enabled"]
+                   for group in groups for tool in group["mcp_tools"]) == bool(definitions)
+        return definitions
+
     assert (await administration_scope(caller.id, "process")).agent_ids == {caller.id}
+    assert not await engine_tools()
     assert [item["id"] for item in await processes.process_admin_list(ctx)] == [records[2].id]
     assert [item["id"] for item in await processes.process_admin_list_runs(ctx)] == [str(runs[2].id)]
     with pytest.raises(PermissionError):
@@ -310,6 +325,7 @@ async def test_process_scope_filters_before_limit_and_checks_new_assignment(db, 
     with pytest.raises(PermissionError):
         await processes.process_admin_update(ctx, records[2].id, workflow_id="unassigned-external-workflow")
     await delegate(db, caller, "process", "team")
+    assert not await engine_tools()
     page = await processes.process_admin_list(ctx, limit=1)
     assert len(page) == 1 and page[0]["id"] == records[1].id
     with pytest.raises(PermissionError):
@@ -322,6 +338,20 @@ async def test_process_scope_filters_before_limit_and_checks_new_assignment(db, 
     assert detail["id"] == str(runs[1].id)
     with pytest.raises(PermissionError):
         await processes.process_admin_sync(ctx)
+    server = await build_agent_galaris_fastmcp(caller.id, allowed_tool_names={"process_admin_engines"})
+    async with Client(server) as client:
+        assert not await client.list_tools()
+        await delegate(db, caller, "process", "all")
+        assert [tool.effect_policy for tool in await engine_tools()] == ["read"]
+        assert [tool.name for tool in await client.list_tools()] == ["process_admin_engines"]
+        assert not (await client.call_tool("process_admin_engines", {})).is_error
+        await delegate(db, caller, "process", "personal")
+        assert not await engine_tools()
+        assert not await client.list_tools()
+        denied = await client.call_tool("process_admin_engines", {}, raise_on_error=False)
+        assert denied.is_error and denied.meta[EXECUTION_META_KEY]["outcome"] == "rejected"
+    inventory = build_galaris_fastmcp(caller.id, enabled_service_codes={"process"})
+    assert "process_admin_engines" in {item.name for item in await inventory.list_tools()}
 
 
 @pytest.mark.asyncio

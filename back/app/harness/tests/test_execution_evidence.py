@@ -146,16 +146,21 @@ async def test_agent_decides_after_tool_errors_without_exhausting_retry_budget(d
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_stage", ["download", "upload"])
-async def test_file_copy_source_failure_can_retry_but_lost_upload_cannot(
-    monkeypatch, tmp_path, failure_stage,
+@pytest.mark.parametrize("failure_stage", ["download", "editorial_html", "editorial_encoding", "upload"])
+async def test_file_copy_pre_write_failure_can_retry_but_lost_upload_cannot(
+    db, monkeypatch, tmp_path, failure_stage,
 ):
     # This journey diagnoses transport outcomes after authorization; the actual
     # approval boundary has separate real-DB dispatch/replay coverage.
     monkeypatch.setattr("app.services.mcp_authorization.authorize_native_call", AsyncMock(return_value=None))
+    from dataclasses import replace
     import httpx
+    from sqlalchemy import select
 
     from app import agent
+    from app.agent import HarnessExecutionError
+    from app.agent.models import Agent, Title
+    from app.document.models import Document
     from app.file_share import mcp, resource_service, web_transport
     from app.file_share.resource_contracts import ResourceContext
     from app.file_share.tests.local_file_transport import TemporaryFileTransport
@@ -164,11 +169,27 @@ async def test_file_copy_source_failure_can_retry_but_lost_upload_cannot(
     destination = TemporaryFileTransport(tmp_path / "console")
     marker = destination.root_path() / "report.xlsx"
     fail = True
+    invalid_html = {
+        "editorial_html": b"<!doctype html><html><body><p>Report</p></body></html>",
+        "editorial_encoding": b"<p>\xff</p>",
+    }.get(failure_stage)
+    html = invalid_html is not None
+    agent_id = 7
+    if html:
+        title = Title(label="Synthetic copy operator", gender="X")
+        db.add(title)
+        await db.flush()
+        owner = Agent(title_id=title.id, code="copy-evidence", first_name="Synthetic", last_name="Owner")
+        db.add(owner)
+        await db.commit()
+        agent_id = owner.id
+    source_url = "https://example.org/report.html" if html else "https://example.org/report.xlsx"
 
     def response(request):
         return httpx.Response(
             403 if fail and failure_stage == "download" else 200,
-            content=b"report",
+            headers={"content-type": "text/html"} if html else None,
+            content=(invalid_html if fail else b"<p>Report</p>") if html else b"report",
         )
 
     monkeypatch.setattr(web_transport, "_new_client", lambda: httpx.AsyncClient(
@@ -176,7 +197,7 @@ async def test_file_copy_source_failure_can_retry_but_lost_upload_cannot(
     ))
     monkeypatch.setattr(web_transport, "_resolve_public_https", AsyncMock(
         return_value=SimpleNamespace(
-            url="https://example.org/report.xlsx", hostname="example.org",
+            url=source_url, hostname="example.org",
             host_header="example.org", addresses=("93.184.216.34",),
         ),
     ))
@@ -191,7 +212,7 @@ async def test_file_copy_source_failure_can_retry_but_lost_upload_cannot(
     monkeypatch.setattr(destination, "upload_from", upload_with_lost_reply)
     monkeypatch.setattr(resource_service, "_console_transport", AsyncMock(return_value=destination))
     monkeypatch.setattr(mcp, "_resource_context", AsyncMock(return_value=ResourceContext(
-        agent_id=7, runtime="internal", console_resource=destination,
+        agent_id=agent_id, runtime="internal", console_resource=destination,
     )))
     monkeypatch.setattr(agent, "effective_capabilities", AsyncMock(return_value=frozenset({"execute"})))
     monkeypatch.setattr(mcp_loader, "context_language", AsyncMock(return_value="en"))
@@ -201,26 +222,40 @@ async def test_file_copy_source_failure_can_retry_but_lost_upload_cannot(
     server.add_middleware(ExecutionEvidenceMiddleware({"file_copy"}))
     server.tool(name="file_copy")(mcp_loader._wrap_tool(
         mcp.copy_file.__galaris_mcp_tool__,
-        mcp_loader.McpToolContext(agent_id=7, runtime="internal"),
+        mcp_loader.McpToolContext(agent_id=agent_id, runtime="internal"),
     ))
     save = AsyncMock()
-    journal = HarnessRunCheckpoint(_request(save_checkpoint=save))
-    toolset = wrap_toolsets([MCPToolset(ExecutionEvidenceClient(server))], journal)[0]
-    args = {"source": "https://example.org/report.xlsx", "destination": "console://report.xlsx"}
+    request = replace(_request(save_checkpoint=save), attempt_id=uuid4())
+    journal = HarnessRunCheckpoint(request)
+    mcp_toolset = MCPToolset(ExecutionEvidenceClient(server))
+    toolset = wrap_toolsets([mcp_toolset], journal)[0]
+    args = {"source": source_url,
+            "destination": "document://" if html else "console://report.xlsx"}
     ctx = SimpleNamespace(
         messages=[ModelResponse(parts=[ToolCallPart("file_copy", args, "copy")])],
         tool_call_id="copy",
     )
-    tool = SimpleNamespace(tool_def=SimpleNamespace(metadata={}))
+    tool = SimpleNamespace(toolset=mcp_toolset, tool_def=SimpleNamespace(metadata={}, parameters_json_schema={}))
+    if failure_stage == "upload":
+        with pytest.raises(HarnessExecutionError, match="original MCP operation receipt"):
+            await toolset.call_tool("file_copy", args, ctx, tool)
+        assert marker.read_bytes() == b"report"
+        assert journal.pending_effect_failure().retry == "reconcile"
+        return
     failure = await toolset.call_tool("file_copy", args, ctx, tool)
     assert failure["status"] == "error"
-    assert failure["outcome"] == ("rejected" if failure_stage == "download" else "unknown")
+    assert failure["outcome"] == "rejected"
+    assert journal.effects[0]["mcp_receipt"] is True
 
     resumed = HarnessRunCheckpoint(_request(resume_checkpoint=save.await_args.args[0]))
     await resumed.prepare_resume()
-    if failure_stage == "upload":
-        assert marker.read_bytes() == b"report"
-        assert resumed.take_replay("file_copy", args) == (True, failure)
+    if html:
+        content = select(Document.content).where(Document.owner_agent_id == agent_id)
+        assert not (await db.scalars(content)).all()
+        assert resumed.pending_effect_failure() is None
+        fail = False
+        await toolset.call_tool("file_copy", args, ctx, tool)
+        assert (await db.scalars(content)).all() == ["<p>Report</p>"]
     else:
         assert not marker.exists()
         assert resumed.effects[0]["outcome"] == "rejected"

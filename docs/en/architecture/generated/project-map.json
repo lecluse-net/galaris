@@ -10203,7 +10203,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_activity_complete",
-        "line": 92,
+        "line": 93,
         "module": "app.process",
         "name": "process_activity_complete",
         "namespace": "process"
@@ -10211,7 +10211,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_activity_question",
-        "line": 107,
+        "line": 108,
         "module": "app.process",
         "name": "process_activity_question",
         "namespace": "process"
@@ -10219,7 +10219,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_analyze_run",
-        "line": 627,
+        "line": 630,
         "module": "app.process",
         "name": "process_admin_analyze_run",
         "namespace": "process"
@@ -10227,7 +10227,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_cancel_run",
-        "line": 599,
+        "line": 602,
         "module": "app.process",
         "name": "process_admin_cancel_run",
         "namespace": "process"
@@ -10235,7 +10235,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_create",
-        "line": 386,
+        "line": 389,
         "module": "app.process",
         "name": "process_admin_create",
         "namespace": "process"
@@ -10243,7 +10243,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_delete",
-        "line": 469,
+        "line": 472,
         "module": "app.process",
         "name": "process_admin_delete",
         "namespace": "process"
@@ -10251,7 +10251,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_delete_run",
-        "line": 641,
+        "line": 644,
         "module": "app.process",
         "name": "process_admin_delete_run",
         "namespace": "process"
@@ -10259,7 +10259,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_engines",
-        "line": 298,
+        "line": 303,
         "module": "app.process",
         "name": "process_admin_engines",
         "namespace": "process"
@@ -10267,7 +10267,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_get",
-        "line": 366,
+        "line": 369,
         "module": "app.process",
         "name": "process_admin_get",
         "namespace": "process"
@@ -10275,7 +10275,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_get_run",
-        "line": 565,
+        "line": 568,
         "module": "app.process",
         "name": "process_admin_get_run",
         "namespace": "process"
@@ -10283,7 +10283,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_list",
-        "line": 335,
+        "line": 338,
         "module": "app.process",
         "name": "process_admin_list",
         "namespace": "process"
@@ -10291,7 +10291,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_list_runs",
-        "line": 534,
+        "line": 537,
         "module": "app.process",
         "name": "process_admin_list_runs",
         "namespace": "process"
@@ -10299,7 +10299,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_refresh_run",
-        "line": 585,
+        "line": 588,
         "module": "app.process",
         "name": "process_admin_refresh_run",
         "namespace": "process"
@@ -10307,7 +10307,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_retry_run",
-        "line": 613,
+        "line": 616,
         "module": "app.process",
         "name": "process_admin_retry_run",
         "namespace": "process"
@@ -10315,7 +10315,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_start",
-        "line": 491,
+        "line": 494,
         "module": "app.process",
         "name": "process_admin_start",
         "namespace": "process"
@@ -10323,7 +10323,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_sync",
-        "line": 318,
+        "line": 321,
         "module": "app.process",
         "name": "process_admin_sync",
         "namespace": "process"
@@ -10331,7 +10331,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_update",
-        "line": 417,
+        "line": 420,
         "module": "app.process",
         "name": "process_admin_update",
         "namespace": "process"
@@ -10339,7 +10339,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_analyze_run",
-        "line": 284,
+        "line": 285,
         "module": "app.process",
         "name": "process_analyze_run",
         "namespace": "process"
@@ -10347,7 +10347,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_archive",
-        "line": 157,
+        "line": 158,
         "module": "app.process",
         "name": "process_archive",
         "namespace": "process"
@@ -10355,7 +10355,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_create",
-        "line": 115,
+        "line": 116,
         "module": "app.process",
         "name": "process_create",
         "namespace": "process"
@@ -10363,7 +10363,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_history",
-        "line": 143,
+        "line": 144,
         "module": "app.process",
         "name": "process_history",
         "namespace": "process"
@@ -10395,7 +10395,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_restore",
-        "line": 151,
+        "line": 152,
         "module": "app.process",
         "name": "process_restore",
         "namespace": "process"
@@ -10403,7 +10403,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_cancel",
-        "line": 201,
+        "line": 202,
         "module": "app.process",
         "name": "process_run_cancel",
         "namespace": "process"
@@ -10411,7 +10411,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_children",
-        "line": 172,
+        "line": 173,
         "module": "app.process",
         "name": "process_run_children",
         "namespace": "process"
@@ -10419,7 +10419,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_control",
-        "line": 192,
+        "line": 193,
         "module": "app.process",
         "name": "process_run_control",
         "namespace": "process"
@@ -10427,7 +10427,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_metrics",
-        "line": 186,
+        "line": 187,
         "module": "app.process",
         "name": "process_run_metrics",
         "namespace": "process"
@@ -10435,7 +10435,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_occurrence",
-        "line": 180,
+        "line": 181,
         "module": "app.process",
         "name": "process_run_occurrence",
         "namespace": "process"
@@ -10443,7 +10443,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_retry",
-        "line": 218,
+        "line": 219,
         "module": "app.process",
         "name": "process_run_retry",
         "namespace": "process"
@@ -10451,7 +10451,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_signal",
-        "line": 209,
+        "line": 210,
         "module": "app.process",
         "name": "process_run_signal",
         "namespace": "process"
@@ -10459,7 +10459,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_share",
-        "line": 163,
+        "line": 164,
         "module": "app.process",
         "name": "process_share",
         "namespace": "process"
@@ -10467,7 +10467,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_start",
-        "line": 242,
+        "line": 243,
         "module": "app.process",
         "name": "process_start",
         "namespace": "process"
@@ -10483,7 +10483,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_update",
-        "line": 124,
+        "line": 125,
         "module": "app.process",
         "name": "process_update",
         "namespace": "process"
@@ -10491,7 +10491,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_validate",
-        "line": 134,
+        "line": 135,
         "module": "app.process",
         "name": "process_validate",
         "namespace": "process"

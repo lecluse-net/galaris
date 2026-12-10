@@ -204,14 +204,26 @@ impl Checkpoint {
         }
         data["effects"].as_array().is_none_or(|effects| {
             effects.iter().all(|effect| match self.format {
-                CheckpointFormat::Pydantic(_) => {
-                    effect["status"] == "failed" && effect["outcome"] == "rejected"
-                        || effect["status"] == "interrupted"
+                CheckpointFormat::Pydantic(version) => match effect["status"].as_str() {
+                    Some("failed") => effect["outcome"] == "rejected",
+                    Some("error_reported") => {
+                        matches!(version, 4 | 5)
+                            && effect["outcome"] == "rejected"
+                            && effect["native_document_creation"] != true
                             && matches!(
                                 effect["effect_policy"].as_str(),
-                                Some("read" | "idempotent")
+                                Some("read" | "idempotent" | "non_idempotent")
                             )
-                }
+                            && effect["result"]["schema"] == "galaris.tool-error/v1"
+                            && effect["result"]["status"] == "error"
+                            && effect["result"]["outcome"] == "rejected"
+                    }
+                    Some("interrupted") => matches!(
+                        effect["effect_policy"].as_str(),
+                        Some("read" | "idempotent")
+                    ),
+                    _ => false,
+                },
                 CheckpointFormat::Claude => effect["status"] == "rejected",
                 CheckpointFormat::Rig => false,
             })

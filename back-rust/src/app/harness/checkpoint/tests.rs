@@ -194,6 +194,35 @@ fn text_restart_keeps_confirmed_or_uncertain_effects_for_their_owner() {
             .unwrap()
             .permits_text_restart()
     );
+    let rejection = json!({
+        "schema":"galaris.tool-error/v1", "status":"error", "outcome":"rejected",
+        "error":"Synthetic source rejected before writing."
+    });
+    for (version, outcome, result, expected) in [
+        (5, "rejected", rejection.clone(), true),
+        (4, "rejected", rejection.clone(), true),
+        (3, "rejected", rejection.clone(), false),
+        (5, "rejected", json!(null), false),
+        (5, "unknown", rejection.clone(), false),
+        (
+            5,
+            "unknown",
+            json!({"schema":"galaris.tool-error/v1","status":"error",
+                              "outcome":"unknown","error":"Synthetic reply lost."}),
+            false,
+        ),
+    ] {
+        let mut reported = internal(&run, version);
+        reported["data"]["effects"] = json!([
+            {"status":"error_reported","outcome":outcome,"effect_policy":"non_idempotent","result":result}
+        ]);
+        assert_eq!(
+            Checkpoint::read(reported, "internal", &run)
+                .unwrap()
+                .permits_text_restart(),
+            expected,
+        );
+    }
     for status in [
         "started",
         "outcome_unknown",
