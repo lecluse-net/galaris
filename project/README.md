@@ -14,6 +14,15 @@ Les intentions qui ne sont pas encore nécessairement livrées restent dans l’
 [plans](plans/README.md). Un plan terminé ou remplacé est supprimé : les décisions, contrats,
 tests et documents canoniques en conservent la connaissance durable utile.
 
+Le [dossier Architecture dans Galaris](https://galaris.lecluse.net/documents/folders/574753ab-735a-4a5c-88c4-66804e4f7716)
+est le dossier racine de tous les documents de travail sur l’architecture du projet.
+Les nouveaux documents et leurs mises à jour se rédigent directement dans Galaris,
+sans copie Markdown dans le dépôt. Le [sous-dossier Harnais](https://galaris.lecluse.net/documents/folders/66832c3a-824b-4fdf-9c49-59989c67afea)
+accueille le chantier sur l’architecture agentique Rust.
+
+Les agents créent autant de documents Galaris que nécessaire et transmettent leurs liens
+à Laurent. Laurent se charge de les classer dans les dossiers. Les agents ne les déplacent pas.
+
 ## Fiabilisation transversale
 
 La [matrice des contrats et preuves](audits/2026-09-19-fiabilisation-transversale.md)

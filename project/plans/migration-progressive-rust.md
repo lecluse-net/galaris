@@ -377,6 +377,13 @@ leur identifiant, pas uniquement les pourcentages.
 
 ## Inférence agentique native
 
+Le [socle de l’architecture agentique dans Galaris](https://galaris.lecluse.net/documents?document_id=a98c2f28-d01e-4715-a300-abd245836f1e)
+fixe un principe de base pour le chantier Rust : **The show must go on.**
+On exige du LLM le minimum et on ne rejette jamais une sortie pour sa seule
+forme. Un HTML mal formé est accepté comme contenu, quitte à le reparser ou
+à le normaliser sans rappeler le modèle. On poursuit avec la partie
+exploitable, sans inventer ce qui manque ni autoriser un effet indéterminé.
+
 La [décision 0335](../decisions/0335-unified-rust-agent-inference.md) fixe le contrat
 commun de prompts, d’historique, de paramètres et de résultats côté Rust. Le portage
 priorise les tours de conversation ordinaires sur Rig Core et le harnais Claude Agent
@@ -676,6 +683,37 @@ sur fournisseur HTTP synthétique. Les lots Rig (38) et embedding (3) passent
 sur le même overlay. Le test de la façade OpenAI externe couvre maintenant
 les contrôles de génération Mistral, mais pas les entrées vision/outils du
 proxy partagé.
+
+### Reprise des travaux et erreurs d’outils — chantier différé
+
+Deux cas de production à reproduire sur données synthétiques lors de la
+refonte Rust. La campagne et les correctifs sont reportés.
+
+- **Refus de validation MCP pris pour un effet incertain — cause confirmée.**
+  Claude Agent a appelé `file_create` avec une URI de dossier au lieu de
+  `document://`. Le serveur a refusé la création avant l’écriture, mais le
+  journal a classé le refus en `outcome_unknown`. Le modèle n’a pas pu corriger
+  l’appel. La reprise Claude n’a pas pu réconcilier cet effet inexistant, puis
+  le changement de harnais a rendu le checkpoint incompatible. Le contrat Rust
+  doit rendre au modèle le refus corrigible, préserver le brouillon et les
+  reçus acquis, et bloquer le rejeu seulement si l’issue de l’effet est
+  réellement incertaine. Un checkpoint incompatible ne doit être ni écarté
+  silencieusement ni transmis à un autre harnais comme s’il était portable.
+- **`work_resume` depuis le Chat sans relance observable — incident signalé,
+  cause à établir.** Tracer du round à la tentative réelle : appel MCP, reçu
+  (`resumed`, `retried` ou `unchanged`), état persisté, prise en charge par le
+  scheduler et résultat visible. Un reçu de relance ne suffit pas à prouver
+  que le travail a redémarré. Si la reprise n’est pas possible, le motif doit
+  être visible depuis le Chat.
+
+La campagne devra rejouer ces parcours de bout en bout sur PostgreSQL jetable,
+avec Claude Agent et le harnais interne. Vérifier le refus sans effet suivi
+d’une création valide unique, puis la perte réelle d’un reçu sans doublon,
+avec et sans changement de harnais. Depuis le Chat, couvrir un travail en
+pause, un échec relançable et une attente non relançable. Vérifier qu’un double
+appel ou un redémarrage après acceptation ne perd ni ne duplique la tentative
+et que l’ancienne tentative reste intacte. La preuve attendue est l’exécution
+et son résultat persisté, ou une non-reprise motivée, pas le seul reçu MCP.
 
 ## Parité du domaine Documents
 
@@ -2123,8 +2161,10 @@ un résultat inconclusif ne permet pas la bascule.
    aux deux moteurs, avec vrais validateurs, journaux et droits. Comparer acceptation et
    rejet, coercitions utiles, valeurs absentes/nulles, aliases, unions, nombres, contexte
    métier, arguments d'outils et erreurs. Une validation plus stricte qui rejette un ancien
-   cas accepté peut aussi être une régression. Aucune sortie structurée invalide ni effet
-   non autorisé, doublé ou attribué à un autre run n'est admissible.
+   cas accepté peut aussi être une régression. Récupérer les données structurées non
+   ambiguës et préserver le contenu partiel. Ne pas présenter une structure non
+   validée comme validée. Aucun effet non autorisé, doublé ou attribué à un autre
+   traitement n’est admissible.
 3. **Réparation guidée à restaurer.** Une erreur doit revenir au modèle avec son contexte
    et son budget, sans redémarrer les effets acquis. Les hooks de Rig offrent des points
    d'extension ; l'équivalence de ces politiques n'est pas implémentée. Ne pas confondre
@@ -2198,7 +2238,7 @@ ils ne signifient pas que ces tests sont suffisants ni qu'ils ont été exécut�
 |---|---|---|
 | Construction Chat/Responses et profils | Même sémantique de messages/outils/effort, paramètres retirés ou envoyés, erreurs HTTP, limites et auth ; requêtes réelles des bibliothèques candidates. | `back/app/llm/tests/test_pydantic_ai_utils.py`, `back/tests/test_provider_parameters.py`, bridges providers. |
 | Historique et compaction | Rôles, ordre, instructions, fragments, résultats d'outils, références médias, contenu natif et signatures opaques conservés ; aller-retour de l'existant. | `test_agent_history_compaction.py`, `test_local_executor_history.py`, `test_checkpoint.py` dans `app/harness/tests`. |
-| Sorties structurées | Schémas et validation métier équivalents : absents/null, unions, nombres, champs supplémentaires, refus/incomplet et retry borné ; aucune sortie invalide acceptée. | `back/app/llm/tests/test_structured_service.py`, `structured_service.py`, `decision_service.py`. |
+| Sorties structurées | Normalisation des variantes non ambiguës, validation des données effectivement appliquées et restitution des résultats partiels. Correction bornée seulement si une donnée indispensable reste inexploitable. | `back/app/llm/tests/test_structured_service.py`, `structured_service.py`, `decision_service.py`. |
 | Streaming et terminalité | Fragments corrélés, un seul terminal et rien après, absence de faux succès à la fermeture, sortie partielle conservée. | `back/app/agent/tests/test_driver_testkit.py`, `test_executor_streaming.py`, `test_runtime_guards.py`. |
 | Outils natifs et MCP | Noms/arguments/résultats/erreurs, contexte et droits réévalués ; découverte filtrée ; identités réutilisées entre tours sans mélange. | `test_tool_discovery.py`, `test_checkpoint.py`, suites `app/services/tests`. |
 | Autorisations différées et compétences | Suspendre avant effet, conserver les arguments exacts, reprendre l'appel approuvé après revalidation ; découverte à la demande et politique eager conservées. | `test_runtime_cancellation.py`, `test_skills.py`, `checkpoint.py`, `skills.py`. |
