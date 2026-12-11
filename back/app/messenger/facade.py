@@ -32,6 +32,10 @@ from .contact_access import require_internal_peer_contact as require_internal_pe
 from .contracts import InternalReplyRejected
 
 
+class UnknownMessengerRecipient(ValueError):
+    """A local user ID cannot be resolved on the selected Messenger Service."""
+
+
 # Bridge registry: kind to factory and specification.
 
 _factories: Dict[str, Type[Messenger]] = {}
@@ -316,7 +320,7 @@ class MessengerFacade:
             )
         )
         if external_id is None:
-            raise ValueError(f"Messenger user {local_id} is unknown for this tool.")
+            raise UnknownMessengerRecipient(f"Messenger user {local_id} is unknown for this tool.")
         return external_id
 
     async def _record(

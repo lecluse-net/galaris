@@ -12,7 +12,7 @@ use serde_json::Value;
 use sqlx::{Acquire, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{management_read::profile_in, team_membership};
+use super::{DEFAULT_CREATION_DRIVER, management_read::profile_in, team_membership};
 use crate::core::{
     authorize,
     dbadmin::DbAdminError,
@@ -114,8 +114,9 @@ impl AgentCreate {
 
     fn driver(&self, headers: &HeaderMap) -> Result<&'static str, ApiError> {
         match self.agent_driver.as_deref() {
-            None | Some("" | "claude_embedded") => Ok("claude_embedded"),
+            None | Some("") => Ok(DEFAULT_CREATION_DRIVER),
             Some("internal") => Ok("internal"),
+            Some("claude_embedded") => Ok("claude_embedded"),
             Some(_) => Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
                 localized(

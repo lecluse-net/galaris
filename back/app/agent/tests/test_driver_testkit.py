@@ -10,6 +10,7 @@ from app.agent.contracts import (
     AIMessage,
     AgentDriverSpec,
     AgentEvent,
+    AgentRunEnvelopeV1,
     AgentRunRequest,
     AgentSnapshot,
     DriverPipelinePolicy,
@@ -19,6 +20,7 @@ from app.agent.contracts import (
 )
 from pydantic import ValidationError
 from app.agent.driver_testkit import exercise_driver_stream
+from app.agent.execution_scope import admitted_scope
 
 
 SPEC = AgentDriverSpec(
@@ -124,6 +126,28 @@ def test_portable_envelope_projects_known_sender_and_room_context() -> None:
     assert context["room_label"] == "Aster Test"
     assert context["user_id"] == "user:1"
     assert context["user_name"] == "Nicolas"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_work_stream_accepts_persisted_execution_scope(legacy: bool) -> None:
+    request = _request()
+    assert request.work_id is not None
+    expected = admitted_scope(request.work_id, "<p>Review synthetic://report</p>")
+    # A delegated Work can have a different delivery owner from the source Work.
+    expected = expected.model_copy(update={"delivery_owner_work_id": uuid4()})
+    stored = expected.model_dump(mode="json")
+    if legacy:
+        stored["delivery_owner_task_id"] = stored.pop("delivery_owner_work_id")
+
+    report = await exercise_driver_stream(
+        _Driver(), replace(request, work_data={"execution_scope": stored}),
+    )
+
+    assert report.terminal_result.success
+    envelope = AgentRunEnvelopeV1.model_validate_json(report.envelope_json)
+    assert envelope.execution_scope == expected
+    assert "delivery_owner_task_id" not in report.envelope_json
 
 
 def test_portable_envelope_uses_the_complete_executor_system_prompt() -> None:

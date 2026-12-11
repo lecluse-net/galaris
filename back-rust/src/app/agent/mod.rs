@@ -22,6 +22,8 @@ pub(crate) mod share_directory;
 pub(crate) mod structured_output;
 pub(crate) mod team_membership;
 
+pub(crate) const DEFAULT_CREATION_DRIVER: &str = "internal";
+
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,
     privileges: privileges::DEFINITIONS,

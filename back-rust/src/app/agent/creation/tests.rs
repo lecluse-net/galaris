@@ -289,7 +289,7 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
     assert_eq!(created["user_id"], owner);
     assert_eq!(created["is_owner"], true);
     assert_eq!(created["last_name"], "");
-    assert_eq!(created["agent_driver"], "claude_embedded");
+    assert_eq!(created["agent_driver"], "internal");
     assert_eq!(created["task_harness_id"], Value::Null);
     assert_eq!(created["profile_id"], Value::Null);
     assert_eq!(
@@ -343,7 +343,7 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
     assert_eq!(goal, (true, true, true));
 
     let rich = json!({"title_id":title,"first_name":"Synthetic next","code":reused_code,"user_id":other,
-        "team_ids":[team,team],"profile_id":profile,"agent_driver":"internal",
+        "team_ids":[team,team],"profile_id":profile,"agent_driver":"claude_embedded",
         "personality":"<p>Synthetic <strong>style</strong></p>",
         "voice":format!(" realtime:0{voice}:Quiet+Tone%2fV2 ")});
     let mut fault = rich.clone();
@@ -405,7 +405,7 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
         transferred["personality"],
         "<p>Synthetic <strong>style</strong></p>"
     );
-    assert_eq!(transferred["agent_driver"], "internal");
+    assert_eq!(transferred["agent_driver"], "claude_embedded");
     let new_id = transferred["id"].as_i64().unwrap() as i32;
     let creator: Option<i32> = sqlx::query_scalar("SELECT created_by FROM agents WHERE id=$1")
         .bind(new_id)

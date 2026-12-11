@@ -22,8 +22,8 @@ from sqlalchemy import select
 @pytest.mark.parametrize(
     ("driver_input", "expected_driver"),
     [
-        ({}, "claude_embedded"),
-        ({"agent_driver": None}, "claude_embedded"),
+        ({}, "internal"),
+        ({"agent_driver": None}, "internal"),
         ({"agent_driver": "internal"}, "internal"),
         ({"agent_driver": "claude_embedded"}, "claude_embedded"),
     ],
@@ -43,7 +43,7 @@ async def test_http_creation_selects_an_embedded_harness(client, driver_input, e
     assert registered["internal"]["transport"] == "embedded"
     assert registered["claude_embedded"]["transport"] == "embedded"
     assert registered["claude_embedded"]["available"] is True
-    assert [driver["name"] for driver in drivers if driver["default_for_creation"]] == ["claude_embedded"]
+    assert [driver["name"] for driver in drivers if driver["default_for_creation"]] == ["internal"]
     assert (await client.post("/api/agents", headers=headers, json={**payload, "agent_driver": "openai_messages"})).status_code == 400
 
     assert (await client.post("/api/agents", headers=read_only, json=payload)).status_code == 403

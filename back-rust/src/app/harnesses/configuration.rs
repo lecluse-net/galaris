@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::{
     app::{
         agent::{
+            DEFAULT_CREATION_DRIVER,
             policy::{DriverPolicy, Effort},
             preparation::DriverInfo,
         },
@@ -277,7 +278,7 @@ fn describe_drivers(claude: Readiness) -> Vec<DriverInfo> {
             available: ready,
             manages_runtime: declaration.manages_runtime,
             transport,
-            default_for_creation: matches!(declaration.runtime, DriverRuntime::ClaudeEmbedded),
+            default_for_creation: provider.driver == DEFAULT_CREATION_DRIVER,
             enabled: true,
             configured: readiness.configured,
             ready,
@@ -466,21 +467,21 @@ mod tests {
         assert!(native.supports_streaming && native.supports_cancellation);
         assert_eq!(native.transport, "embedded");
         assert_eq!(native.execution_efforts, ["high", "standard"]);
-        assert!(!native.default_for_creation);
+        assert!(native.default_for_creation);
         let claude = &drivers[1];
-        assert!(claude.default_for_creation && claude.available);
+        assert!(!claude.default_for_creation && claude.available);
         assert!(drivers[2..].iter().all(|driver| !driver.available && !driver.ready));
         assert!(drivers.iter().all(|driver| !driver.manages_runtime));
     }
 
     #[test]
-    fn an_unready_embedded_default_remains_declared_but_unavailable() {
+    fn an_unready_claude_is_unavailable_without_changing_the_default() {
         let reason = Some("The embedded Claude runtime is unavailable.");
         for configured in [false, true] {
             let drivers = describe_drivers(Readiness { configured, reason });
             let claude = &drivers[1];
-            assert!(drivers[0].available);
-            assert!(claude.default_for_creation && claude.enabled);
+            assert!(drivers[0].available && drivers[0].default_for_creation);
+            assert!(!claude.default_for_creation && claude.enabled);
             assert!(!claude.ready && !claude.available);
             assert_eq!(claude.configured, configured);
             assert_eq!(claude.reason, reason);

@@ -141,7 +141,7 @@ async def test_team_management_creates_in_scope_and_rechecks_membership(db, admi
     await db.flush()
     created = await agent_mcp.agent_create(ctx, AdminAgentCreate(user_id=owner.id, title_id=title.id,
         team_ids=[team.id], code=f"team-created-{uuid4().hex}", first_name="Synthetic colleague"))
-    assert created["agent_driver"] == "claude_embedded"
+    assert created["agent_driver"] == "internal"
     assert created["team_ids"] == [team.id]
     assert await db.scalar(select(ShareEffectiveAccess.can_write).where(
         ShareEffectiveAccess.share_id == shared.share_id, ShareEffectiveAccess.agent_id == created["id"])) is True

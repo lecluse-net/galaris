@@ -24,7 +24,7 @@ from app.services import RecoverableToolError
 from app.services.contracts import ToolCallRejectedError
 from core.database import release_db_transaction
 from core.i18n import default_language, is_supported, render_prompt, t
-from .facade import MessengerFacade, normalize_kind
+from .facade import MessengerFacade, UnknownMessengerRecipient, normalize_kind
 from .interface import NotSupported
 from .models import Capability, File, Message
 from .resource_reference import attachment_resource_uri
@@ -477,6 +477,10 @@ async def mcp_send_message_to_user(
         return _message(language, "message_sent")
     except PeerWorkRequired:
         raise
+    except UnknownMessengerRecipient as exc:
+        raise ToolCallRejectedError(
+            "The recipient is unknown on this messaging Service. Use messenger_search_users on this channel before retrying."
+        ) from exc
     except NotSupported as exc:
         raise RuntimeError(_message(language, "unavailable", error=exc)) from exc
     except Exception as exc:

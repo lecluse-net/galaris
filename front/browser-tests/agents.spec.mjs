@@ -11,8 +11,8 @@ async function agentFixtures(page) {
 }
 
 const embeddedDrivers = available => [
-  { name: 'internal', label_key: 'agent.harnessInternal', transport: 'embedded', available: true, manages_runtime: false },
-  { name: 'claude_embedded', label_key: 'agent.harnessClaudeEmbedded', transport: 'embedded', available, manages_runtime: false, default_for_creation: true },
+  { name: 'internal', label_key: 'agent.harnessInternal', transport: 'embedded', available: true, manages_runtime: false, default_for_creation: true },
+  { name: 'claude_embedded', label_key: 'agent.harnessClaudeEmbedded', transport: 'embedded', available, manages_runtime: false },
 ]
 
 for (const width of [1440, 390]) test(`an agent citation switches to an avatar card and survives saving and reading (${width}px)`, async ({ page }, testInfo) => {
@@ -570,7 +570,7 @@ test('agent management shares one catalogue per app instance including empty lis
   await expect.poll(() => reads).toEqual({ agents: 3, titles: 3, groups: 3 })
 })
 
-test('agent creation defaults to Claude Agent and accepts an empty last name', async ({ page }) => {
+test('agent creation defaults to Pydantic AI and accepts an empty last name', async ({ page }) => {
   await agentFixtures(page)
   await jsonRoute(page, '**/api/agents?*', [])
   await jsonRoute(page, '**/api/agents/drivers', embeddedDrivers(true))
@@ -595,7 +595,7 @@ test('agent creation defaults to Claude Agent and accepts an empty last name', a
   const dialog = page.getByRole('dialog')
   const selection = dialog.getByLabel('Harness', { exact: true })
   await expect(selection).toBeEnabled()
-  await expect(selection).toHaveValue('Claude Agent')
+  await expect(selection).toHaveValue('Pydantic AI')
   await dialog.getByLabel('Agent code', { exact: true }).fill('lyra')
   await dialog.getByLabel('Title *', { exact: true }).click()
   await expect(page.getByRole('option').first()).toBeVisible()
@@ -610,12 +610,12 @@ test('agent creation defaults to Claude Agent and accepts an empty last name', a
   await expect(page.getByText('This code is already used by another agent. Please choose a different code.', { exact: true })).toBeVisible()
   await expect(dialog).toBeVisible()
   await expect(dialog.getByLabel('First name *', { exact: true })).toHaveValue('Lyra')
-  await expect(selection).toHaveValue('Claude Agent')
+  await expect(selection).toHaveValue('Pydantic AI')
   await dialog.getByLabel('Agent code', { exact: true }).fill('lyra-available')
   await dialog.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   expect(saves).toHaveLength(2)
-  expect(saves[1]).toMatchObject({ code: 'lyra-available', first_name: 'Lyra', last_name: '', title_id: 501, agent_driver: 'claude_embedded' })
+  expect(saves[1]).toMatchObject({ code: 'lyra-available', first_name: 'Lyra', last_name: '', title_id: 501, agent_driver: 'internal' })
 })
 
 test('a refreshed portrait survives an older catalogue avatar response', async ({ page }) => {

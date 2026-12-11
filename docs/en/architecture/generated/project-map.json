@@ -9439,7 +9439,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_connection_status",
-        "line": 44,
+        "line": 45,
         "module": "bridge.mail",
         "name": "mail_connection_status",
         "namespace": "mail"
@@ -9447,7 +9447,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_forward",
-        "line": 216,
+        "line": 221,
         "module": "bridge.mail",
         "name": "mail_forward",
         "namespace": "mail"
@@ -9455,7 +9455,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_get",
-        "line": 116,
+        "line": 121,
         "module": "bridge.mail",
         "name": "mail_get",
         "namespace": "mail"
@@ -9463,7 +9463,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_list_mailboxes",
-        "line": 55,
+        "line": 56,
         "module": "bridge.mail",
         "name": "mail_list_mailboxes",
         "namespace": "mail"
@@ -9471,7 +9471,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_move",
-        "line": 285,
+        "line": 290,
         "module": "bridge.mail",
         "name": "mail_move",
         "namespace": "mail"
@@ -9479,7 +9479,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_process",
-        "line": 33,
+        "line": 34,
         "module": "bridge.mail",
         "name": "mail_process",
         "namespace": "mail"
@@ -9487,7 +9487,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_reply",
-        "line": 181,
+        "line": 186,
         "module": "bridge.mail",
         "name": "mail_reply",
         "namespace": "mail"
@@ -9495,7 +9495,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_search",
-        "line": 69,
+        "line": 70,
         "module": "bridge.mail",
         "name": "mail_search",
         "namespace": "mail"
@@ -9503,7 +9503,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_send",
-        "line": 142,
+        "line": 147,
         "module": "bridge.mail",
         "name": "mail_send",
         "namespace": "mail"
@@ -9511,7 +9511,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_set_flags",
-        "line": 261,
+        "line": 266,
         "module": "bridge.mail",
         "name": "mail_set_flags",
         "namespace": "mail"
@@ -9519,7 +9519,7 @@
       {
         "file": "back/bridge/mail/mcp.py",
         "handler": "mail_trash",
-        "line": 294,
+        "line": 299,
         "module": "bridge.mail",
         "name": "mail_trash",
         "namespace": "mail"
@@ -9559,7 +9559,7 @@
       {
         "file": "back/app/messenger/mcp.py",
         "handler": "mcp_list_rooms",
-        "line": 780,
+        "line": 784,
         "module": "app.messenger",
         "name": "messenger_list_rooms",
         "namespace": "messenger"
@@ -9567,7 +9567,7 @@
       {
         "file": "back/app/messenger/mcp.py",
         "handler": "mcp_room_history",
-        "line": 818,
+        "line": 822,
         "module": "app.messenger",
         "name": "messenger_room_history",
         "namespace": "messenger"
@@ -9575,7 +9575,7 @@
       {
         "file": "back/app/messenger/mcp.py",
         "handler": "mcp_room_send_file",
-        "line": 1041,
+        "line": 1045,
         "module": "app.messenger",
         "name": "messenger_room_send_file",
         "namespace": "messenger"
@@ -9591,7 +9591,7 @@
       {
         "file": "back/app/messenger/mcp.py",
         "handler": "mcp_search_users",
-        "line": 893,
+        "line": 897,
         "module": "app.messenger",
         "name": "messenger_search_users",
         "namespace": "messenger"
@@ -9599,7 +9599,7 @@
       {
         "file": "back/app/messenger/mcp.py",
         "handler": "mcp_send_audio_message",
-        "line": 667,
+        "line": 671,
         "module": "app.messenger",
         "name": "messenger_send_audio_message",
         "namespace": "messenger"
@@ -9607,7 +9607,7 @@
       {
         "file": "back/app/messenger/mcp.py",
         "handler": "mcp_send_file_to_user",
-        "line": 985,
+        "line": 989,
         "module": "app.messenger",
         "name": "messenger_send_file_to_user",
         "namespace": "messenger"

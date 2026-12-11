@@ -5,9 +5,9 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validat
 from typing import Optional, cast
 from uuid import UUID
 
-from .registry import CLAUDE_EMBEDDED_HARNESS
+from .registry import INTERNAL_HARNESS
 
-DEFAULT_AGENT_CREATION_DRIVER = CLAUDE_EMBEDDED_HARNESS.code
+DEFAULT_AGENT_CREATION_DRIVER = INTERNAL_HARNESS.code
 
 
 class ExecutorDriverInfo(BaseModel):

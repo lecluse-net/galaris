@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class ScopeRequirement(BaseModel):
@@ -27,7 +27,9 @@ class ExecutionScopeV1(BaseModel):
     schema_version: Literal["galaris.execution-scope/v1"] = "galaris.execution-scope/v1"
     revision: int = Field(default=1, ge=1)
     source_work_id: UUID
-    delivery_owner_work_id: UUID
+    delivery_owner_work_id: UUID = Field(
+        validation_alias=AliasChoices("delivery_owner_work_id", "delivery_owner_task_id"),
+    )
     requirements: tuple[ScopeRequirement, ...] = Field(min_length=1, max_length=100)
     grants: tuple[ScopeGrant, ...] = Field(default=(), max_length=1_000)
 

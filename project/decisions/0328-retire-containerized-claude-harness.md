@@ -7,7 +7,8 @@ the names Pydantic AI, Claude Agent, DeepSeek Agent and Codex for the standard
 harnesses. Hermes is an explicit opt-in on new installations. Other explicitly
 configured harnesses keep their stored assignments and names.
 
-Claude Agent is the default harness for agents created through the form, API or AgentAdmin.
+Pydantic AI is the default harness for agents created through the form, API or AgentAdmin.
+Embedded Claude Agent remains available as an explicit selection.
 Existing assignments and the system-provisioned agent retain their harness. The per-agent
 harness assignment applies to Tasks and
 direct Deep sessions. New ordinary Chat and turn-based voice rounds use Pydantic AI.

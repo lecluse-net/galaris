@@ -154,11 +154,11 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
         codes,
         ["internal", "claude_embedded", "openai_messages"]
     );
-    assert_eq!(drivers[1]["default_for_creation"], true);
+    assert_eq!(drivers[0]["default_for_creation"], true);
+    assert_eq!(drivers[1]["default_for_creation"], false);
     assert_eq!(drivers[1]["available"], false);
     assert!(drivers[1]["reason"].is_string());
     assert_eq!(drivers[2]["available"], false);
-    assert_eq!(drivers[3]["available"], false);
     let titles = expect(get("titles?limit=500", &reader), StatusCode::OK).await;
     let position = titles
         .as_array()
