@@ -68,13 +68,14 @@ async def _connection(db: AsyncSession) -> Connection:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("delivery", ["accepted", "denied", "provider_error"])
+@pytest.mark.parametrize("delivery", ["accepted", "denied", "unknown_recipient", "provider_error"])
 async def test_private_message_search_and_delivery_keep_a_durable_receipt(
     committed_database, monkeypatch, delivery,
 ):
     import asyncio
     from app.messenger import mcp, events
     from app.messenger.models import Capability
+    from app.services.contracts import ToolCallRejectedError
     from app.services.mcp_loader import McpToolContext
     from core.database import get_db_session
 
@@ -110,6 +111,8 @@ async def test_private_message_search_and_delivery_keep_a_durable_receipt(
             return capability in {Capability.SEND, Capability.SEARCH_USERS}
 
         async def search_users(self, query):
+            if delivery == "unknown_recipient":
+                return []
             return [User(id="human", display_name="Synthetic recipient", service_id=service_id)]
 
         async def send_to_user(self, user_id, message):
@@ -128,10 +131,14 @@ async def test_private_message_search_and_delivery_keep_a_durable_receipt(
     async with get_db_session():
         call = mcp.mcp_send_message_to_user(
             McpToolContext(agent_id=agent_id, runtime="internal"),
-            "Synthetic recipient", "Synthetic message",
+            str(uuid4()) if delivery == "unknown_recipient" else "Synthetic recipient",
+            "Synthetic message",
         )
         if delivery == "accepted":
             await asyncio.wait_for(call, 3)
+        elif delivery == "unknown_recipient":
+            with pytest.raises(ToolCallRejectedError, match="messenger_search_users"):
+                await asyncio.wait_for(call, 3)
         else:
             with pytest.raises(RuntimeError, match="not authorized|Synthetic provider unavailable"):
                 await asyncio.wait_for(call, 3)

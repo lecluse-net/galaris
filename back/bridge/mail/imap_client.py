@@ -41,6 +41,10 @@ _COPYUID_PATTERN = re.compile(rb"(?:COPYUID\s+)?(\d+)\s+\S+\s+(\d+)", re.IGNOREC
 _SIZE_PATTERN = re.compile(rb"\bRFC822\.SIZE\s+(\d+)\b", re.IGNORECASE)
 
 
+class MailboxNotSelectable(ValueError):
+    """The account's mailbox list did not advertise a selectable match."""
+
+
 def mailbox_display_name(value: str) -> str:
     """Decode IMAP labels while retaining wire names for commands."""
     def decode(match: re.Match[str]) -> str:
@@ -209,7 +213,7 @@ class ImapClient:
             item.name for item in ImapClient._mailboxes(client) if item.selectable
         }
         if mailbox not in available and not (mailbox.upper() == "INBOX" and "INBOX" in available):
-            raise ValueError("Unknown or non-selectable IMAP mailbox")
+            raise MailboxNotSelectable("Unknown or non-selectable IMAP mailbox")
 
     @staticmethod
     def _flags(metadata: bytes) -> list[str]:

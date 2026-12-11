@@ -703,6 +703,46 @@ async def test_mail_search_schema_rejects_unsupported_filter_before_imap(inbox, 
 
 
 @pytest.mark.asyncio
+async def test_mail_search_can_recover_from_an_unknown_mailbox(inbox, monkeypatch):
+    from contextlib import contextmanager
+    from uuid import uuid4
+
+    from app.harness.mcp_toolset import ExecutionEvidenceClient
+    from app.services import build_agent_galaris_fastmcp
+    from app.services.contracts import ToolExecutionContext, tool_execution
+
+    config, _manager, _outsider, _read = inbox
+    imap = Mock()
+    imap.list.return_value = ("OK", [b'() "/" "Projects"'])
+    imap.select.return_value = ("OK", [b"0"])
+    imap.response.return_value = ("UIDVALIDITY", [b"7"])
+    imap.uid.return_value = ("OK", [b""])
+
+    @contextmanager
+    def session(_client):
+        yield imap
+
+    monkeypatch.setattr(service.ImapClient, "_session", session)
+    async with get_db_session():
+        server = await build_agent_galaris_fastmcp(config.agent_id, allowed_tool_names={"mail_search"})
+    async with ExecutionEvidenceClient(server) as client:
+        rejected = ToolExecutionContext(uuid4(), "mail_search")
+        with tool_execution(rejected):
+            failure = await client.call_tool("mail_search", {"mailbox": "Synthetic missing folder"})
+        assert failure.is_error
+        assert rejected.outcome == "rejected"
+        assert "mail_list_mailboxes" in str(failure.content)
+        imap.select.assert_not_called()
+        imap.uid.assert_not_called()
+
+        with tool_execution(ToolExecutionContext(uuid4(), "mail_search")):
+            result = await client.call_tool("mail_search", {"mailbox": "Projects"})
+        assert not result.is_error
+        imap.select.assert_called_once_with(b'"Projects"', readonly=True)
+        imap.uid.assert_called_once_with("SEARCH", "CHARSET", "UTF-8", "ALL")
+
+
+@pytest.mark.asyncio
 async def test_empty_flag_change_is_rejected_before_requesting_consent(inbox, monkeypatch):
     from fastmcp import Client
     from app.services import build_agent_galaris_fastmcp

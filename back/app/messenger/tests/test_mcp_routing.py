@@ -147,7 +147,7 @@ async def test_internal_peer_message_creates_an_awaited_request_without_a_human_
     if scenario == "self":
         recipient = f"agent:{sender.id}"
     errors = {"denied": "not authorized", "paused": "paused", "round_limit": "limit",
-              "terminal": "terminal", "outside_work": "from a Work", "self": "another agent",
+              "terminal": "terminal", "outside_work": "work_run", "self": "another agent",
               "scope_none": "not authorized", "scope_invalid": "not authorized",
               "receiver_none": "not authorized", "receiver_inactive": "not authorized",
               "sender_inactive": "no active", "sender_missing": "no active", "receiver_missing": "not authorized",
@@ -158,7 +158,8 @@ async def test_internal_peer_message_creates_an_awaited_request_without_a_human_
               "matrix_denied": "not authorized"}
     if scenario in errors:
         execution = ToolExecutionContext(uuid4(), "messenger_send_message_to_user")
-        with tool_execution(execution), pytest.raises(RuntimeError, match=errors[scenario]):
+        error_type = mcp.PeerWorkRequired if scenario == "outside_work" else RuntimeError
+        with tool_execution(execution), pytest.raises(error_type, match=errors[scenario]):
             await mcp.mcp_send_message_to_user(ctx, recipient, "**Synthetic** update", "internal",
                 **({"wait_for_reply": wait_for_reply} if wait_for_reply is not None else {}))
         assert execution.wait_for_children is False

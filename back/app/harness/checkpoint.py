@@ -95,8 +95,8 @@ def _tool_error_result(
         result["retryable"] = False
         result["instruction"] = (
             "No effect occurred. Do not retry this target with different arguments or another tool. "
-            "The requester must explicitly authorize its exact URI in an amendment to the root work item. "
-            "If that work item is terminal, it cannot be amended: request a new work item explicitly authorizing the remaining targets. "
+            "The requester must explicitly authorize its exact URI in an amendment to the root Work. "
+            "If that Work is terminal, it cannot be amended: request a new Work explicitly authorizing the remaining targets. "
             "If this step requires the action, report BLOCKED with the target and missing authorization. "
             "Continue only independently authorized work; do not create substitute artifacts to bypass the restriction."
             if scope_rejection == "clarify" else

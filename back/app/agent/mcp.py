@@ -107,7 +107,7 @@ from . import admin_service, agent_service, title_service, agent_group_service
 from .schemas import Title as TitleRead, TitleCreate, TitleUpdate, AgentGroup as GroupRead, AgentGroupCreate, AgentGroupUpdate
 
 
-@mcp_tool("agent", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval", name="agent_create", description="Create an agent with an embedded Harness (Claude Agent by default), a human manager and HTML personality/job description.")
+@mcp_tool("agent", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval", name="agent_create", description="Create an agent with an embedded Harness (Pydantic AI by default), a human manager and HTML personality/job description.")
 async def agent_create(ctx: McpToolContext, configuration: AdminAgentCreate) -> dict[str, Any]:
     async with delegated_admin(ctx.agent_id, "agent_create", "AGENT_EDIT") as grant:
         assert configuration.user_id is not None

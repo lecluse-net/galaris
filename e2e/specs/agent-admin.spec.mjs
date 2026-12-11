@@ -92,7 +92,7 @@ async function setupAdministration(page, request) {
   return { fixture, setup, headers, prefix, invoke, pageErrors }
 }
 
-test('the agent form creates and reopens the default Claude selection', async ({ page, request }) => {
+test('the agent form defaults to Pydantic AI and keeps Claude selectable', async ({ page, request }) => {
   const { fixture, headers, pageErrors } = await setupAdministration(page, request)
   const original = await (await request.get(`/api/agents/${fixture.agent_id}`, { headers })).json()
   await page.goto('/agent')
@@ -104,36 +104,36 @@ test('the agent form creates and reopens the default Claude selection', async ({
     await page.getByRole('option', { name: label, exact: true }).click()
     await expect(harness).toHaveValue(label)
   }
-  const name = `Claude ${fixture.agent_id}`
+  const name = `Embedded harness ${fixture.agent_id}`
   await dialog.getByLabel("Code de l'agent", { exact: true }).fill(`embedded-${fixture.agent_id}`)
   await dialog.getByLabel('Prénom *', { exact: true }).fill(name)
   await dialog.getByRole('combobox', { name: 'Civilité *', exact: true }).click()
   await page.getByRole('option', { name: `${original.title.label} (M)`, exact: true }).click()
-  await expect(harness).toHaveValue('Claude Agent')
+  await expect(harness).toHaveValue('Pydantic AI')
   const creation = page.waitForResponse(response => new URL(response.url()).pathname === '/api/agents' && response.request().method() === 'POST')
   await dialog.getByRole('button', { name: 'Créer', exact: true }).click()
   const created = await creation
   expect(created.status(), await created.text()).toBe(201)
   const saved = await created.json()
-  expect(saved).toMatchObject({ agent_driver: 'claude_embedded', work_harness_id: null })
+  expect(saved).toMatchObject({ agent_driver: 'internal', work_harness_id: null })
   await expect(dialog).toHaveCount(0)
 
   const card = page.locator('.agent-card').filter({ has: page.getByText(name, { exact: true }) })
-  await expect(card.getByText('Claude Agent', { exact: true })).toBeVisible()
+  await expect(card.getByText('Pydantic AI', { exact: true })).toBeVisible()
   const open = card.getByRole('button', { name: /Modifier l.agent/ })
   await open.click()
-  await expect(harness).toHaveValue('Claude Agent')
-  await chooseHarness('Pydantic AI')
+  await expect(harness).toHaveValue('Pydantic AI')
+  await chooseHarness('Claude Agent')
   const assignment = page.waitForResponse(response => new URL(response.url()).pathname === `/api/harnesses/agents/${saved.id}` && response.request().method() === 'PUT')
   await dialog.getByRole('button', { name: 'Modifier', exact: true }).click()
   const switched = await assignment
   expect(switched.status(), await switched.text()).toBe(202)
-  expect(await switched.json()).toMatchObject({ driver_code: 'internal', internal: true, containerized: false })
+  expect(await switched.json()).toMatchObject({ driver_code: 'claude_embedded', internal: true, containerized: false })
   await expect(dialog).toHaveCount(0)
-  await expect(card.getByText('Pydantic AI', { exact: true })).toBeVisible()
+  await expect(card.getByText('Claude Agent', { exact: true })).toBeVisible()
   await open.click()
-  await expect(harness).toHaveValue('Pydantic AI')
-  expect(await (await request.get(`/api/agents/${saved.id}`, { headers })).json()).toMatchObject({ agent_driver: 'internal' })
+  await expect(harness).toHaveValue('Claude Agent')
+  expect(await (await request.get(`/api/agents/${saved.id}`, { headers })).json()).toMatchObject({ agent_driver: 'claude_embedded' })
   expect(pageErrors()).toEqual([])
 })
 

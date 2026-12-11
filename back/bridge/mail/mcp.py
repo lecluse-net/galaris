@@ -13,6 +13,7 @@ from .contracts import MailSearchQuery
 from . import service
 from .inbound import PROCESS_NAME, PROCESS_REASON, ensure_readable
 from .connection_service import resolve_mail_connection
+from .imap_client import MailboxNotSelectable
 from app.services.facade import authorization_context_key
 
 MailServiceCode = Annotated[str | None, Field(description=(
@@ -84,8 +85,8 @@ async def mail_search(
     cursor: str | None = None,
     service_code: MailServiceCode = None, account_email: str | None = None,
 ) -> object:
-    return _json(
-        await service.search(
+    try:
+        page = await service.search(
             ctx.agent_id,
             MailSearchQuery(
                 mailbox=mailbox,
@@ -102,7 +103,11 @@ async def mail_search(
                 cursor=cursor,
             ),
         )
-    )
+    except MailboxNotSelectable as exc:
+        raise ToolCallRejectedError(
+            "Unknown or non-selectable IMAP mailbox. Use the exact name returned by mail_list_mailboxes for this account."
+        ) from exc
+    return _json(page)
 
 
 @mcp_tool("mail", approval='enabled', approval_reason='Governed bounded read or polling',
